@@ -3,7 +3,7 @@
 When isolated HDemucs drum-stem similarity (``stems48_44k`` drum + kick/snare/
 hi-hat subband channels via :func:`SelectionChart.get_drum_local_sim_features`)
 detects consecutive identical percussive hits at playable jack tempos
-(``0.14s <= dt <= 0.42s``), this guard:
+(``0.18s <= dt <= 0.42s``) with no active open holds, this guard:
   1. Exempts repeating the immediately previous single-panel step from the
      4–8-gram repetition penalty.
   2. Raises ``apply_same_panel_streak_guard`` from ``(5, 6)`` to
@@ -36,7 +36,7 @@ DEFAULT_DRUM_REPEAT_JACK_BONUS: float = 0.0
 DEFAULT_DRUM_REPEAT_MIN_COS_RAW: float = 0.93
 DEFAULT_DRUM_REPEAT_MIN_ENERGY_Z: float = -0.5
 DEFAULT_DRUM_REPEAT_MIN_SIM_EMA: float = -1.0
-DEFAULT_DRUM_REPEAT_MIN_DT_SEC: float = 0.14
+DEFAULT_DRUM_REPEAT_MIN_DT_SEC: float = 0.18
 DEFAULT_DRUM_REPEAT_MAX_DT_SEC: float = 0.42
 
 _COL_COS1_RAW: int = 1
@@ -196,8 +196,8 @@ def compute_drum_repeat_mask(
                 (dsim[1:, _COL_COS1_RAW] >= cfg.min_cos_raw)
                 & (dsim[1:, _COL_ENERGY_Z] >= cfg.min_energy_z)
                 & (dsim[1:, _COL_SIM_EMA] >= cfg.min_sim_ema)
-                & (dt_prev[1:] >= cfg.min_dt_sec)
-                & (dt_prev[1:] <= cfg.max_dt_sec)
+                & (dt_prev[1:] >= cfg.min_dt_sec - 1e-9)
+                & (dt_prev[1:] <= cfg.max_dt_sec + 1e-9)
             )
     mask.setflags(write=False)
     with contextlib.suppress(AttributeError):

@@ -18,6 +18,7 @@ from stepcovnet.generator import (
 from stepcovnet.stage2 import config, constants, hold_state, kind_planner
 from stepcovnet.stage2.datasets import chart as chart_mod
 from stepcovnet.stage2.evaluation import sampling, sampling_batch, sampling_batch_state
+from stepcovnet.stage2.evaluation.sampling import s1_priors
 
 
 def _make_drum_chart(
@@ -162,6 +163,10 @@ def test_drum_repeat_guard_validation_scope_and_mask() -> None:
     assert m_bad_s is not None and not bool(np.any(m_bad_s))
 
     assert [sampling.single_tap_code_for_panel(p) for p in range(4)] == [64, 16, 4, 1]
+    assert s1_priors.two_foot_jump_mask(0).shape == (256,)
+    for bad_bits in (-1, 16):
+        with pytest.raises(ValueError, match="hold_bits"):
+            s1_priors.two_foot_jump_mask(bad_bits)
 
 
 def test_repetition_penalty_exempt_code_single_and_batched() -> None:
@@ -729,3 +734,197 @@ def test_batched_row_decoding_drum_repeat_disable_and_validation() -> None:
         sampling.resolve_row_drum_repeat_override(
             {"drum_repeat_guard": False, "drum_repeat_jack_bonus": -0.2}
         )
+
+
+def test_drum_repeat_min_dt_180ms_hold_suppression_and_two_foot_s2a_jump() -> None:
+    """Verify 180ms drum-repeat floor, active-hold suppression, and 2-foot jump mask parity."""
+    assert pytest.approx(0.18) == sampling.DEFAULT_DRUM_REPEAT_MIN_DT_SEC
+    # 174 BPM 8th notes (dt=0.172s < 0.18s) must NOT trigger drum_repeat_guard.
+    ch_174 = _make_drum_chart(n_steps=8, dt_sec=0.172, identical_drums=True)
+    m_174 = sampling.compute_drum_repeat_mask(
+        ch_174, sampling.DrumRepeatGuardConfig(enabled=True)
+    )
+    assert m_174 is not None and not bool(np.any(m_174))
+
+    # Active hold on ANY panel (even different from trailing panel) suppresses drum_repeat_guard
+    # AND restricts s2a_jump_logodds to 2-foot jumps releasing the hold (never 3-panel hands).
+    ch_ok = _make_drum_chart(
+        n_steps=10, dt_sec=0.25, identical_drums=True, s2a_jump_prob=0.30
+    )
+    raw = np.zeros((2, 256), dtype=np.float32)
+    holding = np.array([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+    gen = [[64] * 5, [64] * 5]
+    is_last = np.array([False, False], dtype=bool)
+    legal_np = np.ones((2, 256), dtype=bool)
+    sampling_batch_state.fill_valid_action_masks_batched(
+        legal_np, holding, active_mask=np.array([True, True]), is_last_arr=is_last
+    )
+    foot_states = [hold_state.FootStanceState(), hold_state.FootStanceState()]
+    tracker = sampling_batch_state.BatchStepTracker(2)
+    with (
+        sampling.s2a_jump_logodds_scope(0.8),
+        sampling.drum_repeat_guard_scope(enabled=True, jack_bonus=1.2),
+    ):
+        s_held = sampling.score_step_logits(
+            raw[0],
+            generated=gen[0],
+            holding=holding[0],
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.15,
+            beats=ch_ok.beats,
+            t_idx=5,
+            foot_state=foot_states[0],
+            times_sec=ch_ok.times_sec,
+            s2a_posteriors=ch_ok.stage2a_posteriors,
+            motif_chart=ch_ok,
+        )
+        s_free = sampling.score_step_logits(
+            raw[1],
+            generated=gen[1],
+            holding=holding[1],
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.15,
+            beats=ch_ok.beats,
+            t_idx=5,
+            foot_state=foot_states[1],
+            times_sec=ch_ok.times_sec,
+            s2a_posteriors=ch_ok.stage2a_posteriors,
+            motif_chart=ch_ok,
+        )
+        batched = sampling_batch.score_step_logits_batched(
+            raw,
+            row_indices=np.array([0, 1], dtype=np.int64),
+            ref_charts=[ch_ok, ch_ok],
+            t=5,
+            rate_ctrls=[None, None],
+            generated_lists=gen,
+            holding_mat=holding,
+            is_last_arr=is_last,
+            foot_states=foot_states,
+            legal_np=legal_np,
+            crossed_full_np=None,
+            hold_start_bias=np.zeros(2, dtype=np.float64),
+            enforce_validity=True,
+            repetition_penalty_base=np.array([1.15, 1.15], dtype=np.float64),
+            hold_chain_penalty=np.full(2, sampling.DEFAULT_HOLD_CHAIN_PENALTY),
+            crossover_penalty=np.zeros(2, dtype=np.float64),
+            doublestep_penalty=np.zeros(2, dtype=np.float64),
+            s1_hold_prior_alpha=np.zeros(2, dtype=np.float64),
+            s1_hold_prior_center=np.full(2, 0.25),
+            s1_hold_prior_jump_guard=["none", "none"],
+            s1_hold_end_alpha=np.zeros(2, dtype=np.float64),
+            s1_hold_end_center=np.full(2, 0.68),
+            tracker=tracker,
+        )
+    np.testing.assert_allclose(batched[0], s_held, atol=1e-5)
+    np.testing.assert_allclose(batched[1], s_free, atol=1e-5)
+    # Row 0 (D held): L (64) does NOT get drum-repeat bonus/exemption (soft streak penalty applies).
+    assert float(s_held[64]) < -1.0
+    assert float(s_free[64]) == pytest.approx(1.2, abs=1e-5)
+    # Row 0 (D held): LU keeping D held (code 68 = 1010, 3-panel hand) gets 0 jump boost,
+    # whereas D]LU releasing D (code 116 = 1310, clean 2-foot jump) gets positive jump boost.
+    assert float(s_held[68]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_held[116]) > 0.5
+    # Row 1 (no holds): 3-panel hand 1110 (code 84) gets 0 boost; 2-panel jump 1001 (65) gets boost.
+    assert float(s_free[84]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_free[65]) > 0.5
+    # Klein-4 equivariance of two_foot_jump_mask across all 4 mirror modes and all 16 hold_bits.
+    for bits in range(16):
+        base_m = sampling.two_foot_jump_mask(bits)
+        for mode in constants.MIRROR_MODES:
+            perm = constants.MIRROR_PANEL_PERMS[mode]
+            mir_bits = sum(((bits >> perm[c]) & 1) << c for c in range(4))
+            mir_m = sampling.two_foot_jump_mask(mir_bits)
+            np.testing.assert_array_equal(mir_m, base_m[constants.MIRROR_TABLES[mode]])
+    for bad_bits in (-1, 16):
+        with pytest.raises(ValueError, match="hold_bits"):
+            sampling.two_foot_jump_mask(bad_bits)
+
+    # Exact 0.180s IEEE-754 boundary (1.18 - 1.00) passes drum_repeat_guard.
+    ch_180 = _make_drum_chart(n_steps=4, dt_sec=0.18, identical_drums=True)
+    ch_180.times_sec = np.array([1.00, 1.18, 1.36, 1.54], dtype=np.float64)
+    m_180 = sampling.compute_drum_repeat_mask(
+        ch_180, sampling.DrumRepeatGuardConfig(enabled=True)
+    )
+    assert m_180 is not None and bool(m_180[2]) is True
+
+    # Single vs batched parity for fast hold-coincident jack doublestep_penalty > 0 & crossover_penalty < 0.
+    ch_ds = _make_drum_chart(n_steps=6, dt_sec=0.172, identical_drums=False)
+    ch_ds.times_sec = np.array([0.0, 0.5, 0.828, 1.000, 1.172, 1.422], dtype=np.float64)
+    fs_fast = hold_state.FootStanceState(
+        last_foot="R",
+        foot_l_panel=1,
+        foot_r_panel=0,
+        held_owner=((1, "L"),),
+        prev_panel=0,
+        prev_single_time=1.000,
+    )
+    raw_ds = np.zeros((2, 256), dtype=np.float32)
+    h_ds = np.array([[0.0, 1.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=np.float32)
+    leg_ds = np.ones((2, 256), dtype=bool)
+    sampling_batch_state.fill_valid_action_masks_batched(
+        leg_ds, h_ds, active_mask=np.array([True, True]), is_last_arr=is_last
+    )
+    s_ds_fast = sampling.score_step_logits(
+        raw_ds[0],
+        generated=[32, 64, 64, 64],
+        holding=h_ds[0],
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=True,
+        repetition_penalty_base=1.0,
+        beats=ch_ds.beats,
+        t_idx=4,
+        foot_state=fs_fast,
+        times_sec=ch_ds.times_sec,
+        doublestep_penalty=3.0,
+        crossover_penalty=-0.5,
+    )
+    s_ds_slow = sampling.score_step_logits(
+        raw_ds[1],
+        generated=[32, 64, 64, 64, 64],
+        holding=h_ds[1],
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=True,
+        repetition_penalty_base=1.0,
+        beats=ch_ds.beats,
+        t_idx=5,
+        foot_state=fs_fast,
+        times_sec=ch_ds.times_sec,
+        doublestep_penalty=3.0,
+        crossover_penalty=-0.5,
+    )
+    b_ds_fast = sampling_batch.score_step_logits_batched(
+        raw_ds,
+        row_indices=np.array([0], dtype=np.int64),
+        ref_charts=[ch_ds, ch_ds],
+        t=4,
+        rate_ctrls=[None, None],
+        generated_lists=[[32, 64, 64, 64], [32, 64, 64, 64]],
+        holding_mat=h_ds,
+        is_last_arr=is_last,
+        foot_states=[fs_fast, fs_fast],
+        legal_np=leg_ds,
+        crossed_full_np=None,
+        hold_start_bias=np.zeros(1, dtype=np.float64),
+        enforce_validity=True,
+        repetition_penalty_base=np.ones(1, dtype=np.float64),
+        hold_chain_penalty=np.zeros(1, dtype=np.float64),
+        crossover_penalty=np.array([-0.5], dtype=np.float64),
+        doublestep_penalty=np.array([3.0], dtype=np.float64),
+        s1_hold_prior_alpha=np.zeros(1, dtype=np.float64),
+        s1_hold_prior_center=np.full(1, 0.25),
+        s1_hold_prior_jump_guard=["none"],
+        s1_hold_end_alpha=np.zeros(1, dtype=np.float64),
+        s1_hold_end_center=np.full(1, 0.68),
+        tracker=sampling_batch_state.BatchStepTracker(2),
+    )
+    np.testing.assert_allclose(b_ds_fast[0], s_ds_fast, atol=1e-5)
+    assert float(s_ds_fast[64]) == pytest.approx(-3.0, abs=1e-5)
+    assert float(s_ds_fast[112]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_ds_slow[64]) == pytest.approx(0.0, abs=1e-5)

@@ -152,6 +152,8 @@ class ChartMusicalAuditReport:
     motif_k4_lift: float | None = None
     jump_accent_lift: float | None = None
     hold_sustain_db: float | None = None
+    fast_hold_jacks: int = 0
+    single_jack_450_pct: float = 0.0
     flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -217,8 +219,9 @@ def _extract_all_timed_rows(
     rows: list[tuple[float, float, str]] = []
     for beat, val in by_beat.items():
         row_str = "".join(val[1])
-        if any(ch in "1234" for ch in row_str):
-            rows.append((beat, float(val[0]), row_str))
+        t_val = float(val[0])
+        if math.isfinite(t_val) and any(ch in "1234" for ch in row_str):
+            rows.append((beat, t_val, row_str))
     rows.sort(key=lambda item: item[1])
     return rows
 
@@ -540,26 +543,43 @@ def audit_simfile_path(
         or abs((beat % 1.0) - (2.0 / 3.0)) < 0.02
     )
 
-    fast_sec = float(fast_jack_ms) / 1000.0
+    fast_lim = float(fast_jack_ms) / 1000.0 - 1e-9
+    med_lim = 0.45 + 1e-9
     s2s_jacks = 0
+    fast_hold_jacks = 0
+    single_jacks_450 = 0
     jump_overlaps = 0
-    for idx in range(1, n_rows):
-        dt = rows[idx][1] - rows[idx - 1][1]
-        if dt >= fast_sec:
-            continue
-        c0 = {
-            c for c, ch_c in enumerate(rows[idx - 1][2]) if ch_c in _ACTIVE_NOTE_CHARS
+    open_holds = 0
+    prev_act_t: float | None = None
+    prev_act_cols: set[int] = set()
+    for _beat, t_cur, row_str in all_rows:
+        for col, ch_c in enumerate(row_str[:4]):
+            if ch_c == "3":
+                open_holds &= ~(1 << col)
+        cur_cols = {
+            c for c, ch_c in enumerate(row_str[:4]) if ch_c in _ACTIVE_NOTE_CHARS
         }
-        c1 = {c for c, ch_c in enumerate(rows[idx][2]) if ch_c in _ACTIVE_NOTE_CHARS}
-        if not (c0 & c1):
-            continue
-        if len(c0) == 1 and len(c1) == 1:
-            s2s_jacks += 1
-        else:
-            jump_overlaps += 1
+        if cur_cols:
+            if prev_act_t is not None and (prev_act_cols & cur_cols):
+                dt = t_cur - prev_act_t
+                if len(prev_act_cols) == 1 and len(cur_cols) == 1:
+                    if 0.0 <= dt <= med_lim:
+                        single_jacks_450 += 1
+                    if 0.0 <= dt < fast_lim:
+                        s2s_jacks += 1
+                        if open_holds != 0:
+                            fast_hold_jacks += 1
+                elif 0.0 <= dt < fast_lim:
+                    jump_overlaps += 1
+            prev_act_t = t_cur
+            prev_act_cols = cur_cols
+        for col, ch_c in enumerate(row_str[:4]):
+            if ch_c in "24":
+                open_holds |= 1 << col
 
     max_gap = float(np.max(np.diff(note_times))) if note_times.size > 1 else 0.0
     s2s_pct = 100.0 * float(s2s_jacks) / float(max(1, n_rows))
+    sj450_pct = 100.0 * float(single_jacks_450) / float(max(1, n_rows))
     jov_pct = 100.0 * float(jump_overlaps) / float(max(1, n_rows))
     row_codes = np.asarray(
         [
@@ -594,6 +614,12 @@ def audit_simfile_path(
         flags.append(f"non_strict_meters({list(meters)})")
     if s2s_pct >= 3.0:
         flags.append(f"fast_single_jacks({s2s_jacks}/{n_rows}={s2s_pct:.1f}%)")
+    if fast_hold_jacks >= 3:
+        flags.append(f"fast_hold_jacks({fast_hold_jacks}/{n_rows})")
+    if sj450_pct >= 15.0:
+        flags.append(
+            f"excessive_single_jacks({single_jacks_450}/{n_rows}={sj450_pct:.1f}%)"
+        )
     if jov_pct >= 5.0:
         flags.append(f"fast_jump_overlaps({jump_overlaps}/{n_rows}={jov_pct:.1f}%)")
     if trill_pct >= _MAX_TWO_PANEL_TRILL_PCT:
@@ -741,6 +767,8 @@ def audit_simfile_path(
         motif_k4_lift=mus.motif_k4_lift,
         jump_accent_lift=mus.jump_accent_lift,
         hold_sustain_db=mus.hold_sustain_db,
+        fast_hold_jacks=fast_hold_jacks,
+        single_jack_450_pct=sj450_pct,
         flags=tuple(flags),
     )
 

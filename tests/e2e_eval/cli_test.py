@@ -1484,7 +1484,7 @@ def test_cli_remaining_branches(capsys: pytest.CaptureFixture[str]) -> None:
                 == 0
             )
             assert mock_set_dev.call_count == 4
-            assert mock_rel_cuda.call_count == 2
+            assert mock_rel_cuda.call_count == 4
             mock_set_dev.return_value = False
             assert (
                 cli.main(
@@ -1623,3 +1623,197 @@ def test_cli_remaining_branches(capsys: pytest.CaptureFixture[str]) -> None:
                 device="cpu",
             )
         assert res_ora[song.song_key][e2e_eval.MODE_ORACLE_ONSETS][0] is not None
+
+
+def test_slot_probs_for_cli_scope_releases_cached_kind_planners_on_cuda() -> None:
+    import torch
+
+    from stepcovnet.e2e_eval import watchdog
+    from stepcovnet.stage2.kind_planner import model as kp_model
+
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    chart = e2e_eval.E2eChartGroundTruth(
+        song_key="pack/s",
+        normalized_id="s",
+        difficulty="challenge",
+        meter=10,
+        gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+        gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+        n_gt_beats=5,
+        target_density=0.5,
+        gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+    )
+    song = e2e_eval.E2eSongGroup(
+        song_key="pack/s",
+        normalized_id="s",
+        audio_path="s.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=(chart,),
+    )
+    dec = e2e_eval.E2eDecodingConfig(selection_s1_slot_prob_gate=0.1)
+
+    class _FakePlanner:
+        def __init__(self) -> None:
+            self.offloaded: list[str] = []
+
+        def to(self, dev: str) -> "_FakePlanner":
+            self.offloaded.append(str(dev))
+            return self
+
+    kp_model.release_cached_kind_planners()
+    try:
+        # 1) Populated real _PLANNER_CACHE + arrow already CPU -> releases planner & flushes.
+        #    cache_dir=None causes _slot_probs_are_fully_cached to return False organically.
+        p1 = _FakePlanner()
+        kp_model._PLANNER_CACHE[("p_cli.pt", "cuda")] = p1  # type: ignore[assignment]
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "estimate_beats",
+                return_value=grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                return_value=({}, grid),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "set_arrow_model_device",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(
+                watchdog, "release_cuda_stage_cache", autospec=True
+            ) as mock_rel_cuda,
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers, "set_onset_model_device", autospec=True
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "release_beat_this_cuda_cache",
+                autospec=True,
+            ) as mock_rel_bt,
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "release_hdemucs_cuda_cache",
+                autospec=True,
+            ) as mock_rel_hd,
+            mock.patch.object(
+                eval_e2e_charts.ssl_features,
+                "release_cached_ssl_models",
+                return_value=0,
+                autospec=True,
+            ) as mock_rel_ssl,
+            eval_e2e_charts._cli_slot_probs_scope(
+                [song],
+                need_slot_probs=True,
+                modes=("e2e",),
+                decoding=dec,
+                onset_model=object(),
+                arrow_model=object(),
+                cache_dir=None,
+                onset_fingerprint="fp",
+                device=torch.device("cuda"),
+                beat_hmm_params=None,
+                restore_onset_device=False,
+            ),
+        ):
+            pass
+        assert p1.offloaded == []
+        assert len(kp_model._PLANNER_CACHE) == 0
+        mock_rel_bt.assert_called_once_with()
+        mock_rel_hd.assert_called_once_with()
+        mock_rel_ssl.assert_called_once_with(intentional=True)
+        # Once on Phase-2->Phase-1 offload, once after Phase-1 finish.
+        assert mock_rel_cuda.call_count == 2
+
+        # 2) restore_onset_device=True with arrow offloaded: offloads onset before
+        #    restoring arrow even on exception inside Stage-1 pack prediction.
+        order: list[str] = []
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "estimate_beats",
+                return_value=grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                stage1_inference,
+                "predict_itgpt_pack_from_audio",
+                side_effect=RuntimeError("boom"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "set_arrow_model_device",
+                side_effect=lambda _m, d: (order.append(f"arrow:{d}"), True)[1],
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "set_onset_model_device",
+                side_effect=lambda _m, d: order.append(f"onset:{d}"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "release_beat_this_cuda_cache",
+                side_effect=lambda: order.append("rel_bt"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.stage_helpers,
+                "release_hdemucs_cuda_cache",
+                side_effect=lambda: order.append("rel_hd"),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.ssl_features,
+                "release_cached_ssl_models",
+                side_effect=lambda **_kw: (order.append("rel_ssl"), 0)[1],
+                autospec=True,
+            ),
+            mock.patch.object(
+                watchdog,
+                "release_cuda_stage_cache",
+                side_effect=lambda _d: order.append("rel_cuda"),
+                autospec=True,
+            ),
+            pytest.raises(RuntimeError, match="boom"),
+            eval_e2e_charts._cli_slot_probs_scope(
+                [song],
+                need_slot_probs=True,
+                modes=("e2e",),
+                decoding=dec,
+                onset_model=object(),
+                arrow_model=object(),
+                cache_dir=None,
+                onset_fingerprint="fp",
+                device=torch.device("cuda"),
+                beat_hmm_params=None,
+                restore_onset_device=True,
+            ),
+        ):
+            pass
+        assert order == [
+            "arrow:cpu",
+            "rel_cuda",
+            "onset:cuda",
+            "onset:cpu",
+            "rel_bt",
+            "rel_hd",
+            "rel_ssl",
+            "rel_cuda",
+            "arrow:cuda",
+        ]
+    finally:
+        kp_model.release_cached_kind_planners()

@@ -821,3 +821,203 @@ def test_verifier_audio_reward_anti_gaming_and_cache(
         )
         is None
     )
+
+
+def test_verifier_default_jack_guardrails_hold_jacks_and_klein4() -> None:
+    """Default verifier rejects fast jacks (>3%), hold fast jacks (>2), 450ms jack spam (>15%), and dpj (>25%)."""
+    dcfg = musicality_verifier.MusicalityVerifierConfig().validated()
+    assert dcfg.max_fast_single_jack_pct == pytest.approx(3.0)
+    assert dcfg.max_hold_fast_jacks == 2
+    assert dcfg.max_single_jack_450_pct == pytest.approx(15.0)
+    assert dcfg.max_diff_pitch_jack_rate == pytest.approx(0.25)
+
+    for bad_kw in (
+        {"max_hold_fast_jacks": True},
+        {"max_hold_fast_jacks": -1},
+        {"max_hold_fast_jacks": 1.5},
+        {"max_single_jack_450_pct": True},
+        {"max_single_jack_450_pct": -1.0},
+        {"max_single_jack_450_pct": float("nan")},
+        {"max_diff_pitch_jack_rate": True},
+        {"max_diff_pitch_jack_rate": -0.1},
+        {"max_diff_pitch_jack_rate": 1.2},
+    ):
+        with pytest.raises(ValueError):
+            musicality_verifier.MusicalityVerifierConfig(**bad_kw).validated()  # type: ignore[arg-type]
+
+    # Hold on D while tapping L 4x at 172ms -> 3 fast hold jacks, then pure-3 release clears hold.
+    codes_hj = np.array(
+        [
+            _code("0200"),
+            _code("1000"),
+            _code("1000"),
+            _code("1000"),
+            _code("1000"),
+            _code("0300"),
+            _code("0001"),
+            _code("0001"),
+            _code("0100"),
+            _code("0010"),
+        ],
+        dtype=np.int64,
+    )
+    times_hj = np.array(
+        [0.0, 0.172, 0.344, 0.516, 0.688, 0.750, 0.860, 1.032, 1.204, 1.376],
+        dtype=np.float64,
+    )
+    sc_hj = musicality_verifier.score_candidate_musicality(codes_hj, times_hj)
+    assert sc_hj.hold_fast_jacks == 3
+    assert not sc_hj.guardrails_pass
+    assert any(f.startswith("hold_fast_jack(") for f in sc_hj.guardrail_failures)
+    assert any(f.startswith("fast_jack(") for f in sc_hj.guardrail_failures)
+    assert any(f.startswith("single_jack_450(") for f in sc_hj.guardrail_failures)
+    # Exact Klein-4 invariance of hold_fast_jacks and single_jack_450_pct.
+    for mode in constants.MIRROR_MODES:
+        mir = np.asarray([int(constants.MIRROR_TABLES[mode, c]) for c in codes_hj])
+        sc_m = musicality_verifier.score_candidate_musicality(mir, times_hj)
+        assert sc_m.hold_fast_jacks == sc_hj.hold_fast_jacks
+        assert sc_m.single_jack_450_pct == pytest.approx(sc_hj.single_jack_450_pct)
+
+    # Pure 200ms (>180ms) jack spam (>15% at <=450ms) fails single_jack_450 even with 0 fast jacks.
+    codes_200 = np.array(
+        [_code("1000")] * 4 + [_code("0001")] * 4 + [_code("0100"), _code("0010")] * 4,
+        dtype=np.int64,
+    )
+    times_200 = np.arange(codes_200.size, dtype=np.float64) * 0.200
+    sc_200 = musicality_verifier.score_candidate_musicality(codes_200, times_200)
+    assert sc_200.fast_single_jack_pct == 0.0
+    assert sc_200.hold_fast_jacks == 0
+    assert sc_200.single_jack_450_pct > 15.0
+    assert not sc_200.guardrails_pass
+    assert any(f.startswith("single_jack_450(") for f in sc_200.guardrail_failures)
+
+    # Non-finite timestamp inside _fast_single_jack_stats is skipped cleanly; single-row returns 0.
+    assert musicality_verifier._fast_single_jack_stats(
+        np.array([_code("1000"), _code("1000")], dtype=np.int64),
+        np.array([0.0, float("nan")], dtype=np.float64),
+        fast_jack_ms=180.0,
+    ) == (0.0, 0, 0.0)
+
+    # diff_pitch_jack_rate guardrail failure branch (> 0.25 with alternating chroma).
+    sr = 22050
+    hop = 220
+    n_fr = 500
+    chroma = np.zeros((12, n_fr), dtype=np.float32)
+    times_dp = np.arange(16, dtype=np.float64) * 0.25
+    for idx_t, t_s in enumerate(times_dp):
+        f0 = int(round(t_s * sr / hop))
+        chroma[idx_t % 12, f0 : min(n_fr, f0 + 20)] = 1.0
+    af_dp = musicality_verifier.musicality_audio.MusicalityAudioFeatures(
+        chroma=chroma,
+        onset_z=np.zeros(n_fr, dtype=np.float32),
+        rms_db=np.zeros(n_fr, dtype=np.float32),
+        sr=sr,
+        hop_length=hop,
+    )
+    codes_dp = np.array(
+        [_code("1000"), _code("1000"), _code("0100"), _code("0100")] * 4,
+        dtype=np.int64,
+    )
+    sc_dp = musicality_verifier.score_candidate_musicality(
+        codes_dp,
+        times_dp,
+        audio_features=af_dp,
+        config=musicality_verifier.MusicalityVerifierConfig(
+            max_single_jack_450_pct=None, max_diff_pitch_jack_rate=0.25
+        ),
+    )
+    assert not sc_dp.guardrails_pass
+    assert any(f.startswith("diff_pitch_jack(") for f in sc_dp.guardrail_failures)
+    # Klein-4 invariance of diff_pitch_jack guardrail + np.bool_ / >100 / np.int64 validation.
+    for mode in constants.MIRROR_MODES:
+        mir_dp = np.asarray([int(constants.MIRROR_TABLES[mode, c]) for c in codes_dp])
+        sc_dp_m = musicality_verifier.score_candidate_musicality(
+            mir_dp,
+            times_dp,
+            audio_features=af_dp,
+            config=musicality_verifier.MusicalityVerifierConfig(
+                max_single_jack_450_pct=None, max_diff_pitch_jack_rate=0.25
+            ),
+        )
+        assert sc_dp_m.guardrails_pass == sc_dp.guardrails_pass
+    assert (
+        musicality_verifier.MusicalityVerifierConfig(
+            max_hold_fast_jacks=np.int64(2)  # type: ignore[arg-type]
+        )
+        .validated()
+        .max_hold_fast_jacks
+        == 2
+    )
+    for bad_kw2 in (
+        {"max_single_jack_450_pct": np.True_},
+        {"max_diff_pitch_jack_rate": np.True_},
+        {"max_fast_single_jack_pct": 101.0},
+        {"max_single_jack_450_pct": 150.0},
+    ):
+        with pytest.raises(ValueError):
+            musicality_verifier.MusicalityVerifierConfig(**bad_kw2).validated()  # type: ignore[arg-type]
+
+    # Anti-gaming diff_pitch_jack (<5 diff-pitch pairs): gamer with 4/4 diff-pitch jacks
+    # fails diff_pitch_jack(100.0%) even solo, whereas clean 0-jack candidate with 4 pairs passes.
+    gamer_c = np.array(
+        [_code("1000"), _code("1000"), _code("1001"), _code("1001")] * 4,
+        dtype=np.int64,
+    )
+    clean0_c = np.array(
+        [_code("1000"), _code("0100"), _code("1001"), _code("0110")] * 4,
+        dtype=np.int64,
+    )
+    dp_cfg = musicality_verifier.MusicalityVerifierConfig(
+        max_single_jack_450_pct=None, max_diff_pitch_jack_rate=0.25
+    )
+    sc_gamer_solo = musicality_verifier.score_candidate_musicality(
+        gamer_c, times_dp, audio_features=af_dp, config=dp_cfg
+    )
+    assert sc_gamer_solo.metrics.diff_pitch_jack_rate is None
+    assert not sc_gamer_solo.guardrails_pass
+    assert "diff_pitch_jack(100.0%)" in sc_gamer_solo.guardrail_failures
+    _, dp_grp = musicality_verifier.select_best_musicality_candidate(
+        [(times_dp, codes_dp), (times_dp, gamer_c), (times_dp, clean0_c)],
+        audio_features=af_dp,
+        config=dp_cfg,
+    )
+    assert dp_grp[0].metrics.diff_pitch_jack_rate is not None
+    assert dp_grp[1].metrics.diff_pitch_jack_rate is None
+    assert "diff_pitch_jack(100.0%)" in dp_grp[1].guardrail_failures
+    assert dp_grp[2].metrics.diff_pitch_jack_rate is None
+    assert dp_grp[2].guardrails_pass
+
+    # Direct flavor.compute_fast_single_jack_stats edge cases (clipping, sorting, NaN release, boundaries).
+    from stepcovnet.musicality import flavor as flavor_mod
+
+    for bad_ms in (True, np.True_, 0.0, -10.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="fast_jack_ms"):
+            flavor_mod.compute_fast_single_jack_stats(
+                [64, 64], [0.0, 0.1], fast_jack_ms=bad_ms
+            )  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="length mismatch"):
+        flavor_mod.compute_fast_single_jack_stats([64, 64], [0.0])
+    # Out-of-range -1 clips to 0 (not 255=3333), so open hold stays intact -> 1 hold fast jack.
+    assert flavor_mod.compute_fast_single_jack_stats(
+        [32, -1, 64, 64], [0.0, 0.05, 0.10, 0.25]
+    ) == (pytest.approx(100.0 / 3.0), 1, pytest.approx(100.0 / 3.0))
+    # NaN-timestamped release clears open hold (no phantom hold jack) & unsorted finite rows sort cleanly.
+    assert flavor_mod.compute_fast_single_jack_stats(
+        [32, 48, 64, 64], [0.0, float("nan"), 0.10, 0.25]
+    ) == (pytest.approx(100.0 / 3.0), 0, pytest.approx(100.0 / 3.0))
+    assert flavor_mod.compute_fast_single_jack_stats([64, 64], [1.0, 0.5]) == (
+        0.0,
+        0,
+        0.0,
+    )
+    # IEEE-754 decimal boundaries: 1.18 - 1.00 = 0.17999999999999994 is NOT < 180ms; 1.35 - 0.90 IS <= 450ms.
+    assert flavor_mod.compute_fast_single_jack_stats([64, 64], [1.00, 1.18]) == (
+        0.0,
+        0,
+        pytest.approx(50.0),
+    )
+    assert flavor_mod.compute_fast_single_jack_stats([64, 64], [0.90, 1.35]) == (
+        0.0,
+        0,
+        pytest.approx(50.0),
+    )

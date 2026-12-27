@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from stepcovnet.stage2 import constants as selection_constants
@@ -19,6 +21,9 @@ _SINGLE_PANEL_LUT: tuple[int, ...] = tuple(
         (selection_constants.ARROW_TO_DIGITS == 1)
         | (selection_constants.ARROW_TO_DIGITS == 2)
     )
+)
+_IS_ACTIVE_ROW_LUT: tuple[bool, ...] = tuple(
+    bool(np.any((row == 1) | (row == 2))) for row in selection_constants.ARROW_TO_DIGITS
 )
 
 
@@ -190,11 +195,82 @@ def two_panel_trill_rate(
     return float(trill_steps / n_single)
 
 
+def compute_fast_single_jack_stats(
+    codes: np.ndarray | list[int] | tuple[int, ...],
+    times: np.ndarray | list[float] | tuple[float, ...],
+    *,
+    fast_jack_ms: float = 180.0,
+) -> tuple[float, int, float]:
+    """Return ``(fast_single_jack_pct, hold_fast_jacks, single_jack_450_pct)``."""
+    if (
+        isinstance(fast_jack_ms, (bool, np.bool_))
+        or not math.isfinite(float(fast_jack_ms))
+        or float(fast_jack_ms) <= 0.0
+    ):
+        raise ValueError(f"fast_jack_ms must be finite and > 0, got {fast_jack_ms!r}")
+    code_arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    time_arr = np.asarray(times, dtype=np.float64).reshape(-1)
+    if code_arr.size != time_arr.size:
+        raise ValueError(
+            f"codes ({code_arr.size}) and times ({time_arr.size}) length mismatch"
+        )
+    if code_arr.size == 0:
+        return 0.0, 0, 0.0
+    code_arr = np.clip(code_arr, 0, selection_constants.N_ARROW_CLASSES - 1).copy()
+    time_arr = time_arr.copy()
+    fin_idx = np.flatnonzero(np.isfinite(time_arr))
+    if fin_idx.size > 1 and bool(np.any(np.diff(time_arr[fin_idx]) < 0.0)):
+        order = np.argsort(time_arr[fin_idx], kind="stable")
+        code_arr[fin_idx] = code_arr[fin_idx[order]]
+        time_arr[fin_idx] = time_arr[fin_idx[order]]
+
+    fast_lim = float(fast_jack_ms) / 1000.0 - 1e-9
+    med_lim = 0.45 + 1e-9
+    digits_lut = selection_constants.ARROW_TO_DIGITS
+    open_holds = 0
+    n_active = 0
+    jacks = 0
+    hold_jacks = 0
+    jacks_450 = 0
+    prev_p = -1
+    prev_t = -math.inf
+    for idx in range(code_arr.size):
+        code = int(code_arr[idx])
+        row = digits_lut[code]
+        for col in range(selection_constants.N_PANELS):
+            if int(row[col]) == 3:
+                open_holds &= ~(1 << col)
+        t_cur = float(time_arr[idx])
+        if not math.isfinite(t_cur):
+            continue
+        if _IS_ACTIVE_ROW_LUT[code]:
+            n_active += 1
+            cur_p = _SINGLE_PANEL_LUT[code]
+            if cur_p >= 0 and prev_p == cur_p:
+                dt = t_cur - prev_t
+                if 0.0 <= dt <= med_lim:
+                    jacks_450 += 1
+                if 0.0 <= dt < fast_lim:
+                    jacks += 1
+                    if open_holds != 0:
+                        hold_jacks += 1
+            prev_p = cur_p
+            prev_t = t_cur
+        for col in range(selection_constants.N_PANELS):
+            if int(row[col]) == 2:
+                open_holds |= 1 << col
+    if n_active < 2:
+        return 0.0, 0, 0.0
+    denom = float(n_active)
+    return 100.0 * float(jacks) / denom, hold_jacks, 100.0 * float(jacks_450) / denom
+
+
 __all__ = [
     "FOURGRAM_LEN",
     "SPIN_MAX_DT_SEC",
     "SPIN_MIN_STEPS",
     "TRILL_MIN_STEPS",
+    "compute_fast_single_jack_stats",
     "count_spins",
     "fourgram_uniqueness",
     "two_panel_trill_rate",

@@ -22,10 +22,11 @@ from stepcovnet.e2e_eval import (
     superbatch,
     watchdog,
 )
+from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import member_cache as stage1_member_cache
-from stepcovnet.stage2 import weight_int8
+from stepcovnet.stage2 import kind_planner, weight_int8
 from stepcovnet.stage2.evaluation import sampling
 
 __all__ = [
@@ -777,13 +778,15 @@ def _cli_slot_probs_scope(
     )
     offloaded_s2 = False
     moved_onset_to_cuda = False
+    phase1_cleaned = False
     try:
         if needs_s1_gpu:
             offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            if offloaded_s2:
+            released_planners = kind_planner.release_cached_kind_planners()
+            if offloaded_s2 or released_planners > 0:
                 watchdog.release_cuda_stage_cache(device)
-            stage_helpers.set_onset_model_device(onset_model, device)
             moved_onset_to_cuda = True
+            stage_helpers.set_onset_model_device(onset_model, device)
         slot_probs = _resolve_slot_probs_for_cli(
             song_groups,
             modes=modes,
@@ -794,20 +797,33 @@ def _cli_slot_probs_scope(
             device=device,
             beat_hmm_params=beat_hmm_params,
         )
-        if moved_onset_to_cuda and not restore_onset_device:
-            moved_onset_to_cuda = False
-            stage_helpers.set_onset_model_device(onset_model, "cpu")
+        if needs_s1_gpu:
+            # Always release Phase-1 auxiliary CUDA caches and avoid leaving
+            # onset_model resident on CUDA while restoring arrow_model.
+            if moved_onset_to_cuda and (not restore_onset_device or offloaded_s2):
+                moved_onset_to_cuda = False
+                stage_helpers.set_onset_model_device(onset_model, "cpu")
+            stage_helpers.release_beat_this_cuda_cache()
+            stage_helpers.release_hdemucs_cuda_cache()
+            ssl_features.release_cached_ssl_models(intentional=True)
             watchdog.release_cuda_stage_cache(device)
+            phase1_cleaned = True
         if offloaded_s2:
             offloaded_s2 = False
             stage_helpers.set_arrow_model_device(arrow_model, device)
         with superbatch.slot_probs_scope(slot_probs):
             yield
     finally:
-        if moved_onset_to_cuda and not restore_onset_device:
+        if moved_onset_to_cuda and (not restore_onset_device or offloaded_s2):
+            moved_onset_to_cuda = False
             stage_helpers.set_onset_model_device(onset_model, "cpu")
+        if needs_s1_gpu and not phase1_cleaned:
+            stage_helpers.release_beat_this_cuda_cache()
+            stage_helpers.release_hdemucs_cuda_cache()
+            ssl_features.release_cached_ssl_models(intentional=True)
             watchdog.release_cuda_stage_cache(device)
         if offloaded_s2:
+            offloaded_s2 = False
             stage_helpers.set_arrow_model_device(arrow_model, device)
 
 

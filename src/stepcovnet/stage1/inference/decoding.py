@@ -12,7 +12,7 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants as itgpt_constants
-from stepcovnet.stage1.inference import intro_and_slot_rescue, loaders
+from stepcovnet.stage1.inference import intro_and_slot_rescue, loaders, slot_continuity
 
 __all__ = [
     "DEFAULT_S1_INTRO_PREROLL_BEATS",
@@ -836,6 +836,30 @@ def decode_probs_with_fallback(
         allowed_slots,
         threshold=threshold,
     )
+    intro_b0 = (
+        int(np.searchsorted(grid.beat_times, float(min_time_sec)))
+        if min_time_sec is not None
+        else 0
+    )
+    intro_b1 = (
+        min(
+            int(base_probs.shape[0]),
+            intro_b0
+            + max(0, int(s1_intro_offset_beats))
+            + DEFAULT_S1_INTRO_THRESHOLD_BEATS,
+        )
+        if intro_thr is not None
+        and intro_thr != float(threshold)
+        and base_probs.ndim == 2
+        and base_probs.shape[0] > 0
+        else 0
+    )
+    base_probs = slot_continuity.fill_isolated_16th_stream_holes(
+        base_probs,
+        allowed_slots,
+        threshold=threshold,
+        start_beat=intro_b1,
+    )
     work_probs = (
         _clamp_probs_density_band(
             base_probs,
@@ -917,6 +941,15 @@ def decode_probs_with_fallback(
                 s1_gap4_nms_prob_cap,
                 include_gap2=has_32nd,
             )
+            nms_mask = slot_continuity.suppress_isolated_triplet_8th_collisions(
+                nms_mask,
+                work_probs,
+                grid,
+                prob_cap=min(
+                    slot_continuity.DEFAULT_ISOLATED_TRIPLET_8TH_PROB_CAP,
+                    float(s1_gap4_nms_prob_cap),
+                ),
+            )
             decode_probs = np.where(
                 nms_mask, np.asarray(decode_probs, dtype=np.float64), -1.0
             )
@@ -950,12 +983,22 @@ def decode_probs_with_fallback(
             has_32nd = allowed_slots is not None and any(
                 int(s) in (6, 18, 30, 42) for s in allowed_slots
             )
-            top_grid = _apply_gap4_nms(
+            top_nms = _apply_gap4_nms(
                 top_grid >= 0.5,
                 work_probs,
                 s1_gap4_nms_prob_cap,
                 include_gap2=has_32nd,
-            ).astype(np.float32)
+            )
+            top_nms = slot_continuity.suppress_isolated_triplet_8th_collisions(
+                top_nms,
+                work_probs,
+                grid,
+                prob_cap=min(
+                    slot_continuity.DEFAULT_ISOLATED_TRIPLET_8TH_PROB_CAP,
+                    float(s1_gap4_nms_prob_cap),
+                ),
+            )
+            top_grid = top_nms.astype(np.float32)
         onset_times = loaders.decode_itgpt_slots_to_times(
             top_grid,
             grid,

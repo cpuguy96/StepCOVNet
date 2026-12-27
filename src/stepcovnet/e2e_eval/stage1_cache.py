@@ -115,12 +115,13 @@ def extend_onset_fingerprint(
         parts.append("intro_splice_v=3")
     if intro_thr is not None:
         parts.append(f"intro_thr={intro_thr:.8g}")
-        parts.append("intro_thr_v=5")
+        parts.append("intro_thr_v=6")
     if clamp_band != 0.0:
         parts.append(f"clamp_band={clamp_band:.8g}")
         parts.append(f"clamp_max={clamp_max_shift:.8g}")
     if gap4_cap != 0.0:
         parts.append(f"gap4_cap={gap4_cap:.8g}")
+        parts.append("gap4_v=2")
     if phrase_alpha != 0.0:
         phrase_lags = _normalize_phrase_lags(s1_phrase_consistency_lags)
         parts.append(f"phrase_alpha={phrase_alpha:.8g}")

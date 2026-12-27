@@ -144,8 +144,11 @@ def test_score_step_logits_batched_per_row_fast_transition_exact_parity() -> Non
 
     # Row 0 (fj=0, fjo=0) had no penalty on l_code; Row 1 (fj=1.5 @ dt=0.12<=0.14) penalized l_code by 1.5.
     assert batched[0, l_code] - batched[1, l_code] == pytest.approx(1.5, abs=1e-5)
-    # Row 2 (fjo=2.0 after jump LR) penalized overlapping R while leaving non-overlapping D intact.
-    assert batched[2, r_code] < raw[r_code] - 1.5
+    # Row 2 (fjo=2.0 after jump LR) shifts overlapping R down by 2.0 relative to disjoint D.
+    d_code = _code("0100")
+    assert (batched[2, d_code] - raw[d_code]) - (
+        batched[2, r_code] - raw[r_code]
+    ) == pytest.approx(2.0, abs=1e-5)
     # Row 3 (fj=1.2, max_dt=0.14 @ dt=0.16 > 0.14) had no jack penalty.
     assert batched[3, l_code] == pytest.approx(batched[0, l_code], abs=1e-5)
 
@@ -673,3 +676,99 @@ def test_batched_fast_transition_penalty_validation_rejects_nan_neg_inf_bool() -
                     selection_fast_jump_overlap_penalty=bad_scalar  # type: ignore[arg-type]
                 )
             )
+
+
+def test_batched_kind_preserving_jump_overlap_respects_legal_mask() -> None:
+    """Batched score_step_logits_batched with enforce_validity=True preserves legal kind LSE."""
+    rng = np.random.default_rng(77)
+    ch = _make_chart([0.0, 0.12, 0.24])
+    ref_charts = [ch, ch, ch]
+    b_cnt = len(ref_charts)
+    raw_logits = rng.normal(0.0, 2.0, size=(b_cnt, constants.N_ARROW_CLASSES)).astype(
+        np.float32
+    )
+    generated_lists = [[_code("1000")], [_code("2000")], [_code("0110")]]
+    holding_mat = np.array(
+        [[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+        dtype=np.float32,
+    )
+    legal_np = np.stack(
+        [
+            hold_state.valid_action_mask(holding_mat[i], is_last_step=False)
+            for i in range(b_cnt)
+        ],
+        axis=0,
+    )
+    foot_states = [
+        hold_state.update_foot_stance_state(
+            hold_state.FootStanceState(), generated_lists[i][0], 0.0, 0.0
+        )
+        for i in range(b_cnt)
+    ]
+    tracker = sampling_batch_state.BatchStepTracker(b_cnt)
+    row_indices = np.arange(b_cnt, dtype=np.int64)
+    zeros = np.zeros((b_cnt,), dtype=np.float64)
+    is_last = np.zeros((b_cnt,), dtype=bool)
+
+    def _run_batched(fjo_val: float) -> np.ndarray:
+        return sampling_batch_scoring.score_step_logits_batched(
+            raw_logits.copy(),
+            row_indices=row_indices,
+            ref_charts=ref_charts,
+            t=1,
+            rate_ctrls=[None] * b_cnt,
+            generated_lists=generated_lists,
+            holding_mat=holding_mat,
+            is_last_arr=is_last,
+            foot_states=foot_states,
+            legal_np=legal_np,
+            crossed_full_np=None,
+            hold_start_bias=zeros,
+            enforce_validity=True,
+            repetition_penalty_base=np.ones((b_cnt,), dtype=np.float64),
+            hold_chain_penalty=zeros,
+            crossover_penalty=zeros,
+            doublestep_penalty=zeros,
+            s1_hold_prior_alpha=zeros,
+            s1_hold_prior_center=np.full((b_cnt,), 0.5, dtype=np.float64),
+            s1_hold_prior_jump_guard=["none"] * b_cnt,
+            s1_hold_end_alpha=zeros,
+            s1_hold_end_center=np.full((b_cnt,), 0.5, dtype=np.float64),
+            tracker=tracker,
+            fast_jack_penalty=zeros,
+            fast_jump_overlap_penalty=np.full((b_cnt,), fjo_val, dtype=np.float64),
+            fast_jack_max_dt_sec=np.full((b_cnt,), 0.14, dtype=np.float64),
+        )
+
+    base_b = _run_batched(0.0)
+    fjo_b = _run_batched(1.5)
+    for i in range(b_cnt):
+        with sampling.fast_transition_guard_scope(
+            fast_jack_penalty=0.0, fast_jump_overlap_penalty=1.5, max_dt_sec=0.14
+        ):
+            ref_i = sampling.score_step_logits(
+                raw_logits[i].copy(),
+                generated=generated_lists[i],
+                holding=holding_mat[i],
+                is_last_step=False,
+                foot_state=foot_states[i],
+                beats=ch.beats,
+                t_idx=1,
+                hold_start_bias=0.0,
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+                hold_chain_penalty=0.0,
+                crossover_penalty=0.0,
+                doublestep_penalty=0.0,
+                times_sec=ch.times_sec,
+            )
+        np.testing.assert_allclose(fjo_b[i], ref_i, atol=1e-5)
+        for kind_id in range(constants.N_ACTIVE_NOTE_KINDS):
+            km = legal_np[i] & np.equal(constants.ARROW_TO_NOTE_KIND, kind_id)
+            if np.any(km):
+                v0 = base_b[i, km].astype(np.float64)
+                v1 = fjo_b[i, km].astype(np.float64)
+                m0, m1 = float(np.max(v0)), float(np.max(v1))
+                lse0 = m0 + float(np.log(np.sum(np.exp(v0 - m0))))
+                lse1 = m1 + float(np.log(np.sum(np.exp(v1 - m1))))
+                assert np.isclose(lse1, lse0, atol=1e-4)

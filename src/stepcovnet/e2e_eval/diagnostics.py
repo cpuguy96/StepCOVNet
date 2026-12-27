@@ -255,6 +255,11 @@ def check_stage1_silence_fp(
         if _bt_models.needs_stems48_44k_transient(onset_model)
         else None
     )
+    silent_transient_88 = (
+        np.zeros((n_beats, 48, 88), dtype=np.float32)
+        if _bt_models.needs_accomp_hpss48_transient(onset_model)
+        else None
+    )
     silent_beat_act_by_nf: dict[int, np.ndarray] | None = None
     if _bt_models.needs_beat_this_activations(onset_model):
         silent_beat_act_by_nf = {}
@@ -277,6 +282,8 @@ def check_stage1_silence_fp(
         extra_kw["beat_transient_48"] = silent_transient_48
     if silent_transient_84 is not None:
         extra_kw["beat_transient_84"] = silent_transient_84
+    if silent_transient_88 is not None:
+        extra_kw["beat_transient_88"] = silent_transient_88
     if silent_beat_act_by_nf is not None:
         extra_kw["beat_act_by_n_frames"] = silent_beat_act_by_nf
     if float(s1_density_clamp_band) > 0.0:
@@ -339,6 +346,7 @@ def build_perf_profile(
     n_charts: int = 0,
     n_stage1_passes: int = 1,
     n_stage2_passes: int = 1,
+    best_of_n: int = 1,
     sec_per_song_threshold_s: float = _DEFAULT_SEC_PER_SONG_THRESHOLD_S,
     sec_per_chart_decode_threshold_s: float = _DEFAULT_SEC_PER_CHART_DECODE_THRESHOLD_S,
     live_watchdog: collections.abc.Mapping[str, Any] | None = None,
@@ -359,6 +367,9 @@ def build_perf_profile(
             latency checks.
         n_stage1_passes: Number of Stage-1 passes per song across active modes.
         n_stage2_passes: Number of Stage-2 passes per song across modes and seeds.
+        best_of_n: Stage-B Best-of-N candidate multiplier per Stage-2 pass
+            (scales ``n_chart_decodes`` and ``eval_budget_s`` without masking
+            true wall-clock ``gen_sec_per_song``).
         sec_per_song_threshold_s: Per-song Stage-1+Stage-2 inference ceiling
             before emitting ``[PERF WARNING] gen_sec_per_song>...``.
         sec_per_chart_decode_threshold_s: Per-chart Stage-2 decode latency
@@ -381,7 +392,9 @@ def build_perf_profile(
         (s1_per_pass + s2_per_pass) / float(n_songs) if n_songs > 0 else 0.0
     )
     n_chart_decodes = (
-        int(n_charts) * max(int(n_stage2_passes), 1) if int(n_charts) > 0 else 0
+        int(n_charts) * max(int(n_stage2_passes), 1) * max(int(best_of_n), 1)
+        if int(n_charts) > 0
+        else 0
     )
     sec_per_chart_decode = (
         float(stage2_s) / float(n_chart_decodes) if n_chart_decodes > 0 else 0.0
@@ -491,6 +504,7 @@ def build_e2e_report(
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
     """Assemble a schema-versioned ``e2e_eval_v1`` report dictionary."""
+    best_of_n = max(1, int(decoding_dict.get("selection_best_of_n", 1) or 1))
     perf_profile = build_perf_profile(
         total_eval_s=total_eval_s,
         audio_load_s=timings["audio_load_s"],
@@ -504,6 +518,7 @@ def build_e2e_report(
         n_charts=n_total_charts,
         n_stage1_passes=max(1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)),
         n_stage2_passes=max(1, len(modes) * len(seed_list)),
+        best_of_n=best_of_n,
         live_watchdog=watchdog_summary,
     )
     perf_profile["live_watchdog"] = watchdog_summary

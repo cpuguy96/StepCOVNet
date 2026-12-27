@@ -1,14 +1,16 @@
 """Fast-transition pad playability guards (rapid single-tap jacks & jump-overlaps).
 
-Targets two Stage-2 pad-ergonomics failure modes that occur on rapid passages
-(``dt < 180 ms``, i.e. faster than 167 BPM 8th notes):
-1. **Fast single-tap jacks** (``0010 -> 0010`` at ``< 180 ms``), which fall
+Targets two Stage-2 pad-ergonomics failure modes that occur on rapid passages:
+1. **Fast single-tap jacks** (``0010 -> 0010`` at ``< max_dt_sec``), which fall
    below ``DEFAULT_STREAK_SOFT_START = 5`` and are ignored by
    :func:`apply_same_panel_streak_guard`.
 2. **Fast tap<->jump overlaps** (``1000 -> 1001`` or ``0110 -> 0100`` at
-   ``< 180 ms``), where a jump shares a panel with an immediately adjacent
-   rapid step, forcing a fast single-foot jack into/out of a jump while
-   disjoint jumps and clean alternating taps remain unpenalized.
+   ``< max(max_dt_sec, 0.180 s)``), where a jump shares a panel with an
+   immediately adjacent rapid single step, forcing a fast single-foot jack
+   into/out of a jump while disjoint jumps and clean alternating taps remain
+   unpenalized. Overlap penalties are applied kind-preservingly (preserving
+   each legal note-kind group's ``logsumexp`` mass) so total ``P(jump)``,
+   ``P(single_tap)``, ``P(hold_start)``, and ``P(hold_end)`` remain unchanged.
 
 Both guards use precomputed ``O(1)`` 256-class lookup tables, preserve exact
 Klein-4 mirror equivariance (``L<->R`` and ``U<->D``), and default to ``0.0``
@@ -40,6 +42,8 @@ __all__ = [
 
 DEFAULT_FAST_TRANSITION_MAX_DT_SEC: float = 0.180
 _LOOKBACK_STEPS: int = 4
+_FINITE_LOGIT_FLOOR: float = -1e8
+_MAX_EFFECTIVE_PENALTY: float = 1e6
 
 # Precomputed press masks (digits 1=tap, 2=hold-start; pure releases 3 are NOT presses).
 _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
@@ -48,6 +52,29 @@ _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
 _PRESS_COUNT: np.ndarray = np.sum(_PRESS_DIGITS_MASK, axis=-1)
 _HAS_PRESS_MASK: np.ndarray = _PRESS_COUNT >= 1
 _SINGLE_PRESS_MASK: np.ndarray = _PRESS_COUNT == 1
+
+_JUMP_GROUPS: tuple[np.ndarray, ...] = (
+    constants.IS_JUMP_CLASS & ~constants.IS_HOLD_CLASS,
+    constants.IS_JUMP_CLASS
+    & constants.IS_HOLD_START_CLASS
+    & ~constants.IS_HOLD_END_CLASS,
+    constants.IS_JUMP_CLASS
+    & constants.IS_HOLD_START_CLASS
+    & constants.IS_HOLD_END_CLASS,
+    constants.IS_JUMP_CLASS
+    & constants.IS_HOLD_END_CLASS
+    & ~constants.IS_HOLD_START_CLASS,
+)
+_SINGLE_PRESS_GROUPS: tuple[np.ndarray, ...] = (
+    constants.IS_SINGLE_TAP_CLASS,
+    constants.IS_HOLD_START_CLASS
+    & ~constants.IS_JUMP_CLASS
+    & ~constants.IS_HOLD_END_CLASS,
+    constants.IS_HOLD_START_CLASS
+    & ~constants.IS_JUMP_CLASS
+    & constants.IS_HOLD_END_CLASS,
+    _SINGLE_PRESS_MASK & constants.IS_HOLD_END_CLASS & ~constants.IS_HOLD_START_CLASS,
+)
 
 _PANEL_SINGLE_STEP_MASKS: tuple[np.ndarray, ...] = tuple(
     _SINGLE_PRESS_MASK & _PRESS_DIGITS_MASK[:, p] for p in range(constants.N_PANELS)
@@ -187,6 +214,55 @@ def _find_prev_active_press(
     return None
 
 
+def _penalize_group_kind_preserving_inplace(
+    logits_row: np.ndarray,
+    group_mask: np.ndarray,
+    overlap_mask: np.ndarray,
+    penalty: float,
+    *,
+    legal_mask: np.ndarray | None = None,
+) -> None:
+    """Subtract ``penalty`` on overlapping entries and preserve legal group ``logsumexp``."""
+    finite = group_mask & np.isfinite(logits_row) & (logits_row > _FINITE_LOGIT_FLOOR)
+    if legal_mask is not None:
+        finite = finite & legal_mask
+    ov = finite & overlap_mask
+    dis = finite & ~overlap_mask
+    if not (bool(np.any(ov)) and bool(np.any(dis))):
+        return
+    eff_pen = min(float(penalty), _MAX_EFFECTIVE_PENALTY)
+    vals0 = logits_row[finite].astype(np.float64)
+    m0 = float(np.max(vals0))
+    lse0 = m0 + math.log(float(np.sum(np.exp(vals0 - m0))))
+    ov_in_fin = overlap_mask[finite]
+    vals1 = np.where(ov_in_fin, vals0 - eff_pen, vals0)
+    m1 = float(np.max(vals1))
+    lse1 = m1 + math.log(float(np.sum(np.exp(vals1 - m1))))
+    shifted = vals1 + (lse0 - lse1)
+    logits_row[finite] = shifted.astype(logits_row.dtype, copy=False)
+
+
+def _apply_kind_preserving_jump_overlap_inplace(
+    logits_row: np.ndarray,
+    prev_code: int,
+    penalty: float,
+    *,
+    legal_mask: np.ndarray | None = None,
+) -> None:
+    """Penalize rapid tap<->jump panel overlaps while preserving legal per-kind mass."""
+    ov_mask = _FAST_JUMP_OVERLAP_MASKS[prev_code]
+    n_prev = int(_PRESS_COUNT[prev_code])
+    groups = _JUMP_GROUPS if n_prev == 1 else _SINGLE_PRESS_GROUPS
+    for group_mask in groups:
+        _penalize_group_kind_preserving_inplace(
+            logits_row,
+            group_mask,
+            ov_mask,
+            penalty,
+            legal_mask=legal_mask,
+        )
+
+
 def apply_fast_transition_guards_inplace(
     logits_row: np.ndarray,
     generated: Sequence[int],
@@ -196,8 +272,9 @@ def apply_fast_transition_guards_inplace(
     fast_jack_penalty: float | None = None,
     fast_jump_overlap_penalty: float | None = None,
     max_dt_sec: float | None = None,
+    legal_mask: np.ndarray | None = None,
 ) -> None:
-    """Apply active fast jack & fast jump-overlap logit penalties in place."""
+    """Apply fast jack (``< max_dt_sec``) & kind-preserving jump-overlap (``< max(max_dt_sec, 0.18s)``) penalties in place."""
     active = _ACTIVE_FAST_TRANSITION_GUARD.get()
     fj = (
         active.fast_jack_penalty
@@ -220,15 +297,22 @@ def apply_fast_transition_guards_inplace(
     )
     if (fj <= 0.0 and fjo <= 0.0) or times_sec is None or t_idx <= 0 or not generated:
         return
-    prev_code = _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
-    if prev_code is None:
-        return
     if fj > 0.0:
-        prev_panel = int(_SINGLE_STEP_PANEL[prev_code])
-        if prev_panel >= 0:
-            logits_row[_PANEL_SINGLE_STEP_MASKS[prev_panel]] -= np.float32(fj)
+        prev_fj = _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
+        if prev_fj is not None:
+            prev_panel = int(_SINGLE_STEP_PANEL[prev_fj])
+            if prev_panel >= 0:
+                eff_fj = min(float(fj), _MAX_EFFECTIVE_PENALTY)
+                logits_row[_PANEL_SINGLE_STEP_MASKS[prev_panel]] -= np.asarray(
+                    eff_fj, dtype=logits_row.dtype
+                )
     if fjo > 0.0:
-        logits_row[_FAST_JUMP_OVERLAP_MASKS[prev_code]] -= np.float32(fjo)
+        fjo_dt = max(dt_lim, DEFAULT_FAST_TRANSITION_MAX_DT_SEC)
+        prev_fjo = _find_prev_active_press(generated, times_sec, t_idx, fjo_dt)
+        if prev_fjo is not None:
+            _apply_kind_preserving_jump_overlap_inplace(
+                logits_row, prev_fjo, fjo, legal_mask=legal_mask
+            )
 
 
 def apply_fast_transition_guards(
@@ -240,8 +324,9 @@ def apply_fast_transition_guards(
     fast_jack_penalty: float | None = None,
     fast_jump_overlap_penalty: float | None = None,
     max_dt_sec: float | None = None,
+    legal_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return copy of ``logits`` with fast jack & fast jump-overlap guards applied."""
+    """Return copy of ``logits`` with fast jack (``< max_dt_sec``) & kind-preserving jump-overlap (``< max(max_dt_sec, 0.18s)``) guards."""
     active = _ACTIVE_FAST_TRANSITION_GUARD.get()
     fj = (
         active.fast_jack_penalty
@@ -264,14 +349,29 @@ def apply_fast_transition_guards(
     )
     if (fj <= 0.0 and fjo <= 0.0) or times_sec is None or t_idx <= 0 or not generated:
         return logits
-    prev_code = _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
-    if prev_code is None:
+    prev_fj = (
+        _find_prev_active_press(generated, times_sec, t_idx, dt_lim)
+        if fj > 0.0
+        else None
+    )
+    fjo_dt = max(dt_lim, DEFAULT_FAST_TRANSITION_MAX_DT_SEC)
+    prev_fjo = (
+        _find_prev_active_press(generated, times_sec, t_idx, fjo_dt)
+        if fjo > 0.0
+        else None
+    )
+    if prev_fj is None and prev_fjo is None:
         return logits
     out = logits.copy()
-    if fj > 0.0:
-        prev_panel = int(_SINGLE_STEP_PANEL[prev_code])
+    if prev_fj is not None:
+        prev_panel = int(_SINGLE_STEP_PANEL[prev_fj])
         if prev_panel >= 0:
-            out[_PANEL_SINGLE_STEP_MASKS[prev_panel]] -= np.float32(fj)
-    if fjo > 0.0:
-        out[_FAST_JUMP_OVERLAP_MASKS[prev_code]] -= np.float32(fjo)
+            eff_fj = min(float(fj), _MAX_EFFECTIVE_PENALTY)
+            out[_PANEL_SINGLE_STEP_MASKS[prev_panel]] -= np.asarray(
+                eff_fj, dtype=out.dtype
+            )
+    if prev_fjo is not None:
+        _apply_kind_preserving_jump_overlap_inplace(
+            out, prev_fjo, fjo, legal_mask=legal_mask
+        )
     return out

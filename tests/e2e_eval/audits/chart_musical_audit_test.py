@@ -787,3 +787,72 @@ def test_audit_populates_reference_free_musicality_metrics_and_pack_summary(
     fmt_full = chart_musical_audit.format_audit_report(enriched)
     assert "pitch_lift=+4.00pp" in fmt_full
     assert "motif_lift=+12.00pp" in fmt_full
+
+
+def test_audit_flags_fast_hold_jacks_and_excessive_single_jacks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Audit flags >=3 rapid hold-coincident jacks and >=15% single-panel jack spam."""
+    # 180 BPM -> 8th note = 166.7ms (<180ms). Hold D while tapping L 4x (3 fast hold jacks),
+    # then pure-3 release clears the hold so subsequent taps do not count as hold jacks.
+    sm_hj = tmp_path / "hold_jacks.sm"
+    _write_sm(
+        sm_hj,
+        bpms="0.000=180.000",
+        charts=[
+            (
+                "Challenge",
+                12,
+                [
+                    ["0200", "1000", "1000", "1000", "1000", "0300", "0001", "0100"],
+                    ["0010", "1000", "0001", "0100", "0010", "1000", "0001", "0100"],
+                ],
+            )
+        ],
+    )
+    rep_hj = chart_musical_audit.audit_simfile_path(sm_hj, with_audio=False)
+    assert rep_hj.fast_hold_jacks == 3
+    assert any(f.startswith("fast_hold_jacks(3/") for f in rep_hj.flags)
+    assert any(f.startswith("excessive_single_jacks(") for f in rep_hj.flags)
+
+    # 150 BPM -> 8th note = 200ms (>180ms, <=450ms): 0 fast jacks, yet >15% 450ms jack spam.
+    sm_sp = tmp_path / "popipo_spam.sm"
+    _write_sm(
+        sm_sp,
+        bpms="0.000=150.000",
+        charts=[
+            (
+                "Challenge",
+                10,
+                [
+                    ["1000", "1000", "1000", "0001", "0001", "0001", "0100", "0010"],
+                    ["0100", "0010", "1000", "0001", "0100", "0010", "1000", "0001"],
+                ],
+            )
+        ],
+    )
+    rep_sp = chart_musical_audit.audit_simfile_path(sm_sp, with_audio=False)
+    assert rep_sp.fast_single_jacks == 0
+    assert rep_sp.fast_hold_jacks == 0
+    assert rep_sp.single_jack_450_pct >= 15.0
+    assert any(f.startswith("excessive_single_jacks(") for f in rep_sp.flags)
+
+    # Simultaneous 1300 release+tap clears open hold before fast-jack check, and 2 hold jacks do not flag.
+    sm_ok = tmp_path / "hold_jacks_ok.sm"
+    _write_sm(
+        sm_ok,
+        bpms="0.000=180.000",
+        charts=[
+            (
+                "Challenge",
+                12,
+                [
+                    ["0400", "1000", "1000", "1000", "1300", "0001", "0100", "0010"],
+                    ["1000", "0100", "0010", "0001", "1000", "0100", "0010", "0001"],
+                ],
+            )
+        ],
+    )
+    rep_ok = chart_musical_audit.audit_simfile_path(sm_ok, with_audio=False)
+    assert rep_ok.fast_hold_jacks == 2
+    assert not any(f.startswith("fast_hold_jacks(") for f in rep_ok.flags)

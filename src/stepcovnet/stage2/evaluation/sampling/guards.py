@@ -246,6 +246,7 @@ _PIN_ALIVE_MASK: np.ndarray = (constants.ARROW_TO_DIGITS != 3) & (~_PRESS_DIGITS
 _PANEL_RELEASE_MASKS: tuple[np.ndarray, ...] = tuple(
     constants.ARROW_TO_DIGITS[:, p] == 3 for p in range(constants.N_PANELS)
 )
+_FAST_HOLD_JACK_MAX_DT_SEC: float = 0.180
 
 
 DEFAULT_CROSSOVER_MIN_RAW_PROB: float = 0.04
@@ -308,8 +309,11 @@ def _compute_raw_probs(
 
 def _doublestep_single_press_mask(
     foot_state: hold_state.FootStanceState,
+    *,
+    step_time_sec: float | None = None,
+    fast_hold_jack_max_dt_sec: float = _FAST_HOLD_JACK_MAX_DT_SEC,
 ) -> np.ndarray | None:
-    """Return boolean mask of single-panel presses forcing a hold-coincident doublestep."""
+    """Return boolean mask of hold-coincident single presses forcing a doublestep or fast 1-foot jack."""
     if (
         foot_state.last_foot not in ("L", "R")
         or foot_state.prev_panel is None
@@ -337,10 +341,21 @@ def _doublestep_single_press_mask(
         if foot_state.last_foot == "L"
         else pinned_l & (~pinned_r)
     )
+    fast_hold_jack = (
+        step_time_sec is not None
+        and foot_state.prev_single_time is not None
+        and 0.0
+        < (float(step_time_sec) - float(foot_state.prev_single_time))
+        < (float(fast_hold_jack_max_dt_sec) - 1e-9)
+    )
     doublestep_mask = (
-        _SINGLE_PRESS_MASK
-        & (~_PRESS_DIGITS_MASK[:, int(foot_state.prev_panel)])
-        & other_pinned
+        _SINGLE_PRESS_MASK & other_pinned
+        if fast_hold_jack
+        else (
+            _SINGLE_PRESS_MASK
+            & (~_PRESS_DIGITS_MASK[:, int(foot_state.prev_panel)])
+            & other_pinned
+        )
     )
     return doublestep_mask if np.any(doublestep_mask) else None
 
@@ -450,7 +465,7 @@ def apply_crossover_penalty(
     if not np.any(cand_mask):
         return logits
 
-    ds_mask = _doublestep_single_press_mask(foot_state)
+    ds_mask = _doublestep_single_press_mask(foot_state, step_time_sec=step_time_sec)
     if ds_mask is not None:
         cand_mask &= ~ds_mask
         if not np.any(cand_mask):
@@ -486,14 +501,16 @@ def apply_doublestep_penalty(
     foot_state: hold_state.FootStanceState,
     *,
     penalty: float = 0.0,
+    step_time_sec: float | None = None,
 ) -> np.ndarray:
-    """Subtract ``penalty`` from hold-coincident single steps forcing a doublestep.
+    """Subtract ``penalty`` from hold-coincident single steps forcing a doublestep or fast 1-foot jack.
 
-    Targets the causal hold-coincident doublestep mechanism where an active hold
-    owned by the opposite foot remains unreleased (``row[p_h] != 3``) while the
-    chart emits a single press on a panel different from ``foot_state.prev_panel``,
-    forcing ``chosen == last_foot``. Releasing the hold, repeating
-    ``prev_panel``, or playing a jump remain unpenalized.
+    Targets the causal hold-coincident mechanism where an active hold owned by
+    the opposite foot remains unreleased (``row[p_h] != 3``) while the chart
+    emits a single press forcing ``chosen == last_foot`` (moving to another
+    panel at any tempo, or repeating ``prev_panel`` at ``dt < 180 ms``).
+    Releasing the hold, repeating ``prev_panel`` at ``dt >= 180 ms``, or
+    playing a jump remain unpenalized.
 
     Preserves strict Klein-4 mirror equivariance because ``last_foot`` and
     ``held_owner`` swap roles identically under ``L<->R`` reflections while panel
@@ -503,14 +520,20 @@ def apply_doublestep_penalty(
         logits: 1D float32 logit array of shape ``(256,)``.
         foot_state: Causal 2-foot stance prior to the current step.
         penalty: Non-negative additive logit penalty (``<= 0`` disables).
+        step_time_sec: Optional current step timestamp in seconds used to guard
+            rapid (``< 180 ms``) one-foot jacks while the other foot is held.
 
     Returns:
         Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
         when no single-panel action triggers a hold-coincident doublestep.
     """
-    if penalty <= 0.0:
+    if isinstance(penalty, (bool, np.bool_)) or not math.isfinite(float(penalty)):
+        raise ValueError(f"doublestep_penalty must be a finite float, got {penalty!r}")
+    if float(penalty) <= 0.0:
         return logits
-    doublestep_mask = _doublestep_single_press_mask(foot_state)
+    doublestep_mask = _doublestep_single_press_mask(
+        foot_state, step_time_sec=step_time_sec
+    )
     if doublestep_mask is None:
         return logits
     out = logits.copy()

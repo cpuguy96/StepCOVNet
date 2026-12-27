@@ -377,8 +377,9 @@ def _apply_s2a_jump_logodds_batched(
     ref_charts: Sequence[datasets.SelectionChart],
     t: int,
     betas: np.ndarray,
+    hold_bits: np.ndarray,
 ) -> None:
-    """Apply positive-only Stage-2A jump log-odds deltas in-place."""
+    """Apply positive-only Stage-2A jump log-odds deltas in-place (2-foot jumps only)."""
     for i, b in enumerate(rows_list):
         beta_i = float(betas[i])
         if not math.isfinite(beta_i) or beta_i <= 0.0:
@@ -391,7 +392,9 @@ def _apply_s2a_jump_logodds_batched(
             difficulty=ch.difficulty,
         )
         if delta_j > 0.0:
-            logits_v[i, _JUMP_IDX] += np.float32(delta_j)
+            logits_v[i, sampling.two_foot_jump_mask(int(hold_bits[b]))] += np.float32(
+                delta_j
+            )
 
 
 def _apply_s2a_kind_marginal_pool_batched(
@@ -597,7 +600,7 @@ def score_step_logits_batched(
             else:
                 row_dr = bool(dr_ctx.is_active)
                 row_jb = float(dr_ctx.jack_bonus) if row_dr else 0.0
-            if not row_dr:
+            if not row_dr or int(tracker.hold_bits[b]) != 0:
                 continue
             row_cfg = sampling.DrumRepeatGuardConfig(
                 enabled=True,
@@ -756,6 +759,7 @@ def score_step_logits_batched(
             ref_charts=ref_charts,
             t=t,
             betas=eff_s2a_jmp,
+            hold_bits=tracker.hold_bits,
         )
 
     if s2a_kind_pool_weight is not None and bool(np.any(s2a_kind_pool_weight > 0.0)):
@@ -842,7 +846,15 @@ def score_step_logits_batched(
             if int(tracker.hold_bits[b]) != 0 and (
                 doublestep_penalty[i] > 0.0 or crossover_penalty[i] < 0.0
             ):
-                dm = sampling._doublestep_single_press_mask(foot_states[b])
+                ts_b = ref_charts[b].times_sec
+                step_t = (
+                    float(ts_b[t])
+                    if ts_b is not None and 0 <= t < int(ts_b.shape[0])
+                    else None
+                )
+                dm = sampling._doublestep_single_press_mask(
+                    foot_states[b], step_time_sec=step_t
+                )
                 if dm is not None:
                     ds_masks[i] = dm
 
@@ -985,6 +997,7 @@ def score_step_logits_batched(
                 fast_jack_penalty=row_fj,
                 fast_jump_overlap_penalty=row_fjo,
                 max_dt_sec=row_max_dt,
+                legal_mask=eff_legal[i] if enforce_validity else None,
             )
 
     fg_cfg = sampling.get_active_fourgram_rep_guard()

@@ -101,9 +101,10 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.selection_rate_control is True
     assert args.selection_hold_lookahead == 0
     assert args.selection_fast_jack_penalty == pytest.approx(0.5)
-    assert args.selection_fast_jump_overlap_penalty == pytest.approx(0.0)
+    assert args.selection_fast_jump_overlap_penalty == pytest.approx(1.5)
     assert args.selection_fast_jack_max_ms == pytest.approx(140.0)
     assert args.selection_trill_penalty == pytest.approx(1.0)
+    assert args.s1_gap4_nms_prob_cap == pytest.approx(0.85)
     assert not hasattr(args, "selection_roll_threshold")
     out = capsys.readouterr().out
     assert "skipped non-E2E preset keys" in out

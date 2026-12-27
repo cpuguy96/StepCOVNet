@@ -117,6 +117,82 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("gen_sec_per_song>15s", joined)
         self.assertIn("sec_per_chart_decode>2.0s", joined)
 
+    def test_build_perf_profile_scales_decode_budget_by_best_of_n(self) -> None:
+        bon8_healthy = diagnostics.build_perf_profile(
+            total_eval_s=564.5,
+            audio_load_s=0.31,
+            beat_track_s=0.23,
+            stage1_s=15.96,
+            stage2_s=499.31,
+            scoring_s=3.39,
+            cache_hits=40,
+            cache_misses=40,
+            n_songs=40,
+            n_charts=104,
+            n_stage1_passes=1,
+            n_stage2_passes=1,
+            best_of_n=8,
+        )
+        self.assertEqual(bon8_healthy["status"], "PASS")
+        self.assertEqual(bon8_healthy["warnings"], [])
+        self.assertEqual(bon8_healthy["n_chart_decodes"], 832)
+        self.assertAlmostEqual(
+            bon8_healthy["sec_per_chart_decode"], 499.31 / 832.0, places=4
+        )
+        # gen_sec_per_song remains true wall-clock per song (not divided by best_of_n).
+        self.assertAlmostEqual(
+            bon8_healthy["gen_sec_per_song"], (15.96 + 499.31) / 40.0, places=4
+        )
+
+        # Real slowdown under Best-of-8 still triggers warnings.
+        bon8_slow = diagnostics.build_perf_profile(
+            total_eval_s=1800.0,
+            audio_load_s=0.5,
+            beat_track_s=0.2,
+            stage1_s=10.0,
+            stage2_s=1750.0,
+            scoring_s=3.0,
+            cache_hits=40,
+            cache_misses=0,
+            n_songs=40,
+            n_charts=104,
+            n_stage1_passes=1,
+            n_stage2_passes=1,
+            best_of_n=8,
+        )
+        self.assertEqual(bon8_slow["status"], "WARN")
+        joined = "\n".join(bon8_slow["warnings"])
+        self.assertIn("sec_per_chart_decode>2.0s", joined)
+        self.assertIn("eval_total>1278s", joined)
+
+        # build_e2e_report forwards selection_best_of_n from decoding_dict.
+        rep = diagnostics.build_e2e_report(
+            run_name="bon8_test",
+            started_utc="2026-12-25T00:00:00Z",
+            song_groups=[],
+            n_total_charts=10,
+            modes=("e2e",),
+            seed_list=(42,),
+            mode_summaries={"e2e": {"ev_f1_20ms": 0.85}},
+            silence_grounding={"passed": True},
+            total_eval_s=60.0,
+            timings={
+                "audio_load_s": 0.1,
+                "beat_track_s": 0.1,
+                "stage1_s": 1.0,
+                "stage2_s": 55.0,
+                "scoring_s": 0.5,
+            },
+            cache_hits=10,
+            cache_misses=0,
+            watchdog_summary={},
+            decoding_dict={"selection_best_of_n": 8},
+            cache_dir=None,
+            metadata={},
+        )
+        self.assertEqual(rep["perf_profile"]["n_chart_decodes"], 80)
+        self.assertEqual(rep["perf_profile"]["status"], "PASS")
+
     def test_build_perf_profile_promotes_watchdog_and_graph_thrashing(self) -> None:
         clean_wd = {
             "slow_events": 0,
@@ -275,6 +351,31 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIn("beat_act_by_n_frames", captured)
         self.assertEqual(captured["s1_density_clamp_band"], 0.1)
         self.assertEqual(captured["s1_gap4_nms_prob_cap"], 0.3)
+
+        # Real transient_dim=88 model triggers silent_transient_88 without predicate mock.
+        m88 = types.SimpleNamespace(
+            n_frames_per_beat=48,
+            feature_dim=8,
+            secondary_feature_dim=0,
+            tertiary_feature_dim=0,
+            n_mert_layers=1,
+            preserve_primary_layers=False,
+            mert_cache_suffix=".omar_rq.npy",
+            use_transient_stream=True,
+            transient_stem=types.SimpleNamespace(transient_dim=88),
+        )
+        captured.clear()
+        with mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_onsets_for_mert",
+            side_effect=_fake_predict,
+            autospec=True,
+        ):
+            res88 = diagnostics.check_stage1_silence_fp(m88)
+        self.assertTrue(res88["passed"])
+        self.assertIn("beat_transient_88", captured)
+        self.assertEqual(captured["beat_transient_88"].shape, (16, 48, 88))
+        self.assertTrue(np.all(captured["beat_transient_88"] == 0.0))
 
         # Also cover plain non-preserve multi-layer member, distinct cache_key, and
         # two members sharing n_frames_per_beat with beat activations enabled.

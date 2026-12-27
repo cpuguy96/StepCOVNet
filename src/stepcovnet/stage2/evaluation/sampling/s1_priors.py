@@ -55,6 +55,7 @@ __all__ = [
     "resolve_s1_hold_prior_params",
     "s2a_jump_logodds_scope",
     "score_step_logits",
+    "two_foot_jump_mask",
     "validate_hold_lookahead_options",
     "validate_s1_hold_end_params",
     "validate_s1_hold_prior_jump_guard",
@@ -414,13 +415,55 @@ def compute_s1_jump_prior_delta(
     return a * (min(max(p, 0.0), 1.0) - float(center)) if math.isfinite(p) else 0.0
 
 
-def apply_s1_jump_prior(logits: np.ndarray, delta: float) -> np.ndarray:
-    """Apply signed Stage-1 jump logit bias to all jump classes."""
+def _build_two_foot_jump_mask_lut() -> np.ndarray:
+    """Precompute ``(16, 256)`` mask of 2-foot jump actions (never 3/4-panel hands)."""
+    digits = constants.ARROW_TO_DIGITS
+    pressed = (digits == 1) | (digits == 2)
+    released = digits == 3
+    lut = np.zeros((16, constants.N_ARROW_CLASSES), dtype=bool)
+    for bits in range(16):
+        held = np.array(
+            [((bits >> c) & 1) != 0 for c in range(constants.N_PANELS)], dtype=bool
+        )
+        still_held = held[None, :] & (~released)
+        total_active = np.sum(still_held | pressed, axis=-1)
+        lut[bits] = constants.IS_JUMP_CLASS & (total_active <= 2)
+    lut.setflags(write=False)
+    return lut
+
+
+_TWO_FOOT_JUMP_MASK_LUT: np.ndarray = _build_two_foot_jump_mask_lut()
+
+
+def two_foot_jump_mask(hold_bits: int) -> np.ndarray:
+    """Return read-only ``(256,)`` mask of jump classes with <= 2 active panels."""
+    bits = int(hold_bits)
+    if not (0 <= bits < 16):
+        raise ValueError(f"hold_bits must be in [0, 15], got {hold_bits!r}")
+    return _TWO_FOOT_JUMP_MASK_LUT[bits]
+
+
+def _holding_to_bits(holding: np.ndarray) -> int:
+    arr = np.asarray(holding, dtype=np.float32).reshape(-1)
+    bits = 0
+    for c in range(min(constants.N_PANELS, int(arr.shape[0]))):
+        if float(arr[c]) > 0.5:
+            bits |= 1 << c
+    return bits
+
+
+def apply_s1_jump_prior(
+    logits: np.ndarray,
+    delta: float,
+    *,
+    jump_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply signed Stage-1/Stage-2A jump logit bias to eligible jump classes."""
     d = float(delta)
     if d == 0.0 or not math.isfinite(d):
         return logits
     out = logits.copy()
-    out[constants.IS_JUMP_CLASS] += d
+    out[constants.IS_JUMP_CLASS if jump_mask is None else jump_mask] += d
     return out
 
 
@@ -765,8 +808,11 @@ def score_step_logits(
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    hold_bits = _holding_to_bits(holding)
     dr_cfg = drum_repeat_guard.get_active_drum_repeat_guard()
-    drum_rep_active = drum_repeat_guard.is_drum_repeat_step(motif_chart, t_idx, dr_cfg)
+    drum_rep_active = hold_bits == 0 and drum_repeat_guard.is_drum_repeat_step(
+        motif_chart, t_idx, dr_cfg
+    )
     exempt_rep_code: int | None = None
     last_single_panel = -1
     if drum_rep_active and generated:
@@ -854,7 +900,9 @@ def score_step_logits(
             difficulty=getattr(motif_chart, "difficulty", None),
         )
         if jmp_delta > 0.0:
-            logits_v = apply_s1_jump_prior(logits_v, jmp_delta)
+            logits_v = apply_s1_jump_prior(
+                logits_v, jmp_delta, jump_mask=two_foot_jump_mask(hold_bits)
+            )
     if s2a_posteriors is not None and float(s2a_kind_pool_weight) > 0.0:
         logits_v = apply_s2a_kind_marginal_pool(
             logits_v,
@@ -924,7 +972,11 @@ def score_step_logits(
             np.float32(dr_cfg.jack_bonus)
         )
     logits_v = fast_transitions.apply_fast_transition_guards(
-        logits_v, generated, times_sec, t_idx
+        logits_v,
+        generated,
+        times_sec,
+        t_idx,
+        legal_mask=legal_mask if enforce_validity else None,
     )
     if float(crossover_penalty) != 0.0 and foot_state is not None:
         step_beat = (
@@ -947,10 +999,16 @@ def score_step_logits(
             precomputed_crossed_mask=precomputed_crossed_mask,
         )
     if doublestep_penalty > 0.0 and foot_state is not None:
+        ds_time = (
+            float(times_sec[t_idx])
+            if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
+            else None
+        )
         logits_v = guards.apply_doublestep_penalty(
             logits_v,
             foot_state,
             penalty=doublestep_penalty,
+            step_time_sec=ds_time,
         )
     if float(extreme_twist_penalty) > 0.0 and facing_state is not None:
         step_beat = (

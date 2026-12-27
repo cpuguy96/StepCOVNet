@@ -28,6 +28,7 @@ __all__ = [
     "DEFAULT_LEAD_EDGE_MIN_PROB",
     "DEFAULT_LEAD_MULTI_MIN_PROB",
     "DEFAULT_LEAD_MULTI_MIN_STRICT",
+    "DEFAULT_OPENING_BEAT_MIN_DB",
     "DEFAULT_SHORT_GAP_MAX_BEATS",
     "DEFAULT_SHORT_GAP_MIN_BEATS",
     "DEFAULT_SHORT_GAP_MIN_DB",
@@ -40,6 +41,7 @@ __all__ = [
     "count_active_intro_beats",
     "fold_disallowed_slot_probs",
     "rescue_periodic_prestart_beeps",
+    "threshold_floor_for_dtype",
 ]
 
 DEFAULT_FOLD_MIN_DISALLOWED_PROB: float = 0.08
@@ -60,6 +62,7 @@ DEFAULT_LEAD_EDGE_MIN_PROB: float = 0.60
 DEFAULT_LEAD_EDGE_MIN_DB: float = -6.0
 DEFAULT_LEAD_MULTI_MIN_STRICT: int = 4
 DEFAULT_LEAD_MULTI_MIN_PROB: float = 0.58
+DEFAULT_OPENING_BEAT_MIN_DB: float = -10.0
 DEFAULT_SIBLING_INTRO_MIN_ACTIVE_BEATS: int = 10
 DEFAULT_SIBLING_INTRO_MEAN_PROB: float = 0.38
 DEFAULT_SIBLING_INTRO_MIN_DB: float = -8.0
@@ -80,7 +83,7 @@ _BEEP_MAX_RUN_LEN_STEP2: int = 6
 _BEEP_MIN_LEADING_SILENT: int = 2
 
 
-def _threshold_floor_for_dtype(threshold: float, dtype: np.dtype) -> float:
+def threshold_floor_for_dtype(threshold: float, dtype: np.dtype) -> float:
     """Return the smallest ``dtype``-representable float that is ``>= threshold``.
 
     Prevents non-dyadic cutoffs (e.g. ``0.505`` or ``0.45``) from rounding down
@@ -93,6 +96,10 @@ def _threshold_floor_for_dtype(threshold: float, dtype: np.dtype) -> float:
             cast = np.nextafter(cast, np.asarray(np.inf, dtype=dtype))
         return float(cast)
     return thr
+
+
+# Compatibility alias for existing callers/tests.
+_threshold_floor_for_dtype = threshold_floor_for_dtype
 
 
 def _allowed_slot_mask(
@@ -295,6 +302,33 @@ def count_active_intro_beats(
     return int(np.unique(valid).size)
 
 
+def _restore_opening_beat_downbeats(
+    decode_probs: np.ndarray,
+    valid_raw: np.ndarray,
+    slot_mask: np.ndarray,
+    dbs: np.ndarray,
+    *,
+    b0_i: int,
+    b1_i: int,
+    thr: float,
+    rescue_floor: float,
+) -> None:
+    """Restore earlier ``>= thr`` allowed slots on the earliest active audible intro beat."""
+    for bi in range(b0_i, b1_i):
+        active_s = np.flatnonzero((decode_probs[bi] >= thr) & slot_mask)
+        if active_s.size == 0:
+            continue
+        first_s = int(active_s[0])
+        if first_s > 0 and float(dbs[bi - b0_i]) >= DEFAULT_OPENING_BEAT_MIN_DB:
+            earlier = np.arange(valid_raw.shape[1]) < first_s
+            decode_probs[bi] = np.where(
+                earlier & slot_mask & (valid_raw[bi] >= thr),
+                np.maximum(valid_raw[bi], rescue_floor),
+                decode_probs[bi],
+            )
+        break
+
+
 def bridge_mid_intro_gaps(
     decode_probs: np.ndarray,
     raw_probs: np.ndarray,
@@ -323,11 +357,16 @@ def bridge_mid_intro_gaps(
          - Rescues loud leading-edge beats prior to ``strict_hits[0]``: either
            a 1–2 beat edge with all beats ``>= 0.60`` and ``>= -6 dB``, or
            individual ``>= 0.58 / >= -6 dB`` leading beats ahead of ``>= 4``
-           strict intro hits.
+           strict intro hits, restoring all allowed slots ``>= threshold`` on
+           rescued beats.
       2. With ``< 2`` strict hits when a higher-density sibling chart already
          decoded an active intro (``sibling_intro_active=True``) and the body
          peak in ``[b1, b1 + 4)`` is ``>= 0.65``: rescues loud active intros
          (``mean(max_p) >= 0.38``, ``min_db >= -8 dB``) at ``raw_probs >= 0.40``.
+      3. On the earliest active beat inside ``[b0, b1)`` (if its peak RMS is
+         ``>= -10 dB``), restores any earlier allowed slots ``s < first_s``
+         with ``raw_probs >= threshold`` so ``intro_threshold`` never amputates
+         the opening downbeat of an already-active audible beat.
     """
     if (
         rms_env is None
@@ -373,6 +412,16 @@ def bridge_mid_intro_gaps(
                 np.maximum(valid_raw[sib_b0:b1_i], rescue_floor),
                 decode_probs[sib_b0:b1_i],
             )
+        _restore_opening_beat_downbeats(
+            decode_probs,
+            valid_raw,
+            slot_mask,
+            dbs,
+            b0_i=b0_i,
+            b1_i=b1_i,
+            thr=thr,
+            rescue_floor=rescue_floor,
+        )
         return
 
     anchors = list(strict_hits)
@@ -419,7 +468,7 @@ def bridge_mid_intro_gaps(
             and float(np.min(dbs[:lead_len])) >= DEFAULT_LEAD_EDGE_MIN_DB
         ):
             decode_probs[b0_i:l_hi] = np.where(
-                valid_raw[b0_i:l_hi] >= DEFAULT_LEAD_EDGE_MIN_PROB,
+                valid_raw[b0_i:l_hi] >= thr,
                 np.maximum(valid_raw[b0_i:l_hi], rescue_floor),
                 decode_probs[b0_i:l_hi],
             )
@@ -433,10 +482,20 @@ def bridge_mid_intro_gaps(
                 and float(dbs[bi - b0_i]) >= DEFAULT_LEAD_EDGE_MIN_DB
             ):
                 decode_probs[bi] = np.where(
-                    valid_raw[bi] >= DEFAULT_LEAD_MULTI_MIN_PROB,
+                    valid_raw[bi] >= thr,
                     np.maximum(valid_raw[bi], rescue_floor),
                     decode_probs[bi],
                 )
+    _restore_opening_beat_downbeats(
+        decode_probs,
+        valid_raw,
+        slot_mask,
+        dbs,
+        b0_i=b0_i,
+        b1_i=b1_i,
+        thr=thr,
+        rescue_floor=rescue_floor,
+    )
 
 
 def rescue_periodic_prestart_beeps(

@@ -1,9 +1,11 @@
 """Reference-free Stage-B Best-of-N musicality verifier and candidate selector.
 
-Combines hard legality guardrails (``n_violations == 0``, ``streak <= 6``,
-``trill <= 0.20``) with a Klein-4 invariant within-chart clipped Z-scored
-reward over Stage-2 log-prob, bidirectional Stage-2A coherence + Bayes-optimal
-``soft_jump_f1``/``soft_hold_f1``, and reference-free musicality
+Combines hard legality & playability guardrails (``n_violations == 0``,
+``streak <= 6``, ``trill <= 0.20``, ``fast_single_jack_pct <= 3.0%``,
+``hold_fast_jacks <= 2``, ``single_jack_450_pct <= 15.0%``,
+``diff_pitch_jack_rate <= 0.25``) with a Klein-4 invariant within-chart clipped
+Z-scored reward over Stage-2 log-prob, bidirectional Stage-2A coherence +
+Bayes-optimal ``soft_jump_f1``/``soft_hold_f1``, and reference-free musicality
 (``hold_sustain_db``, ``pitch_repeat_jack_lift``, ``-generic_staircase_rate``).
 """
 
@@ -46,23 +48,7 @@ __all__ = [
 ]
 
 VALID_SCORE_MODES: tuple[str, ...] = ("zscore", "raw")
-
-_IS_ACTIVE_ROW_LUT: np.ndarray = np.asarray(
-    [bool(np.any((row == 1) | (row == 2))) for row in constants.ARROW_TO_DIGITS],
-    dtype=np.bool_,
-)
-_IS_ACTIVE_ROW_LUT.setflags(write=False)
-
-_SINGLE_PANEL_LUT: np.ndarray = np.asarray(
-    [
-        int(np.flatnonzero((row == 1) | (row == 2))[0])
-        if int(np.sum((row == 1) | (row == 2))) == 1
-        else -1
-        for row in constants.ARROW_TO_DIGITS
-    ],
-    dtype=np.int32,
-)
-_SINGLE_PANEL_LUT.setflags(write=False)
+_fast_single_jack_stats = flavor_metrics.compute_fast_single_jack_stats
 
 _HOLD_SUSTAIN_CLIP: tuple[float, float] = (-1.5, 1.5)
 _PITCH_LIFT_CLIP: tuple[float, float] = (-0.06, 0.06)
@@ -95,7 +81,10 @@ class MusicalityVerifierConfig:
     w_ens_jump_f1: float = 0.0
     w_ens_hold_f1: float = 0.0
     require_zero_violations: bool = True
-    max_fast_single_jack_pct: float | None = None
+    max_fast_single_jack_pct: float | None = 3.0
+    max_hold_fast_jacks: int | None = 2
+    max_single_jack_450_pct: float | None = 15.0
+    max_diff_pitch_jack_rate: float | None = 0.25
     fast_jack_ms: float = 180.0
     max_same_panel_streak: int = 6
     max_two_panel_trill_rate: float = 0.20
@@ -106,14 +95,18 @@ class MusicalityVerifierConfig:
         """Validate parameter ranges, types, and finiteness, returning ``self``."""
         for int_name in ("best_of_n", "seed_stride", "max_same_panel_streak"):
             raw_i = getattr(self, int_name)
-            if isinstance(raw_i, bool) or not isinstance(raw_i, int) or raw_i < 1:
+            if (
+                isinstance(raw_i, (bool, np.bool_))
+                or not isinstance(raw_i, (int, np.integer))
+                or int(raw_i) < 1
+            ):
                 raise ValueError(f"{int_name} must be an integer >= 1, got {raw_i!r}")
         if self.score_mode not in VALID_SCORE_MODES:
             raise ValueError(
                 f"score_mode must be one of {VALID_SCORE_MODES}, got {self.score_mode!r}"
             )
         if (
-            isinstance(self.z_clip, bool)
+            isinstance(self.z_clip, (bool, np.bool_))
             or not math.isfinite(float(self.z_clip))
             or float(self.z_clip) <= 0.0
         ):
@@ -139,26 +132,39 @@ class MusicalityVerifierConfig:
             "max_two_panel_trill_rate",
         ):
             raw_v = getattr(self, name)
-            if isinstance(raw_v, bool) or not math.isfinite(float(raw_v)):
+            if isinstance(raw_v, (bool, np.bool_)) or not math.isfinite(float(raw_v)):
                 raise ValueError(f"{name} must be a finite number, got {raw_v!r}")
         for opt_name in (
             "max_fast_single_jack_pct",
+            "max_single_jack_450_pct",
+            "max_diff_pitch_jack_rate",
             "min_jump_accent_lift",
             "min_motif_k4_lift",
         ):
             opt_v = getattr(self, opt_name)
             if opt_v is not None and (
-                isinstance(opt_v, bool) or not math.isfinite(float(opt_v))
+                isinstance(opt_v, (bool, np.bool_)) or not math.isfinite(float(opt_v))
             ):
                 raise ValueError(f"{opt_name} must be a finite number, got {opt_v!r}")
-        if float(self.fast_jack_ms) <= 0.0:
-            raise ValueError(f"fast_jack_ms must be > 0, got {self.fast_jack_ms}")
-        if (
-            self.max_fast_single_jack_pct is not None
-            and float(self.max_fast_single_jack_pct) < 0.0
+        if self.max_hold_fast_jacks is not None and (
+            isinstance(self.max_hold_fast_jacks, (bool, np.bool_))
+            or not isinstance(self.max_hold_fast_jacks, (int, np.integer))
+            or int(self.max_hold_fast_jacks) < 0
         ):
             raise ValueError(
-                f"max_fast_single_jack_pct must be >= 0, got {self.max_fast_single_jack_pct}"
+                f"max_hold_fast_jacks must be an int >= 0, got {self.max_hold_fast_jacks!r}"
+            )
+        if float(self.fast_jack_ms) <= 0.0:
+            raise ValueError(f"fast_jack_ms must be > 0, got {self.fast_jack_ms}")
+        for pct_name in ("max_fast_single_jack_pct", "max_single_jack_450_pct"):
+            pct_v = getattr(self, pct_name)
+            if pct_v is not None and not (0.0 <= float(pct_v) <= 100.0):
+                raise ValueError(f"{pct_name} must be in [0, 100], got {pct_v}")
+        if self.max_diff_pitch_jack_rate is not None and not (
+            0.0 <= float(self.max_diff_pitch_jack_rate) <= 1.0
+        ):
+            raise ValueError(
+                f"max_diff_pitch_jack_rate must be in [0, 1], got {self.max_diff_pitch_jack_rate}"
             )
         if not (0.0 <= float(self.max_two_panel_trill_rate) <= 1.0):
             raise ValueError(
@@ -183,29 +189,8 @@ class CandidateMusicalityScore:
     mean_step_logp: float | None = None
     logp_stats: sampling.CandidateLogpStats | None = None
     s2a_stats: Stage2ACandidateStats | None = None
-
-
-def _fast_single_jack_pct(
-    codes: np.ndarray, times: np.ndarray, *, fast_jack_ms: float
-) -> float:
-    """Compute percentage of active rows forming rapid same-panel single-tap jacks."""
-    mask = _IS_ACTIVE_ROW_LUT[codes] & np.isfinite(times)
-    if int(np.sum(mask)) < 2:
-        return 0.0
-    act_codes = codes[mask]
-    act_times = times[mask]
-    fast_sec = float(fast_jack_ms) / 1000.0
-    jacks = 0
-    prev_p = int(_SINGLE_PANEL_LUT[int(act_codes[0])])
-    prev_t = float(act_times[0])
-    for idx in range(1, act_codes.size):
-        cur_p = int(_SINGLE_PANEL_LUT[int(act_codes[idx])])
-        cur_t = float(act_times[idx])
-        if cur_p >= 0 and prev_p == cur_p and (cur_t - prev_t) < fast_sec:
-            jacks += 1
-        prev_p = cur_p
-        prev_t = cur_t
-    return 100.0 * float(jacks) / float(act_codes.size)
+    hold_fast_jacks: int = 0
+    single_jack_450_pct: float = 0.0
 
 
 def _clip(val: float, bounds: tuple[float, float]) -> float:
@@ -265,6 +250,7 @@ def score_candidate_musicality(
         raise ValueError(
             f"beats ({beats_arr.size}) and arrow_codes ({codes.size}) length mismatch"
         )
+    raw_codes, raw_times = codes, times
     if codes.size > 0:
         finite_mask = np.isfinite(times)
         if beats_arr is not None:
@@ -286,7 +272,9 @@ def score_candidate_musicality(
         codes, musicality_metrics.delta_beats_prev(beats_arr)
     )
     n_viol = int(round(float(erg["n_violations"])))
-    fast_jack = _fast_single_jack_pct(codes, times, fast_jack_ms=cfg.fast_jack_ms)
+    fast_jack, hold_fast_jacks, single_jack_450 = _fast_single_jack_stats(
+        raw_codes, raw_times, fast_jack_ms=cfg.fast_jack_ms
+    )
     streak = musicality_metrics.max_same_panel_streak(codes)
     trill = flavor_metrics.two_panel_trill_rate(codes)
     spans = musicality_metrics.extract_hold_spans_from_codes(codes, times)
@@ -302,6 +290,37 @@ def score_candidate_musicality(
         and fast_jack > cfg.max_fast_single_jack_pct
     ):
         failures.append(f"fast_jack({fast_jack:.2f}%)")
+    if (
+        cfg.max_hold_fast_jacks is not None
+        and hold_fast_jacks > cfg.max_hold_fast_jacks
+    ):
+        failures.append(f"hold_fast_jack({hold_fast_jacks})")
+    if (
+        cfg.max_single_jack_450_pct is not None
+        and single_jack_450 > cfg.max_single_jack_450_pct
+    ):
+        failures.append(f"single_jack_450({single_jack_450:.1f}%)")
+    dp_rate = mus.diff_pitch_jack_rate
+    if (
+        cfg.max_diff_pitch_jack_rate is not None
+        and dp_rate is None
+        and audio_features is not None
+    ):
+        _, dp_rate, _ = musicality_audio.compute_pitch_repeat_jack_lift(
+            codes,
+            times,
+            audio_features.chroma,
+            sr=audio_features.sr,
+            hop_length=audio_features.hop_length,
+            min_pairs=2,
+        )
+    if (
+        cfg.max_diff_pitch_jack_rate is not None
+        and dp_rate is not None
+        and math.isfinite(dp_rate)
+        and dp_rate > cfg.max_diff_pitch_jack_rate
+    ):
+        failures.append(f"diff_pitch_jack({100.0 * dp_rate:.1f}%)")
     if streak > cfg.max_same_panel_streak:
         failures.append(f"streak({streak})")
     if trill > cfg.max_two_panel_trill_rate:
@@ -355,6 +374,8 @@ def score_candidate_musicality(
         mean_step_logp=eff_logp,
         logp_stats=lp_stats,
         s2a_stats=s2a_stats,
+        hold_fast_jacks=hold_fast_jacks,
+        single_jack_450_pct=single_jack_450,
     )
     total = sum(
         w * float(vals[0])
@@ -366,10 +387,34 @@ def score_candidate_musicality(
     )
 
 
+def _is_finite_opt(val: float | None) -> bool:
+    return val is not None and math.isfinite(float(val))
+
+
 def _opt_clip(val: float | None, bounds: tuple[float, float]) -> float | None:
-    if val is None or not math.isfinite(float(val)):
+    if val is None:
         return None
-    return max(bounds[0], min(bounds[1], float(val)))
+    fval = float(val)
+    if not math.isfinite(fval):
+        return None
+    return max(bounds[0], min(bounds[1], fval))
+
+
+def _attr_spec(
+    weight: float,
+    items: collections.abc.Sequence[object | None],
+    attr: str,
+    bounds: tuple[float, float],
+    *,
+    clip: bool = True,
+) -> tuple[float, list[float | None], float, float]:
+    vals: list[float | None] = [
+        None
+        if item is None
+        else (_opt_clip(getattr(item, attr), bounds) if clip else getattr(item, attr))
+        for item in items
+    ]
+    return weight, vals, bounds[0], bounds[1]
 
 
 def _group_feature_specs(
@@ -380,96 +425,26 @@ def _group_feature_specs(
     s2 = [sc.s2a_stats for sc in scores]
     lp = [sc.logp_stats for sc in scores]
     ms = [sc.metrics for sc in scores]
+    unit = (0.0, 1.0)
     return [
-        (cfg.w_logp, [sc.mean_step_logp for sc in scores], _LOGP_CLIP[0], 0.0),
-        (
-            cfg.w_s2a_kind_logp,
-            [x.kind_logp if x else None for x in s2],
-            _LOGP_CLIP[0],
-            0.0,
+        (cfg.w_logp, [sc.mean_step_logp for sc in scores], *_LOGP_CLIP),
+        _attr_spec(cfg.w_s2a_kind_logp, s2, "kind_logp", _LOGP_CLIP, clip=False),
+        _attr_spec(cfg.w_s2a_kind_cal_l1, s2, "kind_cal_l1", unit),
+        _attr_spec(
+            cfg.w_s2a_hold_active_logp, s2, "hold_active_logp", _LOGP_CLIP, clip=False
         ),
-        (
-            cfg.w_s2a_kind_cal_l1,
-            [_opt_clip(x.kind_cal_l1, (0.0, 1.0)) if x else None for x in s2],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_s2a_hold_active_logp,
-            [x.hold_active_logp if x else None for x in s2],
-            _LOGP_CLIP[0],
-            0.0,
-        ),
-        (
-            cfg.w_s2a_jump_f1,
-            [_opt_clip(x.soft_jump_f1, (0.0, 1.0)) if x else None for x in s2],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_s2a_hold_f1,
-            [_opt_clip(x.soft_hold_f1, (0.0, 1.0)) if x else None for x in s2],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_hold_sustain,
-            [_opt_clip(m.hold_sustain_db, _HOLD_SUSTAIN_CLIP) for m in ms],
-            *_HOLD_SUSTAIN_CLIP,
-        ),
-        (
-            cfg.w_pitch_lift,
-            [_opt_clip(m.pitch_repeat_jack_lift, _PITCH_LIFT_CLIP) for m in ms],
-            *_PITCH_LIFT_CLIP,
-        ),
-        (
-            cfg.w_staircase,
-            [_opt_clip(m.generic_staircase_rate, (0.0, 1.0)) for m in ms],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_wandering,
-            [_opt_clip(m.wandering_tap_frac, (0.0, 1.0)) for m in ms],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_flow_cost,
-            [_opt_clip(m.viterbi_flow_cost, _FLOW_COST_CLIP) for m in ms],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_excess_logp,
-            [_opt_clip(x.mean_excess_logp, (-20.0, 20.0)) if x else None for x in lp],
-            -20.0,
-            20.0,
-        ),
-        (
-            cfg.w_kind_logp,
-            [_opt_clip(x.mean_kind_logp, _LOGP_CLIP) if x else None for x in lp],
-            _LOGP_CLIP[0],
-            0.0,
-        ),
-        (
-            cfg.w_kind_cal_l1,
-            [_opt_clip(x.kind_cal_l1, (0.0, 1.0)) if x else None for x in lp],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_ens_jump_f1,
-            [_opt_clip(x.soft_jump_f1, (0.0, 1.0)) if x else None for x in lp],
-            0.0,
-            1.0,
-        ),
-        (
-            cfg.w_ens_hold_f1,
-            [_opt_clip(x.soft_hold_f1, (0.0, 1.0)) if x else None for x in lp],
-            0.0,
-            1.0,
-        ),
+        _attr_spec(cfg.w_s2a_jump_f1, s2, "soft_jump_f1", unit),
+        _attr_spec(cfg.w_s2a_hold_f1, s2, "soft_hold_f1", unit),
+        _attr_spec(cfg.w_hold_sustain, ms, "hold_sustain_db", _HOLD_SUSTAIN_CLIP),
+        _attr_spec(cfg.w_pitch_lift, ms, "pitch_repeat_jack_lift", _PITCH_LIFT_CLIP),
+        _attr_spec(cfg.w_staircase, ms, "generic_staircase_rate", unit),
+        _attr_spec(cfg.w_wandering, ms, "wandering_tap_frac", unit),
+        _attr_spec(cfg.w_flow_cost, ms, "viterbi_flow_cost", _FLOW_COST_CLIP),
+        _attr_spec(cfg.w_excess_logp, lp, "mean_excess_logp", (-20.0, 20.0)),
+        _attr_spec(cfg.w_kind_logp, lp, "mean_kind_logp", _LOGP_CLIP),
+        _attr_spec(cfg.w_kind_cal_l1, lp, "kind_cal_l1", unit),
+        _attr_spec(cfg.w_ens_jump_f1, lp, "soft_jump_f1", unit),
+        _attr_spec(cfg.w_ens_hold_f1, lp, "soft_hold_f1", unit),
     ]
 
 
@@ -507,28 +482,26 @@ def _score_candidate_group(
         else:
             totals += weight * arr
 
-    any_jump_accent = cfg.min_jump_accent_lift is not None and any(
-        sc.metrics.jump_accent_lift is not None
-        and math.isfinite(sc.metrics.jump_accent_lift)
-        for sc in scores
+    missing_checks = (
+        (
+            cfg.min_jump_accent_lift is not None,
+            "jump_accent_lift",
+            "jump_accent(missing)",
+        ),
+        (cfg.min_motif_k4_lift is not None, "motif_k4_lift", "motif_lift(missing)"),
     )
-    any_motif_lift = cfg.min_motif_k4_lift is not None and any(
-        sc.metrics.motif_k4_lift is not None and math.isfinite(sc.metrics.motif_k4_lift)
-        for sc in scores
-    )
+    active_missing = [
+        (attr, tag)
+        for enabled, attr, tag in missing_checks
+        if enabled and any(_is_finite_opt(getattr(sc.metrics, attr)) for sc in scores)
+    ]
     out: list[CandidateMusicalityScore] = []
     for idx, sc in enumerate(scores):
-        extra_fails: list[str] = []
-        if any_jump_accent and (
-            sc.metrics.jump_accent_lift is None
-            or not math.isfinite(sc.metrics.jump_accent_lift)
-        ):
-            extra_fails.append("jump_accent(missing)")
-        if any_motif_lift and (
-            sc.metrics.motif_k4_lift is None
-            or not math.isfinite(sc.metrics.motif_k4_lift)
-        ):
-            extra_fails.append("motif_lift(missing)")
+        extra_fails = [
+            tag
+            for attr, tag in active_missing
+            if not _is_finite_opt(getattr(sc.metrics, attr))
+        ]
         new_fails = (*sc.guardrail_failures, *extra_fails)
         new_score = float(totals[idx])
         out.append(
