@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import importlib.metadata
 import json
@@ -12,6 +13,16 @@ import sys
 import tomllib
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+@functools.cache
+def _parse_py_file(path_str: str) -> ast.Module:
+    """Read and AST-parse a repository Python file once per test worker."""
+    return ast.parse(
+        pathlib.Path(path_str).read_text(encoding="utf-8"),
+        filename=path_str,
+    )
+
 
 # Test modules genuinely requiring a module docstring to explain non-obvious setup
 # (empty unless strictly necessary; enforced against `*_test.py` / `test_*.py`).
@@ -136,7 +147,7 @@ def test_no_plain_redundant_import_aliases_in_src_tools_or_scripts() -> None:
     violations: list[str] = []
     for root in ("src", "scripts", "tools"):
         for path in sorted((_REPO_ROOT / root).rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = _parse_py_file(str(path))
             rel = path.relative_to(_REPO_ROOT).as_posix()
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -185,7 +196,7 @@ def test_no_importing_scripts_in_tests() -> None:
     violations: list[str] = []
     for path in sorted((_REPO_ROOT / "tests").rglob("*.py")):
         rel = path.relative_to(_REPO_ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_py_file(str(path))
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.ImportFrom)
@@ -213,7 +224,7 @@ def test_no_top_of_file_module_docstrings_in_tests() -> None:
             continue
         rel = path.relative_to(_REPO_ROOT).as_posix()
         seen_files.add(rel)
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_py_file(str(path))
         if (
             ast.get_docstring(tree, clean=False) is not None
             and rel not in _ALLOWED_SETUP_DOCSTRING_TESTS
@@ -238,7 +249,7 @@ def test_no_improper_stdlib_symbol_imports() -> None:
     for root in ("src", "tools", "scripts"):
         for path in sorted((_REPO_ROOT / root).rglob("*.py")):
             rel = path.relative_to(_REPO_ROOT).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = _parse_py_file(str(path))
             for node in ast.walk(tree):
                 if (
                     isinstance(node, ast.ImportFrom)
@@ -293,7 +304,7 @@ def test_package_architecture_dag_import_boundaries() -> None:
             continue
         src_root = rel_parts[0]
         rel = path.relative_to(_REPO_ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_py_file(str(path))
         imported_roots: list[tuple[int, str]] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
@@ -580,7 +591,7 @@ def test_no_overly_large_regex_character_ranges() -> None:
     violations: list[str] = []
     for path in sorted(set(paths)):
         rel = path.relative_to(_REPO_ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parse_py_file(str(path))
         for node in ast.walk(tree):
             if not (
                 isinstance(node, ast.Call)
@@ -762,7 +773,7 @@ def test_top_level_third_party_imports_declared_in_pyproject() -> None:
     for root in ("src", "tools", "scripts", "tests"):
         for path in sorted((_REPO_ROOT / root).rglob("*.py")):
             rel = path.relative_to(_REPO_ROOT).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree = _parse_py_file(str(path))
             for stmt in tree.body:
                 if isinstance(stmt, ast.Import):
                     for alias in stmt.names:

@@ -106,16 +106,26 @@ jobs:
           uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Numba librosa kernels
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/numba_seed
+          key: numba-v1-${{ runner.os }}-${{ runner.arch }}-py3.14-${{ hashFiles('pyproject.toml', 'tools/ci/warm_numba_cache.py') }}
+
       - name: Run Unit Tests (3.14, shard ${{ matrix.shard }}/9)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
+          NUMBA_CPU_NAME: "generic"
+          NUMBA_CPU_FEATURES: ""
+          STEPCOVNET_NUMBA_CACHE_SEED: "${{ runner.temp }}/numba_seed"
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
+          python -m tools.ci.warm_numba_cache --cache-dir "${RUNNER_TEMP}/numba_seed"
           COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" xvfb-run -a pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=9 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations
@@ -159,13 +169,23 @@ jobs:
           uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Numba librosa kernels
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/numba_seed
+          key: numba-v1-${{ runner.os }}-${{ runner.arch }}-py3.13-${{ hashFiles('pyproject.toml', 'tools/ci/warm_numba_cache.py') }}
+
       - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/7)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
+          NUMBA_CPU_NAME: "generic"
+          NUMBA_CPU_FEATURES: ""
+          STEPCOVNET_NUMBA_CACHE_SEED: "${{ runner.temp }}/numba_seed"
         run: |
+          python -m tools.ci.warm_numba_cache --cache-dir "${RUNNER_TEMP}/numba_seed"
           pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=7 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations

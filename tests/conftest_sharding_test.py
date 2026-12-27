@@ -126,3 +126,27 @@ class ConftestLptShardingTest(unittest.TestCase):
         for key, val in repo_weights.items():
             self.assertIsInstance(key, str)
             self.assertTrue(math.isfinite(val) and val > 0.0)
+
+    def test_seed_numba_cache_dir_copies_files_and_guards_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            seed = root / "seed"
+            (seed / "sub").mkdir(parents=True)
+            (seed / "sub" / "fn.nbi").write_bytes(b"idx")
+            (seed / "sub" / "fn.nbc").write_bytes(b"obj")
+            target = root / "worker_numba"
+            target.mkdir()
+
+            # Missing seed is a safe no-op.
+            tests_conftest._seed_numba_cache_dir(root / "missing", target)
+            self.assertEqual(list(target.iterdir()), [])
+
+            # Overlapping seed/target paths are ignored without recursion.
+            tests_conftest._seed_numba_cache_dir(seed, seed)
+            tests_conftest._seed_numba_cache_dir(seed, seed / "sub")
+            tests_conftest._seed_numba_cache_dir(seed / "sub", seed)
+
+            # Distinct worker target receives a private copy of the seed tree.
+            tests_conftest._seed_numba_cache_dir(seed, target)
+            self.assertEqual((target / "sub" / "fn.nbi").read_bytes(), b"idx")
+            self.assertEqual((target / "sub" / "fn.nbc").read_bytes(), b"obj")

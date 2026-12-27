@@ -9,6 +9,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
 
@@ -222,6 +223,26 @@ if _needs_xdg_isolation:
     atexit.register(_PYTEST_XDG_CACHE_DIR.cleanup)
     os.environ["XDG_CACHE_HOME"] = _PYTEST_XDG_CACHE_DIR.name
 
+
+def _seed_numba_cache_dir(seed_dir: pathlib.Path, target_dir: pathlib.Path) -> None:
+    """Copy precompiled Numba ``.nbi``/``.nbc`` cache files into a worker-private dir."""
+    if not seed_dir.is_dir():
+        return
+    try:
+        resolved_seed = seed_dir.resolve()
+        resolved_target = target_dir.resolve()
+    except OSError:
+        return
+    if (
+        resolved_seed == resolved_target
+        or resolved_target.is_relative_to(resolved_seed)
+        or resolved_seed.is_relative_to(resolved_target)
+    ):
+        return
+    with contextlib.suppress(OSError):
+        shutil.copytree(resolved_seed, resolved_target, dirs_exist_ok=True)
+
+
 # Isolate Numba's disk cache (.nbc/.nbi) per pytest process / xdist worker so
 # parallel workers on a fresh venv (e.g. GitHub Actions) never race writing or
 # loading LLVM object files in shared site-packages/librosa/**/__pycache__/.
@@ -231,6 +252,11 @@ if not _existing_numba_cache or bool(os.environ.get("PYTEST_XDIST_WORKER")):
         pathlib.Path(os.environ["XDG_CACHE_HOME"].strip()).expanduser() / "numba"
     )
     _numba_cache_dir.mkdir(parents=True, exist_ok=True)
+    _numba_cache_seed = os.environ.get("STEPCOVNET_NUMBA_CACHE_SEED", "").strip()
+    if _numba_cache_seed:
+        _seed_numba_cache_dir(
+            pathlib.Path(_numba_cache_seed).expanduser(), _numba_cache_dir
+        )
     os.environ["NUMBA_CACHE_DIR"] = str(_numba_cache_dir)
 
 with contextlib.suppress(ImportError, RuntimeError):
