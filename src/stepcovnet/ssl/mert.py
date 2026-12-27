@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import pathlib
 import typing
@@ -25,7 +26,8 @@ def require_ssl_deps():
     """
     try:
         import torch  # noqa: PLC0415
-        import transformers  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+
+        transformers = importlib.import_module("transformers")
     except ImportError as exc:
         raise ImportError(
             "MERT extraction requires optional dependencies. "

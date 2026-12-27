@@ -64,34 +64,10 @@ jobs:
           pyright --threads 4 --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
           python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
-  notebooks:
-    # Keep initial push-to-master concurrency across all workflows at <= 20 jobs
-    # (1 static + 9 py314 + 7 py313 + 2 CodeQL + 1 Web Checks = 20) so neither
-    # pytest shards nor CodeQL Analyze (python) stall behind GitHub's 20-runner cap.
-    needs: static-checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python 3.14
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-
-      - name: Set up uv & cache
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "pyproject.toml"
-
-      - name: Install Dependencies
-        run: |
-          uv venv .venv --python "$(which python)"
-          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch torchaudio torchvision
-          uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -e ".[dev]"
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-
+      # Run notebook checks in the already-provisioned Python 3.14 static-checks
+      # runner to avoid ~29s of queue + duplicate uv/PyTorch setup while keeping
+      # combined initial push-to-master concurrency at <= 20 jobs
+      # (1 static + 9 py314 + 7 py313 + 2 CodeQL + 1 Web Checks = 20).
       - name: Test Jupyter Notebooks
         id: nbmake
         run: |

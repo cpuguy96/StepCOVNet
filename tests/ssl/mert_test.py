@@ -66,6 +66,54 @@ class SslMertModuleTest(unittest.TestCase):
         self.assertIs(torch_mod, fake_torch)
         self.assertIs(tf_mod, fake_transformers)
 
+        # Missing transformers raises the actionable ImportError.
+        sys.modules["torch"] = fake_torch
+        sys.modules["transformers"] = None  # type: ignore[assignment]
+        try:
+            with self.assertRaisesRegex(ImportError, "MERT extraction requires"):
+                ssl_mert.require_ssl_deps()
+        finally:
+            for name, prev in saved.items():
+                if prev is sentinel:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev  # type: ignore[assignment]
+
+    def test_ssl_modules_avoid_static_transformers_imports_for_pyright(self) -> None:
+        """Keep Pyright from binding ~2,600 site-packages/transformers modules."""
+        import ast
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for rel in (
+            "src/stepcovnet/ssl/mert.py",
+            "src/stepcovnet/ssl/extract_cli.py",
+        ):
+            tree = ast.parse((repo_root / rel).read_text(encoding="utf-8"))
+            static_tf_imports = [
+                node
+                for node in ast.walk(tree)
+                if (
+                    isinstance(node, ast.Import)
+                    and any(
+                        a.name == "transformers" or a.name.startswith("transformers.")
+                        for a in node.names
+                    )
+                )
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module is not None
+                    and (
+                        node.module == "transformers"
+                        or node.module.startswith("transformers.")
+                    )
+                )
+            ]
+            self.assertEqual(
+                static_tf_imports,
+                [],
+                f"{rel} must load transformers dynamically via importlib.import_module",
+            )
+
     def test_mert_hidden_states_for_chunk_full_paths(self) -> None:
         import torch
 
