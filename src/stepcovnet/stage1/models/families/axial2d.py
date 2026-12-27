@@ -330,7 +330,67 @@ class Axial2DBlock(nn.Module):
         common.init_linear_or_conv(self.sub_bcast_gate)
         nn.init.normal_(self.phase_bcast_emb, mean=0.0, std=0.02)
         self.drop_path = common.DropPath(drop_path)
-        self._compiled_subbeat_axial: Callable[..., torch.Tensor] | None = None
+        self._compiled_subbeat_axial_and_pool: (
+            Callable[..., tuple[torch.Tensor, torch.Tensor]] | None
+        ) = None
+        self._compiled_subbeat_bcast: Callable[..., torch.Tensor] | None = None
+
+    def _pool_subbeat_to_beat(
+        self,
+        h_2d: torch.Tensor,
+        m_2d: torch.Tensor,
+        m_1: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply phase-preserving ``24 -> 1`` depthwise pool via exact weighted sum.
+
+        Mathematically identical to ``self.phase_pool_dw`` (depthwise
+        ``Conv1d(k=n_frames, groups=d_model, bias=False)`` on length-``n_frames``
+        inputs), preserving the exact ``phase_pool_dw.weight`` ``state_dict``
+        key while avoiding PyTorch's slow ``conv1D_NCHW_wgrad_general``
+        fallback (~25x faster backward, zero transpose copy).
+        """
+        pool_w = (
+            self.phase_pool_dw.weight.squeeze(1).transpose(0, 1).to(dtype=h_2d.dtype)
+        )
+        h_pool = ((h_2d * m_2d) * pool_w).sum(dim=2)
+        return self.phase_pool_pw(self.phase_pool_norm(h_pool)) * m_1
+
+    def _forward_subbeat_axial_and_pool(
+        self,
+        h_2d: torch.Tensor,
+        joint_cond: torch.Tensor,
+        *,
+        beat_mask: torch.Tensor,
+        win_attn_mask: torch.Tensor,
+        m_2d: torch.Tensor,
+        m_24: torch.Tensor,
+        m_bt: torch.Tensor | None,
+        m_1: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run sub-beat axial stages fused with ``24 -> 1`` phase pooling."""
+        h_2d = self._forward_subbeat_axial(
+            h_2d,
+            joint_cond,
+            beat_mask=beat_mask,
+            win_attn_mask=win_attn_mask,
+            m_2d=m_2d,
+            m_24=m_24,
+            m_bt=m_bt,
+        )
+        return h_2d, self._pool_subbeat_to_beat(h_2d, m_2d, m_1)
+
+    def _forward_subbeat_bcast(
+        self,
+        h_2d: torch.Tensor,
+        h_beat_out: torch.Tensor,
+        m_2d: torch.Tensor,
+    ) -> torch.Tensor:
+        """Broadcast inter-beat outputs back to ``(B, T, n_frames, d_model)``."""
+        bcast_gate = torch.sigmoid(
+            self.sub_bcast_gate(h_2d) + self.phase_bcast_emb.to(dtype=h_2d.dtype)
+        )
+        bcast = self.beat_to_sub(h_beat_out).unsqueeze(2) * bcast_gate
+        return (h_2d + self.drop_path(bcast)) * m_2d
 
     def _forward_subbeat_axial(
         self,
@@ -407,9 +467,16 @@ class Axial2DBlock(nn.Module):
             m_1 = beat_mask.to(dtype=h_2d.dtype).unsqueeze(-1)
         if m_24 is None:
             m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
+        if m_bt is None:
+            m_bt = (
+                beat_mask.to(dtype=h_2d.dtype)
+                .unsqueeze(1)
+                .expand(batch_size, n_frames, n_beats)
+                .reshape(batch_size * n_frames, 1, n_beats)
+            )
 
-        # 1-3. Sub-beat axial stages (compile target, excluding inter-beat DeltaNet).
-        if self._compiled_subbeat_axial is not None:
+        # 1-4a. Sub-beat axial stages fused with 24->1 phase pool (compile target).
+        if self._compiled_subbeat_axial_and_pool is not None:
             common.mark_dynamic_dims(h_2d, (0, 1))
             common.mark_dynamic_dims(joint_cond, 0)
             common.mark_dynamic_dims(beat_mask, (0, 1))
@@ -417,39 +484,42 @@ class Axial2DBlock(nn.Module):
             common.mark_dynamic_dims(m_2d, (0, 1))
             common.mark_dynamic_dims(m_24, (0, 1))
             common.mark_dynamic_dims(m_bt, (0, 2))
-        subbeat_fn = self._compiled_subbeat_axial or self._forward_subbeat_axial
-        h_2d = subbeat_fn(
-            h_2d,
-            joint_cond,
-            beat_mask=beat_mask,
-            win_attn_mask=win_attn_mask,
-            m_2d=m_2d,
-            m_24=m_24,
-            m_bt=m_bt,
-        )
-
-        # 4. Inter-beat DeltaNet / Conformer across T_beats + phase-gated broadcast.
-        h_pool = (
-            self.phase_pool_dw(
-                (h_2d * m_2d)
-                .reshape(batch_size * n_beats, n_frames, self.d_model)
-                .transpose(1, 2)
+            common.mark_dynamic_dims(m_1, (0, 1))
+            h_2d, h_beat = self._compiled_subbeat_axial_and_pool(
+                h_2d,
+                joint_cond,
+                beat_mask=beat_mask,
+                win_attn_mask=win_attn_mask,
+                m_2d=m_2d,
+                m_24=m_24,
+                m_bt=m_bt,
+                m_1=m_1,
             )
-            .squeeze(-1)
-            .reshape(batch_size, n_beats, self.d_model)
-        )
-        h_beat = self.phase_pool_pw(self.phase_pool_norm(h_pool)) * m_1
+        else:
+            h_2d, h_beat = self._forward_subbeat_axial_and_pool(
+                h_2d,
+                joint_cond,
+                beat_mask=beat_mask,
+                win_attn_mask=win_attn_mask,
+                m_2d=m_2d,
+                m_24=m_24,
+                m_bt=m_bt,
+                m_1=m_1,
+            )
+
+        # 4b. Inter-beat DeltaNet / Conformer across T_beats + phase-gated broadcast.
         h_beat_out = self.inter_beat_block(
             h_beat,
             joint_cond,
             valid_mask=beat_mask,
             attn_mask=beat_attn_mask,
         )
-        bcast_gate = torch.sigmoid(
-            self.sub_bcast_gate(h_2d) + self.phase_bcast_emb.to(dtype=h_2d.dtype)
-        )
-        bcast = self.beat_to_sub(h_beat_out).unsqueeze(2) * bcast_gate
-        return (h_2d + self.drop_path(bcast)) * m_2d
+        if self._compiled_subbeat_bcast is not None:
+            common.mark_dynamic_dims(h_2d, (0, 1))
+            common.mark_dynamic_dims(h_beat_out, (0, 1))
+            common.mark_dynamic_dims(m_2d, (0, 1))
+            return self._compiled_subbeat_bcast(h_2d, h_beat_out, m_2d)
+        return self._forward_subbeat_bcast(h_2d, h_beat_out, m_2d)
 
 
 class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):

@@ -768,6 +768,57 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             aux_rep = real_audit(aux_log, auto_ratchet=False)
             self.assertEqual(aux_rep["steady_epochs"], 2)
 
+    def test_live_logs_dir_fallback_ratchet_and_ms_per_step_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = pathlib.Path(tmpdir)
+            colab_sib = repo / "experiments" / "colab" / "fast_sib" / "train.log"
+            colab_sib.parent.mkdir(parents=True)
+            colab_sib.write_text(
+                "[perf-meta] stage=itgpt device=cuda gpu_name=Tesla_T4 amp=fp16 compile=true batch_size=4 steps_per_epoch=800 params=15000000\n"
+                "[ep 002/030] loss=1.0 val_loss=0.1 (210.0s data=0.5s gpu=200.0s val=9.5s)\n"
+                "[perf-steady] ep=2 gpu_s=200.0 steps=800 ms_per_step=250.0 samples_per_s=16.0 gpu_util_pct=100\n",
+                encoding="utf-8",
+            )
+            live_log = repo / "logs" / "slow_run_colab.log"
+            live_log.parent.mkdir(parents=True)
+            live_log.write_text(
+                "[perf-meta] stage=itgpt device=cuda gpu_name=Tesla_T4 amp=fp16 compile=true batch_size=2 steps_per_epoch=800 params=14000000\n"
+                "[ep 002/030] loss=1.0 val_loss=0.1 (305.0s data=0.5s gpu=294.4s val=10.1s)\n"
+                "[perf-steady] ep=2 gpu_s=294.4 steps=800 ms_per_step=368.0 samples_per_s=5.4 gpu_util_pct=100\n",
+                encoding="utf-8",
+            )
+            rep = audit_train_log_perf.audit_train_log_perf(live_log)
+            self.assertEqual(rep["status"], "WARN")
+            self.assertEqual(rep["ratchet_best_run"], "fast_sib")
+            self.assertTrue(
+                any(r.startswith("ms_per_step>300ms(") for r in rep["reasons"]),
+                msg=f"Expected ms_per_step>300ms reason, got {rep['reasons']}",
+            )
+            self.assertTrue(
+                any(r.startswith("perf_regression(") for r in rep["reasons"]),
+                msg=f"Expected perf_regression reason from experiments/colab fallback, got {rep['reasons']}",
+            )
+            # Explicit empty compare_dir must suppress the experiments/colab fallback.
+            empty_cmp = repo / "empty_cmp"
+            empty_cmp.mkdir()
+            rep_no_fb = audit_train_log_perf.audit_train_log_perf(
+                live_log, compare_dir=empty_cmp
+            )
+            self.assertIsNone(rep_no_fb["ratchet_best_run"])
+
+        # Isolated logs/ with no experiments/colab directory skips fallback cleanly.
+        with tempfile.TemporaryDirectory() as solo_tmp:
+            solo_log = pathlib.Path(solo_tmp) / "logs" / "solo_colab.log"
+            solo_log.parent.mkdir(parents=True)
+            solo_log.write_text(
+                "[perf-meta] stage=itgpt device=cuda gpu_name=Tesla_T4 amp=fp16 compile=true batch_size=4 steps_per_epoch=800 params=15000000\n"
+                "[ep 002/030] loss=1.0 val_loss=0.1 (210.0s data=0.5s gpu=200.0s val=9.5s)\n"
+                "[perf-steady] ep=2 gpu_s=200.0 steps=800 ms_per_step=250.0 samples_per_s=16.0 gpu_util_pct=100\n",
+                encoding="utf-8",
+            )
+            solo_rep = audit_train_log_perf.audit_train_log_perf(solo_log)
+            self.assertIsNone(solo_rep["ratchet_best_run"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ Portable CLI entry points and shell helpers for StepCOVNet.
 | `scripts/extract_mert_features.py` | Extract SSL audio embeddings (`*.mert*.npy`, `*.muq.npy`, `*.omar*.npy`) beside audio |
 | `scripts/extract_beat_this_features.py` | Extract 50 Hz Beat This! beat/downbeat activations (`*.beat_this_act.npy`) |
 | `scripts/extract_stems48_features.py` | Extract 48-slot stem transient features (`*.stems48.npy`) |
+| `scripts/extract_accomp_hpss48_features.py` | Extract 48-slot vocal-free accompaniment HPSS percussive features (`*.accomp_hpss48.npy`) |
 | `scripts/extract_struct_bar_features.py` | Extract beat-aligned whole-song structural sidecars (`*.struct_bar.npy`, shape `(n_beats, 14)`) |
 | `scripts/extract_transient_features.py` | Extract 24-frame/beat percussive/HPSS transient sidecars (`*.transient_24f.npy`, shape `(n_beats, 24, 32)`) |
 | `scripts/extract_beat_sync_48slot_features.py` | Extract beat-synchronized 48-slot features |
@@ -47,6 +48,7 @@ Portable CLI entry points and shell helpers for StepCOVNet.
 | `scripts/soup_itgpt_checkpoints.py` | Average compatible Stage-1 checkpoints (model soup) |
 | `scripts/sweep_s1_decode_cpu.py` | Fast pure-CPU Stage-1 post-processing decode sweeps |
 | `scripts/diagnose_zero_training.py` | Diagnose zero-grounding / silence-invariance issues in Stage-1 models |
+| `scripts/profile_stage1_step.py` | Profile a compiled AMP Stage-1 training step by CUDA op (`torch.profiler`, flags slow fallback kernels) |
 | `scripts/itgpt_scoreboard.py` | Rank and compare Stage-1 runs |
 
 ## Stage-2 Step Selection & Stacking (Active)

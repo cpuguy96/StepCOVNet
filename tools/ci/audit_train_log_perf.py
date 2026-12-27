@@ -239,13 +239,21 @@ def _find_ratchet_baseline_details(
     scan_root = (
         pathlib.Path(compare_dir) if compare_dir is not None else log_path.parent.parent
     )
-    if not scan_root.is_dir():
+    sib_logs = sorted(scan_root.glob("*/train.log")) if scan_root.is_dir() else []
+    if not sib_logs and compare_dir is None:
+        # Live Colab logs live directly under logs/<run>_colab.log (parent.parent =
+        # repo root), so fall back to experiments/colab/*/train.log for Epoch 2-3
+        # sibling ratcheting before the run finishes and pulls.
+        colab_root = resolved_cur.parent.parent / "experiments" / "colab"
+        if colab_root.is_dir():
+            sib_logs = sorted(colab_root.glob("*/train.log"))
+    if not sib_logs:
         return None, None, None, None
 
     best_name: str | None = None
     best_ms: float | None = None
     best_gpu_s: float | None = None
-    for sib_log in sorted(scan_root.glob("*/train.log")):
+    for sib_log in sib_logs:
         try:
             if sib_log.resolve() == resolved_cur or not sib_log.is_file():
                 continue
@@ -520,13 +528,17 @@ def audit_train_log_perf(
         if (ms_per_step is not None and median_ms_per_step is not None)
         else (median_ms_per_step if median_ms_per_step is not None else ms_per_step)
     )
-    cuda_saturated_long_epoch = (
+    cuda_amp_compiled_saturated_util = (
         not is_tpu_log
         and meta_device == "cuda"
         and meta_compile == "true"
         and meta_amp in ("bf16", "fp16")
         and gpu_util_pct is not None
         and gpu_util_pct >= max(75.0, float(low_gpu_util_threshold_pct))
+        and eff_ms_per_step is not None
+    )
+    cuda_saturated_long_epoch = bool(
+        cuda_amp_compiled_saturated_util
         and eff_ms_per_step is not None
         and eff_ms_per_step <= float(cuda_saturated_max_ms_per_step)
     )
@@ -546,6 +558,15 @@ def audit_train_log_perf(
         reasons.append(
             f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
         )
+        if (
+            cuda_amp_compiled_saturated_util
+            and eff_ms_per_step is not None
+            and eff_ms_per_step > float(cuda_saturated_max_ms_per_step)
+        ):
+            reasons.append(
+                f"ms_per_step>{int(round(float(cuda_saturated_max_ms_per_step)))}ms"
+                f"({eff_ms_per_step:.1f}ms)"
+            )
     if len(steady_gpu_values) >= 2:
         min_steady_g = min(steady_gpu_values)
         max_steady_g = max(steady_gpu_values)

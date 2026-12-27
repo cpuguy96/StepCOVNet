@@ -336,3 +336,86 @@ class PerfInvariantsTest(unittest.TestCase):
                 set(),
                 msg=f"{mod.__name__} duplicated raw literal(s) {sorted(found)!r} instead of meta_stacker_features.constants",
             )
+
+    def test_axial2d_phase_pool_avoids_slow_conv1d_and_compiles_bcast(self) -> None:
+        """Axial2D must use weighted-sum pooling (no conv1D_NCHW_wgrad_general) and compile step-4 broadcast."""
+        from stepcovnet.stage1.models.families import axial2d
+        from stepcovnet.stage1.trainers import model_builder
+
+        fwd_src = inspect.getsource(axial2d.Axial2DBlock.forward)
+        pool_src = inspect.getsource(axial2d.Axial2DBlock._pool_subbeat_to_beat)
+        self.assertNotIn("self.phase_pool_dw(", fwd_src)
+        self.assertNotIn("self.phase_pool_dw(", pool_src)
+        self.assertIn("self.phase_pool_dw.weight", pool_src)
+
+        compile_src = inspect.getsource(model_builder.compile_placement_blocks)
+        self.assertIn("_compiled_subbeat_axial_and_pool", compile_src)
+        self.assertIn("_compiled_subbeat_bcast", compile_src)
+
+        # Sweep all registered Stage-1 families (including Axial2D at 48f) so no
+        # depthwise Conv1d(kernel_size >= 16, groups=C) is invoked directly in
+        # forward() (triggers slow conv1D_NCHW_wgrad_general backward fallback).
+        import torch
+
+        from stepcovnet.stage1 import config as s1_config
+
+        for arch_name in (
+            "stage1_axial_2d",
+            "unet_deltanet",
+            "conformer",
+            "deltanet_conformer",
+            "bigla_conformer",
+            "stage1_selective_ssm",
+        ):
+            cfg = s1_config.ItgptExperimentConfig(
+                dataset=s1_config.ItgptDatasetConfig(
+                    training_index_path="dummy.json",
+                    audio_feature_type="mert",
+                    n_frames_per_beat=48,
+                ),
+                model=s1_config.ItgptModelConfig(
+                    model_arch=arch_name,
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                    drop_path_rate=0.0,
+                    gla_chunk_size=2,
+                ),
+                run=s1_config.ItgptRunConfig(epoch=1),
+            )
+            mdl = model_builder.build_model(cfg, feature_dim=16)
+            conv_calls: list[str] = []
+            handles = []
+            for name, mod in mdl.named_modules():
+                if (
+                    isinstance(mod, torch.nn.Conv1d)
+                    and mod.groups == mod.in_channels
+                    and int(mod.kernel_size[0]) >= 16
+                ):
+                    handles.append(
+                        mod.register_forward_hook(
+                            lambda _m, _inp, _out, n=name, calls=conv_calls: (
+                                calls.append(n)
+                            )
+                        )
+                    )
+            try:
+                with torch.no_grad():
+                    mdl.forward_with_aux(
+                        {
+                            "audio": torch.randn(1, 4, 48, 16),
+                            "bpm": torch.tensor([140.0]),
+                            "difficulty": torch.tensor([0.5]),
+                            "beat_mask": torch.ones(1, 4, dtype=torch.bool),
+                        }
+                    )
+            finally:
+                for h in handles:
+                    h.remove()
+            self.assertEqual(
+                conv_calls,
+                [],
+                msg=f"{arch_name} invoked large depthwise Conv1d(k>=16, groups=C): {conv_calls}",
+            )

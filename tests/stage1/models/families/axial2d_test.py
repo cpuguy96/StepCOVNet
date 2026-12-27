@@ -213,8 +213,8 @@ class Axial2dTest(unittest.TestCase):
         self.assertIn(mdl.blocks[2].inter_beat_block, compiled_mod_objs)
         self.assertTrue(all(dyn is None for _, dyn in compiled_mods))
         self.assertEqual(
-            len(compiled_fns), 12
-        )  # 3 subbeat_axial + 1 fused ctx+novelty + 8 BiDelta prep/finish (scan stays eager)
+            len(compiled_fns), 15
+        )  # 3 subbeat_axial_and_pool + 3 subbeat_bcast + 1 fused ctx+novelty + 8 BiDelta prep/finish (scan stays eager)
         self.assertTrue(all(dyn is None for _, dyn in compiled_fns))
 
         try:
@@ -261,6 +261,90 @@ class Axial2dTest(unittest.TestCase):
                 axial2d.Stage1Axial2DNet(**{**base, **bad})
         sc_m = axial2d.Stage1Axial2DNet(**{**base, "self_cond_prob": 0.5})
         self.assertEqual(sc_m.model_config()["self_cond_prob"], 0.5)
+
+    def test_phase_pool_dw_exact_parity_and_compiled_dynamic_backward(self) -> None:
+        torch.manual_seed(29)
+        for n_frames in (constants.CNN_FRAMES_OUT, 48):
+            blk = axial2d.Axial2DBlock(16, 2, 8, dropout=0.0, n_frames=n_frames).train()
+            h_2d = torch.randn(2, 5, n_frames, 16, requires_grad=True)
+            h_2d_ref = h_2d.detach().clone().requires_grad_(True)
+            bm = torch.tensor(
+                [[True, True, True, False, False], [True, True, True, True, True]]
+            )
+            m_2d = bm.to(dtype=h_2d.dtype).view(2, 5, 1, 1)
+            m_1 = bm.to(dtype=h_2d.dtype).unsqueeze(-1)
+
+            out_fast = blk._pool_subbeat_to_beat(h_2d, m_2d, m_1)
+            grad_out = torch.randn_like(out_fast)
+            out_fast.backward(grad_out)
+            assert h_2d.grad is not None and blk.phase_pool_dw.weight.grad is not None
+            fast_h_grad = h_2d.grad.detach().clone()
+            fast_w_grad = blk.phase_pool_dw.weight.grad.detach().clone()
+
+            blk.zero_grad(set_to_none=True)
+            h_pool_ref = (
+                blk.phase_pool_dw(
+                    (h_2d_ref * m_2d).reshape(10, n_frames, 16).transpose(1, 2)
+                )
+                .squeeze(-1)
+                .reshape(2, 5, 16)
+            )
+            out_ref = blk.phase_pool_pw(blk.phase_pool_norm(h_pool_ref)) * m_1
+            out_ref.backward(grad_out)
+            assert (
+                h_2d_ref.grad is not None and blk.phase_pool_dw.weight.grad is not None
+            )
+
+            self.assertLess(float((out_fast - out_ref).abs().max().item()), 1e-5)
+            self.assertLess(
+                float((fast_h_grad - h_2d_ref.grad).abs().max().item()), 1e-5
+            )
+            self.assertLess(
+                float((fast_w_grad - blk.phase_pool_dw.weight.grad).abs().max().item()),
+                1e-5,
+            )
+
+        # Verify compiled Axial2D forward + backward across 2 distinct (B, T) shapes.
+        mdl = axial2d.Stage1Axial2DNet(
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+            cond_dim=8,
+            d_skip=4,
+            gla_chunk_size=2,
+            feature_dim=16,
+            n_frames_per_beat=48,
+        ).train()
+        orig_compile = torch.compile
+        with mock.patch.object(
+            torch,
+            "compile",
+            autospec=True,
+            side_effect=lambda fn, **kw: orig_compile(
+                fn, backend="eager", dynamic=kw.get("dynamic")
+            ),
+        ):
+            model_builder.compile_placement_blocks(mdl)
+        try:
+            for bsz, n_beats in ((1, 4), (2, 6)):
+                mdl.zero_grad(set_to_none=True)
+                logits, _ = mdl.forward_with_aux(
+                    {
+                        "audio": torch.randn(bsz, n_beats, 48, 16),
+                        "bpm": torch.full((bsz,), 140.0),
+                        "difficulty": torch.full((bsz,), 0.6),
+                        "beat_mask": torch.ones(bsz, n_beats, dtype=torch.bool),
+                    }
+                )
+                logits.square().mean().backward()
+                blk0 = mdl.blocks[0]
+                assert isinstance(blk0, axial2d.Axial2DBlock)
+                self.assertIsNotNone(blk0.phase_pool_dw.weight.grad)
+        finally:
+            torch._dynamo.reset()
 
 
 if __name__ == "__main__":
