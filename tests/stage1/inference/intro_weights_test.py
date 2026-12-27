@@ -542,6 +542,8 @@ def test_presets_preset_loading_and_cli_intro_weight_wiring(
                 "--onset_model_paths",
                 str(s1a),
                 str(s1b),
+                "--arrow_model_path",
+                str(s2a),
                 "--onset_intro_weights",
                 "0.2",
                 "0.8",
@@ -574,6 +576,8 @@ def test_presets_preset_loading_and_cli_intro_weight_wiring(
                 "--onset_model_paths",
                 str(s1a),
                 str(s1b),
+                "--arrow_model_path",
+                str(s2a),
                 "--device",
                 "cpu",
             ]
