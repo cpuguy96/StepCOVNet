@@ -780,3 +780,77 @@ def test_top_level_third_party_imports_declared_in_pyproject() -> None:
         "Top-level third-party imports not declared in pyproject.toml (.[dev]):\n"
         + "\n".join(violations)
     )
+
+
+def test_ssl_contexts_enforce_tls12_minimum_version() -> None:
+    """Mirror CodeQL py/insecure-protocol: SSLContext builders must enforce TLSv1_2+."""
+    safe_versions = frozenset({"TLSv1_2", "TLSv1_3"})
+    violations: list[str] = []
+
+    def _is_ssl_ctor(call: ast.Call) -> bool:
+        fn = call.func
+        return (
+            isinstance(fn, ast.Attribute)
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id == "ssl"
+            and fn.attr in {"create_default_context", "SSLContext"}
+        )
+
+    def _sets_safe_min_version(block: list[ast.stmt], var_name: str) -> bool:
+        for stmt in block:
+            for node in ast.walk(stmt):
+                if not isinstance(node, ast.Assign):
+                    continue
+                if not isinstance(node.value, ast.Attribute) or (
+                    node.value.attr not in safe_versions
+                ):
+                    continue
+                for tgt in node.targets:
+                    if (
+                        isinstance(tgt, ast.Attribute)
+                        and isinstance(tgt.value, ast.Name)
+                        and tgt.value.id == var_name
+                        and tgt.attr == "minimum_version"
+                    ):
+                        return True
+        return False
+
+    for root in ("src", "tools", "scripts", "deploy", "tests"):
+        root_dir = _REPO_ROOT / root
+        if not root_dir.is_dir():
+            continue
+        for path in sorted(root_dir.rglob("*.py")):
+            rel = path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            hardened_calls: set[int] = set()
+            for container in ast.walk(tree):
+                for attr in ("body", "orelse", "finalbody"):
+                    block = getattr(container, attr, None)
+                    if not isinstance(block, list):
+                        continue
+                    for idx, stmt in enumerate(block):
+                        if (
+                            isinstance(stmt, ast.Assign)
+                            and len(stmt.targets) == 1
+                            and isinstance(stmt.targets[0], ast.Name)
+                            and isinstance(stmt.value, ast.Call)
+                            and _is_ssl_ctor(stmt.value)
+                            and _sets_safe_min_version(
+                                block[idx + 1 :], stmt.targets[0].id
+                            )
+                        ):
+                            hardened_calls.add(id(stmt.value))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and _is_ssl_ctor(node)
+                    and id(node) not in hardened_calls
+                ):
+                    violations.append(
+                        f"{rel}:{node.lineno}: ssl.create_default_context()/SSLContext() "
+                        "must assign to a variable and set .minimum_version = ssl.TLSVersion.TLSv1_2"
+                    )
+
+    assert not violations, (
+        "CodeQL py/insecure-protocol parity violations:\n" + "\n".join(violations)
+    )

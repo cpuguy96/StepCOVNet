@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import dataclasses
 import importlib
+import inspect
 import pathlib
 import socket
 import ssl
@@ -419,10 +420,7 @@ def build_cancellable_opener(
                     tracker.register_socket(raw_sock)
                     self._tunnel()  # type: ignore[attr-defined]
                 server_hostname = tunnel_host or self.host
-                ssl_ctx = (
-                    getattr(self, "_context", None) or ssl.create_default_context()
-                )
-                ssl_sock = ssl_ctx.wrap_socket(
+                ssl_sock = self._context.wrap_socket(  # type: ignore[attr-defined]
                     raw_sock,
                     server_hostname=server_hostname,
                     do_handshake_on_connect=False,
@@ -466,11 +464,12 @@ def build_cancellable_opener(
                 context=getattr(self, "_context", None),
             )
 
-    https_handler = (
-        _TrackedHTTPSHandler(context=context)
-        if context is not None
-        else _TrackedHTTPSHandler()
-    )
+    if context is None:
+        eff_context = ssl.create_default_context()
+        eff_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    else:
+        eff_context = context
+    https_handler = _TrackedHTTPSHandler(context=eff_context)
     return urllib.request.build_opener(
         _TrackedHTTPHandler(),
         https_handler,
@@ -639,6 +638,17 @@ _HOOK_REFCOUNT = 0
 _SCOPES: dict[int, _DownloadScope] = {}
 _INSTALLED: list[tuple[typing.Any, str, typing.Any, typing.Any]] = []
 _REAL_URLOPEN = urllib.request.urlopen
+
+
+def _accepts_kwarg(fn: typing.Any, kwarg_name: str) -> bool:
+    """Return ``True`` if ``fn`` accepts ``kwarg_name`` as a keyword argument."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return kwarg_name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _optional_module(name: str) -> typing.Any | None:
@@ -966,6 +976,7 @@ def _install_hooks_locked(modules: dict[str, typing.Any]) -> None:
 
     if hf_fd is not None and hasattr(hf_fd, "xet_get"):
         orig_xet_get = hf_fd.xet_get
+        supports_tqdm_class = _accepts_kwarg(orig_xet_get, "tqdm_class")
 
         def _wrapped_xet_get(*args: typing.Any, **kwargs: typing.Any) -> typing.Any:
             scope = _current_scope()
@@ -987,7 +998,7 @@ def _install_hooks_locked(modules: dict[str, typing.Any]) -> None:
                 fallback=displayed or "model",
             )
             base_tqdm = kwargs.get("tqdm_class")
-            if kwargs.get("_tqdm_bar") is None:
+            if supports_tqdm_class and kwargs.get("_tqdm_bar") is None:
                 parent_cls = (
                     base_tqdm
                     if base_tqdm is not None

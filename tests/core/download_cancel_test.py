@@ -21,11 +21,17 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-import huggingface_hub.file_download as hf_file_download
 import requests
 import torch.hub
 
 from stepcovnet.core import download_cancel
+
+
+def _tls12_client_context() -> ssl.SSLContext:
+    """Return a default client ``SSLContext`` explicitly enforcing TLS 1.2+."""
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
 
 
 @contextlib.contextmanager
@@ -172,7 +178,7 @@ def _make_socket_http_modules() -> tuple[
             try:
                 if self._pooled_stream is None and parsed.scheme == "https":
                     stream = stream.start_tls(
-                        ssl.create_default_context(),
+                        _tls12_client_context(),
                         server_hostname=host,
                         timeout=self._timeout,
                     )
@@ -733,24 +739,21 @@ class RealHttpCancellationTest(unittest.TestCase):
                 with self.assertRaises(requests.RequestException):
                     requests.get("http://127.0.0.1:1/unreachable", timeout=1.0)
 
-            # Re-check xet_get non-cancelled error passthrough + unscoped passthrough.
+            # Re-check xet_get non-cancelled error passthrough + unscoped passthrough
+            # (both 1.x signature with tqdm_class and 0.x signature without tqdm_class).
             def _boom_xet(**_kw: object) -> None:
                 raise ValueError("xet failed")
 
+            fake_hf_fd = types.SimpleNamespace(xet_get=_boom_xet)
             unscoped_seen: list[bool] = []
             with (
-                mock.patch.object(
-                    hf_file_download,
-                    "xet_get",
-                    side_effect=_boom_xet,
-                    autospec=True,
-                ),
+                _override_sys_module("huggingface_hub.file_download", fake_hf_fd),
                 download_cancel.cancellable_third_party_downloads(threading.Event()),
             ):
                 with self.assertRaises(ValueError):
-                    hf_file_download.xet_get(
+                    fake_hf_fd.xet_get(
                         incomplete_path=pathlib.Path("/tmp/a.incomplete"),
-                        xet_file_data=object(),  # type: ignore[arg-type]
+                        xet_file_data=object(),
                         headers={},
                         expected_size=10,
                         displayed_filename="a.bin",
@@ -758,9 +761,9 @@ class RealHttpCancellationTest(unittest.TestCase):
 
                 def _call_unscoped_xet() -> None:
                     try:
-                        hf_file_download.xet_get(
+                        fake_hf_fd.xet_get(
                             incomplete_path=pathlib.Path("/tmp/b.incomplete"),
-                            xet_file_data=object(),  # type: ignore[arg-type]
+                            xet_file_data=object(),
                             headers={},
                         )
                     except ValueError:
@@ -770,6 +773,45 @@ class RealHttpCancellationTest(unittest.TestCase):
                 t_xet.start()
                 t_xet.join(timeout=3.0)
             self.assertEqual(unscoped_seen, [True])
+
+            # huggingface-hub 0.x xet_get has NO tqdm_class parameter; hook must not
+            # inject tqdm_class when unsupported (nor when inspect.signature fails).
+            v0_calls: list[dict[str, object]] = []
+
+            def _hf0_xet_get(
+                *,
+                incomplete_path: pathlib.Path,
+                xet_file_data: object,
+                headers: dict[str, str],
+                expected_size: int | None = None,
+                displayed_filename: str | None = None,
+                _tqdm_bar: object = None,
+            ) -> None:
+                v0_calls.append(
+                    {
+                        "incomplete_path": incomplete_path,
+                        "xet_file_data": xet_file_data,
+                        "headers": headers,
+                        "expected_size": expected_size,
+                        "displayed_filename": displayed_filename,
+                        "_tqdm_bar": _tqdm_bar,
+                    }
+                )
+
+            fake_hf0_fd = types.SimpleNamespace(xet_get=_hf0_xet_get)
+            with (
+                _override_sys_module("huggingface_hub.file_download", fake_hf0_fd),
+                download_cancel.cancellable_third_party_downloads(threading.Event()),
+            ):
+                fake_hf0_fd.xet_get(
+                    incomplete_path=pathlib.Path("/tmp/v0.incomplete"),
+                    xet_file_data=object(),
+                    headers={},
+                    expected_size=123,
+                    displayed_filename="v0.bin",
+                )
+            self.assertEqual(len(v0_calls), 1)
+            self.assertFalse(download_cancel._accepts_kwarg(object(), "tqdm_class"))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -796,14 +838,31 @@ class RealHttpCancellationTest(unittest.TestCase):
             cancel_ev.set()
             bar.update(500_000)
 
+        class _FakeTqdm:
+            def __init__(
+                self,
+                *,
+                total: int | None = None,
+                disable: bool = False,
+                initial: int = 0,
+            ) -> None:
+                del disable
+                self.total = total
+                self.n = initial
+
+            def update(self, n: int | float | None = 1) -> None:
+                if n is not None:
+                    self.n += int(n)
+
+        fake_hf_fd = types.SimpleNamespace(xet_get=_fake_xet_get)
+        fake_hf_utils = types.SimpleNamespace(tqdm=_FakeTqdm)
         fake_xet_mod = types.SimpleNamespace(
             _GLOBAL_XET_HOLDER=types.SimpleNamespace(_session=object()),
             abort_xet_session=lambda: xet_aborted.append(True),
         )
         with (
-            mock.patch.object(
-                hf_file_download, "xet_get", side_effect=_fake_xet_get, autospec=True
-            ),
+            _override_sys_module("huggingface_hub.file_download", fake_hf_fd),
+            _override_sys_module("huggingface_hub.utils", fake_hf_utils),
             _override_sys_module("huggingface_hub.utils._xet", fake_xet_mod),
             download_cancel.cancellable_third_party_downloads(
                 cancel_ev,
@@ -811,11 +870,11 @@ class RealHttpCancellationTest(unittest.TestCase):
             ),
             self.assertRaises(download_cancel.DownloadCancelledError),
         ):
-            hf_file_download.xet_get(
+            fake_hf_fd.xet_get(
                 incomplete_path=pathlib.Path(
                     "/tmp/models--OpenMuQ--MuQ-large-msd-iter/blobs/abc.incomplete"
                 ),
-                xet_file_data=object(),  # type: ignore[arg-type]
+                xet_file_data=object(),
                 headers={},
                 expected_size=1_000_000,
                 displayed_filename="model.safetensors",
@@ -996,16 +1055,15 @@ class RealHttpCancellationTest(unittest.TestCase):
         def _raise_ki(**_kw: object) -> None:
             raise KeyboardInterrupt
 
+        fake_ki_fd = types.SimpleNamespace(xet_get=_raise_ki)
         with (
-            mock.patch.object(
-                hf_file_download, "xet_get", side_effect=_raise_ki, autospec=True
-            ),
+            _override_sys_module("huggingface_hub.file_download", fake_ki_fd),
             download_cancel.cancellable_third_party_downloads(threading.Event()),
             self.assertRaises(KeyboardInterrupt),
         ):
-            hf_file_download.xet_get(
+            fake_ki_fd.xet_get(
                 incomplete_path=pathlib.Path("/tmp/k.incomplete"),
-                xet_file_data=object(),  # type: ignore[arg-type]
+                xet_file_data=object(),
                 headers={},
             )
 
@@ -1427,6 +1485,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                 s_srv1, s_srv2 = socket.socketpair()
                 try:
                     ctx_plain = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    ctx_plain.minimum_version = ssl.TLSVersion.TLSv1_2
                     srv_ssl = ctx_plain.wrap_socket(
                         s_srv1, server_side=True, do_handshake_on_connect=False
                     )
@@ -1440,7 +1499,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                 c_sock.settimeout(0.1)
                 try:
                     with self.assertRaises(OSError):
-                        ssl.create_default_context().wrap_socket(
+                        _tls12_client_context().wrap_socket(
                             c_sock, server_hostname="localhost"
                         )
                 finally:
@@ -1459,7 +1518,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                         )
                     ):
                         ss.start_tls(
-                            ssl_context=ssl.create_default_context(),
+                            ssl_context=_tls12_client_context(),
                             server_hostname="localhost",
                             timeout=0.1,
                         )
@@ -1512,7 +1571,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                             return_value=None,
                             autospec=True,
                         ):
-                            ok_ssl = ssl.create_default_context().wrap_socket(
+                            ok_ssl = _tls12_client_context().wrap_socket(
                                 s_w1, server_hostname="localhost"
                             )
                             ok_ssl.close()
@@ -1536,7 +1595,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                             ),
                             self.assertRaises(download_cancel.DownloadCancelledError),
                         ):
-                            ssl.create_default_context().wrap_socket(
+                            _tls12_client_context().wrap_socket(
                                 s_w3, server_hostname="localhost"
                             )
                     finally:
@@ -1546,7 +1605,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                     s_w5, s_w6 = socket.socketpair()
                     try:
                         with self.assertRaises(download_cancel.DownloadCancelledError):
-                            ssl.create_default_context().wrap_socket(
+                            _tls12_client_context().wrap_socket(
                                 s_w5,
                                 server_hostname="localhost",
                                 do_handshake_on_connect=False,
@@ -1794,14 +1853,28 @@ class RealHttpCancellationTest(unittest.TestCase):
                 bar.update(None)
                 bar.update(10)
 
+            class _VarTqdm:
+                def __init__(
+                    self,
+                    *,
+                    total: int | None = None,
+                    disable: bool = False,
+                    initial: int = 0,
+                ) -> None:
+                    del disable
+                    self.total = total
+                    self.n = initial
+
+                def update(self, n: int | float | None = 1) -> None:
+                    if n is not None:
+                        self.n += int(n)
+
+            fake_var_fd = types.SimpleNamespace(xet_get=_xet_variants)
+            fake_var_utils = types.SimpleNamespace(tqdm=_VarTqdm)
             with (
+                _override_sys_module("huggingface_hub.utils", fake_var_utils),
                 _override_sys_module("huggingface_hub.utils._xet", fake_xet),
-                mock.patch.object(
-                    hf_file_download,
-                    "xet_get",
-                    side_effect=_xet_variants,
-                    autospec=True,
-                ),
+                _override_sys_module("huggingface_hub.file_download", fake_var_fd),
                 download_cancel.cancellable_third_party_downloads(ev_xet),
             ):
                 # Unscoped sibling thread calls get_xet_session -> passthrough.
@@ -1817,21 +1890,21 @@ class RealHttpCancellationTest(unittest.TestCase):
                 self.assertEqual(unscoped_sess, [True])
 
                 # _tqdm_bar passed, non-type tqdm_class, and update(None).
-                hf_file_download.xet_get(
+                fake_var_fd.xet_get(
                     incomplete_path=pathlib.Path("/tmp/a.inc"),
-                    xet_file_data=object(),  # type: ignore[arg-type]
+                    xet_file_data=object(),
                     headers={},
                     _tqdm_bar=object(),
                 )
-                hf_file_download.xet_get(
+                fake_var_fd.xet_get(
                     incomplete_path=pathlib.Path("/tmp/a.inc"),
-                    xet_file_data=object(),  # type: ignore[arg-type]
+                    xet_file_data=object(),
                     headers={},
-                    tqdm_class=123,  # type: ignore[arg-type]
+                    tqdm_class=123,
                 )
-                hf_file_download.xet_get(
+                fake_var_fd.xet_get(
                     incomplete_path=pathlib.Path("/tmp/a.inc"),
-                    xet_file_data=object(),  # type: ignore[arg-type]
+                    xet_file_data=object(),
                     headers={},
                     expected_size=100,
                 )
@@ -1839,9 +1912,9 @@ class RealHttpCancellationTest(unittest.TestCase):
                 # Generic exception after cancel -> abort + DownloadCancelledError.
                 mode_uo["m"] = "xet_generic_cancel"
                 with self.assertRaises(download_cancel.DownloadCancelledError):
-                    hf_file_download.xet_get(
+                    fake_var_fd.xet_get(
                         incomplete_path=pathlib.Path("/tmp/a.inc"),
-                        xet_file_data=object(),  # type: ignore[arg-type]
+                        xet_file_data=object(),
                         headers={},
                     )
 
