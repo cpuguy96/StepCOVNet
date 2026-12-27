@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import heapq
+import json
+import math
 import os
 import pathlib
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import pytest
+
+_SHARD_WEIGHTS_PATH = (
+    pathlib.Path(__file__).resolve().with_name("ci_shard_weights.json")
+)
 
 
 def _rotated_shard_index(idx: int, shard_count: int) -> int:
@@ -29,6 +36,60 @@ def _rotated_shard_index(idx: int, shard_count: int) -> int:
     """
     row, col = divmod(idx, shard_count)
     return (col + row) % shard_count
+
+
+def _load_shard_weights(path: pathlib.Path | None = None) -> dict[str, float]:
+    """Load optional per-test / per-file CI duration weights for LPT sharding."""
+    target = _SHARD_WEIGHTS_PATH if path is None else path
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    weights: dict[str, float] = {}
+    for key, val in raw.items():
+        if (
+            isinstance(key, str)
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+        ):
+            fval = float(val)
+            if math.isfinite(fval) and fval > 0.0:
+                weights[key] = fval
+    return weights
+
+
+def _lookup_item_weight(
+    nodeid: str, item_weights: Mapping[str, float] | None
+) -> float | None:
+    """Resolve a positive finite duration weight for ``nodeid`` or its file path."""
+    if not item_weights:
+        return None
+    norm = nodeid.replace("\\", "/")
+    raw = item_weights.get(norm)
+    if raw is None:
+        raw = item_weights.get(norm.split("::", 1)[0])
+    if (
+        isinstance(raw, (int, float))
+        and not isinstance(raw, bool)
+        and math.isfinite(float(raw))
+        and float(raw) > 0.0
+    ):
+        return float(raw)
+    return None
+
+
+def _interleave_buckets(
+    selected: Sequence[pytest.Item], n_buckets: int
+) -> list[pytest.Item]:
+    """Interleave ``selected`` items round-robin across ``n_buckets`` buckets."""
+    if not selected or n_buckets <= 1:
+        return list(selected)
+    buckets: list[list[pytest.Item]] = [[] for _ in range(n_buckets)]
+    for idx, it in enumerate(selected):
+        buckets[idx % n_buckets].append(it)
+    return [it for bucket in buckets for it in bucket]
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -55,37 +116,73 @@ def partition_and_interleave_items(
     n_buckets: int = 12,
     shard_index: int = 0,
     shard_count: int = 0,
+    item_weights: Mapping[str, float] | None = None,
 ) -> list[pytest.Item]:
-    """Shard items deterministically and interleave across xdist buckets."""
-    selected = list(items)
+    """Shard items deterministically (LPT when weights exist) and order for xdist."""
     if shard_count > 1:
         if not (1 <= shard_index <= shard_count):
             raise pytest.UsageError(
                 f"--shard-index must be in 1..{shard_count}, got {shard_index}"
             )
-        selected = [
-            it
-            for idx, it in enumerate(selected)
-            if _rotated_shard_index(idx, shard_count) == shard_index - 1
-        ]
     elif shard_count == 1 and shard_index not in (0, 1):
         raise pytest.UsageError(
             f"--shard-index must be 1 when --shard-count=1, got {shard_index}"
         )
 
-    if not selected or n_buckets <= 1:
-        return selected
+    weighted: list[tuple[float, str, int, pytest.Item]] = []
+    unweighted: list[pytest.Item] = []
+    for idx, it in enumerate(items):
+        weight = _lookup_item_weight(it.nodeid, item_weights)
+        if weight is not None:
+            weighted.append((weight, it.nodeid, idx, it))
+        else:
+            unweighted.append(it)
 
-    buckets: list[list[pytest.Item]] = [[] for _ in range(n_buckets)]
-    for idx, it in enumerate(selected):
-        buckets[idx % n_buckets].append(it)
-    return [it for bucket in buckets for it in bucket]
+    if not weighted:
+        selected = list(items)
+        if shard_count > 1:
+            selected = [
+                it
+                for idx, it in enumerate(selected)
+                if _rotated_shard_index(idx, shard_count) == shard_index - 1
+            ]
+        return _interleave_buckets(selected, n_buckets)
+
+    weighted.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+
+    if shard_count <= 1:
+        heavy_first = [entry[3] for entry in weighted]
+        return heavy_first + _interleave_buckets(unweighted, n_buckets)
+
+    # Greedy LPT min-heap bin-packing keeps every shard balanced and places the
+    # heaviest tests first in each shard for pytest-xdist --dist=worksteal.
+    heap: list[tuple[float, int]] = [(0.0, s) for s in range(shard_count)]
+    heapq.heapify(heap)
+    loads = [0.0] * shard_count
+    shards_weighted: list[list[pytest.Item]] = [[] for _ in range(shard_count)]
+    for weight, _, _, it in weighted:
+        cur_load, shard_i = heapq.heappop(heap)
+        shards_weighted[shard_i].append(it)
+        next_load = cur_load + weight
+        loads[shard_i] = next_load
+        heapq.heappush(heap, (next_load, shard_i))
+
+    rank_to_shard = [
+        shard_i for _, shard_i in sorted((loads[s], s) for s in range(shard_count))
+    ]
+    target = shard_index - 1
+    target_unweighted = [
+        it
+        for u_idx, it in enumerate(unweighted)
+        if rank_to_shard[_rotated_shard_index(u_idx, shard_count)] == target
+    ]
+    return shards_weighted[target] + _interleave_buckets(target_unweighted, n_buckets)
 
 
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Apply optional CI sharding and interleave collected tests across workers."""
+    """Apply optional CI sharding and LPT ordering across xdist workers."""
     shard_index = int(config.getoption("--shard-index"))
     shard_count = int(config.getoption("--shard-count"))
     n_buckets = 4 if shard_count > 1 else 12
@@ -94,6 +191,7 @@ def pytest_collection_modifyitems(
         n_buckets=n_buckets,
         shard_index=shard_index,
         shard_count=shard_count,
+        item_weights=_load_shard_weights(),
     )
 
 
