@@ -72,7 +72,7 @@ def test_parse_args_with_preset_champion_populates_defaults(
     assert args.arrow_blend_mode == "probs"
     assert args.arrow_meta_stacker_path is not None
     assert args.arrow_meta_stacker_path.endswith(
-        "meta_stacker_mg_clean_drumsim3m_kindcal_s1jit15_ss15_nll.pt"
+        "meta_stacker_mg_clean_drumsim4m_slot3_kindcal_s1jit15_ss15_nll.pt"
     )
     assert args.selection_note_kind_temperature == pytest.approx(0.45)
     assert args.selection_stream_jump_damping == pytest.approx(0.0)

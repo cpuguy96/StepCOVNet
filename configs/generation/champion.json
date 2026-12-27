@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.26-hpss88-3mg",
-  "description": "EXP-20261226-02 Stage-1 vocal-free accompaniment HPSS (accomp_hpss48, tr_dim=88) upgrade across all 3 multigenre abp015 slots (C4->H1 Conformer, C6->H5 Axial2D, C7->H3 UNet-DeltaNet; 40% tr_dim=88 weight, keeping 8 S1 + 8 S2 + Stage-2A + Best-of-8 verifier unchanged at thr=0.505; selected strictly on general ID via tools/research/candidate_gate.py --strict with zero Blind OOD tuning). Canonical 5-suite seed=42 N=8 gate: 5-suite E2E 0.90958 (+4.16b), 3-OOD E2E 0.90564 (+2.72b), ev20 +3.4b/+2.7b, ev50 +4.1b/+3.6b, KA +13.7b/+3.5b, K4 +25.1b/+35.8b, JF1 +21.3b/+7.7b, HF1 +58.7b/+14.9b, hold_sustain_db +332.9b/+101.2b, Viol=0, SMCol=0, Mono=1.000.",
+  "version": "2026.12.27-s2-drumsim4m",
+  "description": "EXP-20261227-01 Stage-2 Slot 3 exact-twin drum_local_sim KD upgrade (k4_ddcl_attn2_2048u_muq_hdur_drum_local_sim_clean_kd_multigenre_local, K4-TTA NLL 0.81569->0.80297 [-127.2b]) + refit 228v 5-fold MetaStacker (OOF NLL 0.724145->0.723154 [-9.91b], new all-time record; raising Stage-2 drum_local_sim weight from 50.5%->64.9% across ITGPT/DeltaNet/DDCL-Attn2 while keeping shipped TPU GLA in Slot 2 after falsifying non-KD GLA drum_local_sim; 8 S1 + 8 S2 + Stage-2A + Best-of-8 unchanged; selected strictly on 2-seed [42,137] General ID via tools/research/candidate_gate.py --strict with zero Blind OOD tuning). Canonical 5-suite seed=42 N=8 gate vs 2026.12.26-hpss88-3mg: swept 3/3 Blind OOD (ood_cute +5.67b, ood_sweet3 +2.58b, blind_mg_ood +6.31b), 3-OOD E2E 0.90613 (+4.85b), 5-suite E2E 0.90980 (+2.24b), KA +8.3b/+11.4b, HF1 +21.4b/+26.2b, Style +6.4b/+18.6b, Viol=0, SMCol=0, Mono=1.000.",
   "stage1": {
     "models": [
       {
@@ -89,9 +89,9 @@
         "sha256": "1d08e1471af4747c90ede66040169f3572099ca7b468534d9ad3317c44bb02f9"
       },
       {
-        "path": "models/release/stage2/k4_ddcl_attn2_2048u_muq_hdur_clean_kd_multigenre_local/best_ema.pt",
+        "path": "models/release/stage2/k4_ddcl_attn2_2048u_muq_hdur_drum_local_sim_clean_kd_multigenre_local/best_ema.pt",
         "weight": 0.1439,
-        "sha256": "13022bb73d21efaf3d3f7deb0049d25b99502e4fe504197660961611a84db2e9"
+        "sha256": "03cc25a8aefbeb4dd9cb17c7b1ee99f2509009151d437418d9a2230ae14ef8e7"
       },
       {
         "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_octave_multigenre_tpu/best_ema.pt",
@@ -115,7 +115,7 @@
       }
     ],
     "blend_mode": "probs",
-    "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_drumsim3m_kindcal_s1jit15_ss15_nll.pt",
+    "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_drumsim4m_slot3_kindcal_s1jit15_ss15_nll.pt",
     "decoding": {
       "s1_hold_end_alpha": 1.0,
       "s1_hold_end_center": 0.85,
@@ -165,6 +165,6 @@
       "selection_trill_penalty": 1.0
     },
     "kind_planner_sha256": "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
-    "meta_stacker_sha256": "c4285722bd3126dd7bacaa51a4089046c864fb4a62e85d7b0f5f52c2400587be"
+    "meta_stacker_sha256": "d45bdf50dc073ed0ecdcc2418feb739d0ed6064d0b8805706cd156de6d0bc5f1"
   }
 }

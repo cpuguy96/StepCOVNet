@@ -73,7 +73,7 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
-        self.assertEqual(champ.version, "2026.12.26-hpss88-3mg")
+        self.assertEqual(champ.version, "2026.12.27-s2-drumsim4m")
         self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
         self.assertEqual(fast.version, "2026.12.24-jump-unlock")
