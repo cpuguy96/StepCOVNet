@@ -45,7 +45,12 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261226-04](journal/2026-12-26/JRN-20261226-04.md) | 2026-12-26 16:12:55 | steering | Enforce generalization-first pre-OOD candidate selection gate (tools/research/candidate_gate.py) to prevent user-reported song overfitting and adaptive Blind OOD fallback |
+| [JRN-20261226-03](journal/2026-12-26/JRN-20261226-03.md) | 2026-12-26 13:39:54 | steering | Eliminate Stage1Axial2DNet 28.6% conv1D_NCHW_wgrad_general bottleneck (1.50x speedup) and enforce automatic op-level CUDA profiling on saturated-util slow epochs |
+| [JRN-20261226-02](journal/2026-12-26/JRN-20261226-02.md) | 2026-12-26 07:13:35 | bugfix | Fix multi-suite Phase-2 -> Phase-1 CUDA OOM via Stage-2A planner release, pre-STFT SSL offload, and cuFFT/cuDNN CUDA->CPU OOM fallback |
 | [JRN-20261226-01](journal/2026-12-26/JRN-20261226-01.md) | 2026-12-26 15:37:30 | steering | Fix Windows MSIX WindowsApps uv.exe Access Denied in v2.1.1 and promote branded Microsoft Store download button rule |
+| [JRN-20261225-09](journal/2026-12-25/JRN-20261225-09.md) | 2026-12-25 22:33:42 | bugfix | Fix Stage-1 opening-beat downbeat drops, <65ms triplet-vs-8th collisions / 16th-stream holes, Stage-2 legal-mask fast jump-overlap avoidance, and Best-of-N perf budget scaling |
+| [JRN-20261225-08](journal/2026-12-25/JRN-20261225-08.md) | 2026-12-25 19:00:00 | bugfix | Fix Stage-2 hold-jack / drum-repeat / 3-panel-hand bugs and Stage-B Best-of-8 jack-spam selection exposed by Cinderella Romance |
 | [JRN-20261225-07](journal/2026-12-25/JRN-20261225-07.md) | 2026-12-25 11:39:00 | steering | Close three clean-checkout CI parity gaps (gitignored web/worker/lib, undeclared simfile import, and gitignored ui_dist doc check) |
 | [JRN-20261225-06](journal/2026-12-25/JRN-20261225-06.md) | 2026-12-25 10:45:59 | steering | Overhaul StepCOVNet paper, 7-figure suite, web sync, and codify glob-scoped paper-writing rule + mechanical hygiene guard |
 | [JRN-20261225-05](journal/2026-12-25/JRN-20261225-05.md) | 2026-12-25 03:02:00 | steering | Prune hand-rolled workflow shell-lexer bloat into strict single-command allowlist and codify structural guardrail policy |
@@ -60,9 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261224-02](journal/2026-12-24/JRN-20261224-02.md) | 2026-12-24 12:12:00 | steering | Promote reference-free 5-dimension musicality & choreography metrics across audit_generated_charts and eval_e2e_charts with playtest-to-metric skill rule |
 | [JRN-20261224-01](journal/2026-12-24/JRN-20261224-01.md) | 2026-12-24 06:30:00 | escape-ratchet | Cap Stage-2 _aux_cache RAM via lock-free SimpleQueue weakref LRU, fix resumed steady_epoch & Phase-1 watchdog floor, and promote 2026.12.24-jump-unlock |
 | [JRN-20261223-05](journal/2026-12-23/JRN-20261223-05.md) | 2026-12-23 23:14:00 | ci-parity | Isolate per-worker NUMBA_CACHE_DIR in pytest conftest and fix dead librosa mock in regularize_test |
-| [JRN-20261223-04](journal/2026-12-23/JRN-20261223-04.md) | 2026-12-23 22:38:00 | steering | Enforce proactive non-GPU overlap and mid-loop mutation guard in wsl-gpu-stepcovnet plus playtest fix stack and cross-suite VRAM eviction |
-| [JRN-20261223-03](journal/2026-12-23/JRN-20261223-03.md) | 2026-12-23 16:41:22 | fix | Ship 3-part E2E eval speedup stack (per-row fast-transition sweep fusion, per-member Stage-1 float32 cache, and single-process multi-suite runner) with blind-audit hardening |
-| [JRN-20261223-02](journal/2026-12-23/JRN-20261223-02.md) | 2026-12-23 14:38:22 | fix | Close eval_e2e vs generate.py fast-transition parity skew, widen compiled CUDA solo decoding, and harden preset/sweep/scoring guard boundaries |
-| [JRN-20261223-01](journal/2026-12-23/JRN-20261223-01.md) | 2026-12-23 09:33:15 | ci-parity | Expand pre_submit --no-cov coverage gate to tools/ and reverse importers, fix intro_holds boundary test, and cap CI concurrency at 18 |
-| [JRN-20261222-11](journal/2026-12-22/JRN-20261222-11.md) | 2026-12-22 22:03:00 | steering | Replace sequential GPU E2E loops for Stage-1 decode knobs with 100x+ faster pure-CPU Stage-1 decode sweep CLI |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

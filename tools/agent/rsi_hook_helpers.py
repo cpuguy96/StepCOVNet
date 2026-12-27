@@ -187,7 +187,9 @@ _AUDIT_LINE_HINTS = (
 )
 
 
-def tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
+def tail_transcript_rows(
+    transcript_path: str, *, max_bytes: int = TAIL_READ_BYTES
+) -> list[dict[str, Any]]:
     """Read recent JSONL rows from the tail of ``transcript_path`` quickly."""
     path = pathlib.Path(transcript_path) if transcript_path else None
     if path is None or not path.is_file():
@@ -195,8 +197,8 @@ def tail_transcript_rows(transcript_path: str) -> list[dict[str, Any]]:
     try:
         size = path.stat().st_size
         with path.open("rb") as fh:
-            if size > TAIL_READ_BYTES:
-                fh.seek(size - TAIL_READ_BYTES)
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
                 fh.readline()
             raw = fh.read().decode("utf-8", errors="replace")
     except OSError:

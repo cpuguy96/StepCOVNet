@@ -6,6 +6,11 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261223-04](2026-12-23/JRN-20261223-04.md) | 2026-12-23 22:38:00 | steering | Enforce proactive non-GPU overlap and mid-loop mutation guard in wsl-gpu-stepcovnet plus playtest fix stack and cross-suite VRAM eviction |
+| [JRN-20261223-03](2026-12-23/JRN-20261223-03.md) | 2026-12-23 16:41:22 | fix | Ship 3-part E2E eval speedup stack (per-row fast-transition sweep fusion, per-member Stage-1 float32 cache, and single-process multi-suite runner) with blind-audit hardening |
+| [JRN-20261223-02](2026-12-23/JRN-20261223-02.md) | 2026-12-23 14:38:22 | fix | Close eval_e2e vs generate.py fast-transition parity skew, widen compiled CUDA solo decoding, and harden preset/sweep/scoring guard boundaries |
+| [JRN-20261223-01](2026-12-23/JRN-20261223-01.md) | 2026-12-23 09:33:15 | ci-parity | Expand pre_submit --no-cov coverage gate to tools/ and reverse importers, fix intro_holds boundary test, and cap CI concurrency at 18 |
+| [JRN-20261222-11](2026-12-22/JRN-20261222-11.md) | 2026-12-22 22:03:00 | steering | Replace sequential GPU E2E loops for Stage-1 decode knobs with 100x+ faster pure-CPU Stage-1 decode sweep CLI |
 | [JRN-20261222-10](2026-12-22/JRN-20261222-10.md) | 2026-12-22 17:16:00 | steering | Enforce separate variant=GPU vs variant=TPU V5E1 concurrent Colab pools, GPU 412 diagnostic hint, and k4_itgpt train_ss_prob ratchet |
 | [JRN-20261222-09](2026-12-22/JRN-20261222-09.md) | 2026-12-22 13:45:00 | steering | Enforce human-made StepMania pack export hygiene (sibling media/lyrics, clean #TITLE prefix stripping, and zero stray files in output/) |
 | [JRN-20261222-08](2026-12-22/JRN-20261222-08.md) | 2026-12-22 13:12:00 | steering | Enforce Turn-1 perf-watch telemetry, early 60-90s log scan, and champion superbatch arm cap on all GPU/eval swarms plus 8.15x vectorized Stage-2A scoring |

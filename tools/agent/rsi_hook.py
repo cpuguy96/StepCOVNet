@@ -12,6 +12,7 @@ import re
 import sys
 from typing import Any
 
+from tools.agent import rsi_hang_guard
 from tools.agent import rsi_hook_helpers as _h
 
 # Re-exported for compatibility with tests and downstream threshold checks.
@@ -218,6 +219,18 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
 
     if _POWERSHELL_RE.search(cmd):
         return {"decision": "allow"}
+    if rsi_hang_guard.has_unwrapped_wsl_exe(cmd):
+        return {
+            "decision": "deny",
+            "reason": (
+                "[RSI-HOOK:WSL-EXE-TIMEOUT] Wrap WSL2 `/mnt/<drive>/.../*.exe` "
+                "interop calls (such as `gh.exe` or `git-credential-manager.exe`) "
+                "with an explicit OS `timeout --kill-after=5 <sec>` and set "
+                "`NotificationTimeoutSeconds` on `run_command` (or prefer native "
+                "Python/GitHub REST helpers like `tools.ci.github_ci_http`) — "
+                "WSL2 Windows `.exe` calls can hang indefinitely without exiting."
+            ),
+        }
     segs = _h.split_shell_segments(cmd)
     if any(_COLAB_EXEC_RE.search(s) and not _OS_TIMEOUT_RE.search(s) for s in segs):
         return {
@@ -473,6 +486,30 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                 "timers/status calls like schedule do not resolve anomalies). "
                 "Measure live state (vmstat/ps/nvidia-smi/1-item timing), fix "
                 "mechanically, and verify before stopping."
+            ),
+        }
+
+    wait_rows = _h.tail_transcript_rows(
+        transcript_path, max_bytes=_h.MAX_AUDIT_SCAN_BYTES
+    )
+    unwatched_subs, unwatched_tasks = rsi_hang_guard.find_unwatched_waits(wait_rows)
+    if unwatched_subs or unwatched_tasks:
+        parts: list[str] = []
+        if unwatched_subs:
+            parts.append(f"subagent(s) {', '.join(unwatched_subs)}")
+        if unwatched_tasks:
+            parts.append(f"background task(s) {', '.join(unwatched_tasks)}")
+        first_target = unwatched_subs[0] if unwatched_subs else unwatched_tasks[0]
+        return {
+            "decision": "continue",
+            "reason": (
+                f"[RSI-HOOK:UNWATCHED-WAIT] Stopping while waiting on "
+                f"{' and '.join(parts)} without an active bounded watchdog timer "
+                f"(<= {rsi_hang_guard.MAX_WATCHDOG_SECONDS}s). Before waiting, call "
+                f'`schedule(DurationSeconds=300, TimerCondition="{first_target}", '
+                'Prompt="Check hung subagent/task via manage_subagents/manage_task '
+                '+ transcript tail; kill and pivot if stalled.")` (or kill any '
+                "unneeded/hung job) so silent hangs cannot block the user."
             ),
         }
     return {}
