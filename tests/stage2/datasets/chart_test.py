@@ -202,6 +202,47 @@ class SelectionDatasetsChartTest(unittest.TestCase):
                 chart._MOTIF_V3_MAX_CACHE_BYTES_CEILING,
             )
         chart._host_mem_total_bytes.cache_clear()
+        with mock.patch.object(
+            chart, "host_mem_total_bytes", return_value=16 * 1024**3, autospec=True
+        ):
+            self.assertEqual(
+                chart._motif_v3_cache_budget_bytes(),
+                chart._MOTIF_V3_MIN_CACHE_BYTES,
+            )
+        with mock.patch.object(
+            chart, "host_mem_total_bytes", return_value=18 * 1024**3, autospec=True
+        ):
+            self.assertEqual(
+                chart._motif_v3_cache_budget_bytes(),
+                chart._MOTIF_V3_MIN_CACHE_BYTES,
+            )
+        with mock.patch.object(
+            chart, "host_mem_total_bytes", return_value=18 * 1024**3 + 1, autospec=True
+        ):
+            self.assertEqual(
+                chart._motif_v3_cache_budget_bytes(),
+                chart._MOTIF_V3_MAX_CACHE_BYTES_CEILING,
+            )
+        with mock.patch.object(
+            chart, "host_mem_total_bytes", return_value=32 * 1024**3, autospec=True
+        ):
+            self.assertEqual(
+                chart._motif_v3_cache_budget_bytes(),
+                chart._MOTIF_V3_MAX_CACHE_BYTES_CEILING,
+            )
+        for mem_val, expected_low in (
+            (None, False),
+            (0, False),
+            (-1, False),
+            (16 * 1024**3, True),
+            (18 * 1024**3, True),
+            (18 * 1024**3 + 1, False),
+            (32 * 1024**3, False),
+        ):
+            with mock.patch.object(
+                chart, "host_mem_total_bytes", return_value=mem_val, autospec=True
+            ):
+                self.assertIs(chart.is_low_ram_host(), expected_low)
 
         # LRU record edge cases: oversized entry, overwrite same key, dead weakref,
         # unknown touch key, and clear key absent from LRU.

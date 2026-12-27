@@ -21,6 +21,8 @@ from stepcovnet.stage2.datasets import audio
 
 _MOTIF_V3_MAX_CACHE_BYTES_CEILING = int(2.0 * 1024**3)
 _MOTIF_V3_MIN_CACHE_BYTES = int(512 * 1024**2)
+LOW_RAM_HOST_THRESHOLD_BYTES = int(18 * 1024**3)
+_MOTIF_V3_LOW_RAM_HOST_THRESHOLD = LOW_RAM_HOST_THRESHOLD_BYTES
 _MOTIF_V3_RAM_FRACTION = 0.15
 _MOTIF_V3_LRU_LOCK = threading.Lock()
 _MOTIF_V3_LRU: collections.OrderedDict[
@@ -33,7 +35,8 @@ _MOTIF_V3_DEAD_QUEUE: queue.SimpleQueue[
 
 
 @functools.lru_cache(maxsize=1)
-def _host_mem_total_bytes() -> int | None:
+def host_mem_total_bytes() -> int | None:
+    """Return total host RAM in bytes from ``/proc/meminfo``, or ``None``."""
     try:
         with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as handle:
             for line in handle:
@@ -45,6 +48,15 @@ def _host_mem_total_bytes() -> int | None:
     except (OSError, ValueError):
         return None
     return None
+
+
+_host_mem_total_bytes = host_mem_total_bytes
+
+
+def is_low_ram_host() -> bool:
+    """Return True when physical host RAM is known and <= ``LOW_RAM_HOST_THRESHOLD_BYTES``."""
+    total_bytes = host_mem_total_bytes()
+    return total_bytes is not None and 0 < total_bytes <= LOW_RAM_HOST_THRESHOLD_BYTES
 
 
 def _motif_v3_cache_budget_bytes() -> int:
@@ -62,9 +74,11 @@ def _motif_v3_cache_budget_bytes() -> int:
                 return max(0, int(raw_mb * 1024 * 1024))
         except ValueError:
             pass
-    total_bytes = _host_mem_total_bytes()
+    total_bytes = host_mem_total_bytes()
     if total_bytes is None or total_bytes <= 0:
         return _MOTIF_V3_MAX_CACHE_BYTES_CEILING
+    if total_bytes <= LOW_RAM_HOST_THRESHOLD_BYTES:
+        return _MOTIF_V3_MIN_CACHE_BYTES
     return min(
         _MOTIF_V3_MAX_CACHE_BYTES_CEILING,
         max(_MOTIF_V3_MIN_CACHE_BYTES, int(total_bytes * _MOTIF_V3_RAM_FRACTION)),

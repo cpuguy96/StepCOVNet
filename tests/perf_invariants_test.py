@@ -419,3 +419,53 @@ class PerfInvariantsTest(unittest.TestCase):
                 [],
                 msg=f"{arch_name} invoked large depthwise Conv1d(k>=16, groups=C): {conv_calls}",
             )
+
+    def test_motif_v3_avoids_mxu_padded_1xd_matmul_and_uses_dtype_bmm_scatter(
+        self,
+    ) -> None:
+        """MotifV3CandidateHead must avoid 1xD@DxK matmul and run single bf16 bmm on TPU."""
+        from unittest import mock
+
+        import torch
+
+        from stepcovnet.stage2.models import motif_v3_head
+
+        head = motif_v3_head.MotifV3CandidateHead(
+            hidden_dim=16,
+            cand_dim=10,
+            v3_dim=16,
+            n_heads=2,
+            dropout=0.0,
+            use_attention=True,
+            use_pointer_copy=True,
+        ).to(dtype=torch.bfloat16)
+        head.eval()
+        h = torch.randn(4, 16, 16, dtype=torch.bfloat16)
+        cf = torch.randn(4, 16, 6, 10, dtype=torch.bfloat16)
+        ct = torch.randint(0, 256, (4, 16, 6, 4))
+        cv = torch.ones(4, 16, 6, dtype=torch.bool)
+
+        matmul_calls: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+        bmm_dtypes: list[torch.dtype] = []
+        orig_matmul = torch.matmul
+        orig_bmm = torch.bmm
+
+        def _spy_matmul(a: torch.Tensor, b: torch.Tensor, *args, **kwargs):
+            matmul_calls.append((tuple(a.shape), tuple(b.shape)))
+            return orig_matmul(a, b, *args, **kwargs)
+
+        def _spy_bmm(a: torch.Tensor, b: torch.Tensor, *args, **kwargs):
+            bmm_dtypes.append(a.dtype)
+            return orig_bmm(a, b, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                motif_v3_head.runtime, "is_tpu_device", return_value=True, autospec=True
+            ),
+            mock.patch.object(torch, "matmul", side_effect=_spy_matmul, autospec=True),
+            mock.patch.object(torch, "bmm", side_effect=_spy_bmm, autospec=True),
+        ):
+            _, ptr_logits = head(h, cf, ct, cv)
+        self.assertEqual(ptr_logits.dtype, torch.float32)
+        self.assertEqual(matmul_calls, [])
+        self.assertEqual(bmm_dtypes, [torch.bfloat16])

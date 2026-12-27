@@ -24,6 +24,7 @@ class _ChunkedBmmScatterAdd(torch.autograd.Function):
         probs: torch.Tensor,
         n_classes: int,
         chunk_rows: int,
+        bmm_dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         """Scatter ``probs`` along last dim into ``n_classes`` buckets."""
         ctx.save_for_backward(flat_targets)
@@ -31,26 +32,37 @@ class _ChunkedBmmScatterAdd(torch.autograd.Function):
         k = int(probs.shape[-1])
         flat_t = flat_targets.reshape(-1, k)
         flat_p = probs.reshape(-1, k)
+        eff_dtype = bmm_dtype if bmm_dtype is not None else flat_p.dtype
         n_rows = int(flat_p.shape[0])
         if n_rows <= chunk_rows:
-            oh = nn_func.one_hot(flat_t, n_classes).to(flat_p.dtype)
-            out = torch.bmm(flat_p.unsqueeze(1), oh).squeeze(1)
+            oh = nn_func.one_hot(flat_t, n_classes).to(eff_dtype)
+            out = torch.bmm(flat_p.to(eff_dtype).unsqueeze(1), oh).squeeze(1)
         else:
             chunks: list[torch.Tensor] = []
             for start in range(0, n_rows, chunk_rows):
                 end = min(n_rows, start + chunk_rows)
-                oh = nn_func.one_hot(flat_t[start:end], n_classes).to(flat_p.dtype)
-                chunks.append(torch.bmm(flat_p[start:end].unsqueeze(1), oh).squeeze(1))
+                oh = nn_func.one_hot(flat_t[start:end], n_classes).to(eff_dtype)
+                chunks.append(
+                    torch.bmm(flat_p[start:end].to(eff_dtype).unsqueeze(1), oh).squeeze(
+                        1
+                    )
+                )
             out = torch.cat(chunks, dim=0)
-        return out.reshape(*orig_shape, n_classes)
+        return out.to(flat_p.dtype).reshape(*orig_shape, n_classes)
 
     @staticmethod
     def backward(  # type: ignore[override]
         ctx: Any, grad_out: torch.Tensor
-    ) -> tuple[None, torch.Tensor, None, None]:
+    ) -> tuple[None, torch.Tensor, None, None, None]:
         """Gather upstream class gradients back onto candidate slots."""
         (flat_targets,) = ctx.saved_tensors
-        return None, torch.gather(grad_out, dim=-1, index=flat_targets), None, None
+        return (
+            None,
+            torch.gather(grad_out, dim=-1, index=flat_targets),
+            None,
+            None,
+            None,
+        )
 
 
 class MotifV3CandidateHead(nn.Module):
@@ -186,9 +198,11 @@ class MotifV3CandidateHead(nn.Module):
         has_any = valid.any(dim=-1, keepdim=True)  # (B, L, 1)
         has_any_f = has_any.to(h.dtype)
 
-        safe_valid = valid.clone()
         if k_cap > 0:
-            safe_valid[..., 0] = safe_valid[..., 0] | (~has_any[..., 0])
+            slot0 = torch.arange(k_cap, device=h.device).view(1, 1, k_cap) == 0
+            safe_valid = valid | ((~has_any) & slot0)
+        else:
+            safe_valid = valid
 
         h_normed = self.h_norm(h)
         c_emb = self.cand_mlp(cand_feats.to(h.dtype))
@@ -205,29 +219,17 @@ class MotifV3CandidateHead(nn.Module):
                 and self.attn_out_norm is not None
                 and self.attn_gate is not None
             )
-            q = self.q_proj(h_normed).view(b, seq_len, self.n_heads, 1, self.head_dim)
-            k = (
-                self.k_proj(c_emb)
-                .view(b, seq_len, k_cap, self.n_heads, self.head_dim)
-                .permute(0, 1, 3, 2, 4)
-            )
-            v = (
-                self.v_proj(c_emb)
-                .view(b, seq_len, k_cap, self.n_heads, self.head_dim)
-                .permute(0, 1, 3, 2, 4)
-            )
-            scores = torch.matmul(q, k.transpose(-2, -1)).squeeze(-2) / math.sqrt(
-                float(self.head_dim)
-            )
-            scores = scores + self.cand_bias(c_emb).permute(0, 1, 3, 2)
-            scores = scores.masked_fill(~safe_valid[:, :, None, :], -1e4)
-            attn = torch.softmax(scores.float(), dim=-1).to(h.dtype)
-            attn = attn * valid[:, :, None, :].to(h.dtype)
-            ctx = (
-                torch.matmul(attn.unsqueeze(-2), v)
-                .squeeze(-2)
-                .reshape(b, seq_len, self.v3_dim)
-            )
+            # Elementwise dot + weighted sum avoids (1 x D_h) @ (D_h x K)
+            # 128x128 TPU MXU padding waste and 5D transposes across K candidates.
+            q = self.q_proj(h_normed).view(b, seq_len, 1, self.n_heads, self.head_dim)
+            k = self.k_proj(c_emb).view(b, seq_len, k_cap, self.n_heads, self.head_dim)
+            v = self.v_proj(c_emb).view(b, seq_len, k_cap, self.n_heads, self.head_dim)
+            scores = (q * k).sum(dim=-1) * (1.0 / math.sqrt(float(self.head_dim)))
+            scores = scores + self.cand_bias(c_emb)
+            scores = scores.masked_fill(~safe_valid.unsqueeze(-1), -1e4)
+            attn = torch.softmax(scores.float(), dim=-2).to(h.dtype)
+            attn = attn * valid.unsqueeze(-1).to(h.dtype)
+            ctx = (attn.unsqueeze(-1) * v).sum(dim=-3).reshape(b, seq_len, self.v3_dim)
             attn_out = self.attn_out_norm(self.attn_drop(self.out_proj(ctx)))
             gate = torch.sigmoid(self.attn_gate(h_normed)) * has_any_f
             h_out = h + gate * attn_out
@@ -282,8 +284,13 @@ class MotifV3CandidateHead(nn.Module):
                     b_orig, seq_len, 4 * k_cap * 4
                 )
                 if runtime.is_tpu_device(h.device):
+                    tpu_chunk = 8192 if h.dtype == torch.bfloat16 else 2048
                     copy_delta = _ChunkedBmmScatterAdd.apply(
-                        canon_targets, canon_probs, constants.N_ARROW_CLASSES, 2048
+                        canon_targets,
+                        canon_probs,
+                        constants.N_ARROW_CLASSES,
+                        tpu_chunk,
+                        h.dtype,
                     )
                 else:
                     copy_delta = canon_probs.new_zeros(
@@ -291,8 +298,13 @@ class MotifV3CandidateHead(nn.Module):
                     ).scatter_add(-1, canon_targets, canon_probs)
             else:
                 if runtime.is_tpu_device(h.device):
+                    tpu_chunk = 8192 if h.dtype == torch.bfloat16 else 2048
                     copy_dist = _ChunkedBmmScatterAdd.apply(
-                        flat_targets, k4_probs, constants.N_ARROW_CLASSES, 2048
+                        flat_targets,
+                        k4_probs,
+                        constants.N_ARROW_CLASSES,
+                        tpu_chunk,
+                        h.dtype,
                     )
                 else:
                     copy_dist = k4_probs.new_zeros(

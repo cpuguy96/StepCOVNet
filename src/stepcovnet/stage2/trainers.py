@@ -24,6 +24,7 @@ from stepcovnet.stage2 import (
     scheduled_sampling,
 )
 from stepcovnet.stage2.datasets import aux_disk_cache
+from stepcovnet.stage2.datasets import chart as chart_mod
 from stepcovnet.stage2.trainers_eval import (
     EpochEvalState,
     run_epoch_validation_and_checkpoints,
@@ -315,7 +316,7 @@ def train_selection(
 
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
-    pin_mem = target_device.type == "cuda"
+    pin_mem = target_device.type == "cuda" and not chart_mod.is_low_ram_host()
     tpu_sync_every = max(1, int(run_cfg.tpu_sync_every_steps))
     compile_tail = bool(is_tpu and run_cfg.tpu_compile_step_tail)
     compile_loss_tail = bool(
@@ -737,8 +738,7 @@ def train_selection(
                 use_dual_ema=use_dual_ema,
                 state=eval_state,
             )
-            if is_tpu and should_eval:
-                gc.collect()
+            aux_disk_cache._malloc_trim()
 
             if (epoch + 1) == steady_ep:
                 print(
