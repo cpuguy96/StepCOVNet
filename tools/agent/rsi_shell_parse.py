@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import re
@@ -48,7 +49,7 @@ _COMMIT_VALUE_OPTS = frozenset(
         "--into-name",
     }
 )
-_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$", re.DOTALL)
 _ARITH_PREFIX_KEYWORDS = frozenset(
     {"if", "elif", "while", "until", "!", "for", "then", "do", "else", "time"}
 )
@@ -341,14 +342,28 @@ def split_shell_segments(cmd: str) -> list[str]:
 
 
 def _tokenize_segment(seg: str) -> list[str]:
-    try:
-        return shlex.split(seg, comments=False, posix=True)
-    except ValueError:
-        return seg.split()
+    stream = io.StringIO(seg)
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    tokens: list[str] = []
+    while True:
+        pos = stream.tell() - len(getattr(lexer, "pushback", ()))
+        try:
+            tok = lexer.get_token()
+        except ValueError:
+            tokens.extend(seg[max(0, pos) :].split())
+            break
+        if tok is None:
+            break
+        tokens.append(tok)
+    return tokens
 
 
-def parse_git_invocation(seg: str) -> tuple[dict[str, str], str, list[str]] | None:
-    """Return ``(env_vars, subcmd, rest)`` if ``seg`` executes git, else ``None``."""
+def resolve_segment_executable(
+    seg: str,
+) -> tuple[dict[str, str], str, list[str]] | None:
+    """Strip leading env/command wrappers and return ``(env_vars, exe, rest)``."""
     tokens = _tokenize_segment(seg)
     env_vars: dict[str, str] = {}
     i = 0
@@ -387,11 +402,22 @@ def parse_git_invocation(seg: str) -> tuple[dict[str, str], str, list[str]] | No
                 break
             continue
         break
-    if i >= len(tokens) or pathlib.PurePosixPath(tokens[i]).name != "git":
+    if i >= len(tokens):
         return None
-    i += 1
-    while i < len(tokens):
-        gt = tokens[i]
+    return (env_vars, tokens[i], tokens[i + 1 :])
+
+
+def parse_git_invocation(seg: str) -> tuple[dict[str, str], str, list[str]] | None:
+    """Return ``(env_vars, subcmd, rest)`` if ``seg`` executes git, else ``None``."""
+    resolved = resolve_segment_executable(seg)
+    if resolved is None:
+        return None
+    env_vars, exe, args = resolved
+    if pathlib.PurePosixPath(exe).name != "git":
+        return None
+    i = 0
+    while i < len(args):
+        gt = args[i]
         if gt in _GIT_INFO_OPTS:
             return None
         if gt in _GIT_VALUE_GLOBAL_OPTS:
@@ -400,7 +426,7 @@ def parse_git_invocation(seg: str) -> tuple[dict[str, str], str, list[str]] | No
         if gt.startswith("-") and gt != "--":
             i += 1
             continue
-        return (env_vars, gt, tokens[i + 1 :])
+        return (env_vars, gt, args[i + 1 :])
     return None
 
 

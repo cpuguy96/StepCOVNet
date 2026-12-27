@@ -4,6 +4,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import time
 
 from tools.agent import rsi_hang_guard, rsi_hook
 
@@ -26,6 +27,8 @@ def test_has_unwrapped_wsl_exe_and_pre_tool_use_guard() -> None:
         'env --unset=FOO "/mnt/d/tools/gh.exe" pr view',
         r"/mnt/c/Program\ Files/GitHub\ CLI/gh.exe auth status",
         "command /mnt/c/tools/git-credential-manager.exe --version",
+        '"/mnt/c/Program Files/GitHub CLI/gh.exe" "unclosed',
+        'FOO="a\nb" /mnt/c/tools/gh.exe',
     ):
         assert rsi_hang_guard.has_unwrapped_wsl_exe(bad_cmd) is True, bad_cmd
         out = rsi_hook.dispatch_hook(
@@ -44,6 +47,7 @@ def test_has_unwrapped_wsl_exe_and_pre_tool_use_guard() -> None:
         'command -v "/mnt/c/Program Files/GitHub CLI/gh.exe"',
         "command -V /mnt/c/tools/gh.exe",
         "python3 -c \"print('/mnt/c/foo.exe')\"",
+        "\"'/mnt/c/tools/gh.exe'\"",
         "FOO=1 ",
         "   ",
     ):
@@ -55,6 +59,15 @@ def test_has_unwrapped_wsl_exe_and_pre_tool_use_guard() -> None:
             }
         )
         assert out["decision"] == "allow"
+
+    # ReDoS regression guard (CodeQL py/redos alert #51): adversarial repeated '\\!'
+    # input must finish in linear time (<0.5s even under coverage tracing; old regex
+    # already took ~4s at N=25).
+    t0 = time.monotonic()
+    assert (
+        rsi_hang_guard.has_unwrapped_wsl_exe("/mnt/c/" + r"\!" * 2000 + ".x") is False
+    )
+    assert (time.monotonic() - t0) < 0.5
 
 
 def test_parse_helpers_handle_raw_json_and_malformed_values() -> None:

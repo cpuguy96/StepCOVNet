@@ -71,6 +71,18 @@ def test_parse_git_invocation_env_command_flags_and_skip_checks() -> None:
     assert rsp.parse_git_invocation("echo hello") is None
     assert rsp.parse_git_invocation("   ") is None
     assert rsp.parse_git_invocation("env") is None
+    assert rsp.resolve_segment_executable("FOO=1 command -- /mnt/c/app.exe arg") == (
+        {"FOO": "1"},
+        "/mnt/c/app.exe",
+        ["arg"],
+    )
+    assert rsp.resolve_segment_executable(
+        'FOO="a\nb" "/mnt/c/Program Files/app.exe" "unclosed'
+    ) == (
+        {"FOO": "a\nb"},
+        "/mnt/c/Program Files/app.exe",
+        ['"unclosed'],
+    )
 
     assert (
         rsp.has_skip_flag(

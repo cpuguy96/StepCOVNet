@@ -15,18 +15,7 @@ from tools.agent import rsi_shell_parse
 
 MAX_WATCHDOG_SECONDS = 900
 
-_ENV_PREFIX_RE = re.compile(r"^(?:[A-Z_][A-Z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+)+")
-_COMMAND_LOOKUP_RE = re.compile(r"^command\s+(?:-[a-zA-Z]*[vV])(?:\s|$)")
-_WRAPPER_PREFIX_RE = re.compile(
-    r"^(?:command(?:\s+(?:--?|-[A-Za-z]+))*|"
-    r"env(?:\s+(?:(?:-[uCS]|--(?:unset|chdir|split-string))\s+\S+|"
-    r"--(?:unset|chdir|split-string)=\S+|--?|-[A-Za-z]+))*)\s+"
-)
-_WSL_EXE_HEAD_RE = re.compile(
-    r"""^(?:"/mnt/[a-zA-Z]/[^"\n]*?\.exe"|'/mnt/[a-zA-Z]/[^'\n]*?\.exe'|/mnt/[a-zA-Z]/(?:\\.|[^\s"'])*?\.exe)(?:\s|$)""",
-    re.IGNORECASE,
-)
-_OS_TIMEOUT_HEAD_RE = re.compile(r"^(?:/usr/bin/|/bin/)?timeout(?:\s|$)")
+_TIMEOUT_EXES = frozenset({"timeout", "/usr/bin/timeout", "/bin/timeout"})
 _BG_TASK_ID_RE = re.compile(
     r"^(?:Created At:[^\n]*\n)?Tool is running as a background task with task id:\s*([^\s\\]+)"
 )
@@ -91,25 +80,29 @@ def _parse_str_list(value: Any) -> list[str]:
     return []
 
 
+def _is_wsl_exe_path(token: str) -> bool:
+    """Return True if ``token`` is a ``/mnt/<drive>/.../*.exe`` path (O(N), no regex)."""
+    low = token.lower()
+    return (
+        len(low) >= 11
+        and low.startswith("/mnt/")
+        and low[5].isascii()
+        and low[5].isalpha()
+        and low[6] == "/"
+        and low.endswith(".exe")
+    )
+
+
 def has_unwrapped_wsl_exe(cmd: str) -> bool:
     """Return True if any shell segment executes a ``/mnt/<drive>/*.exe`` without ``timeout``."""
     for seg in rsi_shell_parse.split_shell_segments(cmd):
-        head = seg.lstrip()
-        is_lookup = False
-        while True:
-            if m_env := _ENV_PREFIX_RE.match(head):
-                head = head[m_env.end() :].lstrip()
-                continue
-            if _COMMAND_LOOKUP_RE.match(head):
-                is_lookup = True
-                break
-            if m_wrap := _WRAPPER_PREFIX_RE.match(head):
-                head = head[m_wrap.end() :].lstrip()
-                continue
-            break
-        if is_lookup or _OS_TIMEOUT_HEAD_RE.match(head):
+        resolved = rsi_shell_parse.resolve_segment_executable(seg)
+        if resolved is None:
             continue
-        if _WSL_EXE_HEAD_RE.match(head):
+        _, exe, _ = resolved
+        if exe in _TIMEOUT_EXES:
+            continue
+        if _is_wsl_exe_path(exe):
             return True
     return False
 
