@@ -31,6 +31,7 @@ import {
   MIN_SPEED,
   needsAudioReload,
   resolveTransportShortcut,
+  runCustomExportZip,
   SPEED_STEP,
   stepTrackIndex,
   triggerTapHaptic,
@@ -120,6 +121,7 @@ export default function ChartPreviewer({
   onApplySuggestedOffset,
   onTapHaptic,
   onFinishResult,
+  onExportZip,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
@@ -227,6 +229,8 @@ export default function ChartPreviewer({
   onTapHapticRef.current = onTapHaptic;
   const onFinishResultRef = useRef(onFinishResult);
   onFinishResultRef.current = onFinishResult;
+  const onExportZipRef = useRef(onExportZip);
+  onExportZipRef.current = onExportZip;
   const onExitPlayAlongRef = useRef(onExitPlayAlong);
   onExitPlayAlongRef.current = onExitPlayAlong;
   const speedRef = useRef<number>(speed);
@@ -1809,6 +1813,20 @@ export default function ChartPreviewer({
   };
 
   const handleDownloadZip = async () => {
+    const customExport = onExportZipRef.current;
+    if (customExport) {
+      await runCustomExportZip(customExport, {
+        isBusy: () => downloadingRef.current,
+        setBusy: (busy) => {
+          downloadingRef.current = busy;
+          if (isMountedRef.current) {
+            setDownloading(busy);
+          }
+        },
+        onErrorToast: (msg) => onStatusToastRef.current?.(msg),
+      });
+      return;
+    }
     if (downloadingRef.current) return;
     downloadingRef.current = true;
     setDownloading(true);

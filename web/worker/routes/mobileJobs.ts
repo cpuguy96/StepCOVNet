@@ -28,8 +28,11 @@ const POLL_UPSTREAM_TIMEOUT_MS = 15_000;
 
 export const ALLOWED_MOBILE_ORIGINS: ReadonlySet<string> = new Set([
   "https://localhost",
-  "http://localhost",
   "capacitor://localhost",
+]);
+
+export const ALLOWED_MOBILE_DEV_ORIGINS: ReadonlySet<string> = new Set([
+  "http://localhost",
   "http://127.0.0.1:5175",
   "http://localhost:5175",
 ]);
@@ -49,13 +52,17 @@ interface CorsCheckResult {
   headers: Record<string, string>;
 }
 
-function checkMobileCors(request: Request): CorsCheckResult {
+function checkMobileCors(request: Request, env: MobileJobsEnv): CorsCheckResult {
   const origin = request.headers.get("Origin");
   if (origin === null) {
     return { allowed: true, headers: {} };
   }
   const trimmed = origin.trim();
-  if (!ALLOWED_MOBILE_ORIGINS.has(trimmed)) {
+  const isDevEnabled = Boolean(env.MOBILE_DEV_SECRET?.trim());
+  const isAllowed =
+    ALLOWED_MOBILE_ORIGINS.has(trimmed) ||
+    (isDevEnabled && ALLOWED_MOBILE_DEV_ORIGINS.has(trimmed));
+  if (!isAllowed) {
     return { allowed: false, headers: {} };
   }
   return {
@@ -263,7 +270,7 @@ export async function handleMobileChallenge(
   request: Request,
   env: MobileJobsEnv,
 ): Promise<Response> {
-  const cors = checkMobileCors(request);
+  const cors = checkMobileCors(request, env);
   if (!cors.allowed) {
     logMobileEvent("warn", {
       event: "mobile_cors_rejected",
@@ -333,7 +340,7 @@ export async function handleMobileJobCreate(
   env: MobileJobsEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
-  const cors = checkMobileCors(request);
+  const cors = checkMobileCors(request, env);
   if (!cors.allowed) {
     logMobileEvent("warn", {
       event: "mobile_cors_rejected",
@@ -547,7 +554,7 @@ export async function handleMobileJobPoll(
   rawId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
-  const cors = checkMobileCors(request);
+  const cors = checkMobileCors(request, env);
   if (!cors.allowed) {
     logMobileEvent("warn", {
       event: "mobile_cors_rejected",

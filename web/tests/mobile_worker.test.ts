@@ -17,6 +17,7 @@ import {
   POLL_MINUTE_LIMIT,
 } from "../worker/lib/rateLimit";
 import {
+  ALLOWED_MOBILE_DEV_ORIGINS,
   ALLOWED_MOBILE_ORIGINS,
   handleMobileChallenge,
   handleMobileJobCreate,
@@ -426,7 +427,10 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
     const { kv, store } = createMemoryKv();
     const env = fullMobileEnv({ RATE_LIMIT_KV: kv });
 
-    for (const origin of ALLOWED_MOBILE_ORIGINS) {
+    for (const origin of [
+      ...ALLOWED_MOBILE_ORIGINS,
+      ...ALLOWED_MOBILE_DEV_ORIGINS,
+    ]) {
       const preflight = await handleMobileChallenge(
         new Request("https://stepcov.net/api/mobile/challenge", {
           method: "OPTIONS",
@@ -566,6 +570,128 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
     );
     expect(rejected.status).toBe(403);
     expect(rejected.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("restricts dev browser origins to MOBILE_DEV_SECRET-configured envs while always allowing production origins", async () => {
+    expect([...ALLOWED_MOBILE_ORIGINS].sort()).toEqual([
+      "capacitor://localhost",
+      "https://localhost",
+    ]);
+    expect([...ALLOWED_MOBILE_DEV_ORIGINS].sort()).toEqual([
+      "http://127.0.0.1:5175",
+      "http://localhost",
+      "http://localhost:5175",
+    ]);
+
+    const prodEnvs = [
+      fullMobileEnv({ MOBILE_DEV_SECRET: undefined }),
+      fullMobileEnv({ MOBILE_DEV_SECRET: "   " }),
+    ];
+    for (const prodEnv of prodEnvs) {
+      // Production origins and missing Origin remain allowed on all routes
+      for (const origin of ALLOWED_MOBILE_ORIGINS) {
+        const ch = await handleMobileChallenge(
+          new Request("https://stepcov.net/api/mobile/challenge", {
+            method: "OPTIONS",
+            headers: { Origin: origin },
+          }),
+          prodEnv,
+        );
+        expect(ch.status).toBe(204);
+        expect(ch.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+
+        const cr = await handleMobileJobCreate(
+          new Request("https://stepcov.net/api/mobile/jobs", {
+            method: "OPTIONS",
+            headers: { Origin: origin },
+          }),
+          prodEnv,
+        );
+        expect(cr.status).toBe(204);
+        expect(cr.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+
+        const pl = await handleMobileJobPoll(
+          new Request("https://stepcov.net/api/mobile/jobs/mob_1234", {
+            method: "OPTIONS",
+            headers: { Origin: origin },
+          }),
+          prodEnv,
+          "mob_1234",
+        );
+        expect(pl.status).toBe(204);
+        expect(pl.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+      }
+
+      // No Origin header remains allowed in production
+      const noOriginCh = await handleMobileChallenge(
+        new Request("https://stepcov.net/api/mobile/challenge", {
+          headers: { "CF-Connecting-IP": "198.51.100.77" },
+        }),
+        prodEnv,
+      );
+      expect(noOriginCh.status).toBe(200);
+      expect(noOriginCh.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+      // Local dev browser origins must be rejected with 403 in pure production
+      for (const devOrigin of ALLOWED_MOBILE_DEV_ORIGINS) {
+        const ch = await handleMobileChallenge(
+          new Request("https://stepcov.net/api/mobile/challenge", {
+            headers: { Origin: devOrigin },
+          }),
+          prodEnv,
+        );
+        expect(ch.status).toBe(403);
+        expect(ch.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+        const cr = await handleMobileJobCreate(
+          new Request("https://stepcov.net/api/mobile/jobs", {
+            method: "OPTIONS",
+            headers: { Origin: devOrigin },
+          }),
+          prodEnv,
+        );
+        expect(cr.status).toBe(403);
+        expect(cr.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+        const pl = await handleMobileJobPoll(
+          new Request("https://stepcov.net/api/mobile/jobs/mob_1234", {
+            headers: { Origin: devOrigin },
+          }),
+          prodEnv,
+          "mob_1234",
+        );
+        expect(pl.status).toBe(403);
+        expect(pl.headers.get("Access-Control-Allow-Origin")).toBeNull();
+      }
+    }
+
+    // With MOBILE_DEV_SECRET configured, http://127.0.0.1:5175 is allowed
+    const devEnv = fullMobileEnv({ MOBILE_DEV_SECRET: "dev-secret-abc" });
+    const devCh = await handleMobileChallenge(
+      new Request("https://stepcov.net/api/mobile/challenge", {
+        headers: {
+          Origin: "http://127.0.0.1:5175",
+          "CF-Connecting-IP": "198.51.100.78",
+        },
+      }),
+      devEnv,
+    );
+    expect(devCh.status).toBe(200);
+    expect(devCh.headers.get("Access-Control-Allow-Origin")).toBe(
+      "http://127.0.0.1:5175",
+    );
+
+    const devCreatePreflight = await handleMobileJobCreate(
+      new Request("https://stepcov.net/api/mobile/jobs", {
+        method: "OPTIONS",
+        headers: { Origin: "http://127.0.0.1:5175" },
+      }),
+      devEnv,
+    );
+    expect(devCreatePreflight.status).toBe(204);
+    expect(devCreatePreflight.headers.get("Access-Control-Allow-Origin")).toBe(
+      "http://127.0.0.1:5175",
+    );
   });
 
   it("authenticates POST /api/mobile/jobs with MOBILE_DEV_SECRET and rejects unset/wrong/empty secrets", async () => {

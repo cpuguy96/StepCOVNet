@@ -6,8 +6,10 @@ import {
   clampAudioOffsetMs,
   computeSuggestedAudioOffsetMs,
   createFinishResultReporter,
+  isExportCancelledError,
   MAX_AUDIO_OFFSET_MS,
   MIN_AUDIO_OFFSET_MS,
+  runCustomExportZip,
   SUGGESTED_OFFSET_THRESHOLD_MS,
   triggerTapHaptic,
 } from "../src/components/chart/chartConstants";
@@ -354,9 +356,126 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         onApplySuggestedOffset: () => {},
         onTapHaptic: () => {},
         onFinishResult: () => {},
+        onExportZip: () => {},
       }),
     );
     expect(playHtml).toContain("Start Play Along");
     expect(playHtml).toContain("4-panel dance pads");
+  });
+});
+
+describe("onExportZip custom export routing", () => {
+  it("detects share/export cancellation errors cleanly", () => {
+    const abortErr = new Error("User aborted");
+    abortErr.name = "AbortError";
+    expect(isExportCancelledError(abortErr)).toBe(true);
+    expect(isExportCancelledError(new Error("Share canceled"))).toBe(true);
+    expect(isExportCancelledError(new Error("Export cancelled by user"))).toBe(
+      true,
+    );
+    expect(isExportCancelledError({ code: "ERR_CANCELED" })).toBe(true);
+    expect(isExportCancelledError("Share canceled")).toBe(true);
+    expect(isExportCancelledError(new Error("Disk full"))).toBe(false);
+    expect(isExportCancelledError(null)).toBe(false);
+  });
+
+  it("toggles busy state, guards re-entrancy, suppresses cancellation, and toasts real errors", async () => {
+    let busy = false;
+    const busyTransitions: boolean[] = [];
+    const toasts: string[] = [];
+    const exportSpy = vi.fn(async () => {});
+
+    const ok = await runCustomExportZip(exportSpy, {
+      isBusy: () => busy,
+      setBusy: (next) => {
+        busy = next;
+        busyTransitions.push(next);
+      },
+      onErrorToast: (msg) => toasts.push(msg),
+    });
+    expect(ok).toBe(true);
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(busyTransitions).toEqual([true, false]);
+    expect(toasts).toEqual([]);
+
+    // Re-entrant call while busy is ignored
+    busy = true;
+    const skipped = await runCustomExportZip(exportSpy, {
+      isBusy: () => busy,
+      setBusy: (next) => {
+        busy = next;
+      },
+      onErrorToast: (msg) => toasts.push(msg),
+    });
+    expect(skipped).toBe(false);
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    busy = false;
+
+    // Cancellation rejects silently without an error toast
+    const cancelledOk = await runCustomExportZip(
+      async () => {
+        throw new Error("Share canceled");
+      },
+      {
+        isBusy: () => busy,
+        setBusy: (next) => {
+          busy = next;
+        },
+        onErrorToast: (msg) => toasts.push(msg),
+      },
+    );
+    expect(cancelledOk).toBe(false);
+    expect(busy).toBe(false);
+    expect(toasts).toEqual([]);
+
+    // Real failure surfaces a toast and resets busy state
+    const failedOk = await runCustomExportZip(
+      async () => {
+        throw new Error("Storage permission denied");
+      },
+      {
+        isBusy: () => busy,
+        setBusy: (next) => {
+          busy = next;
+        },
+        onErrorToast: (msg) => toasts.push(msg),
+      },
+    );
+    expect(failedOk).toBe(false);
+    expect(busy).toBe(false);
+    expect(toasts).toEqual(["Storage permission denied"]);
+
+    // Non-Error rejection uses fallback message
+    const unknownOk = await runCustomExportZip(
+      async () => {
+        throw 42;
+      },
+      {
+        isBusy: () => busy,
+        setBusy: (next) => {
+          busy = next;
+        },
+        onErrorToast: (msg) => toasts.push(msg),
+      },
+    );
+    expect(unknownOk).toBe(false);
+    expect(busy).toBe(false);
+    expect(toasts).toEqual([
+      "Storage permission denied",
+      "Could not export chart.",
+    ]);
+  });
+
+  it("passes onExportZip prop through ChartPreviewer SSR cleanly", () => {
+    const html = renderToStaticMarkup(
+      createElement(ChartPreviewer, {
+        title: "Export Test",
+        smText: MINIMAL_SM,
+        audioUrl: "https://example.com/audio.mp3",
+        audioFilename: "audio.mp3",
+        onExportZip: async () => {},
+      }),
+    );
+    expect(html).toContain("Export Chart");
   });
 });

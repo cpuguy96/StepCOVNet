@@ -48,6 +48,7 @@ export interface ChartPreviewerProps {
   onApplySuggestedOffset?: (nextOffsetMs: number) => void;
   onTapHaptic?: () => void;
   onFinishResult?: (summary: GameResultsSummary, meta: FinishResultMeta) => void;
+  onExportZip?: () => Promise<void> | void;
 }
 
 export const MIN_SPEED = 0.5;
@@ -121,6 +122,50 @@ export function computeSuggestedAudioOffsetMs(
   const safeCurrent = clampAudioOffsetMs(currentOffsetMs);
   const next = clampAudioOffsetMs(Math.round(safeCurrent + meanOffsetMs));
   return Object.is(next, -0) ? 0 : next;
+}
+
+export function isExportCancelledError(err: unknown): boolean {
+  if (typeof err === "string") {
+    return /\bcancel(?:ed|led|lation)?\b/i.test(err);
+  }
+  if (!err || typeof err !== "object") return false;
+  const record = err as { name?: unknown; message?: unknown; code?: unknown };
+  if (record.name === "AbortError") return true;
+  if (record.code === "ABORT_ERR" || record.code === "ERR_CANCELED") return true;
+  if (
+    typeof record.message === "string" &&
+    /\bcancel(?:ed|led|lation)?\b/i.test(record.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function runCustomExportZip(
+  onExportZip: () => Promise<void> | void,
+  callbacks: {
+    isBusy: () => boolean;
+    setBusy: (busy: boolean) => void;
+    onErrorToast?: (msg: string) => void;
+  },
+): Promise<boolean> {
+  if (callbacks.isBusy()) return false;
+  callbacks.setBusy(true);
+  try {
+    await onExportZip();
+    return true;
+  } catch (err) {
+    if (!isExportCancelledError(err)) {
+      callbacks.onErrorToast?.(
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not export chart.",
+      );
+    }
+    return false;
+  } finally {
+    callbacks.setBusy(false);
+  }
 }
 
 export function triggerTapHaptic(onTapHaptic?: () => void): void {
