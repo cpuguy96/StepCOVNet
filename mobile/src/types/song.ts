@@ -78,4 +78,15 @@ export interface PendingJobRecord {
 export interface AppSettings {
   audioOffsetMs: number;
   hapticsEnabled: boolean;
+  scrollDirection: ScrollDirection;
+  scrollSpeed: number;
+}
+
+export type ScrollDirection = "down" | "up";
+
+export interface PlayLaunchConfig {
+  difficulty: DifficultyName;
+  scrollSpeed: number;
+  scrollDirection: ScrollDirection;
+  autoplay: boolean;
 }

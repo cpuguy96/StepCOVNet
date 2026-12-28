@@ -1,11 +1,14 @@
-import { formatSignedOffsetMs } from "@chart/chartConstants";
+import { formatSignedOffsetMs, formatSpeed } from "@chart/chartConstants";
 import { formatBytes } from "../services/audioValidate";
 import {
   DEFAULT_AUDIO_OFFSET_MS,
   MAX_AUDIO_OFFSET_MS,
+  MAX_SCROLL_SPEED,
   MIN_AUDIO_OFFSET_MS,
+  MIN_SCROLL_SPEED,
+  SCROLL_SPEED_STEP,
 } from "../services/settingsStore";
-import type { AppSettings } from "../types/song";
+import type { AppSettings, ScrollDirection } from "../types/song";
 
 export interface SettingsScreenProps {
   settings: AppSettings;
@@ -14,6 +17,8 @@ export interface SettingsScreenProps {
   clearingCache: boolean;
   onChangeOffset: (nextOffsetMs: number) => void;
   onToggleHaptics: (enabled: boolean) => void;
+  onChangeScrollDirection: (direction: ScrollDirection) => void;
+  onChangeScrollSpeed: (speed: number) => void;
   onClearCache: () => void;
 }
 
@@ -24,6 +29,8 @@ export function SettingsScreen({
   clearingCache,
   onChangeOffset,
   onToggleHaptics,
+  onChangeScrollDirection,
+  onChangeScrollSpeed,
   onClearCache,
 }: SettingsScreenProps) {
   return (
@@ -33,9 +40,86 @@ export function SettingsScreen({
           Settings
         </h1>
         <p className="text-[13px] text-[#94A3B8] mt-0.5">
-          Timing calibration, haptics, and offline storage.
+          Gameplay preferences, timing calibration, and offline storage.
         </p>
       </header>
+
+      {/* Gameplay Preferences */}
+      <section
+        aria-label="Gameplay settings"
+        className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-4"
+      >
+        <div>
+          <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
+            Gameplay
+          </h2>
+          <p className="text-[13px] text-[#94A3B8] mt-0.5">
+            Downscroll drops arrows straight into bottom receptors under your thumbs.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {(["down", "up"] as const).map((dir) => {
+            const active = settings.scrollDirection === dir;
+            return (
+              <button
+                key={dir}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChangeScrollDirection(dir)}
+                className={`min-h-[48px] rounded-xl border text-[14px] font-semibold transition cursor-pointer ${
+                  active
+                    ? "bg-[#2563EB]/25 border-[#38BDF8] text-[#F8FAFC]"
+                    : "bg-[#131927] border-white/[0.12] text-[#94A3B8]"
+                }`}
+              >
+                {dir === "down" ? "Downscroll" : "Upscroll"}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
+          <div>
+            <div className="text-[14px] font-semibold text-[#E2E8F0]">
+              Default Scroll Speed
+            </div>
+            <div className="text-[12px] text-[#94A3B8]">
+              0.5x – 3.0x in 0.25x steps
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label="Decrease default scroll speed"
+              disabled={settings.scrollSpeed <= MIN_SCROLL_SPEED}
+              onClick={() =>
+                onChangeScrollSpeed(settings.scrollSpeed - SCROLL_SPEED_STEP)
+              }
+              className="w-12 h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-bold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+            >
+              -
+            </button>
+            <span
+              aria-live="polite"
+              className="w-16 text-center text-[15px] font-bold sc-mono tabular-nums text-[#38BDF8]"
+            >
+              {formatSpeed(settings.scrollSpeed)}
+            </span>
+            <button
+              type="button"
+              aria-label="Increase default scroll speed"
+              disabled={settings.scrollSpeed >= MAX_SCROLL_SPEED}
+              onClick={() =>
+                onChangeScrollSpeed(settings.scrollSpeed + SCROLL_SPEED_STEP)
+              }
+              className="w-12 h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-bold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* Audio / Visual Latency Offset */}
       <section className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-4">

@@ -1,24 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
-import type { DifficultyName } from "@chart/SmParser";
+import {
+  computeLeadInSec,
+  type FinishResultMeta,
+} from "@chart/chartConstants";
+import type { GameSummary } from "@chart/GameEngine";
+import { parseSm } from "@chart/SmParser";
 import { BottomNav } from "./components/BottomNav";
 import { GenerateScreen, type GeneratePhase } from "./screens/GenerateScreen";
 import { LibraryScreen } from "./screens/LibraryScreen";
 import { PlayAlongScreen } from "./screens/PlayAlongScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
-import type { GameResultsSummary } from "./types/chartBridge";
+import { SongPrepSheet } from "./screens/SongPrepSheet";
 import type {
   AppSettings,
   LibrarySong,
   PendingJobRecord,
   PersonalBest,
+  PlayLaunchConfig,
+  ScrollDirection,
   TabId,
 } from "./types/song";
 import { pickAndValidateAudio, type PickedAudioFile } from "./services/audioPick";
 import { createMobileJob } from "./services/cloudApi";
 import { exportSongAsSmZip, isShareCanceledError } from "./services/exportSm";
-import { libraryStore, loadStarterLibrarySongs } from "./services/libraryStore";
+import {
+  libraryStore,
+  loadStarterLibrarySongs,
+  personalBestKey,
+} from "./services/libraryStore";
 import {
   pendingJobStore,
   resumePendingJob,
@@ -26,14 +37,22 @@ import {
 } from "./services/pendingJobStore";
 import { DEFAULT_SETTINGS, settingsStore } from "./services/settingsStore";
 
+interface ActivePlaySession {
+  song: LibrarySong;
+  config: PlayLaunchConfig;
+  launchId: number;
+}
+
 export default function App() {
+  const isNative = Capacitor.isNativePlatform();
   const [activeTab, setActiveTab] = useState<TabId>("library");
   const [songs, setSongs] = useState<LibrarySong[]>([]);
   const [personalBests, setPersonalBests] = useState<Record<string, PersonalBest>>({});
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [storageBytes, setStorageBytes] = useState<number>(0);
   const [loadingLibrary, setLoadingLibrary] = useState<boolean>(true);
-  const [activePlaySong, setActivePlaySong] = useState<LibrarySong | null>(null);
+  const [prepSong, setPrepSong] = useState<LibrarySong | null>(null);
+  const [activePlay, setActivePlay] = useState<ActivePlaySession | null>(null);
   const [exportingSongId, setExportingSongId] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState<boolean>(false);
 
@@ -50,6 +69,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const resumingRef = useRef<boolean>(false);
+  const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const launchCounterRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -90,6 +111,11 @@ export default function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (sharedAudioRef.current) {
+        sharedAudioRef.current.pause();
+        sharedAudioRef.current.src = "";
+        sharedAudioRef.current = null;
+      }
     };
   }, [refreshLibrary]);
 
@@ -101,7 +127,7 @@ export default function App() {
     }
     const started = Date.now();
     setGenElapsedSec(0);
-    if (Capacitor.isNativePlatform()) {
+    if (isNative) {
       void KeepAwake.keepAwake().catch(() => undefined);
     }
     const id = window.setInterval(() => {
@@ -113,11 +139,11 @@ export default function App() {
     }, 1000);
     return () => {
       window.clearInterval(id);
-      if (Capacitor.isNativePlatform()) {
+      if (isNative) {
         void KeepAwake.allowSleep().catch(() => undefined);
       }
     };
-  }, [genPhase]);
+  }, [genPhase, isNative]);
 
   const runResume = useCallback(
     async (record: PendingJobRecord) => {
@@ -135,7 +161,8 @@ export default function App() {
         showToast(`Saved "${savedMeta.title}" offline.`);
         setActiveTab("library");
         if (playable) {
-          setActivePlaySong(playable);
+          setActivePlay(null);
+          setPrepSong(playable);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Could not resume chart job.";
@@ -254,13 +281,16 @@ export default function App() {
   const handleDeleteSong = useCallback(
     async (song: LibrarySong) => {
       await libraryStore.deleteUserSong(song.id);
-      if (activePlaySong?.id === song.id) {
-        setActivePlaySong(null);
+      if (prepSong?.id === song.id) {
+        setPrepSong(null);
+      }
+      if (activePlay?.song.id === song.id) {
+        setActivePlay(null);
       }
       await refreshLibrary();
       showToast(`Deleted "${song.title}".`);
     },
-    [activePlaySong?.id, refreshLibrary, showToast],
+    [activePlay?.song.id, prepSong?.id, refreshLibrary, showToast],
   );
 
   const handleChangeOffset = useCallback(async (nextOffsetMs: number) => {
@@ -271,13 +301,28 @@ export default function App() {
   const handleApplySuggestedOffset = useCallback(
     (nextOffsetMs: number) => {
       void handleChangeOffset(nextOffsetMs);
-      showToast(`Audio offset updated to ${nextOffsetMs > 0 ? `+${nextOffsetMs}` : nextOffsetMs} ms.`);
+      showToast(
+        `Audio offset updated to ${nextOffsetMs > 0 ? `+${nextOffsetMs}` : nextOffsetMs} ms.`,
+      );
     },
     [handleChangeOffset, showToast],
   );
 
   const handleToggleHaptics = useCallback(async (enabled: boolean) => {
     const saved = await settingsStore.setHapticsEnabled(enabled);
+    setSettings(saved);
+  }, []);
+
+  const handleChangeScrollDirection = useCallback(
+    async (direction: ScrollDirection) => {
+      const saved = await settingsStore.setScrollDirection(direction);
+      setSettings(saved);
+    },
+    [],
+  );
+
+  const handleChangeScrollSpeed = useCallback(async (speed: number) => {
+    const saved = await settingsStore.setScrollSpeed(speed);
     setSettings(saved);
   }, []);
 
@@ -291,12 +336,65 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleLaunchPlay = useCallback(
+    (song: LibrarySong, config: PlayLaunchConfig) => {
+      // Prime & unlock HTMLAudioElement synchronously inside the PLAY tap gesture
+      if (typeof Audio !== "undefined") {
+        const audio = sharedAudioRef.current ?? new Audio();
+        sharedAudioRef.current = audio;
+        audio.setAttribute("playsinline", "true");
+        audio.preload = "auto";
+        if (audio.dataset.scSrc !== song.audioUrl) {
+          audio.src = song.audioUrl;
+          audio.dataset.scSrc = song.audioUrl;
+        }
+        try {
+          audio.currentTime = 0;
+        } catch {
+          // ignore seek before metadata ready
+        }
+        const parsed = song.smText ? parseSm(song.smText) : null;
+        const chart =
+          parsed?.charts.find((c) => c.difficulty === config.difficulty) ??
+          parsed?.charts[parsed.charts.length - 1];
+        const leadIn = computeLeadInSec(chart);
+        if (leadIn <= 0.02) {
+          audio.muted = false;
+          void audio.play().catch(() => undefined);
+        } else {
+          // Grant gesture activation on the element while staying silent during lead-in
+          audio.muted = true;
+          void audio
+            .play()
+            .then(() => {
+              if (audio.muted) {
+                audio.pause();
+                try {
+                  audio.currentTime = 0;
+                } catch {
+                  // ignore
+                }
+                audio.muted = false;
+              }
+            })
+            .catch(() => {
+              audio.muted = false;
+            });
+        }
+      }
+      launchCounterRef.current += 1;
+      setPrepSong(null);
+      setActivePlay({
+        song,
+        config,
+        launchId: launchCounterRef.current,
+      });
+    },
+    [],
+  );
+
   const handleRecordResult = useCallback(
-    (
-      songId: string,
-      summary: GameResultsSummary,
-      meta: { difficulty: DifficultyName; speed: number },
-    ) => {
+    (songId: string, summary: GameSummary, meta: FinishResultMeta) => {
       void libraryStore
         .recordPersonalBest({
           songId,
@@ -309,16 +407,13 @@ export default function App() {
           const all = await libraryStore.getAllPersonalBests();
           setPersonalBests(all);
           if (updated) {
-            showToast(`New personal best: ${summary.grade} (${summary.accuracyPct.toFixed(1)}%)`);
+            showToast(
+              `New personal best: ${summary.grade} (${summary.accuracyPct.toFixed(1)}%)`,
+            );
           }
         });
     },
     [showToast],
-  );
-
-  const trackOptions = useMemo(
-    () => songs.map((s) => ({ id: s.id, title: s.title, bpm: s.bpm })),
-    [songs],
   );
 
   const userSongCount = useMemo(
@@ -326,8 +421,12 @@ export default function App() {
     [songs],
   );
 
-  return (
-    <div className="h-[100dvh] w-full flex flex-col sc-stage-bg text-[#F8FAFC] overflow-hidden">
+  const appShell = (
+    <div
+      className={`${
+        isNative ? "w-full h-[100dvh]" : "sc-phone-shell"
+      } relative flex flex-col sc-stage-bg text-[#F8FAFC] overflow-hidden`}
+    >
       <main className="flex-1 min-h-0 sc-scroll">
         {activeTab === "library" && (
           <LibraryScreen
@@ -335,7 +434,7 @@ export default function App() {
             personalBests={personalBests}
             loading={loadingLibrary}
             exportingSongId={exportingSongId}
-            onPlaySong={setActivePlaySong}
+            onPlaySong={setPrepSong}
             onExportSong={(s) => void handleExportSong(s)}
             onDeleteSong={(s) => void handleDeleteSong(s)}
             onGoToGenerate={() => setActiveTab("generate")}
@@ -369,6 +468,8 @@ export default function App() {
             clearingCache={clearingCache}
             onChangeOffset={(val) => void handleChangeOffset(val)}
             onToggleHaptics={(enabled) => void handleToggleHaptics(enabled)}
+            onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+            onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
             onClearCache={() => void handleClearCache()}
           />
         )}
@@ -380,20 +481,46 @@ export default function App() {
         onSelectTab={setActiveTab}
       />
 
-      {activePlaySong && (
+      {prepSong && !activePlay && (
+        <SongPrepSheet
+          song={prepSong}
+          personalBests={personalBests}
+          defaultScrollSpeed={settings.scrollSpeed}
+          defaultScrollDirection={settings.scrollDirection}
+          onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
+          onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+          onBack={() => setPrepSong(null)}
+          onPlay={handleLaunchPlay}
+        />
+      )}
+
+      {activePlay && (
         <PlayAlongScreen
-          song={activePlaySong}
-          tracks={trackOptions}
+          key={activePlay.launchId}
+          song={activePlay.song}
+          difficulty={activePlay.config.difficulty}
+          scrollSpeed={activePlay.config.scrollSpeed}
+          scrollDirection={activePlay.config.scrollDirection}
+          autoplay={activePlay.config.autoplay}
           audioOffsetMs={settings.audioOffsetMs}
           hapticsEnabled={settings.hapticsEnabled}
-          onSelectTrack={(trackId) => {
-            const next = songs.find((s) => s.id === trackId);
-            if (next) setActivePlaySong(next);
-          }}
+          currentBest={
+            personalBests[
+              personalBestKey(activePlay.song.id, activePlay.config.difficulty)
+            ] ?? null
+          }
+          preUnlockedAudio={sharedAudioRef.current}
+          onChangeAudioOffset={(val) => void handleChangeOffset(val)}
+          onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
           onApplySuggestedOffset={handleApplySuggestedOffset}
           onRecordResult={handleRecordResult}
           onStatusToast={showToast}
-          onExit={() => setActivePlaySong(null)}
+          onOpenSongSetup={() => {
+            const song = activePlay.song;
+            setActivePlay(null);
+            setPrepSong(song);
+          }}
+          onExit={() => setActivePlay(null)}
         />
       )}
 
@@ -401,11 +528,17 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
+          className="absolute bottom-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
         >
           {toast}
         </div>
       )}
     </div>
   );
+
+  if (isNative) {
+    return appShell;
+  }
+
+  return <div className="sc-preview-backdrop">{appShell}</div>;
 }

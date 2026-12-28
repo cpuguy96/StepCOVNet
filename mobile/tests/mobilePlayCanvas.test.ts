@@ -1,0 +1,203 @@
+import { describe, expect, it, vi } from "vitest";
+import { createGameState } from "@chart/GameEngine";
+import type { ParsedNote } from "@chart/SmParser";
+import {
+  MOBILE_QUANT_COLORS,
+  computeJudgmentY,
+  computeMobilePxPerBeat,
+  computeMobileReceptorY,
+  drawMobilePlayCanvas,
+  noteBeatToY,
+  resolveTouchCol,
+} from "../src/components/MobilePlayCanvas";
+
+function createMockCtx() {
+  const grad = { addColorStop: vi.fn() };
+  return {
+    globalAlpha: 1,
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineJoin: "round",
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    clearRect: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn(),
+    arcTo: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    clip: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    scale: vi.fn(),
+    fillText: vi.fn(),
+    strokeText: vi.fn(),
+    drawImage: vi.fn(),
+    createLinearGradient: vi.fn(() => grad),
+    createRadialGradient: vi.fn(() => grad),
+  } as unknown as CanvasRenderingContext2D;
+}
+
+const SAMPLE_NOTES: ParsedNote[] = [
+  { beat: 1, timeSec: 0.5, col: 0, kind: "tap", quant: 4 },
+  { beat: 1.5, timeSec: 0.75, col: 1, kind: "tap", quant: 8 },
+  {
+    beat: 2,
+    timeSec: 1.0,
+    col: 2,
+    kind: "hold",
+    quant: 4,
+    endBeat: 4,
+    endTimeSec: 2.0,
+  },
+  {
+    beat: 2.5,
+    timeSec: 1.25,
+    col: 3,
+    kind: "roll",
+    quant: 16,
+    endBeat: 3.5,
+    endTimeSec: 1.75,
+  },
+  { beat: 3, timeSec: 1.5, col: 0, kind: "mine", quant: 4 },
+];
+
+describe("MobilePlayCanvas geometry", () => {
+  it("places receptors at bottom thumb sweet-spot for downscroll and top for upscroll", () => {
+    const downY = computeMobileReceptorY(780, "down");
+    const upY = computeMobileReceptorY(780, "up");
+    expect(downY).toBe(Math.round(780 * 0.79));
+    expect(upY).toBe(Math.round(780 * 0.17));
+    expect(downY).toBeGreaterThan(upY + 400);
+
+    // Clamping on short screens
+    expect(computeMobileReceptorY(180, "down")).toBe(140);
+    expect(computeMobileReceptorY(180, "up")).toBe(32);
+    expect(computeMobileReceptorY(Number.NaN, "down")).toBe(Math.round(640 * 0.79));
+  });
+
+  it("maps beats downward for downscroll and upward for upscroll", () => {
+    const receptorDown = 600;
+    const pxPerBeat = 200;
+    // Upcoming note enters from top (y < receptorY) and moves DOWN toward receptor
+    const yFarDown = noteBeatToY(4, 2, receptorDown, pxPerBeat, "down");
+    const yNearDown = noteBeatToY(3, 2, receptorDown, pxPerBeat, "down");
+    const yHitDown = noteBeatToY(2, 2, receptorDown, pxPerBeat, "down");
+    expect(yFarDown).toBe(200);
+    expect(yNearDown).toBe(400);
+    expect(yHitDown).toBe(600);
+    expect(yFarDown).toBeLessThan(yNearDown);
+    expect(yNearDown).toBeLessThan(yHitDown);
+
+    // Upscroll: upcoming note enters from bottom (y > receptorY) and moves UP toward receptor
+    const receptorUp = 130;
+    const yFarUp = noteBeatToY(4, 2, receptorUp, pxPerBeat, "up");
+    const yNearUp = noteBeatToY(3, 2, receptorUp, pxPerBeat, "up");
+    const yHitUp = noteBeatToY(2, 2, receptorUp, pxPerBeat, "up");
+    expect(yFarUp).toBe(530);
+    expect(yNearUp).toBe(330);
+    expect(yHitUp).toBe(130);
+    expect(yFarUp).toBeGreaterThan(yNearUp);
+    expect(yNearUp).toBeGreaterThan(yHitUp);
+  });
+
+  it("resolves horizontal touch coordinates across 4 gapless lanes with clamping", () => {
+    expect(resolveTouchCol(-20, 10, 400)).toBe(0);
+    expect(resolveTouchCol(10, 10, 400)).toBe(0);
+    expect(resolveTouchCol(109, 10, 400)).toBe(0);
+    expect(resolveTouchCol(110, 10, 400)).toBe(1);
+    expect(resolveTouchCol(210, 10, 400)).toBe(2);
+    expect(resolveTouchCol(310, 10, 400)).toBe(3);
+    expect(resolveTouchCol(999, 10, 400)).toBe(3);
+    expect(resolveTouchCol(100, 0, 0)).toBe(0);
+    expect(resolveTouchCol(Number.NaN, 0, 400)).toBe(0);
+  });
+
+  it("scales pxPerBeat cleanly with speed and BPM and uses distinct quant colors", () => {
+    const base = computeMobilePxPerBeat(1.0, 780, 616, "down", 120);
+    const faster = computeMobilePxPerBeat(2.0, 780, 616, "down", 120);
+    expect(faster).toBeCloseTo(base * 2, 4);
+    expect(MOBILE_QUANT_COLORS[4]).toBe("#FF3B5C");
+    expect(MOBILE_QUANT_COLORS[8]).toBe("#3B82F6");
+    expect(MOBILE_QUANT_COLORS[12]).toBe("#A855F7");
+    expect(MOBILE_QUANT_COLORS[16]).toBe("#FACC15");
+    expect(MOBILE_QUANT_COLORS[24]).toBe("#14B8A6");
+  });
+
+  it("places Judgment/Combo in upper-middle sightline clear of bottom thumbs", () => {
+    const downReceptor = computeMobileReceptorY(800, "down");
+    const downJudge = computeJudgmentY(800, "down", downReceptor);
+    expect(downJudge).toBeLessThan(downReceptor - 100);
+    expect(downJudge).toBeGreaterThan(90);
+
+    const upReceptor = computeMobileReceptorY(800, "up");
+    const upJudge = computeJudgmentY(800, "up", upReceptor);
+    expect(upJudge).toBeGreaterThan(upReceptor + 100);
+    expect(upJudge).toBeLessThan(660);
+  });
+
+  it("renders downscroll, upscroll, autoplay, and backdrop without throwing", () => {
+    const ctx = createMockCtx();
+    const state = createGameState(SAMPLE_NOTES);
+    state.pressedLanes[0] = true;
+    state.lastJudgment = { judgment: "marvelous", timing: null, atMs: 1000 };
+    state.combo = 12;
+    state.laneBursts[0] = { color: "#38BDF8", atMs: 1020 };
+
+    const bgImage = {
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+      width: 512,
+      height: 512,
+    } as unknown as HTMLImageElement;
+
+    expect(() =>
+      drawMobilePlayCanvas({
+        ctx,
+        width: 390,
+        height: 760,
+        timeSec: 1.0,
+        beatPos: 2.0,
+        bpm: 120,
+        speed: 1.0,
+        scrollDirection: "down",
+        notes: SAMPLE_NOTES,
+        gameState: state,
+        autoplay: false,
+        pressedLanes: [true, false, false, false],
+        nowMs: 1050,
+        bgImage,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      drawMobilePlayCanvas({
+        ctx,
+        width: 390,
+        height: 760,
+        timeSec: 1.1,
+        beatPos: 2.2,
+        bpm: 120,
+        speed: 1.5,
+        scrollDirection: "up",
+        notes: SAMPLE_NOTES,
+        gameState: null,
+        autoplay: true,
+        nowMs: 1100,
+      }),
+    ).not.toThrow();
+
+    expect(ctx.drawImage).toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalled();
+  });
+});

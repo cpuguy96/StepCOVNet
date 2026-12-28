@@ -1,45 +1,218 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
 import { KeepAwake } from "@capacitor-community/keep-awake";
-import type { DifficultyName } from "@chart/SmParser";
 import {
-  BridgedChartPreviewer,
-  type GameResultsSummary,
-} from "../types/chartBridge";
+  applyAudioOffsetSec,
+  computeLeadInSec,
+  createFinishResultReporter,
+  formatSignedOffsetMs,
+  formatSpeed,
+  type FinishResultMeta,
+} from "@chart/chartConstants";
+import {
+  advanceGameTime,
+  computeAccuracyPct,
+  createGameState,
+  finalizeGame,
+  keyToLane,
+  pressLane,
+  releaseLane,
+  summarizeGame,
+  type GameState,
+  type GameSummary,
+  type LaneIndex,
+} from "@chart/GameEngine";
+import {
+  advanceSmoothAudioClock,
+  createSmoothAudioClock,
+  resetSmoothAudioClock,
+} from "@chart/PlaybackClock";
+import { parseSm, primaryBpm, timeSecToBeat, type DifficultyName } from "@chart/SmParser";
+import { PauseIcon, PlayIcon, RestartIcon } from "../components/Icons";
+import {
+  drawMobilePlayCanvas,
+  resolveTouchCol,
+} from "../components/MobilePlayCanvas";
 import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
 import { triggerTapHaptic } from "../services/haptics";
-import type { LibrarySong } from "../types/song";
+import { shouldReplacePersonalBest } from "../services/libraryStore";
+import {
+  MAX_AUDIO_OFFSET_MS,
+  MAX_SCROLL_SPEED,
+  MIN_AUDIO_OFFSET_MS,
+  MIN_SCROLL_SPEED,
+  SCROLL_SPEED_STEP,
+  clampAudioOffsetMs,
+  clampScrollSpeed,
+} from "../services/settingsStore";
+import type {
+  LibrarySong,
+  PersonalBest,
+  ScrollDirection,
+} from "../types/song";
+import { PlayResultsView } from "./PlayResultsView";
 
 export interface PlayAlongScreenProps {
   song: LibrarySong;
-  tracks: ReadonlyArray<{ id: string; title: string; bpm: number }>;
+  difficulty: DifficultyName;
+  scrollSpeed: number;
+  scrollDirection: ScrollDirection;
+  autoplay: boolean;
   audioOffsetMs: number;
   hapticsEnabled: boolean;
-  onSelectTrack: (trackId: string) => void;
-  onApplySuggestedOffset: (nextOffsetMs: number) => void;
+  currentBest?: PersonalBest | null;
+  /** Optional audio element pre-unlocked inside the Prep Sheet PLAY tap gesture. */
+  preUnlockedAudio?: HTMLAudioElement | null;
+  onChangeAudioOffset?: (nextOffsetMs: number) => void;
+  onChangeScrollSpeed?: (nextSpeed: number) => void;
+  onApplySuggestedOffset?: (nextOffsetMs: number) => void;
   onRecordResult: (
     songId: string,
-    summary: GameResultsSummary,
-    meta: { difficulty: DifficultyName; speed: number },
+    summary: GameSummary,
+    meta: FinishResultMeta,
   ) => void;
   onStatusToast: (msg: string) => void;
+  onOpenSongSetup: () => void;
   onExit: () => void;
 }
 
+type StagePhase = "leadin" | "playing" | "paused" | "countdown" | "results";
+
+const RESUME_COUNTDOWN_SEC = 1.2;
+
 export function PlayAlongScreen({
   song,
-  tracks,
-  audioOffsetMs,
+  difficulty,
+  scrollSpeed: initialScrollSpeed,
+  scrollDirection,
+  autoplay,
+  audioOffsetMs: initialAudioOffsetMs,
   hapticsEnabled,
-  onSelectTrack,
+  currentBest = null,
+  preUnlockedAudio = null,
+  onChangeAudioOffset,
+  onChangeScrollSpeed,
   onApplySuggestedOffset,
   onRecordResult,
   onStatusToast,
+  onOpenSongSetup,
   onExit,
 }: PlayAlongScreenProps) {
-  // Lock orientation to portrait & keep screen awake during active Play Along
+  const parsed = useMemo(() => parseSm(song.smText), [song.smText]);
+  const chart = useMemo(() => {
+    return (
+      parsed.charts.find((c) => c.difficulty === difficulty) ??
+      parsed.charts[parsed.charts.length - 1]
+    );
+  }, [difficulty, parsed.charts]);
+
+  const activeDifficulty = chart?.difficulty ?? difficulty;
+  const activeMeter = chart?.meter ?? 1;
+  const notes = useMemo(() => chart?.notes ?? [], [chart]);
+  const bpm = useMemo(() => primaryBpm(parsed.bpms), [parsed.bpms]);
+  const leadInSec = useMemo(() => computeLeadInSec(chart), [chart]);
+  const chartEndSec = useMemo(() => {
+    let maxEnd = chart?.durationSec ?? song.durationSec;
+    for (const n of notes) {
+      if (n.timeSec > maxEnd) maxEnd = n.timeSec;
+      if (n.endTimeSec !== undefined && n.endTimeSec > maxEnd) {
+        maxEnd = n.endTimeSec;
+      }
+    }
+    return Math.max(1, maxEnd);
+  }, [chart?.durationSec, notes, song.durationSec]);
+
+  const [audioOffsetMs, setAudioOffsetMs] = useState<number>(initialAudioOffsetMs);
+  const [scrollSpeed, setScrollSpeed] = useState<number>(() =>
+    clampScrollSpeed(initialScrollSpeed),
+  );
+  const [phase, setPhase] = useState<StagePhase>("leadin");
+  const [countdownNum, setCountdownNum] = useState<number>(3);
+  const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(null);
+  const [isNewBest, setIsNewBest] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [hudAccuracy, setHudAccuracy] = useState<number>(100);
+  const [hudCombo, setHudCombo] = useState<number>(0);
+  const [progressPct, setProgressPct] = useState<number>(0);
+
+  // Live refs used inside 60/120fps rAF loop & non-passive touch handlers
+  const playfieldRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ownsAudioRef = useRef<boolean>(false);
+  const bgImageRef = useRef<HTMLImageElement | null>(null);
+
+  const gameStateRef = useRef<GameState>(createGameState(notes));
+  const smoothClockRef = useRef(createSmoothAudioClock());
+  const reporterRef = useRef(createFinishResultReporter());
+
+  const phaseRef = useRef<StagePhase>("leadin");
+  const songTimeRef = useRef<number>(-leadInSec);
+  const leadInStartPerfRef = useRef<number>(0);
+  const leadInOffsetSecRef = useRef<number>(-leadInSec);
+  const countdownStartPerfRef = useRef<number>(0);
+  const pausedSongTimeRef = useRef<number>(0);
+  const audioOffsetRef = useRef<number>(initialAudioOffsetMs);
+  const scrollSpeedRef = useRef<number>(clampScrollSpeed(initialScrollSpeed));
+  const hapticsRef = useRef<boolean>(hapticsEnabled);
+  const audioUnlockGenRef = useRef<number>(0);
+  const lastHudPaintMsRef = useRef<number>(0);
+  const finishedRef = useRef<boolean>(false);
+
+  // Multi-source input tracking (multi-touch identifiers + pointer + keyboard)
+  const touchLanesRef = useRef<Map<number, LaneIndex>>(new Map());
+  const pointerLaneRef = useRef<LaneIndex | null>(null);
+  const keyLanesRef = useRef<Map<string, LaneIndex>>(new Map());
+  const pressedVisualRef = useRef<[boolean, boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+    false,
+  ]);
+
+  useEffect(() => {
+    setAudioOffsetMs(initialAudioOffsetMs);
+    audioOffsetRef.current = initialAudioOffsetMs;
+  }, [initialAudioOffsetMs]);
+
+  useEffect(() => {
+    const clamped = clampScrollSpeed(initialScrollSpeed);
+    setScrollSpeed(clamped);
+    scrollSpeedRef.current = clamped;
+  }, [initialScrollSpeed]);
+
+  useEffect(() => {
+    hapticsRef.current = hapticsEnabled;
+  }, [hapticsEnabled]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  // Preload optional dimmed song artwork image for Canvas2D backdrop
+  useEffect(() => {
+    const artUrl = song.jacketUrl ?? song.backgroundUrl;
+    if (!artUrl || typeof Image === "undefined") {
+      bgImageRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.src = artUrl;
+    img.onload = () => {
+      bgImageRef.current = img;
+    };
+    img.onerror = () => {
+      bgImageRef.current = null;
+    };
+    return () => {
+      bgImageRef.current = null;
+    };
+  }, [song.backgroundUrl, song.jacketUrl]);
+
+  // Lock orientation to portrait & keep screen awake during play
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     void ScreenOrientation.lock({ orientation: "portrait" }).catch(() => undefined);
@@ -50,13 +223,263 @@ export function PlayAlongScreen({
     };
   }, []);
 
-  // Intercept Android hardware Back button to return cleanly to Library
+  const isLaneHeldByAnyInput = useCallback((col: LaneIndex): boolean => {
+    for (const lane of touchLanesRef.current.values()) {
+      if (lane === col) return true;
+    }
+    if (pointerLaneRef.current === col) return true;
+    for (const lane of keyLanesRef.current.values()) {
+      if (lane === col) return true;
+    }
+    return false;
+  }, []);
+
+  const releaseAllInputs = useCallback(() => {
+    touchLanesRef.current.clear();
+    pointerLaneRef.current = null;
+    keyLanesRef.current.clear();
+    pressedVisualRef.current = [false, false, false, false];
+    for (let c = 0; c < 4; c++) {
+      releaseLane(gameStateRef.current, c as LaneIndex);
+    }
+  }, []);
+
+  const triggerLaneDown = useCallback((col: LaneIndex) => {
+    pressedVisualRef.current[col] = true;
+    void triggerTapHaptic(hapticsRef.current);
+    if (autoplay || phaseRef.current !== "playing") return;
+    const effectiveTime = applyAudioOffsetSec(
+      Math.max(0, songTimeRef.current),
+      audioOffsetRef.current,
+    );
+    pressLane(gameStateRef.current, col, effectiveTime, performance.now());
+  }, [autoplay]);
+
+  const triggerLaneUp = useCallback(
+    (col: LaneIndex) => {
+      if (isLaneHeldByAnyInput(col)) return;
+      pressedVisualRef.current[col] = false;
+      if (!autoplay) {
+        releaseLane(gameStateRef.current, col);
+      }
+    },
+    [autoplay, isLaneHeldByAnyInput],
+  );
+
+  const finishRun = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    releaseAllInputs();
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    const endSec = Math.max(
+      chartEndSec,
+      audio && Number.isFinite(audio.duration) ? audio.duration : 0,
+    );
+    if (!autoplay) {
+      finalizeGame(gameStateRef.current, endSec, performance.now());
+    }
+    const summary = autoplay
+      ? {
+          counts: {
+            marvelous: notes.filter((n) => n.kind !== "mine").length,
+            perfect: 0,
+            great: 0,
+            good: 0,
+            miss: 0,
+          },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: notes.filter((n) => n.kind === "hold" || n.kind === "roll")
+            .length,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          fullCombo: true,
+          combo: notes.filter((n) => n.kind !== "mine").length,
+          maxCombo: notes.filter((n) => n.kind !== "mine").length,
+          judgedCount: notes.filter((n) => n.kind !== "mine").length,
+          totalNotes: notes.filter((n) => n.kind !== "mine").length,
+          accuracyPct: 100,
+          grade: "S" as const,
+        }
+      : summarizeGame(gameStateRef.current);
+
+    if (!autoplay) {
+      const qualifiesBest =
+        summary.judgedCount > 0 &&
+        shouldReplacePersonalBest(currentBest ?? undefined, {
+          accuracyPct: summary.accuracyPct,
+          maxCombo: summary.maxCombo,
+        });
+      setIsNewBest(qualifiesBest);
+      reporterRef.current.emit(
+        summary,
+        { difficulty: activeDifficulty, speed: scrollSpeedRef.current },
+        (s, meta) => onRecordResult(song.id, s, meta),
+      );
+    } else {
+      setIsNewBest(false);
+    }
+
+    setResultsSummary(summary);
+    setProgressPct(100);
+    setHudAccuracy(summary.accuracyPct);
+    setHudCombo(summary.combo);
+    phaseRef.current = "results";
+    setPhase("results");
+  }, [
+    activeDifficulty,
+    autoplay,
+    chartEndSec,
+    currentBest,
+    notes,
+    onRecordResult,
+    releaseAllInputs,
+    song.id,
+  ]);
+
+  const startPlaybackRun = useCallback(() => {
+    const audio = audioRef.current;
+    const nowMs = performance.now();
+    finishedRef.current = false;
+    releaseAllInputs();
+    gameStateRef.current = createGameState(notes);
+    reporterRef.current.reset();
+    resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
+    setResultsSummary(null);
+    setIsNewBest(false);
+    setHudAccuracy(100);
+    setHudCombo(0);
+    setProgressPct(0);
+
+    const gen = ++audioUnlockGenRef.current;
+    if (audio) {
+      audio.pause();
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Ignore seek before metadata ready
+      }
+      audio.muted = false;
+    }
+
+    if (leadInSec > 0.02) {
+      songTimeRef.current = -leadInSec;
+      leadInOffsetSecRef.current = -leadInSec;
+      leadInStartPerfRef.current = nowMs;
+      phaseRef.current = "leadin";
+      setPhase("leadin");
+    } else {
+      songTimeRef.current = 0;
+      phaseRef.current = "playing";
+      setPhase("playing");
+      if (audio) {
+        resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
+        void audio.play().catch(() => {
+          if (audioUnlockGenRef.current === gen && phaseRef.current === "playing") {
+            // Audio may still be buffering; rAF keeps ready
+          }
+        });
+      }
+    }
+  }, [leadInSec, notes, releaseAllInputs]);
+
+  const handlePause = useCallback(() => {
+    const cur = phaseRef.current;
+    if (cur !== "playing" && cur !== "leadin" && cur !== "countdown") return;
+    pausedSongTimeRef.current = songTimeRef.current;
+    audioUnlockGenRef.current += 1;
+    releaseAllInputs();
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    phaseRef.current = "paused";
+    setPhase("paused");
+  }, [releaseAllInputs]);
+
+  const handleResume = useCallback(() => {
+    if (phaseRef.current !== "paused") return;
+    const nowMs = performance.now();
+    if (pausedSongTimeRef.current < 0) {
+      leadInOffsetSecRef.current = pausedSongTimeRef.current;
+      leadInStartPerfRef.current = nowMs;
+      songTimeRef.current = pausedSongTimeRef.current;
+      phaseRef.current = "leadin";
+      setPhase("leadin");
+      return;
+    }
+    countdownStartPerfRef.current = nowMs;
+    setCountdownNum(3);
+    phaseRef.current = "countdown";
+    setPhase("countdown");
+  }, []);
+
+  // Initialize audio element (reusing pre-unlocked element when provided) and launch run
+  useEffect(() => {
+    const audio = preUnlockedAudio ?? new Audio();
+    ownsAudioRef.current = !preUnlockedAudio;
+    audioRef.current = audio;
+    audio.setAttribute("playsinline", "true");
+    audio.preload = "auto";
+    audio.muted = false;
+    if (audio.dataset.scSrc !== song.audioUrl) {
+      audio.src = song.audioUrl;
+      audio.dataset.scSrc = song.audioUrl;
+    }
+
+    const onEnded = () => {
+      if (phaseRef.current === "playing") {
+        finishRun();
+      }
+    };
+    audio.addEventListener("ended", onEnded);
+
+    startPlaybackRun();
+
+    return () => {
+      audioUnlockGenRef.current += 1;
+      audio.removeEventListener("ended", onEnded);
+      audio.pause();
+      if (ownsAudioRef.current) {
+        audio.src = "";
+      }
+      audioRef.current = null;
+    };
+    // Intentionally tied to song & difficulty launch identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [song.id, song.audioUrl, activeDifficulty, autoplay]);
+
+  // Pause automatically if app/tab goes into background
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        handlePause();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [handlePause]);
+
+  // Android hardware Back button opens Pause (or exits from Results)
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let removed = false;
     let removeFn: (() => Promise<void>) | null = null;
     void App.addListener("backButton", () => {
-      if (!removed) onExit();
+      if (removed) return;
+      const cur = phaseRef.current;
+      if (cur === "results") {
+        onExit();
+      } else if (cur === "paused") {
+        handleResume();
+      } else {
+        handlePause();
+      }
     }).then((handle) => {
       if (removed) {
         void handle.remove();
@@ -68,23 +491,304 @@ export function PlayAlongScreen({
       removed = true;
       if (removeFn) void removeFn();
     };
-  }, [onExit]);
+  }, [handlePause, handleResume, onExit]);
 
-  const handleTapHaptic = useCallback(() => {
-    void triggerTapHaptic(hapticsEnabled);
-  }, [hapticsEnabled]);
+  // Keyboard support for desktop testing (Arrow keys / DFJK + Escape/Space pause)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.code === "Escape" || e.code === "Space") {
+        if (phaseRef.current === "playing" || phaseRef.current === "leadin" || phaseRef.current === "countdown") {
+          e.preventDefault();
+          handlePause();
+        } else if (phaseRef.current === "paused") {
+          e.preventDefault();
+          handleResume();
+        }
+        return;
+      }
+      const col = keyToLane(e.code);
+      if (col === null) return;
+      if (phaseRef.current === "results" || phaseRef.current === "paused") return;
+      e.preventDefault();
+      keyLanesRef.current.set(e.code, col);
+      triggerLaneDown(col);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      const col = keyLanesRef.current.get(e.code);
+      if (col === undefined) return;
+      keyLanesRef.current.delete(e.code);
+      triggerLaneUp(col);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [handlePause, handleResume, triggerLaneDown, triggerLaneUp]);
 
-  const handleFinishResult = useCallback(
-    (
-      summary: GameResultsSummary,
-      meta: { difficulty: DifficultyName; speed: number },
-    ) => {
-      onRecordResult(song.id, summary, meta);
-    },
-    [onRecordResult, song.id],
-  );
+  // Full-column gapless multi-touch listeners (non-passive for zero scroll lag)
+  useEffect(() => {
+    const surface = playfieldRef.current;
+    if (!surface) return;
 
-  const handleExportZip = useCallback(async () => {
+    const handleTouchStart = (e: TouchEvent) => {
+      if (phaseRef.current === "paused" || phaseRef.current === "results") return;
+      e.preventDefault();
+      const rect = surface.getBoundingClientRect();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        const col = resolveTouchCol(t.clientX, rect.left, rect.width);
+        touchLanesRef.current.set(t.identifier, col);
+        triggerLaneDown(col);
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (phaseRef.current === "paused" || phaseRef.current === "results") return;
+      e.preventDefault();
+      const rect = surface.getBoundingClientRect();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        const nextCol = resolveTouchCol(t.clientX, rect.left, rect.width);
+        const prevCol = touchLanesRef.current.get(t.identifier);
+        if (prevCol === nextCol) continue;
+        touchLanesRef.current.set(t.identifier, nextCol);
+        if (prevCol !== undefined) {
+          triggerLaneUp(prevCol);
+        }
+        triggerLaneDown(nextCol);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        const col = touchLanesRef.current.get(t.identifier);
+        if (col === undefined) continue;
+        touchLanesRef.current.delete(t.identifier);
+        triggerLaneUp(col);
+      }
+    };
+
+    surface.addEventListener("touchstart", handleTouchStart, { passive: false });
+    surface.addEventListener("touchmove", handleTouchMove, { passive: false });
+    surface.addEventListener("touchend", handleTouchEnd, { passive: false });
+    surface.addEventListener("touchcancel", handleTouchEnd, { passive: false });
+    return () => {
+      surface.removeEventListener("touchstart", handleTouchStart);
+      surface.removeEventListener("touchmove", handleTouchMove);
+      surface.removeEventListener("touchend", handleTouchEnd);
+      surface.removeEventListener("touchcancel", handleTouchEnd);
+    };
+  }, [triggerLaneDown, triggerLaneUp]);
+
+  // High-DPI 60/120fps render & clock loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
+
+    const frame = () => {
+      const canvas = canvasRef.current;
+      const surface = playfieldRef.current;
+      const nowMs = performance.now();
+      const curPhase = phaseRef.current;
+      const audio = audioRef.current;
+
+      if (curPhase === "leadin") {
+        const elapsedSec = Math.max(0, (nowMs - leadInStartPerfRef.current) / 1000);
+        const t = leadInOffsetSecRef.current + elapsedSec;
+        songTimeRef.current = t;
+        if (t >= 0) {
+          songTimeRef.current = 0;
+          phaseRef.current = "playing";
+          setPhase("playing");
+          resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
+          if (audio) {
+            try {
+              audio.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            void audio.play().catch(() => undefined);
+          }
+        }
+      } else if (curPhase === "countdown") {
+        const elapsedSec = Math.max(0, (nowMs - countdownStartPerfRef.current) / 1000);
+        const remaining = RESUME_COUNTDOWN_SEC - elapsedSec;
+        const step = Math.max(1, Math.min(3, Math.ceil((remaining / RESUME_COUNTDOWN_SEC) * 3)));
+        setCountdownNum((prev) => (prev === step ? prev : step));
+        if (remaining <= 0) {
+          const resumeAt = Math.max(0, pausedSongTimeRef.current);
+          songTimeRef.current = resumeAt;
+          phaseRef.current = "playing";
+          setPhase("playing");
+          resetSmoothAudioClock(smoothClockRef.current, resumeAt, nowMs, true);
+          if (audio) {
+            try {
+              if (Math.abs(audio.currentTime - resumeAt) > 0.12) {
+                audio.currentTime = resumeAt;
+              }
+            } catch {
+              // ignore
+            }
+            void audio.play().catch(() => undefined);
+          }
+        }
+      } else if (curPhase === "playing") {
+        const rawSec = audio ? audio.currentTime : songTimeRef.current;
+        const pausedOrEnded = audio ? audio.paused || audio.ended : false;
+        const canExtrapolate = Boolean(audio && !audio.paused && !audio.ended && audio.readyState >= 2);
+        const smoothed = advanceSmoothAudioClock(
+          smoothClockRef.current,
+          rawSec,
+          nowMs,
+          audio?.playbackRate || 1,
+          pausedOrEnded,
+          canExtrapolate,
+        );
+        songTimeRef.current = smoothed;
+
+        const effectiveTime = applyAudioOffsetSec(smoothed, audioOffsetRef.current);
+        if (!autoplay) {
+          advanceGameTime(gameStateRef.current, effectiveTime, nowMs);
+        }
+
+        const totalDur = Math.max(
+          chartEndSec,
+          audio && Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : chartEndSec,
+        );
+        if (audio?.ended || smoothed >= totalDur + 0.85) {
+          finishRun();
+        }
+      }
+
+      if (canvas && surface) {
+        const rect = surface.getBoundingClientRect();
+        const W = Math.max(1, Math.round(rect.width));
+        const H = Math.max(1, Math.round(rect.height));
+        const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+
+        if (W !== lastW || H !== lastH || dpr !== lastDpr) {
+          canvas.width = Math.round(W * dpr);
+          canvas.height = Math.round(H * dpr);
+          canvas.style.width = `${W}px`;
+          canvas.style.height = `${H}px`;
+          lastW = W;
+          lastH = H;
+          lastDpr = dpr;
+        }
+
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const effectiveTime = applyAudioOffsetSec(
+            songTimeRef.current,
+            audioOffsetRef.current,
+          );
+          const beatPos = timeSecToBeat(
+            effectiveTime,
+            parsed.offset,
+            parsed.bpms,
+            parsed.stops,
+          );
+
+          drawMobilePlayCanvas({
+            ctx,
+            width: W,
+            height: H,
+            timeSec: effectiveTime,
+            beatPos,
+            bpm,
+            speed: scrollSpeedRef.current,
+            scrollDirection,
+            notes,
+            gameState: autoplay ? null : gameStateRef.current,
+            autoplay,
+            pressedLanes: pressedVisualRef.current,
+            nowMs,
+            dpr,
+            bgImage: bgImageRef.current,
+          });
+        }
+      }
+
+      // Throttle React top HUD updates (~15Hz) so canvas stays locked at 60/120fps
+      if (nowMs - lastHudPaintMsRef.current >= 66) {
+        lastHudPaintMsRef.current = nowMs;
+        if (!autoplay) {
+          setHudAccuracy(computeAccuracyPct(gameStateRef.current));
+          setHudCombo(gameStateRef.current.combo);
+        }
+        const pct = Math.max(
+          0,
+          Math.min(100, (Math.max(0, songTimeRef.current) / chartEndSec) * 100),
+        );
+        setProgressPct(pct);
+      }
+
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [autoplay, bpm, chartEndSec, finishRun, notes, parsed.bpms, parsed.offset, parsed.stops, scrollDirection]);
+
+  // Pointer fallback for mouse/stylus desktop testing (ignore touch to prevent double-firing)
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") return;
+    if (phaseRef.current === "paused" || phaseRef.current === "results") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const col = resolveTouchCol(e.clientX, rect.left, rect.width);
+    pointerLaneRef.current = col;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    triggerLaneDown(col);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch" || pointerLaneRef.current === null) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nextCol = resolveTouchCol(e.clientX, rect.left, rect.width);
+    const prevCol = pointerLaneRef.current;
+    if (prevCol === nextCol) return;
+    pointerLaneRef.current = nextCol;
+    triggerLaneUp(prevCol);
+    triggerLaneDown(nextCol);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch" || pointerLaneRef.current === null) return;
+    const col = pointerLaneRef.current;
+    pointerLaneRef.current = null;
+    triggerLaneUp(col);
+  };
+
+  const handleOffsetStep = (delta: number) => {
+    const next = clampAudioOffsetMs(audioOffsetMs + delta);
+    setAudioOffsetMs(next);
+    audioOffsetRef.current = next;
+    onChangeAudioOffset?.(next);
+  };
+
+  const handleSpeedStep = (delta: number) => {
+    const next = clampScrollSpeed(scrollSpeed + delta);
+    setScrollSpeed(next);
+    scrollSpeedRef.current = next;
+    onChangeScrollSpeed?.(next);
+  };
+
+  const handleExportSm = async () => {
+    setExporting(true);
     try {
       const zipName = await exportSongAsSmZip(song);
       if (zipName) {
@@ -94,35 +798,222 @@ export function PlayAlongScreen({
       if (!isShareCanceledError(err)) {
         onStatusToast(err instanceof Error ? err.message : "Export failed.");
       }
+    } finally {
+      setExporting(false);
     }
-  }, [onStatusToast, song]);
+  };
+
+  const diffBadge = autoplay
+    ? `AUTOPLAY`
+    : `${activeDifficulty.toUpperCase()} · ${activeMeter}`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#06080C] flex flex-col">
-      <BridgedChartPreviewer
-        chartId={song.id}
-        title={song.title}
-        smText={song.smText}
-        audioUrl={song.audioUrl}
-        audioFilename={song.audioFilename}
-        bannerUrl={song.bannerUrl}
-        backgroundUrl={song.backgroundUrl}
-        jacketFilename={song.jacketFilename}
-        defaultDifficulty="Hard"
-        initialPlayMode="play"
-        playMode="play"
-        audioOffsetMs={audioOffsetMs}
-        onApplySuggestedOffset={onApplySuggestedOffset}
-        onTapHaptic={handleTapHaptic}
-        onFinishResult={handleFinishResult}
-        onExitPlayAlong={onExit}
-        onExportZip={handleExportZip}
-        onStatusToast={onStatusToast}
-        tracks={tracks}
-        activeTrackId={song.id}
-        onSelectTrack={onSelectTrack}
-        hideDesktopExport={false}
-      />
+    <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col overflow-hidden select-none">
+      {/* Minimal immersive top HUD strip (~52px + safe-area top) */}
+      <header className="relative z-20 shrink-0 bg-[#06080C]/90 border-b border-white/[0.08] pt-safe-top">
+        {/* Topmost 3px glowing progress bar */}
+        <div
+          role="progressbar"
+          aria-valuenow={Math.round(progressPct)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Song progress"
+          className="absolute top-0 left-0 right-0 h-[3px] bg-white/[0.08]"
+        >
+          <div
+            className="h-full bg-gradient-to-r from-[#38BDF8] to-[#3B82F6] shadow-[0_0_8px_rgba(56,189,248,0.8)] transition-[width] duration-75"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <div className="h-[52px] px-2.5 flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handlePause}
+            aria-label="Pause game"
+            className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+          >
+            <PauseIcon />
+          </button>
+
+          <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
+            <span className="px-2 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.1] text-[10px] font-bold tracking-wider text-[#7DD3FC] sc-mono leading-none">
+              {diffBadge}
+            </span>
+            <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-none">
+              {song.title}
+            </span>
+          </div>
+
+          <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
+            <div className="text-[16px] font-extrabold text-[#F8FAFC] leading-none">
+              {autoplay ? "AUTO" : `${hudAccuracy.toFixed(1)}%`}
+            </div>
+            <div className="text-[10px] font-semibold text-[#94A3B8] mt-1 leading-none">
+              {autoplay ? `${activeDifficulty.toUpperCase()} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "READY"}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Full-column gapless multi-touch playfield */}
+      <div
+        ref={playfieldRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="flex-1 relative min-h-0 sc-touch-pad bg-[#06080C] overflow-hidden"
+        aria-label="Playfield touch lanes"
+      >
+        <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />
+
+        {/* Short translucent resume countdown */}
+        {phase === "countdown" && (
+          <div
+            aria-live="assertive"
+            className="absolute inset-0 flex items-center justify-center bg-[#06080C]/40 pointer-events-none"
+          >
+            <div className="text-[88px] font-black text-[#F8FAFC] sc-mono drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
+              {countdownNum}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Translucent Pause Modal */}
+      {phase === "paused" && (
+        <div
+          role="dialog"
+          aria-label="Paused"
+          className="absolute inset-0 z-30 bg-[#06080C]/85 backdrop-blur-md flex flex-col justify-center px-5 py-6"
+        >
+          <div className="rounded-3xl bg-[#0C1019]/95 border border-white/[0.12] p-5 space-y-4 shadow-2xl">
+            <div className="text-center">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-[#38BDF8] sc-mono">
+                Paused
+              </div>
+              <h2 className="text-[20px] font-bold text-[#F8FAFC] truncate mt-1">
+                {song.title}
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResume}
+              className="btn-accent w-full h-[52px] rounded-2xl text-[16px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <PlayIcon />
+              <span>Resume</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={startPlaybackRun}
+              className="w-full h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[15px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RestartIcon />
+              <span>Restart</span>
+            </button>
+
+            {/* Quick inline Offset & Scroll Speed tweaks */}
+            <div className="rounded-2xl bg-black/25 border border-white/[0.08] p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[#CBD5E1]">
+                  Audio Offset
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Decrease audio offset"
+                    disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
+                    onClick={() => handleOffsetStep(-5)}
+                    className="min-w-[44px] h-10 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                  >
+                    -5
+                  </button>
+                  <span className="w-[62px] text-center text-[13px] font-bold sc-mono tabular-nums text-[#38BDF8]">
+                    {formatSignedOffsetMs(audioOffsetMs)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase audio offset"
+                    disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
+                    onClick={() => handleOffsetStep(5)}
+                    className="min-w-[44px] h-10 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                  >
+                    +5
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+                <span className="text-[13px] font-medium text-[#CBD5E1]">
+                  Scroll Speed
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Decrease scroll speed"
+                    disabled={scrollSpeed <= MIN_SCROLL_SPEED}
+                    onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
+                    className="min-w-[44px] h-10 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                  >
+                    -
+                  </button>
+                  <span className="w-[62px] text-center text-[13px] font-bold sc-mono tabular-nums text-[#38BDF8]">
+                    {formatSpeed(scrollSpeed)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase scroll speed"
+                    disabled={scrollSpeed >= MAX_SCROLL_SPEED}
+                    onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
+                    className="min-w-[44px] h-10 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={onOpenSongSetup}
+                className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#E2E8F0] cursor-pointer"
+              >
+                Song Setup
+              </button>
+              <button
+                type="button"
+                onClick={onExit}
+                className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#FF5C77] cursor-pointer"
+              >
+                Quit to Library
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Arcade Results Screen */}
+      {phase === "results" && resultsSummary && (
+        <PlayResultsView
+          songTitle={song.title}
+          difficulty={activeDifficulty}
+          meter={activeMeter}
+          summary={resultsSummary}
+          audioOffsetMs={audioOffsetMs}
+          autoplay={autoplay}
+          isNewBest={isNewBest}
+          exporting={exporting}
+          onApplySuggestedOffset={onApplySuggestedOffset}
+          onPlayAgain={startPlaybackRun}
+          onExportSm={() => void handleExportSm()}
+          onExitLibrary={onExit}
+        />
+      )}
     </div>
   );
 }

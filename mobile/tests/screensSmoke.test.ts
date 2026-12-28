@@ -4,8 +4,47 @@ import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
 import { GenerateScreen } from "../src/screens/GenerateScreen";
 import { LibraryScreen } from "../src/screens/LibraryScreen";
+import { PlayAlongScreen } from "../src/screens/PlayAlongScreen";
+import { PlayResultsView } from "../src/screens/PlayResultsView";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
+import { SongPrepSheet } from "../src/screens/SongPrepSheet";
 import type { LibrarySong } from "../src/types/song";
+
+const MINI_SM = `#TITLE:Test Beat;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Easy:
+     3:
+     0,0,0,0,0:
+1000
+0000
+0100
+0000
+,
+0010
+0000
+0001
+0000
+;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     8:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+,
+2000
+0000
+3000
+0001
+;`;
 
 const SAMPLE_SONGS: LibrarySong[] = [
   {
@@ -23,7 +62,7 @@ const SAMPLE_SONGS: LibrarySong[] = [
       { difficulty: "Easy", meter: 4 },
       { difficulty: "Hard", meter: 9 },
     ],
-    smText: "",
+    smText: MINI_SM,
   },
   {
     id: "user-1",
@@ -38,7 +77,7 @@ const SAMPLE_SONGS: LibrarySong[] = [
     backgroundUrl: "file:///songs/user-1/background.png",
     bannerUrl: "file:///songs/user-1/banner.png",
     difficulties: [{ difficulty: "Medium", meter: 6 }],
-    smText: "",
+    smText: MINI_SM,
   },
 ];
 
@@ -58,7 +97,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Generation in progress");
   });
 
-  it("renders LibraryScreen with starter tracks, saved songs, and personal best", () => {
+  it("renders LibraryScreen with starter zoom crop, saved songs, and personal best", () => {
     const html = renderToStaticMarkup(
       createElement(LibraryScreen, {
         songs: SAMPLE_SONGS,
@@ -85,11 +124,156 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("S 96%");
     expect(html).toContain("Delete My Saved Track");
     expect(html).not.toContain("Delete Cyberpunk Moonlight");
-    // Square thumbnails prefer jacketUrl > backgroundUrl > bannerUrl (never clip banner text)
+    // Square thumbnails prefer jacketUrl > backgroundUrl > bannerUrl and crop *-bg.png footer sliver
     expect(html).toContain('src="./samples/cyberpunk-moonlight-bg.png"');
+    expect(html).toContain("scale-[1.28]");
     expect(html).not.toContain('src="./samples/cyberpunk-moonlight-banner.png"');
     expect(html).toContain('src="file:///songs/user-1/jacket.jpg"');
     expect(html).not.toContain('src="file:///songs/user-1/banner.png"');
+  });
+
+  it("renders SongPrepSheet with difficulties, note counts, personal bests, options, and PLAY", () => {
+    const html = renderToStaticMarkup(
+      createElement(SongPrepSheet, {
+        song: SAMPLE_SONGS[0],
+        personalBests: {
+          "starter-1::Hard": {
+            bestAccuracy: 99.1,
+            bestGrade: "S",
+            bestMaxCombo: 210,
+            updatedAt: 1,
+          },
+        },
+        defaultScrollSpeed: 1.25,
+        defaultScrollDirection: "down",
+        onBack: () => {},
+        onPlay: () => {},
+      }),
+    );
+    expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("Easy");
+    expect(html).toContain("Lv 3");
+    expect(html).toContain("4 notes");
+    expect(html).toContain("Not played");
+    expect(html).toContain("Hard");
+    expect(html).toContain("Lv 8");
+    expect(html).toContain("6 notes");
+    expect(html).toContain("S · 99.1%");
+    expect(html).toContain("Downscroll");
+    expect(html).toContain("Upscroll");
+    expect(html).toContain("1.25x");
+    expect(html).toContain("Autoplay (Watch)");
+    expect(html).toContain("PLAY");
+    expect(html).toContain("absolute inset-0");
+    expect(html).not.toContain("fixed inset-0");
+  });
+
+  it("renders PlayAlongScreen with minimal immersive HUD and zero web toolbars", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Hard",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: false,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(html).toContain('aria-label="Pause game"');
+    expect(html).toContain("HARD · 8");
+    expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("100.0%");
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain("absolute inset-0");
+    // Ensure zero web previewer chrome leaked in
+    expect(html).not.toContain("fixed inset-0");
+    expect(html).not.toContain("<select");
+    expect(html).not.toContain("Start Play Along");
+    expect(html).not.toContain("Mute");
+  });
+
+  it("renders PlayResultsView with grade, badges, breakdown, calibration CTA, and actions", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 40, perfect: 10, great: 2, good: 0, miss: 0 },
+          okCount: 4,
+          ngCount: 0,
+          holdOkCount: 4,
+          holdNgCount: 0,
+          earlyCount: 2,
+          lateCount: 10,
+          meanOffsetMs: 32,
+          fullCombo: true,
+          combo: 52,
+          maxCombo: 52,
+          judgedCount: 56,
+          totalNotes: 52,
+          accuracyPct: 97.9,
+          grade: "S",
+        },
+        audioOffsetMs: 10,
+        autoplay: false,
+        isNewBest: true,
+        onApplySuggestedOffset: () => {},
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(html).toContain("97.9%");
+    expect(html).toContain("FULL COMBO");
+    expect(html).toContain("NEW BEST");
+    expect(html).toContain("MARVELOUS");
+    expect(html).toContain("OK 4");
+    expect(html).toContain("NG 0");
+    expect(html).toContain("Apply +42 ms Calibration");
+    expect(html).toContain("Play Again");
+    expect(html).toContain("Export .sm");
+    expect(html).toContain("Library");
+  });
+
+  it("hides calibration button on PlayResultsView when meanOffsetMs is within 15ms", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 20, perfect: 5, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 2,
+          lateCount: 3,
+          meanOffsetMs: 8,
+          fullCombo: true,
+          combo: 25,
+          maxCombo: 25,
+          judgedCount: 25,
+          totalNotes: 25,
+          accuracyPct: 99.0,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        onApplySuggestedOffset: () => {},
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(html).not.toContain("Calibration");
   });
 
   it("renders GenerateScreen with pending-job resume banner and quota/privacy copy", () => {
@@ -122,18 +306,29 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("No storage permission is required");
   });
 
-  it("renders SettingsScreen with audio offset, haptics switch, storage, and Privacy Policy link", () => {
+  it("renders SettingsScreen with Gameplay card, audio offset, haptics switch, storage, and Privacy Policy link", () => {
     const html = renderToStaticMarkup(
       createElement(SettingsScreen, {
-        settings: { audioOffsetMs: 35, hapticsEnabled: true },
+        settings: {
+          audioOffsetMs: 35,
+          hapticsEnabled: true,
+          scrollDirection: "down",
+          scrollSpeed: 1.5,
+        },
         storageBytes: 4 * 1024 * 1024,
         userSongCount: 2,
         clearingCache: false,
         onChangeOffset: () => {},
         onToggleHaptics: () => {},
+        onChangeScrollDirection: () => {},
+        onChangeScrollSpeed: () => {},
         onClearCache: () => {},
       }),
     );
+    expect(html).toContain("Gameplay");
+    expect(html).toContain("Downscroll");
+    expect(html).toContain("Upscroll");
+    expect(html).toContain("1.5x");
     expect(html).toContain("+35 ms");
     expect(html).toContain('role="switch"');
     expect(html).toContain("2 saved songs (4.0 MB)");

@@ -54,6 +54,7 @@ export function LibraryScreen({
     const isExporting = exportingSongId === song.id;
     const isConfirmingDelete = confirmDeleteId === song.id;
     const thumbUrl = song.jacketUrl ?? song.backgroundUrl ?? song.bannerUrl;
+    const isStarterBgThumb = Boolean(thumbUrl && thumbUrl.includes("-bg.png"));
 
     return (
       <article
@@ -67,7 +68,9 @@ export function LibraryScreen({
               <img
                 src={thumbUrl}
                 alt=""
-                className="w-full h-full object-cover"
+                className={`w-full h-full object-cover ${
+                  isStarterBgThumb ? "scale-[1.28]" : ""
+                }`}
                 loading="lazy"
               />
             ) : (
