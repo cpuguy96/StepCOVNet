@@ -24,6 +24,7 @@ import { ALL_DIFFICULTIES } from "../types";
 import { useDancePadGamepad } from "./GamepadListener";
 import { GrooveRadar } from "./GrooveRadar";
 import { QuickPolish } from "./QuickPolish";
+import { RecentChartsMenu } from "./RecentChartsMenu";
 import { Tooltip } from "./Tooltip";
 import { WalkthroughStagePreview } from "./WalkthroughStagePreview";
 import { WaveformPlayer } from "./WaveformPlayer";
@@ -57,6 +58,8 @@ export interface StudioViewProps {
   onStartGenerate: () => void;
   onCancelJob: () => void;
   onOpenRecent: (chart: ChartPayload) => void;
+  onRemoveRecent?: (chartId: string) => void;
+  onClearRecent?: () => void;
   onPolish: (payload: PolishPayload) => Promise<void>;
   onSaveChart: (chart: ChartPayload) => void;
   onOpenFolder: (chart: ChartPayload) => void;
@@ -111,6 +114,8 @@ export function StudioView({
   onStartGenerate,
   onCancelJob,
   onOpenRecent,
+  onRemoveRecent,
+  onClearRecent,
   onPolish,
   onSaveChart,
   onOpenFolder,
@@ -121,6 +126,8 @@ export function StudioView({
 }: StudioViewProps) {
   const [dragOver, setDragOver] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [recentMenuOpen, setRecentMenuOpen] = useState(false);
+  const [showAllRecent, setShowAllRecent] = useState(false);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Hard");
   const downloadZipRef = useRef<(() => void) | null>(null);
@@ -229,16 +236,33 @@ export function StudioView({
         >
         {/* 1. Track */}
         <section data-walkthrough-target="track" className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Track</span>
-            {track && (
-              <button
-                type="button"
-                onClick={onPickTrack}
-                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
-              >
-                Change
-              </button>
+            {(track || (recent.length > 0 && stageState !== "empty")) && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {recent.length > 0 && stageState !== "empty" && (
+                  <RecentChartsMenu
+                    open={recentMenuOpen}
+                    recent={recent}
+                    activeChartId={activeChart?.id ?? null}
+                    disabled={isGenerating}
+                    onToggle={() => setRecentMenuOpen((v) => !v)}
+                    onClose={() => setRecentMenuOpen(false)}
+                    onSelect={onOpenRecent}
+                    onRemove={onRemoveRecent}
+                    onClear={onClearRecent}
+                  />
+                )}
+                {track && (
+                  <button
+                    type="button"
+                    onClick={onPickTrack}
+                    className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
+                  >
+                    Change
+                  </button>
+                )}
+              </div>
             )}
           </div>
           {track ? (
@@ -664,35 +688,91 @@ export function StudioView({
 
             {recent.length > 0 && (
               <section className="space-y-2.5">
-                <span className="text-xs font-medium text-[#94A3B8]">Recent</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#94A3B8]">
+                    Recent
+                    {recent.length > 6 && !showAllRecent ? ` (${recent.length})` : ""}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {recent.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRecent((v) => !v)}
+                        className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+                      >
+                        {showAllRecent ? "Show fewer" : `Show all (${recent.length})`}
+                      </button>
+                    )}
+                    {onClearRecent && (
+                      <Tooltip
+                        side="top"
+                        content="Clear recent history (keeps all saved chart files on disk)."
+                      >
+                        <button
+                          type="button"
+                          onClick={onClearRecent}
+                          className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#0C1019] hover:border-white/[0.22] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition"
+                        >
+                          Clear
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                  {recent.slice(0, 6).map((item) => (
-                    <button
+                  {(showAllRecent ? recent : recent.slice(0, 6)).map((item) => (
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => onOpenRecent(item)}
-                      className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 p-2.5 flex items-center gap-2.5 text-left cursor-pointer transition min-w-0"
+                      className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 flex items-center min-w-0 transition"
                     >
-                      {item.cover_url ? (
-                        <img
-                          src={withTokenQuery(item.cover_url)}
-                          alt=""
-                          className="w-10 h-10 rounded-lg object-cover border border-white/[0.08] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8]">
-                          {Math.round(item.bpm)}
+                      <button
+                        type="button"
+                        onClick={() => onOpenRecent(item)}
+                        className="flex-1 min-w-0 p-2.5 flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        {item.cover_url ? (
+                          <img
+                            src={withTokenQuery(item.cover_url)}
+                            alt=""
+                            className="w-10 h-10 rounded-lg object-cover border border-white/[0.08] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8]">
+                            {Math.round(item.bpm)}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-[#F8FAFC] truncate">
+                            {item.title}
+                          </div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs sc-mono text-[#64748B] truncate">
+                              {Math.round(item.bpm)} BPM
+                            </span>
+                            {item.saved === false && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-[10px] sc-mono text-[#FBBF24] leading-none shrink-0">
+                                Unsaved
+                              </span>
+                            )}
+                          </div>
                         </div>
+                      </button>
+                      {onRemoveRecent && (
+                        <Tooltip
+                          side="top"
+                          content="Remove from Recent (keeps files on disk)."
+                        >
+                          <button
+                            type="button"
+                            aria-label={`Remove ${item.title} from recent`}
+                            onClick={() => onRemoveRecent(item.id)}
+                            className="mr-2 w-7 h-7 rounded-lg text-xs text-[#64748B] hover:text-[#FF5C77] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                          >
+                            ×
+                          </button>
+                        </Tooltip>
                       )}
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-[#F8FAFC] truncate">
-                          {item.title}
-                        </div>
-                        <div className="text-xs sc-mono text-[#64748B] truncate">
-                          {Math.round(item.bpm)} BPM
-                        </div>
-                      </div>
-                    </button>
+                    </div>
                   ))}
                 </div>
               </section>

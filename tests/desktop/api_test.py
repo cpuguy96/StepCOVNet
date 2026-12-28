@@ -296,7 +296,10 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         preview_chart = prev_events[-1][1]["chart"]
         self.assertFalse(preview_chart["saved"])
         self.assertEqual(preview_chart["output_dir"], "")
-        self.assertEqual(self.state.recent_charts.list(), [])
+        self.assertEqual(
+            [c["id"] for c in self.state.recent_charts.list()], [preview_chart["id"]]
+        )
+        self.assertFalse(self.state.recent_charts.list()[0]["saved"])
 
         # Polish works on unsaved preview, then /save exports it to user folder.
         st_prev_pol, _, raw_prev_pol = _request(
@@ -403,6 +406,149 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertTrue(pathlib.Path(json.loads(raw_zip)["zip_path"]).is_file())
         with zipfile.ZipFile(zip_dest, "r") as zf:
             self.assertTrue(any(n.endswith(".sm") for n in zf.namelist()))
+
+    def test_recent_remove_clear_and_stale_open_pruning(self) -> None:
+        song_a = self.root / "rec_a"
+        song_b = self.root / "rec_b"
+        song_a.mkdir()
+        song_b.mkdir()
+        audio_a = song_a / "a.wav"
+        audio_b = song_b / "b.wav"
+        _write_wav(audio_a)
+        _write_wav(audio_b)
+        sm_a = song_a / "a.sm"
+        sm_b = song_b / "b.sm"
+        sm_a.write_text("#TITLE:Song A;\n#BPMS:0=120;\n", encoding="utf-8")
+        sm_b.write_text("#TITLE:Song B;\n#BPMS:0=140;\n", encoding="utf-8")
+
+        self.state.record_chart(
+            {
+                "id": "rec-a",
+                "title": "Song A",
+                "sm_path": str(sm_a),
+                "song_dir": str(song_a),
+                "audio_path": str(audio_a),
+            }
+        )
+        self.state.record_chart(
+            {
+                "id": "rec-b",
+                "title": "Song B",
+                "sm_path": str(sm_b),
+                "song_dir": str(song_b),
+                "audio_path": str(audio_b),
+            }
+        )
+
+        # Unauthenticated removal/clear must be rejected.
+        self.assertEqual(
+            _request(self.port, "POST", "/api/recent/rec-a/remove")[0], 401
+        )
+        self.assertEqual(_request(self.port, "POST", "/api/recent/clear")[0], 401)
+
+        # Remove single entry keeps files on disk and preserves active session actions
+        # (open, polish, export-zip) without silently resurrecting it into Recent.
+        st_rm, _, raw_rm = _request(
+            self.port, "POST", "/api/recent/rec-a/remove", headers=self.tok_hdr
+        )
+        self.assertEqual(st_rm, 200)
+        self.assertTrue(json.loads(raw_rm)["removed"])
+        self.assertEqual([c["id"] for c in self.state.recent_charts.list()], ["rec-b"])
+        self.assertTrue(sm_a.is_file())
+        self.assertEqual(
+            _request(self.port, "POST", "/api/charts/rec-a/open", headers=self.tok_hdr)[
+                0
+            ],
+            200,
+        )
+        st_pol, _, raw_pol = _request(
+            self.port,
+            "POST",
+            "/api/charts/rec-a/polish",
+            headers=self.tok_hdr,
+            body={"title": "Song A Edited"},
+        )
+        self.assertEqual(st_pol, 200)
+        self.assertEqual(json.loads(raw_pol)["title"], "Song A Edited")
+        self.assertEqual([c["id"] for c in self.state.recent_charts.list()], ["rec-b"])
+        reloaded_store = desktop_state.RecentChartsStore(cache_dir=self.state.cache_dir)
+        self.assertEqual([c["id"] for c in reloaded_store.list()], ["rec-b"])
+        rec_a_zip = self.root / "rec_a_export.zip"
+        self.assertEqual(
+            _request(
+                self.port,
+                "POST",
+                "/api/charts/rec-a/export-zip",
+                headers=self.tok_hdr,
+                body={"dest_path": str(rec_a_zip)},
+            )[0],
+            200,
+        )
+        self.assertTrue(rec_a_zip.is_file())
+
+        # Deleting rec-b's .sm on disk causes /open to return 404 + pruned=True and drop it.
+        sm_b.unlink()
+        st_gone, _, raw_gone = _request(
+            self.port, "POST", "/api/charts/rec-b/open", headers=self.tok_hdr
+        )
+        self.assertEqual(st_gone, 404)
+        self.assertTrue(json.loads(raw_gone)["pruned"])
+        self.assertEqual(self.state.recent_charts.list(), [])
+        self.assertIsNone(self.state.get_chart("rec-b"))
+
+        # Clear removes all remaining persisted entries without touching files.
+        self.state.record_chart(
+            {
+                "id": "rec-a",
+                "title": "Song A",
+                "sm_path": str(sm_a),
+                "song_dir": str(song_a),
+                "audio_path": str(audio_a),
+            }
+        )
+        st_clr, _, raw_clr = _request(
+            self.port, "POST", "/api/recent/clear", headers=self.tok_hdr
+        )
+        self.assertEqual(st_clr, 200)
+        self.assertEqual(json.loads(raw_clr)["removed"], 1)
+        self.assertEqual(self.state.recent_charts.list(), [])
+        self.assertTrue(sm_a.is_file())
+
+        # Clear Cache prunes temporary previews from Recent while preserving saved charts.
+        prev_dir = self.state.cache_dir / "previews" / "prev_clear_test"
+        prev_dir.mkdir(parents=True)
+        prev_sm = prev_dir / "temp.sm"
+        prev_sm.write_text("#TITLE:Temp Preview;\n#BPMS:0=120;\n", encoding="utf-8")
+        self.state.record_chart(
+            {
+                "id": "rec-a",
+                "title": "Song A",
+                "sm_path": str(sm_a),
+                "song_dir": str(song_a),
+                "audio_path": str(audio_a),
+                "saved": True,
+            }
+        )
+        self.state.record_chart(
+            {
+                "id": "prev-temp",
+                "title": "Temp Preview",
+                "sm_path": str(prev_sm),
+                "song_dir": str(prev_dir),
+                "audio_path": str(audio_a),
+                "saved": False,
+            }
+        )
+        st_cc, _, raw_cc = _request(
+            self.port, "POST", "/api/models/cache/clear", headers=self.tok_hdr
+        )
+        self.assertEqual(st_cc, 200)
+        cc_payload = json.loads(raw_cc)
+        self.assertEqual([c["id"] for c in cc_payload["recent_charts"]], ["rec-a"])
+        self.assertEqual(cc_payload["pruned_chart_ids"], ["prev-temp"])
+        self.assertEqual([c["id"] for c in self.state.recent_charts.list()], ["rec-a"])
+        self.assertFalse(prev_sm.is_file())
+        self.assertTrue(sm_a.is_file())
 
     def test_queue_models_and_reveal_endpoints(self) -> None:
         audio = self.root / "q.wav"

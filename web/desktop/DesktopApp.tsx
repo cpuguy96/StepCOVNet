@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   addToQueue,
   cancelJob,
   cancelQueue,
   clearConsoleLogs,
   clearModelCache,
   clearQueue,
+  clearRecentCharts,
   exportChartZip,
   formatBytes,
   getAppUpdateStatus,
@@ -25,6 +27,7 @@ import {
   polishChart,
   removeInstalledModels,
   removeQueueItem,
+  removeRecentChart,
   retryQueueItem,
   revealPathNative,
   saveChartToFolder,
@@ -115,6 +118,7 @@ export default function DesktopApp() {
   const dlUnsubRef = useRef<(() => void) | null>(null);
   const accelUnsubRef = useRef<(() => void) | null>(null);
   const logUnsubRef = useRef<(() => void) | null>(null);
+  const seenBatchChartsRef = useRef<Set<string>>(new Set());
   const browserFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isGenerating = activeJob !== null && activeJob.status === "running";
@@ -145,12 +149,18 @@ export default function DesktopApp() {
         (ev) => {
           setActiveJob(ev);
           if (ev.status === "done" && ev.chart) {
-            setActiveChart(ev.chart);
-            if (ev.chart.saved !== false) {
-              setRecent((cur) =>
-                [ev.chart!, ...cur.filter((c) => c.id !== ev.chart!.id)].slice(0, 12),
-              );
-            }
+            const generated = ev.chart;
+            setActiveChart(generated);
+            setRecent((cur) =>
+              [
+                generated,
+                ...cur.filter(
+                  (c) =>
+                    c.id !== generated.id &&
+                    (!generated.sm_path || c.sm_path !== generated.sm_path),
+                ),
+              ].slice(0, 12),
+            );
             jobUnsubRef.current?.();
             jobUnsubRef.current = null;
             pushToast(
@@ -212,7 +222,13 @@ export default function DesktopApp() {
         setPrefs(data.prefs);
         setRecent(data.recent_charts ?? []);
         setModels(data.models);
-        setQueue(data.queue ?? EMPTY_QUEUE);
+        const initialQueue = data.queue ?? EMPTY_QUEUE;
+        for (const item of initialQueue.items) {
+          if (item.status === "done" && item.chart) {
+            seenBatchChartsRef.current.add(item.chart.id);
+          }
+        }
+        setQueue(initialQueue);
         if (data.queue?.pack_name) setPackName(data.queue.pack_name);
         if (data.prefs.remember_output_folder && data.prefs.saved_output_dir) {
           setOutputDir(data.prefs.saved_output_dir);
@@ -238,6 +254,38 @@ export default function DesktopApp() {
 
     const unsubQueue = subscribeQueueEvents((nextQueue) => {
       setQueue(nextQueue);
+      const newlyDone: ChartPayload[] = [];
+      for (const item of nextQueue.items) {
+        if (
+          item.status === "done" &&
+          item.chart &&
+          item.chart.saved !== false &&
+          !seenBatchChartsRef.current.has(item.chart.id)
+        ) {
+          seenBatchChartsRef.current.add(item.chart.id);
+          newlyDone.push(item.chart);
+        }
+      }
+      if (newlyDone.length > 0) {
+        const ordered: ChartPayload[] = [];
+        const addedIds = new Set<string>();
+        const addedPaths = new Set<string>();
+        for (const chart of [...newlyDone].reverse()) {
+          if (addedIds.has(chart.id)) continue;
+          if (chart.sm_path && addedPaths.has(chart.sm_path)) continue;
+          ordered.push(chart);
+          addedIds.add(chart.id);
+          if (chart.sm_path) addedPaths.add(chart.sm_path);
+        }
+        setRecent((cur) =>
+          [
+            ...ordered,
+            ...cur.filter(
+              (c) => !addedIds.has(c.id) && (!c.sm_path || !addedPaths.has(c.sm_path)),
+            ),
+          ].slice(0, 12),
+        );
+      }
     });
     return () => {
       mounted = false;
@@ -457,6 +505,14 @@ export default function DesktopApp() {
             .catch(() => {});
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setRecent((cur) => cur.filter((c) => c.id !== chart.id));
+          pushToast(
+            "Chart files were moved or deleted (removed from Recent).",
+            "warning",
+          );
+          return;
+        }
         pushToast(
           err instanceof Error ? err.message : "Could not reload chart",
           "warning",
@@ -468,6 +524,34 @@ export default function DesktopApp() {
     },
     [pushToast],
   );
+
+  const handleRemoveRecent = useCallback(
+    async (chartId: string) => {
+      try {
+        await removeRecentChart(chartId);
+        setRecent((cur) => cur.filter((c) => c.id !== chartId));
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Could not remove recent item",
+          "warning",
+        );
+      }
+    },
+    [pushToast],
+  );
+
+  const handleClearRecent = useCallback(async () => {
+    try {
+      await clearRecentCharts();
+      setRecent([]);
+      pushToast("Recent history cleared (saved files kept on disk)", "info");
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Could not clear recent history",
+        "warning",
+      );
+    }
+  }, [pushToast]);
 
   const handlePickOutputDir = useCallback(async () => {
     try {
@@ -569,7 +653,14 @@ export default function DesktopApp() {
         );
         setActiveChart(saved);
         setRecent((cur) =>
-          [saved, ...cur.filter((c) => c.id !== saved.id)].slice(0, 12),
+          [
+            saved,
+            ...cur.filter(
+              (c) =>
+                c.id !== saved.id &&
+                (!saved.sm_path || c.sm_path !== saved.sm_path),
+            ),
+          ].slice(0, 12),
         );
         handleOutputDirChange(targetDir);
         pushToast("Saved to folder", "success");
@@ -956,6 +1047,8 @@ export default function DesktopApp() {
           onStartGenerate={() => void handleStartGenerate()}
           onCancelJob={() => void handleCancelJob()}
           onOpenRecent={(chart) => void handleOpenRecent(chart)}
+          onRemoveRecent={(chartId) => void handleRemoveRecent(chartId)}
+          onClearRecent={() => void handleClearRecent()}
           onPolish={handlePolish}
           onSaveChart={(chart) => void handleSaveChart(chart)}
           onOpenFolder={(chart) => void handleOpenFolder(chart)}
@@ -1149,6 +1242,22 @@ export default function DesktopApp() {
             try {
               const res = await clearModelCache();
               setModels(res.models);
+              if (Array.isArray(res.recent_charts)) {
+                setRecent(res.recent_charts);
+              }
+              if (
+                Array.isArray(res.pruned_chart_ids) &&
+                activeChart &&
+                res.pruned_chart_ids.includes(activeChart.id)
+              ) {
+                const prunedAudioPath = activeChart.audio_path;
+                setActiveChart(null);
+                setTrack((cur) =>
+                  cur && prunedAudioPath && cur.audio_path === prunedAudioPath
+                    ? null
+                    : cur,
+                );
+              }
               pushToast("Cache cleared", "info");
             } finally {
               setModelsBusy(false);

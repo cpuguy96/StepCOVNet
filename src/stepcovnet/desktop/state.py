@@ -467,6 +467,71 @@ class RecentChartsStore:
                     return dict(item)
         return None
 
+    @staticmethod
+    def entry_exists_on_disk(item: collections.abc.Mapping[str, typing.Any]) -> bool:
+        """Return ``True`` when the chart's ``.sm`` and audio files still exist."""
+        sm_raw = str(item.get("sm_path") or "").strip()
+        if not sm_raw:
+            return False
+        try:
+            if not pathlib.Path(sm_raw).is_file():
+                return False
+            audio_raw = str(item.get("audio_path") or "").strip()
+            if audio_raw and not pathlib.Path(audio_raw).is_file():
+                return False
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def pop(self, chart_id: str) -> dict[str, typing.Any] | None:
+        """Atomically remove and return ``chart_id`` from persisted recents."""
+        with self._lock:
+            removed_item: dict[str, typing.Any] | None = None
+            kept: list[dict[str, typing.Any]] = []
+            for item in self._items:
+                if removed_item is None and item.get("id") == chart_id:
+                    removed_item = dict(item)
+                else:
+                    kept.append(item)
+            if removed_item is None:
+                return None
+            self._items = kept
+            self._save_locked()
+            return removed_item
+
+    def remove(self, chart_id: str) -> bool:
+        """Remove ``chart_id`` from persisted recents without deleting files."""
+        return self.pop(chart_id) is not None
+
+    def drain(self) -> list[dict[str, typing.Any]]:
+        """Atomically clear and return all persisted recents without deleting files."""
+        with self._lock:
+            if not self._items:
+                return []
+            drained = [dict(item) for item in self._items]
+            self._items = []
+            self._save_locked()
+            return drained
+
+    def clear(self) -> int:
+        """Clear all persisted recents without deleting files on disk."""
+        return len(self.drain())
+
+    def prune_missing(self) -> list[str]:
+        """Drop persisted recents whose ``.sm`` or audio file is missing on disk."""
+        with self._lock:
+            kept: list[dict[str, typing.Any]] = []
+            removed_ids: list[str] = []
+            for item in self._items:
+                if self.entry_exists_on_disk(item):
+                    kept.append(item)
+                else:
+                    removed_ids.append(str(item.get("id", "")))
+            if removed_ids:
+                self._items = kept
+                self._save_locked()
+            return removed_ids
+
     def upsert(self, chart: dict[str, typing.Any]) -> None:
         """Insert or move ``chart`` to the front, keeping at most ``max_items``."""
         chart_id = str(chart.get("id", ""))
@@ -506,7 +571,7 @@ class DesktopState:
         self._exec_lock = threading.Lock()
         self._model_op_lock = threading.RLock()
         self._active_model_op: str | None = None
-        self._preview_charts: dict[str, dict[str, typing.Any]] = {}
+        self._session_charts: dict[str, dict[str, typing.Any]] = {}
         self._close_window_cb: collections.abc.Callable[[], None] | None = None
         self._token = token
         self.logs = desktop_logs.DesktopLogBuffer(token_getter=lambda: self._token)
@@ -593,27 +658,91 @@ class DesktopState:
             if self._active_model_op == token:
                 self._active_model_op = None
 
+    def _stash_session_charts_locked(
+        self, items: collections.abc.Iterable[dict[str, typing.Any]]
+    ) -> None:
+        """Retain dismissed recents in bounded session lookup (caller holds ``_preview_lock``)."""
+        for item in items:
+            cid = str(item.get("id", ""))
+            if cid:
+                self._session_charts[cid] = item
+        while len(self._session_charts) > 16:
+            oldest_key = next(iter(self._session_charts))
+            del self._session_charts[oldest_key]
+
     def record_chart(self, chart: dict[str, typing.Any]) -> None:
-        """Store saved charts in recent history and unsaved previews in memory."""
+        """Store generated (saved or preview) charts in recent history."""
         chart_id = str(chart.get("id", ""))
-        if chart.get("saved", True) is False:
-            with self._preview_lock:
-                self._preview_charts[chart_id] = dict(chart)
-                while len(self._preview_charts) > 8:
-                    oldest_key = next(iter(self._preview_charts))
-                    del self._preview_charts[oldest_key]
-            return
         with self._preview_lock:
-            self._preview_charts.pop(chart_id, None)
-        self.recent_charts.upsert(chart)
+            self._session_charts.pop(chart_id, None)
+            self.recent_charts.upsert(chart)
+
+    def update_chart_record(self, chart: dict[str, typing.Any]) -> None:
+        """Update an existing chart record without resurrecting dismissed recents."""
+        chart_id = str(chart.get("id", ""))
+        with self._preview_lock:
+            if (
+                chart_id in self._session_charts
+                and self.recent_charts.get(chart_id) is None
+            ):
+                self._session_charts[chart_id] = dict(chart)
+                return
+            self._session_charts.pop(chart_id, None)
+            self.recent_charts.upsert(chart)
+
+    def remove_recent(self, chart_id: str) -> bool:
+        """Remove ``chart_id`` from recent history while keeping active session lookup."""
+        with self._preview_lock:
+            existing = self.recent_charts.pop(chart_id)
+            if existing is None:
+                return False
+            self._stash_session_charts_locked((existing,))
+            return True
+
+    def clear_recent(self) -> int:
+        """Clear persisted recent history while keeping active session lookup."""
+        with self._preview_lock:
+            existing_items = self.recent_charts.drain()
+            if not existing_items:
+                return 0
+            self._stash_session_charts_locked(existing_items)
+            return len(existing_items)
+
+    def prune_missing_charts(
+        self,
+    ) -> tuple[list[dict[str, typing.Any]], list[str]]:
+        """Drop missing charts from recents/session cache; return ``(recents, pruned_ids)``."""
+        with self._preview_lock:
+            pruned_recent = self.recent_charts.prune_missing()
+            stale_session = [
+                cid
+                for cid, rec in self._session_charts.items()
+                if not RecentChartsStore.entry_exists_on_disk(rec)
+            ]
+            for cid in stale_session:
+                self._session_charts.pop(cid, None)
+            remaining = self.recent_charts.list()
+        pruned_ids = list(
+            dict.fromkeys(cid for cid in (*pruned_recent, *stale_session) if cid)
+        )
+        return [self.hydrate_chart(c) for c in remaining], pruned_ids
+
+    def discard_chart(self, chart_id: str) -> None:
+        """Forget ``chart_id`` from recents and in-memory caches (e.g. deleted files)."""
+        with self._preview_lock:
+            self.recent_charts.remove(chart_id)
+            self._session_charts.pop(chart_id, None)
 
     def get_chart(self, chart_id: str) -> dict[str, typing.Any] | None:
-        """Return chart record from in-memory previews or persistent recents."""
+        """Return chart record from recents or active session cache."""
+        recent = self.recent_charts.get(chart_id)
+        if recent is not None:
+            return recent
         with self._preview_lock:
-            preview = self._preview_charts.get(chart_id)
-            if preview is not None:
-                return dict(preview)
-        return self.recent_charts.get(chart_id)
+            session_rec = self._session_charts.get(chart_id)
+            if session_rec is not None:
+                return dict(session_rec)
+        return None
 
     def save_chart(
         self,
@@ -774,7 +903,7 @@ class DesktopState:
         with self._prefs_lock:
             prefs_dict = self.prefs.to_dict()
             force_cpu = bool(self.prefs.settings.force_cpu)
-        recent = [self.hydrate_chart(c) for c in self.recent_charts.list()]
+        recent, _ = self.prune_missing_charts()
         models = desktop_models.get_models_overview(
             self.session_cache,
             app_root=self.app_root,

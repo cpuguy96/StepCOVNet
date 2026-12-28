@@ -834,7 +834,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     self._send_json(200, {"ok": True, "job": snap})
                 return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/polish", path):
-                chart = state.get_chart(m.group(1))
+                chart = state.get_chart(urllib.parse.unquote(m.group(1)))
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
@@ -866,7 +866,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     register_media=state.media.media_url,
                 )
                 hydrated = state.hydrate_chart(updated)
-                state.record_chart(hydrated)
+                state.update_chart_record(hydrated)
                 self._send_json(200, hydrated)
                 return True
             if path == "/api/logs/clear":
@@ -887,7 +887,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     else None
                 )
                 saved = state.save_chart(
-                    m.group(1),
+                    urllib.parse.unquote(m.group(1)),
                     output_dir,
                     export_song_folder=export_folder,
                 )
@@ -897,14 +897,34 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 self._send_json(200, saved)
                 return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/open", path):
-                chart = state.get_chart(m.group(1))
+                chart_id = urllib.parse.unquote(m.group(1))
+                chart = state.get_chart(chart_id)
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
+                if not desktop_state.RecentChartsStore.entry_exists_on_disk(chart):
+                    state.discard_chart(chart_id)
+                    self._send_json(
+                        404,
+                        {
+                            "error": "Chart files were moved or deleted from disk.",
+                            "pruned": True,
+                        },
+                    )
+                    return True
                 self._send_json(200, {"ok": True, "chart": state.hydrate_chart(chart)})
                 return True
+            if m := re.fullmatch(r"/api/recent/([^/]+)/remove", path):
+                chart_id = urllib.parse.unquote(m.group(1))
+                removed = state.remove_recent(chart_id)
+                self._send_json(200, {"ok": True, "removed": removed})
+                return True
+            if path == "/api/recent/clear":
+                removed_count = state.clear_recent()
+                self._send_json(200, {"ok": True, "removed": removed_count})
+                return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/export-zip", path):
-                chart = state.get_chart(m.group(1))
+                chart = state.get_chart(urllib.parse.unquote(m.group(1)))
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
@@ -1220,7 +1240,8 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 )
                 return True
             if path == "/api/models/cache/clear":
-                removed = desktop_models.clear_desktop_cache()
+                removed = desktop_models.clear_desktop_cache(cache_dir=state.cache_dir)
+                recent_charts, pruned_ids = state.prune_missing_charts()
                 overview = desktop_models.get_models_overview(
                     state.session_cache,
                     app_root=state.app_root,
@@ -1228,7 +1249,13 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 )
                 self._send_json(
                     200,
-                    {"ok": True, "removed_files": removed, "models": overview},
+                    {
+                        "ok": True,
+                        "removed_files": removed,
+                        "models": overview,
+                        "recent_charts": recent_charts,
+                        "pruned_chart_ids": pruned_ids,
+                    },
                 )
                 return True
             if path == "/api/models/remove":

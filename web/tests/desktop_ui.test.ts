@@ -8,6 +8,7 @@ import {
   buildAuthHeaders,
   canStartGeneration,
   clearConsoleLogs,
+  clearRecentCharts,
   computeAdjustedOffsetSec,
   formatBytes,
   formatDurationSec,
@@ -19,6 +20,7 @@ import {
   openExternalUrl,
   previewImageFile,
   removeInstalledModels,
+  removeRecentChart,
   saveChartToFolder,
   setApiToken,
   startAccelerationSwitch,
@@ -43,6 +45,7 @@ import { HardwareMenu } from "../desktop/components/HardwareMenu";
 import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
 import { QuickPolish } from "../desktop/components/QuickPolish";
+import { RecentChartsMenu } from "../desktop/components/RecentChartsMenu";
 import {
   WALKTHROUGH_STEPS,
   WalkthroughOverlay,
@@ -1443,5 +1446,201 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(asideHtml).toMatch(
       /<button[^>]*h-7 px-2\.5 rounded-lg border border-white\/\[0\.12\] bg-\[#131927\][^>]*>Change<\/button>/,
     );
+  });
+
+  it("supports Recent charts dismissal, clearing, and left-rail quick switcher when a track is loaded", async () => {
+    setApiToken("tok-rec");
+    try {
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true, removed: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true, removed: 2 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      const rmRes = await removeRecentChart("chart 1");
+      expect(rmRes.removed).toBe(true);
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        "/api/recent/chart%201/remove",
+        expect.objectContaining({ method: "POST" }),
+      );
+      const clrRes = await clearRecentCharts();
+      expect(clrRes.removed).toBe(2);
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        "/api/recent/clear",
+        expect.objectContaining({ method: "POST" }),
+      );
+    } finally {
+      setApiToken(null);
+      vi.restoreAllMocks();
+    }
+
+    const recentFixtures = [
+      {
+        id: "r1",
+        title: "Alpha Track",
+        artist: "Artist A",
+        subtitle: "",
+        bpm: 140,
+        offset_sec: 0,
+        sm_path: "/tmp/a.sm",
+        sm_text: "",
+        song_dir: "/tmp/a",
+        output_dir: "/tmp",
+        audio_path: "/tmp/a.ogg",
+        audio_url: "/api/media/a",
+        cover_url: "",
+        banner_url: "",
+        bg_url: "",
+        preset: "fast",
+        saved: true,
+        difficulties: [],
+        created_at: "2026-12-27T00:00:01Z",
+      },
+      {
+        id: "r2",
+        title: "Beta Track",
+        artist: "Artist B",
+        subtitle: "",
+        bpm: 175,
+        offset_sec: 0,
+        sm_path: "/tmp/b.sm",
+        sm_text: "",
+        song_dir: "/tmp/b",
+        output_dir: "/tmp",
+        audio_path: "/tmp/b.ogg",
+        audio_url: "/api/media/b",
+        cover_url: "",
+        banner_url: "",
+        bg_url: "",
+        preset: "champion",
+        saved: false,
+        difficulties: [],
+        created_at: "2026-12-27T00:00:02Z",
+      },
+    ];
+
+    // RecentChartsMenu renders toggle + open popover with active highlight, Unsaved pill
+    // for temporary previews, dismiss, and clear.
+    const menuHtml = renderToStaticMarkup(
+      createElement(RecentChartsMenu, {
+        open: true,
+        recent: recentFixtures,
+        activeChartId: "r1",
+        disabled: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelect: () => {},
+        onRemove: () => {},
+        onClear: () => {},
+      }),
+    );
+    expect(menuHtml).toContain('aria-label="Recent charts"');
+    expect(menuHtml).toContain("Recent Charts (2)");
+    expect(menuHtml).toContain("Alpha Track");
+    expect(menuHtml).toContain("Beta Track");
+    expect((menuHtml.match(/>Unsaved</g) ?? []).length).toBe(1);
+    expect(menuHtml).toContain('aria-label="Remove Alpha Track from recent"');
+    expect(menuHtml).toContain("Clear");
+
+    // Empty Studio stage shows inline Recent cards with per-card remove + Clear (no duplicate left-rail toggle).
+    const emptyStudioHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: recentFixtures,
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onRemoveRecent: () => {},
+        onClearRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    const emptyAside = emptyStudioHtml.slice(0, emptyStudioHtml.indexOf("</aside>"));
+    expect(emptyAside).not.toContain('aria-label="Recent charts"');
+    expect(emptyStudioHtml).toContain('aria-label="Remove Alpha Track from recent"');
+    expect((emptyStudioHtml.match(/>Unsaved</g) ?? []).length).toBe(1);
+    expect(emptyStudioHtml).toContain("Clear recent history (keeps all saved chart files on disk).");
+
+    // Once a track is loaded, left-rail Track header exposes the Recent quick switcher next to Change.
+    const loadedStudioHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: {
+          audio_path: "/tmp/a.ogg",
+          filename: "a.ogg",
+          title: "Alpha Track",
+          artist: "",
+          subtitle: "",
+          genre: "",
+          duration_sec: 120,
+          sample_rate: 44100,
+          channels: 2,
+          format: "ogg",
+          audio_media_id: "m1",
+          audio_url: "/api/media/a",
+          cover_media_id: "",
+          cover_url: "",
+        },
+        outputDir: "",
+        bpmOverride: null,
+        recent: recentFixtures,
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onRemoveRecent: () => {},
+        onClearRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    const loadedAside = loadedStudioHtml.slice(0, loadedStudioHtml.indexOf("</aside>"));
+    expect(loadedAside).toContain('aria-label="Recent charts"');
+    expect(loadedAside).toContain(">Change</button>");
   });
 });

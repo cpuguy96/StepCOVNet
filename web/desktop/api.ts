@@ -189,6 +189,21 @@ export function openChartFromDisk(
   );
 }
 
+export function removeRecentChart(
+  chartId: string,
+): Promise<{ ok: boolean; removed: boolean }> {
+  return apiRequest<{ ok: boolean; removed: boolean }>(
+    `/api/recent/${encodeURIComponent(chartId)}/remove`,
+    { method: "POST" },
+  );
+}
+
+export function clearRecentCharts(): Promise<{ ok: boolean; removed: number }> {
+  return apiRequest<{ ok: boolean; removed: number }>("/api/recent/clear", {
+    method: "POST",
+  });
+}
+
 export function exportChartZip(
   chartId: string,
   destPath: string,
@@ -294,11 +309,16 @@ export function clearModelCache(): Promise<{
   ok: boolean;
   removed_files: number;
   models: ModelsOverview;
+  recent_charts?: ChartPayload[];
+  pruned_chart_ids?: string[];
 }> {
-  return apiRequest<{ ok: boolean; removed_files: number; models: ModelsOverview }>(
-    "/api/models/cache/clear",
-    { method: "POST" },
-  );
+  return apiRequest<{
+    ok: boolean;
+    removed_files: number;
+    models: ModelsOverview;
+    recent_charts?: ChartPayload[];
+    pruned_chart_ids?: string[];
+  }>("/api/models/cache/clear", { method: "POST" });
 }
 
 export function removeInstalledModels(

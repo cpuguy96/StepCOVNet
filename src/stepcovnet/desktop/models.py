@@ -972,23 +972,33 @@ def remove_installed_models(
     return removed, freed
 
 
-def clear_desktop_cache() -> int:
+def clear_desktop_cache(*, cache_dir: pathlib.Path | None = None) -> int:
     """Clear temporary song feature, cover, preview, and installer wheel caches.
 
     Preserves downloaded model checkpoints and audio encoder weights
     (``hf_cache``, ``torch_cache``) and never follows symlinked directories.
 
+    Args:
+        cache_dir: Optional cache root override (defaults to
+            :func:`pretrained.get_default_cache_dir`).
+
     Returns:
         Total number of removed cache files.
     """
     removed = int(pretrained.clear_mert_cache())
-    cache_dir = pretrained.get_default_cache_dir()
+    target_cache = (
+        pathlib.Path(cache_dir).resolve()
+        if cache_dir is not None
+        else pretrained.get_default_cache_dir()
+    )
     for subdir_name in (
         "desktop_covers",
         "previews",
         "uv_cache",
     ):
-        r_sub, _ = _delete_dir_tree_no_follow(cache_dir / subdir_name, remove_root=True)
+        r_sub, _ = _delete_dir_tree_no_follow(
+            target_cache / subdir_name, remove_root=True
+        )
         removed += r_sub
     return removed
 

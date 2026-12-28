@@ -299,31 +299,39 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             state.set_token("xyz")
             self.assertIn("?token=xyz", state.media.media_url(audio))
 
-            # Unsaved previews are kept in memory with FIFO eviction past 8 entries.
-            for idx in range(10):
+            # Unsaved previews are recorded in Recent (distinct sm_path per preview)
+            # and bounded to MAX_RECENT_CHARTS; saving upgrades in place.
+            for idx in range(14):
+                prev_sm = song_dir / f"prev_{idx}.sm"
+                prev_sm.write_text(
+                    f"#TITLE:Preview {idx};\n#BPMS:0=120;\n", encoding="utf-8"
+                )
                 state.record_chart(
                     {
                         "id": f"prev{idx}",
                         "title": f"Preview {idx}",
-                        "sm_path": str(sm_path),
+                        "sm_path": str(prev_sm),
                         "song_dir": str(song_dir),
                         "audio_path": str(audio),
                         "saved": False,
                     }
                 )
             self.assertIsNone(state.get_chart("prev0"))
-            self.assertIsNotNone(state.get_chart("prev9"))
-            self.assertIsNotNone(state.get_chart("r1"))
+            self.assertIsNotNone(state.get_chart("prev13"))
+            self.assertEqual(
+                len(state.recent_charts.list()), desktop_state.MAX_RECENT_CHARTS
+            )
+            self.assertFalse(state.recent_charts.get("prev13")["saved"])
 
             # save_chart handles missing id, default folder mode, and standalone .sm.
             self.assertIsNone(state.save_chart("missing-id", str(tmp_p / "out")))
-            saved_preview = state.save_chart("prev9", str(tmp_p / "exported_folder"))
+            saved_preview = state.save_chart("prev13", str(tmp_p / "exported_folder"))
             self.assertIsNotNone(saved_preview)
             self.assertTrue(saved_preview["saved"])
-            self.assertIsNotNone(state.recent_charts.get("prev9"))
+            self.assertTrue(state.recent_charts.get("prev13")["saved"])
 
             saved_flat = state.save_chart(
-                "prev8", str(tmp_p / "exported_flat"), export_song_folder=False
+                "prev12", str(tmp_p / "exported_flat"), export_song_folder=False
             )
             self.assertIsNotNone(saved_flat)
             self.assertEqual(saved_flat["song_dir"], "")
@@ -374,6 +382,131 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             state.release_model_op(tok)
             self.assertFalse(state.is_model_op_active())
             self.assertEqual(state.custom_model_paths(), ("", ""))
+
+    def test_recent_charts_prune_remove_clear_and_session_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            keep_dir = tmp_p / "keep"
+            stale_sm_dir = tmp_p / "stale_sm"
+            stale_audio_dir = tmp_p / "stale_audio"
+            for d in (keep_dir, stale_sm_dir, stale_audio_dir):
+                d.mkdir()
+            keep_audio = keep_dir / "keep.wav"
+            _write_wav(keep_audio)
+            keep_sm = keep_dir / "keep.sm"
+            keep_sm.write_text("#TITLE:Keep;\n#BPMS:0=120;\n", encoding="utf-8")
+
+            stale_sm = stale_sm_dir / "gone.sm"
+            stale_sm_audio = stale_sm_dir / "gone.wav"
+            _write_wav(stale_sm_audio)
+
+            stale_audio_sm = stale_audio_dir / "only_sm.sm"
+            stale_audio_sm.write_text("#TITLE:NoAudio;\n", encoding="utf-8")
+
+            state = desktop_state.DesktopState(
+                app_root=tmp_p, cache_dir=tmp_p / "cache", token="tok"
+            )
+            state.recent_charts.upsert(
+                {
+                    "id": "keep1",
+                    "title": "Keep",
+                    "sm_path": str(keep_sm),
+                    "song_dir": str(keep_dir),
+                    "audio_path": str(keep_audio),
+                }
+            )
+            state.recent_charts.upsert(
+                {
+                    "id": "gone_sm",
+                    "title": "Gone SM",
+                    "sm_path": str(stale_sm),
+                    "song_dir": str(stale_sm_dir),
+                    "audio_path": str(stale_sm_audio),
+                }
+            )
+            state.recent_charts.upsert(
+                {
+                    "id": "gone_audio",
+                    "title": "Gone Audio",
+                    "sm_path": str(stale_audio_sm),
+                    "song_dir": str(stale_audio_dir),
+                    "audio_path": str(stale_audio_dir / "deleted.wav"),
+                }
+            )
+
+            # Bootstrap prunes missing entries and persists the cleaned list to disk.
+            boot = state.bootstrap_payload(token="tok")
+            self.assertEqual([c["id"] for c in boot["recent_charts"]], ["keep1"])
+            reloaded = desktop_state.RecentChartsStore(cache_dir=tmp_p / "cache")
+            self.assertEqual([c["id"] for c in reloaded.list()], ["keep1"])
+
+            # remove_recent drops from history without deleting files, while preserving
+            # in-session get_chart lookup for currently open charts.
+            self.assertTrue(state.remove_recent("keep1"))
+            self.assertFalse(state.remove_recent("keep1"))
+            self.assertEqual(state.recent_charts.list(), [])
+            self.assertTrue(keep_sm.is_file())
+            self.assertTrue(keep_audio.is_file())
+            self.assertIsNotNone(state.get_chart("keep1"))
+
+            # Re-recording restores to recents; clear_recent clears all & preserves files.
+            state.record_chart(
+                {
+                    "id": "keep1",
+                    "title": "Keep",
+                    "sm_path": str(keep_sm),
+                    "song_dir": str(keep_dir),
+                    "audio_path": str(keep_audio),
+                }
+            )
+            self.assertEqual(state.clear_recent(), 1)
+            self.assertEqual(state.clear_recent(), 0)
+            self.assertEqual(state.recent_charts.list(), [])
+            self.assertTrue(keep_sm.is_file())
+            self.assertIsNotNone(state.get_chart("keep1"))
+
+            # discard_chart removes from both recents and session caches.
+            state.discard_chart("keep1")
+            self.assertIsNone(state.get_chart("keep1"))
+
+            # Edge cases for entry_exists_on_disk, clear(), and bounded _session_charts
+            # (empty sm_path, OSError on disk check, FIFO eviction past 16,
+            # and prune_missing_charts returning pruned IDs for stale session entries).
+            self.assertFalse(desktop_state.RecentChartsStore.entry_exists_on_disk({}))
+            with mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                autospec=True,
+                side_effect=OSError("offline"),
+            ):
+                self.assertFalse(
+                    desktop_state.RecentChartsStore.entry_exists_on_disk(
+                        {"sm_path": str(keep_sm)}
+                    )
+                )
+            self.assertEqual(state.recent_charts.clear(), 0)
+            state.recent_charts.upsert({"id": "", "sm_path": str(keep_sm)})
+            self.assertEqual(state.clear_recent(), 1)
+            for idx in range(18):
+                cid = f"sess{idx}"
+                state.recent_charts.upsert(
+                    {
+                        "id": cid,
+                        "sm_path": str(keep_sm)
+                        if idx == 17
+                        else str(tmp_p / f"gone{idx}.sm"),
+                        "audio_path": str(keep_audio) if idx == 17 else "",
+                    }
+                )
+                self.assertTrue(state.remove_recent(cid))
+            self.assertIsNone(state.get_chart("sess0"))
+            self.assertIsNotNone(state.get_chart("sess17"))
+            remaining_recents, pruned_ids = state.prune_missing_charts()
+            self.assertEqual(remaining_recents, [])
+            self.assertIn("sess16", pruned_ids)
+            self.assertNotIn("sess17", pruned_ids)
+            self.assertIsNone(state.get_chart("sess16"))
+            self.assertIsNotNone(state.get_chart("sess17"))
 
 
 if __name__ == "__main__":
