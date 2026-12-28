@@ -18,6 +18,7 @@ Pytest unit, integration, and repository-invariant test suite mirroring [`src/st
 | Test File | What It Enforces |
 | --- | --- |
 | [`import_hygiene_test.py`](import_hygiene_test.py) | 16-package downward DAG boundaries (`src/stepcovnet/`) and no `tests -> scripts` imports |
+| [`security_hygiene_test.py`](security_hygiene_test.py) | CodeQL parity AST guards (safe regex character ranges and TLSv1.2+ `SSLContext` enforcement) |
 | [`docs_integrity_test.py`](docs_integrity_test.py) | Valid relative links/anchors, existing backticked repo paths, argparse-verified CLI flags, sharded doc layout, and zero retired references |
 | [`perf_invariants_test.py`](perf_invariants_test.py) | Fast-path training/inference shape, device, and runtime performance invariants |
 | [`no_tensorflow_guard_test.py`](no_tensorflow_guard_test.py) | Pure-PyTorch codebase guarantee (no TensorFlow/Keras imports) |
