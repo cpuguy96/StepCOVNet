@@ -1121,6 +1121,24 @@ class DesktopApiIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(st_503, 503)
 
+        with mock.patch.object(
+            desktop_api.desktop_dialogs,
+            "pick_folder",
+            side_effect=desktop_api.desktop_dialogs.DialogBusyError(
+                "A file dialog is already open."
+            ),
+            autospec=True,
+        ):
+            st_409, _, raw_409 = _request(
+                self.port,
+                "POST",
+                "/api/dialogs/pick-folder",
+                headers=self.tok_hdr,
+                body={"title": "Select Auto-Save Folder"},
+            )
+            self.assertEqual(st_409, 409)
+            self.assertIn("already open", json.loads(raw_409)["error"])
+
     def test_console_logs_endpoints_sse_and_full_polish_artwork(self) -> None:
         # Unauthenticated log requests rejected.
         st_no_tok, _, _ = _request(self.port, "GET", "/api/logs")

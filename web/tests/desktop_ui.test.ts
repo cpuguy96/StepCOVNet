@@ -17,7 +17,10 @@ import {
   formatVramUsage,
   getAppUpdateStatus,
   getConsoleLogs,
+  isNativeDialogOpen,
   openExternalUrl,
+  pickAudioFileNative,
+  pickFolderNative,
   previewImageFile,
   removeInstalledModels,
   removeRecentChart,
@@ -1642,5 +1645,38 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     const loadedAside = loadedStudioHtml.slice(0, loadedStudioHtml.indexOf("</aside>"));
     expect(loadedAside).toContain('aria-label="Recent charts"');
     expect(loadedAside).toContain(">Change</button>");
+  });
+
+  it("blocks concurrent native file/folder dialogs via single-flight guard", async () => {
+    setApiToken("tok-dlg");
+    let resolveFirst!: (res: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockReturnValueOnce(firstResponse);
+    try {
+      expect(isNativeDialogOpen()).toBe(false);
+      const firstCall = pickFolderNative("Save Chart To Folder");
+      expect(isNativeDialogOpen()).toBe(true);
+
+      // A second overlapping click must return null immediately without spawning a 2nd request.
+      const secondCall = await pickAudioFileNative();
+      expect(secondCall).toBeNull();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      resolveFirst(
+        new Response(JSON.stringify({ path: "/songs/Pack" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      expect(await firstCall).toBe("/songs/Pack");
+      expect(isNativeDialogOpen()).toBe(false);
+    } finally {
+      setApiToken(null);
+      vi.restoreAllMocks();
+    }
   });
 });

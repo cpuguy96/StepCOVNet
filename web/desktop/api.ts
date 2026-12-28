@@ -487,86 +487,119 @@ export function hasNativeBridge(): boolean {
   return Boolean(getNativeApi());
 }
 
-export async function pickAudioFileNative(): Promise<string | null> {
-  const api = getNativeApi();
-  if (api?.pick_audio_file) {
-    const res = await api.pick_audio_file();
-    return typeof res === "string" && res.trim() ? res : null;
+let nativeDialogInFlight = false;
+
+async function withSingleNativeDialog<T>(
+  fn: () => Promise<T>,
+  busyFallback: T,
+): Promise<T> {
+  if (nativeDialogInFlight) {
+    return busyFallback;
   }
-  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
-    method: "POST",
-    body: { kind: "audio", title: "Select Audio File" },
-  });
-  return res.path?.trim() ? res.path : null;
+  nativeDialogInFlight = true;
+  try {
+    return await fn();
+  } finally {
+    nativeDialogInFlight = false;
+  }
 }
 
-export async function pickAudioFilesNative(): Promise<string[]> {
-  const api = getNativeApi();
-  if (api?.pick_audio_files) {
-    const res = await api.pick_audio_files();
-    return Array.isArray(res) ? res.filter((p) => typeof p === "string" && p.trim()) : [];
-  }
-  const res = await apiRequest<{ paths: string[] }>("/api/dialogs/pick-files", {
-    method: "POST",
-    body: { kind: "audio", title: "Select Audio Files" },
-  });
-  return Array.isArray(res.paths)
-    ? res.paths.filter((p) => typeof p === "string" && p.trim())
-    : [];
+export function isNativeDialogOpen(): boolean {
+  return nativeDialogInFlight;
 }
 
-export async function pickFolderNative(title?: string): Promise<string | null> {
-  const api = getNativeApi();
-  if (api?.pick_folder) {
-    const res = await api.pick_folder(title);
-    return typeof res === "string" && res.trim() ? res : null;
-  }
-  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-folder", {
-    method: "POST",
-    body: { title: title || "Select Output Folder" },
-  });
-  return res.path?.trim() ? res.path : null;
+export function pickAudioFileNative(): Promise<string | null> {
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.pick_audio_file) {
+      const res = await api.pick_audio_file();
+      return typeof res === "string" && res.trim() ? res : null;
+    }
+    const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+      method: "POST",
+      body: { kind: "audio", title: "Select Audio File" },
+    });
+    return res.path?.trim() ? res.path : null;
+  }, null);
 }
 
-export async function pickModelFileNative(): Promise<string | null> {
-  const api = getNativeApi();
-  if (api?.pick_model_file) {
-    const res = await api.pick_model_file();
-    return typeof res === "string" && res.trim() ? res : null;
-  }
-  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
-    method: "POST",
-    body: { kind: "model", title: "Select Model (.pt)" },
-  });
-  return res.path?.trim() ? res.path : null;
+export function pickAudioFilesNative(): Promise<string[]> {
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.pick_audio_files) {
+      const res = await api.pick_audio_files();
+      return Array.isArray(res) ? res.filter((p) => typeof p === "string" && p.trim()) : [];
+    }
+    const res = await apiRequest<{ paths: string[] }>("/api/dialogs/pick-files", {
+      method: "POST",
+      body: { kind: "audio", title: "Select Audio Files" },
+    });
+    return Array.isArray(res.paths)
+      ? res.paths.filter((p) => typeof p === "string" && p.trim())
+      : [];
+  }, []);
 }
 
-export async function pickImageFileNative(
+export function pickFolderNative(title?: string): Promise<string | null> {
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.pick_folder) {
+      const res = await api.pick_folder(title);
+      return typeof res === "string" && res.trim() ? res : null;
+    }
+    const res = await apiRequest<{ path: string }>("/api/dialogs/pick-folder", {
+      method: "POST",
+      body: { title: title || "Select Output Folder" },
+    });
+    return res.path?.trim() ? res.path : null;
+  }, null);
+}
+
+export function pickModelFileNative(): Promise<string | null> {
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.pick_model_file) {
+      const res = await api.pick_model_file();
+      return typeof res === "string" && res.trim() ? res : null;
+    }
+    const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+      method: "POST",
+      body: { kind: "model", title: "Select Model (.pt)" },
+    });
+    return res.path?.trim() ? res.path : null;
+  }, null);
+}
+
+export function pickImageFileNative(
   title: string = "Select Cover Image",
 ): Promise<string | null> {
-  const api = getNativeApi();
-  if (api?.pick_image_file) {
-    const res = await api.pick_image_file();
-    return typeof res === "string" && res.trim() ? res : null;
-  }
-  const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
-    method: "POST",
-    body: { kind: "image", title },
-  });
-  return res.path?.trim() ? res.path : null;
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.pick_image_file) {
+      const res = await api.pick_image_file();
+      return typeof res === "string" && res.trim() ? res : null;
+    }
+    const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
+      method: "POST",
+      body: { kind: "image", title },
+    });
+    return res.path?.trim() ? res.path : null;
+  }, null);
 }
 
-export async function saveZipDialogNative(defaultName?: string): Promise<string | null> {
-  const api = getNativeApi();
-  if (api?.save_zip_dialog) {
-    const res = await api.save_zip_dialog(defaultName);
-    return typeof res === "string" && res.trim() ? res : null;
-  }
-  const res = await apiRequest<{ path: string }>("/api/dialogs/save-zip", {
-    method: "POST",
-    body: { default_name: defaultName || "chart.zip" },
-  });
-  return res.path?.trim() ? res.path : null;
+export function saveZipDialogNative(defaultName?: string): Promise<string | null> {
+  return withSingleNativeDialog(async () => {
+    const api = getNativeApi();
+    if (api?.save_zip_dialog) {
+      const res = await api.save_zip_dialog(defaultName);
+      return typeof res === "string" && res.trim() ? res : null;
+    }
+    const res = await apiRequest<{ path: string }>("/api/dialogs/save-zip", {
+      method: "POST",
+      body: { default_name: defaultName || "chart.zip" },
+    });
+    return res.path?.trim() ? res.path : null;
+  }, null);
 }
 
 export async function revealPathNative(targetPath: string): Promise<boolean> {

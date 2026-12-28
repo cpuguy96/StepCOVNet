@@ -8,10 +8,17 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 
 from stepcovnet.core import subprocess_utils, wsl_gpu
 
-_DIALOG_TIMEOUT_SEC = 300.0
+_DIALOG_TIMEOUT_SEC = 120.0
+_DIALOG_LOCK = threading.Lock()
+
+
+class DialogBusyError(RuntimeError):
+    """Raised when a native file or folder dialog is already open."""
+
 
 _FILE_FILTERS: dict[str, list[tuple[str, str]]] = {
     "audio": [
@@ -46,16 +53,17 @@ title = spec.get("title", "")
 filetypes = [tuple(pair) for pair in spec.get("filetypes", [])]
 
 if mode == "open_file":
-    res = filedialog.askopenfilename(title=title, filetypes=filetypes)
+    res = filedialog.askopenfilename(parent=root, title=title, filetypes=filetypes)
     out = {"path": str(res or "")}
 elif mode == "open_files":
-    res = filedialog.askopenfilenames(title=title, filetypes=filetypes)
+    res = filedialog.askopenfilenames(parent=root, title=title, filetypes=filetypes)
     out = {"paths": [str(p) for p in (res or ()) if p]}
 elif mode == "folder":
-    res = filedialog.askdirectory(title=title)
+    res = filedialog.askdirectory(parent=root, title=title)
     out = {"path": str(res or "")}
 elif mode == "save_zip":
     res = filedialog.asksaveasfilename(
+        parent=root,
         title=title,
         defaultextension=".zip",
         initialfile=spec.get("default_name", "chart.zip"),
@@ -65,7 +73,10 @@ elif mode == "save_zip":
 else:
     out = {"path": ""}
 
-root.destroy()
+try:
+    root.quit()
+finally:
+    root.destroy()
 print(json.dumps(out))
 """
 
@@ -174,25 +185,33 @@ def _run_wsl_powershell_folder_dialog(title: str) -> dict[str, object] | None:
 
 
 def _dispatch_dialog(spec: dict[str, object]) -> dict[str, object]:
-    """Run the best available native dialog backend for ``spec``.
+    """Run the best available native dialog backend for ``spec`` (single-flight).
 
     Raises:
+        DialogBusyError: If another native dialog is already open.
         RuntimeError: If no graphical dialog backend is available on this host.
     """
-    if sys.platform.startswith("linux") and not wsl_gpu.is_running_in_wsl():
-        zen = _run_zenity_dialog(spec)
-        if zen is not None:
-            return zen
-    tk_res = _run_tk_dialog(spec)
-    if tk_res is not None:
-        return tk_res
-    if spec["mode"] == "folder":
-        wsl_res = _run_wsl_powershell_folder_dialog(
-            str(spec.get("title", "Choose folder"))
+    if not _DIALOG_LOCK.acquire(blocking=False):
+        raise DialogBusyError("A file dialog is already open.")
+    try:
+        if sys.platform.startswith("linux") and not wsl_gpu.is_running_in_wsl():
+            zen = _run_zenity_dialog(spec)
+            if zen is not None:
+                return zen
+        tk_res = _run_tk_dialog(spec)
+        if tk_res is not None:
+            return tk_res
+        if spec["mode"] == "folder":
+            wsl_res = _run_wsl_powershell_folder_dialog(
+                str(spec.get("title", "Choose folder"))
+            )
+            if wsl_res is not None:
+                return wsl_res
+        raise RuntimeError(
+            "No native dialog available; type or paste the path directly."
         )
-        if wsl_res is not None:
-            return wsl_res
-    raise RuntimeError("No native dialog available; type or paste the path directly.")
+    finally:
+        _DIALOG_LOCK.release()
 
 
 def pick_file(kind: str = "audio", *, title: str | None = None) -> str:
@@ -240,6 +259,7 @@ def save_zip(*, default_name: str = "chart.zip", title: str = "Export ZIP") -> s
 
 
 __all__ = [
+    "DialogBusyError",
     "pick_file",
     "pick_files",
     "pick_folder",

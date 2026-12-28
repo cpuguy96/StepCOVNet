@@ -57,6 +57,8 @@ _DIALOG_TITLE_ALLOWLIST: dict[str, str] = {
     "Select Audio File": "Select Audio File",
     "Select Audio Files": "Select Audio Files",
     "Select Output Folder": "Select Output Folder",
+    "Select Auto-Save Folder": "Select Auto-Save Folder",
+    "Select Batch Output Folder": "Select Batch Output Folder",
     "Save Chart To Folder": "Save Chart To Folder",
     "Select Audio Folder": "Select Audio Folder",
     "Select Models Folder": "Select Models Folder",
@@ -738,6 +740,9 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return
             except FileNotFoundError as exc:
                 self._send_json(404, {"error": str(exc)})
+                return
+            except desktop_dialogs.DialogBusyError as exc:
+                self._send_json(409, {"error": str(exc)})
                 return
             except RuntimeError as exc:
                 self._send_json(503, {"error": str(exc)})

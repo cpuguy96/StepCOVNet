@@ -94,6 +94,7 @@ export default function DesktopApp() {
   const [track, setTrack] = useState<TrackMetadata | null>(null);
   // Output folder ALWAYS starts blank unless user explicitly opted into remember_output_folder
   const [outputDir, setOutputDir] = useState("");
+  const [batchOutputDir, setBatchOutputDir] = useState("");
   // BPM override is strictly per-song and resets when switching tracks
   const [bpmOverride, setBpmOverride] = useState<number | null>(null);
   const [activeChart, setActiveChart] = useState<ChartPayload | null>(null);
@@ -229,9 +230,17 @@ export default function DesktopApp() {
           }
         }
         setQueue(initialQueue);
-        if (data.queue?.pack_name) setPackName(data.queue.pack_name);
-        if (data.prefs.remember_output_folder && data.prefs.saved_output_dir) {
-          setOutputDir(data.prefs.saved_output_dir);
+        if (initialQueue.pack_name) setPackName(initialQueue.pack_name);
+        const rememberedDir =
+          data.prefs.remember_output_folder && data.prefs.saved_output_dir
+            ? data.prefs.saved_output_dir
+            : "";
+        if (rememberedDir) {
+          setOutputDir(rememberedDir);
+        }
+        const initialBatchDir = initialQueue.output_dir || rememberedDir;
+        if (initialBatchDir) {
+          setBatchOutputDir(initialBatchDir);
         }
         if (data.active_job && data.active_job.status === "running") {
           setActiveJob(data.active_job);
@@ -441,7 +450,7 @@ export default function DesktopApp() {
   useEffect(() => {
     return listenForNativeFileDrops((paths) => {
       if (view === "queue" || paths.length > 1) {
-        void addToQueue(paths, { pack_name: packName, output_dir: outputDir })
+        void addToQueue(paths, { pack_name: packName, output_dir: batchOutputDir })
           .then((q) => {
             setQueue(q);
             setView("queue");
@@ -461,7 +470,7 @@ export default function DesktopApp() {
         void loadAudioPath(paths[0]);
       }
     });
-  }, [isGenerating, loadAudioPath, outputDir, packName, pushToast, view]);
+  }, [batchOutputDir, isGenerating, loadAudioPath, packName, pushToast, view]);
 
   const handlePickTrack = useCallback(async () => {
     if (isGenerating) {
@@ -555,7 +564,7 @@ export default function DesktopApp() {
 
   const handlePickOutputDir = useCallback(async () => {
     try {
-      const picked = await pickFolderNative("Select Output Folder");
+      const picked = await pickFolderNative("Select Auto-Save Folder");
       if (picked) {
         handleOutputDirChange(picked);
       }
@@ -566,6 +575,20 @@ export default function DesktopApp() {
       );
     }
   }, [handleOutputDirChange, pushToast]);
+
+  const handlePickBatchOutputDir = useCallback(async () => {
+    try {
+      const picked = await pickFolderNative("Select Batch Output Folder");
+      if (picked) {
+        setBatchOutputDir(picked);
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Type or paste output folder path",
+        "warning",
+      );
+    }
+  }, [pushToast]);
 
   const handleStartGenerate = useCallback(async () => {
     if (activeJob?.status === "running") {
@@ -662,7 +685,6 @@ export default function DesktopApp() {
             ),
           ].slice(0, 12),
         );
-        handleOutputDirChange(targetDir);
         pushToast("Saved to folder", "success");
       } catch (err) {
         pushToast(
@@ -673,7 +695,7 @@ export default function DesktopApp() {
         setPolishBusy(false);
       }
     },
-    [handleOutputDirChange, outputDir, prefs.settings.export_song_folder, pushToast],
+    [outputDir, prefs.settings.export_song_folder, pushToast],
   );
 
   const handleCancelJob = useCallback(async () => {
@@ -780,13 +802,13 @@ export default function DesktopApp() {
         }
         return;
       }
-      void addToQueue(paths, { pack_name: packName, output_dir: outputDir })
+      void addToQueue(paths, { pack_name: packName, output_dir: batchOutputDir })
         .then(setQueue)
         .catch((err) =>
           pushToast(err instanceof Error ? err.message : "Add failed", "error"),
         );
     },
-    [outputDir, packName, pushToast],
+    [batchOutputDir, packName, pushToast],
   );
 
   const handleCompleteWalkthrough = useCallback(() => {
@@ -797,18 +819,27 @@ export default function DesktopApp() {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() ?? "";
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "o") {
+      if (mod && e.key.toLowerCase() === "o" && !isEditable) {
         e.preventDefault();
-        void handlePickTrack();
-      } else if (mod && e.key === "Enter" && view === "studio") {
+        if (!isGenerating) {
+          void handlePickTrack();
+        }
+      } else if (mod && e.key === "Enter" && view === "studio" && !isEditable) {
         e.preventDefault();
         void handleStartGenerate();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handlePickTrack, handleStartGenerate, view]);
+  }, [handlePickTrack, handleStartGenerate, isGenerating, view]);
 
   const handleUnloadModels = useCallback(async () => {
     setModelsBusy(true);
@@ -1063,10 +1094,10 @@ export default function DesktopApp() {
         <QueueView
           queue={queue}
           packName={packName}
-          outputDir={outputDir}
+          outputDir={batchOutputDir}
           onPackNameChange={setPackName}
-          onPickOutputDir={() => void handlePickOutputDir()}
-          onOutputDirChange={handleOutputDirChange}
+          onPickOutputDir={() => void handlePickBatchOutputDir()}
+          onOutputDirChange={setBatchOutputDir}
           onAddFiles={async () => {
             try {
               const picked = await pickAudioFilesNative();
@@ -1074,7 +1105,7 @@ export default function DesktopApp() {
                 setQueue(
                   await addToQueue(picked, {
                     pack_name: packName,
-                    output_dir: outputDir,
+                    output_dir: batchOutputDir,
                   }),
                 );
               }
@@ -1089,7 +1120,7 @@ export default function DesktopApp() {
                 setQueue(
                   await addToQueue([folder], {
                     pack_name: packName,
-                    output_dir: outputDir,
+                    output_dir: batchOutputDir,
                   }),
                 );
               }
@@ -1102,7 +1133,7 @@ export default function DesktopApp() {
               setQueue(
                 await startQueue({
                   pack_name: packName.trim() || "StepCOVNet Pack",
-                  output_dir: outputDir,
+                  output_dir: batchOutputDir,
                   settings: prefs.settings,
                 }),
               );
@@ -1116,7 +1147,7 @@ export default function DesktopApp() {
               setQueue(
                 await startQueue({
                   pack_name: packName.trim() || "StepCOVNet Pack",
-                  output_dir: outputDir || queue.output_dir,
+                  output_dir: batchOutputDir || queue.output_dir,
                   settings: prefs.settings,
                 }),
               );

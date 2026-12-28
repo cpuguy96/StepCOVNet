@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -362,6 +363,47 @@ class DesktopDialogsTest(unittest.TestCase):
             self.assertRaises(RuntimeError),
         ):
             desktop_dialogs.pick_folder()
+
+    def test_single_flight_dialog_lock_rejects_concurrent_dialog(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _blocking_tk(
+            args: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            del args, kwargs
+            entered.set()
+            release.wait(timeout=5.0)
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps({"path": "/songs/First"}) + "\n",
+                stderr="",
+            )
+
+        first_result: list[str] = []
+        with (
+            mock.patch.object(desktop_dialogs.sys, "platform", "win32"),
+            mock.patch.object(
+                desktop_dialogs.subprocess_utils,
+                "run_hidden",
+                side_effect=_blocking_tk,
+                autospec=True,
+            ),
+        ):
+            worker = threading.Thread(
+                target=lambda: first_result.append(desktop_dialogs.pick_folder()),
+                daemon=True,
+            )
+            worker.start()
+            self.assertTrue(entered.wait(timeout=5.0))
+            try:
+                with self.assertRaises(desktop_dialogs.DialogBusyError):
+                    desktop_dialogs.pick_file()
+            finally:
+                release.set()
+                worker.join(timeout=5.0)
+        self.assertEqual(first_result, ["/songs/First"])
 
 
 if __name__ == "__main__":

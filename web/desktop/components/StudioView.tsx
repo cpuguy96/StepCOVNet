@@ -582,7 +582,7 @@ export function StudioView({
                     onChange={(e) =>
                       onUpdatePrefs({
                         remember_output_folder: e.target.checked,
-                        ...(e.target.checked ? {} : { saved_output_dir: "" }),
+                        saved_output_dir: e.target.checked ? outputDir.trim() : "",
                       })
                     }
                     className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
