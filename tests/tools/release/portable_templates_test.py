@@ -56,10 +56,17 @@ class PortableTemplatesTest(unittest.TestCase):
             'if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=cpu"', launcher.content
         )
         self.assertIn(
-            'if /I not "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" goto backend_resolved',
+            'if /I not "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" goto parse_prev_stamp',
             launcher.content,
         )
         self.assertIn('set "SAVED_BACKEND=%CURRENT_STAMP:~27%"', launcher.content)
+        self.assertIn(
+            'if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"',
+            launcher.content,
+        )
+        self.assertIn('set "EXPECTED_REQ=def456"', launcher.content)
+        self.assertIn(":fast_wheel_update", launcher.content)
+        self.assertIn(":fast_deps_update", launcher.content)
         self.assertIn('if /I "%~1"=="--gpu"', launcher.content)
         self.assertIn('set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"', launcher.content)
         self.assertIn('--torch-backend "%TORCH_BACKEND%"', launcher.content)
@@ -178,7 +185,18 @@ class PortableTemplatesTest(unittest.TestCase):
         )
         self.assertNotIn("stepcovnet-desktop-gui.exe", ps1.content)
         self.assertNotIn("pythonw.exe", ps1.content)
+        self.assertIn('$script:ExpectedReq = "def456"', ps1.content)
+        self.assertIn("$script:HasExistingRuntime", ps1.content)
+        self.assertIn("Updating StepCOVNet", ps1.content)
+        self.assertIn("$script:CurrentUpdateMode", ps1.content)
+        self.assertIn("Fast update failed (exit $rc)", ps1.content)
+        self.assertIn("$script:ForceFullSetup = $true", ps1.content)
         self.assertIn(sha, ps1.content)
+        self.assertEqual(
+            portable_templates.extract_stamp_req_hash("2.2.0_py3.13_abc123_def456"),
+            "def456",
+        )
+        self.assertEqual(portable_templates.extract_stamp_req_hash("short"), "")
 
     def test_template_validation_rejects_unsafe_tokens_and_bad_sha(self) -> None:
         for bad_val in (
@@ -319,3 +337,112 @@ def test_posix_launchers_syntax_and_runtime_empty_args_with_symlink(
         )
         assert run_args.returncode == 0, f"stderr: {run_args.stderr}"
         assert "--check" in run_args.stdout
+
+        # App-only upgrade (same Python 3.13 & req hash def456, new version/wheel)
+        # must preserve saved backend and ONLY reinstall the local wheel (no venv --clear or pip -r).
+        uv_log = bundle_root / "uv_calls.log"
+        fake_uv.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" >> "{uv_log}"\n'
+            'if [[ "$1" == "venv" || "$1" == "python" ]]; then exit 88; fi\n'
+            'if [[ "$*" == *" -r "* ]]; then exit 87; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_uv.chmod(0o755)
+        (bundle_root / ".venv" / ".stepcovnet-stamp").write_text(
+            f"2.0.9_py3.13_oldwhl_def456_{saved_backend}\n", encoding="utf-8"
+        )
+        run_wheel_upgrade = subprocess.run(
+            ["bash", str(link_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_wheel_upgrade.returncode == 0, f"stderr: {run_wheel_upgrade.stderr}"
+        uv_lines = uv_log.read_text(encoding="utf-8").splitlines()
+        assert len(uv_lines) == 1
+        assert "--no-deps --force-reinstall" in uv_lines[0]
+        assert (bundle_root / ".venv" / ".stepcovnet-stamp").read_text(
+            encoding="utf-8"
+        ).strip() == f"2.1.0_py3.13_abc123_def456_{saved_backend}"
+
+        # Requirements delta upgrade (same Python 3.13 & backend, different req hash)
+        # runs incremental pip -r + wheel without calling venv --clear or python install.
+        uv_log.unlink()
+        fake_uv.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" >> "{uv_log}"\n'
+            'if [[ "$1" == "venv" || "$1" == "python" ]]; then exit 88; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_uv.chmod(0o755)
+        (bundle_root / ".venv" / ".stepcovnet-stamp").write_text(
+            f"2.0.9_py3.13_oldwhl_oldreq_{saved_backend}\n", encoding="utf-8"
+        )
+        run_deps_upgrade = subprocess.run(
+            ["bash", str(link_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_deps_upgrade.returncode == 0, f"stderr: {run_deps_upgrade.stderr}"
+        uv_deps_lines = uv_log.read_text(encoding="utf-8").splitlines()
+        assert len(uv_deps_lines) == 2
+        assert f"--torch-backend {saved_backend}" in uv_deps_lines[0]
+        assert "-r " in uv_deps_lines[0]
+        assert "--no-deps --force-reinstall" in uv_deps_lines[1]
+
+        # If in-place wheel update fails (corrupt venv), cleanly falls back to full 4-step setup.
+        uv_log.unlink()
+        fail_once = bundle_root / ".fail_once"
+        fail_once.write_text("1", encoding="utf-8")
+        fake_uv.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" >> "{uv_log}"\n'
+            f'if [[ -f "{fail_once}" && "$*" == *"--no-deps"* ]]; then rm -f "{fail_once}"; exit 1; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_uv.chmod(0o755)
+        (bundle_root / ".venv" / ".stepcovnet-stamp").write_text(
+            f"2.0.9_py3.13_oldwhl_def456_{saved_backend}\n", encoding="utf-8"
+        )
+        run_fallback = subprocess.run(
+            ["bash", str(link_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_fallback.returncode == 0, f"stderr: {run_fallback.stderr}"
+        uv_fb_lines = uv_log.read_text(encoding="utf-8").splitlines()
+        assert any(
+            line.startswith("venv ") and "--clear" in line for line in uv_fb_lines
+        )
+
+        # Explicit --reinstall / --gpu overrides trigger full rebuild with chosen backend.
+        uv_log.unlink()
+        fake_uv.write_text(
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{uv_log}"\nexit 0\n',
+            encoding="utf-8",
+        )
+        fake_uv.chmod(0o755)
+        run_reinstall = subprocess.run(
+            ["bash", str(link_path), "--reinstall", "--gpu"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert run_reinstall.returncode == 0, f"stderr: {run_reinstall.stderr}"
+        uv_re_lines = uv_log.read_text(encoding="utf-8").splitlines()
+        assert any(
+            line.startswith("venv ") and "--clear" in line for line in uv_re_lines
+        )
+        assert (bundle_root / ".venv" / ".stepcovnet-stamp").read_text(
+            encoding="utf-8"
+        ).strip() == "2.1.0_py3.13_abc123_def456_auto"

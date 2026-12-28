@@ -13,6 +13,15 @@ SUPPORTED_PLATFORMS: tuple[str, ...] = (
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 _SAFE_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_STAMP_COMPONENTS_RE = re.compile(
+    r"^.+_py(?P<py>[0-9.]+)_(?P<whl>[A-Za-z0-9]+)_(?P<req>[A-Za-z0-9]+)$"
+)
+
+
+def extract_stamp_req_hash(stamp_id: str) -> str:
+    """Return the requirements digest token from a structured ``stamp_id``, or ``""``."""
+    match = _STAMP_COMPONENTS_RE.fullmatch(str(stamp_id).strip())
+    return match.group("req") if match is not None else ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -109,6 +118,7 @@ def render_windows_first_run_gui_ps1(
     wheel = validate_template_token(wheel_filename, field_name="wheel_filename")
     py_ver = validate_template_token(python_version, field_name="python_version")
     stamp = validate_template_token(stamp_id, field_name="stamp_id")
+    expected_req = extract_stamp_req_hash(stamp)
     uv_ver = validate_template_token(uv_version, field_name="uv_version")
     uv_sha = _validate_optional_sha256(uv_archive_sha256)
 
@@ -166,10 +176,34 @@ $script:VenvDir = "$RootNorm\\.venv"
 $script:VenvPy = "$RootNorm\\.venv\\Scripts\\python.exe"
 $script:StampFile = "$RootNorm\\.venv\\.stepcovnet-stamp"
 $script:StampPrefix = "{stamp}"
+$script:ExpectedReq = "{expected_req}"
+$script:OldPy = ""
+$script:OldReq = ""
+$script:OldBackend = ""
+if (Test-Path -LiteralPath $script:StampFile) {{
+    $rawStamp = Get-Content -LiteralPath $script:StampFile -Raw -ErrorAction SilentlyContinue
+    if ($null -ne $rawStamp) {{
+        $rawStamp = $rawStamp.Trim()
+        if ($rawStamp -match '^.+_py([0-9.]+)_[A-Za-z0-9]+_([A-Za-z0-9]+)_([A-Za-z0-9._+-]+)$') {{
+            $script:OldPy = $Matches[1]
+            $script:OldReq = $Matches[2]
+            $script:OldBackend = $Matches[3]
+        }} elseif ($rawStamp.StartsWith("$($script:StampPrefix)_", [System.StringComparison]::OrdinalIgnoreCase)) {{
+            $tail = $rawStamp.Substring($script:StampPrefix.Length + 1)
+            if ($tail -match '^[A-Za-z0-9._+-]+$') {{
+                $script:OldBackend = $tail
+            }}
+        }}
+    }}
+}}
+$script:HasExistingRuntime = (-not $Reinstall) -and (Test-Path -LiteralPath $script:VenvPy) -and (-not [string]::IsNullOrEmpty($script:OldBackend))
 $script:HasNvidiaGpu = (Test-Path -LiteralPath "$env:SystemRoot\\System32\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvidia-smi.exe") -or ($null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue))
 $script:ExplicitBackend = $Cpu -or $Gpu -or (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND))
-$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} else {{ "cpu" }}
+$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} elseif ($script:HasExistingRuntime) {{ $script:OldBackend }} else {{ "cpu" }}
 $script:TorchOnlyMode = [bool]$TorchOnly
+$script:ForceFullSetup = [bool]$Reinstall
+$script:CurrentUpdateMode = "full"
+$script:DepsRetryCount = 0
 $script:WaitParentPid = [int]$WaitPid
 $script:IsClosing = $false
 
@@ -612,10 +646,31 @@ function Begin-Setup([string]$backend) {{
     }}
 
     if ($script:TorchOnlyMode -and (Test-Path -LiteralPath $script:VenvPy)) {{
+        $script:CurrentUpdateMode = "torch_only"
         $script:Steps = @(
             @{{ Pill = 2; Pct = 45; Args = @("pip", "install", "--python", $script:VenvPy, "--reinstall-package", "torch", "--reinstall-package", "torchaudio", "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }}
         )
+    }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq $script:TorchBackend) -and (-not [string]::IsNullOrEmpty($script:ExpectedReq)) -and ($script:OldReq -eq $script:ExpectedReq)) {{
+        $script:CurrentUpdateMode = "wheel"
+        $form.Text = "Updating StepCOVNet"
+        $titleLabel.Text = "Updating StepCOVNet"
+        $statusLine.Text = "Applying app update (keeping existing runtime and models)..."
+        $script:Steps = @(
+            @{{ Pill = 3; Pct = 82; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
+        )
+    }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq $script:TorchBackend)) {{
+        $script:CurrentUpdateMode = "deps"
+        $form.Text = "Updating StepCOVNet"
+        $titleLabel.Text = "Updating StepCOVNet"
+        $statusLine.Text = "Updating packages (keeping existing Python runtime)..."
+        $script:Steps = @(
+            @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+            @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
+        )
     }} else {{
+        $script:CurrentUpdateMode = "full"
+        $form.Text = "StepCOVNet Setup"
+        $titleLabel.Text = "StepCOVNet Setup"
         $script:Steps = @(
             @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
             @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
@@ -678,6 +733,13 @@ $timer.Add_Tick({{
         $script:Proc.Dispose()
         $script:Proc = $null
         if ($rc -ne 0) {{
+            if ($script:CurrentUpdateMode -eq "wheel" -and -not $script:ForceFullSetup) {{
+                $timer.Stop()
+                Append-Log "Fast update failed (exit $rc); rebuilding local environment..."
+                $script:ForceFullSetup = $true
+                Begin-Setup $script:TorchBackend
+                return
+            }}
             Show-Failure "Exit code $rc"
             return
         }}
@@ -691,11 +753,22 @@ $installBtn.Add_Click({{
     $chosen = if ($gpuCheck.Checked) {{ "auto" }} else {{ "cpu" }}
     Begin-Setup $chosen
 }})
-$retryBtn.Add_Click({{ Begin-Setup $script:TorchBackend }})
-$retryCpuBtn.Add_Click({{ Begin-Setup "cpu" }})
+$retryBtn.Add_Click({{
+    if ($script:CurrentUpdateMode -eq "deps") {{
+        $script:DepsRetryCount++
+        if ($script:DepsRetryCount -ge 2) {{
+            $script:ForceFullSetup = $true
+        }}
+    }}
+    Begin-Setup $script:TorchBackend
+}})
+$retryCpuBtn.Add_Click({{
+    $script:ForceFullSetup = $true
+    Begin-Setup "cpu"
+}})
 $closeBtn.Add_Click({{ $form.Close() }})
 $form.Add_Shown({{
-    if (-not $script:TorchOnlyMode -and -not $script:ExplicitBackend -and $script:HasNvidiaGpu) {{
+    if (-not $script:TorchOnlyMode -and -not $script:ExplicitBackend -and $script:HasNvidiaGpu -and -not $script:HasExistingRuntime) {{
         $stageBadge.Text = "Ready"
         $statusLine.Text = "Lightweight CPU runtime (~180 MB) installs by default."
         $gpuCheck.Visible = $true
@@ -748,6 +821,7 @@ def render_windows_launcher(
     wheel = validate_template_token(wheel_filename, field_name="wheel_filename")
     py_ver = validate_template_token(python_version, field_name="python_version")
     stamp = validate_template_token(stamp_id, field_name="stamp_id")
+    expected_req = extract_stamp_req_hash(stamp)
     uv_ver = validate_template_token(uv_version, field_name="uv_version")
     preset = validate_template_token(default_preset, field_name="default_preset")
     uv_sha = _validate_optional_sha256(uv_archive_sha256)
@@ -847,15 +921,38 @@ set "STAMP_FILE=%APP_ROOT_NORM%\\.venv\\.stepcovnet-stamp"
 set "VENV_PY=%APP_ROOT_NORM%\\.venv\\Scripts\\python.exe"
 set "VENV_PYW=%APP_ROOT_NORM%\\.venv\\Scripts\\pythonw.exe"
 set "CURRENT_STAMP="
+set "OLD_PY="
+set "OLD_REQ="
+set "OLD_BACKEND="
 if exist "%STAMP_FILE%" set /p CURRENT_STAMP=<"%STAMP_FILE%"
-if not "%EXPLICIT_BACKEND%"=="0" goto backend_resolved
 if "%CURRENT_STAMP%"=="" goto backend_resolved
-if /I not "%CURRENT_STAMP:~0,{len(stamp) + 1}%"=="{stamp}_" goto backend_resolved
+if /I not "%CURRENT_STAMP:~0,{len(stamp) + 1}%"=="{stamp}_" goto parse_prev_stamp
 set "SAVED_BACKEND=%CURRENT_STAMP:~{len(stamp) + 1}%"
-if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"
+set "OLD_BACKEND=%SAVED_BACKEND%"
+if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"
+goto backend_resolved
+
+:parse_prev_stamp
+for /f "tokens=1-6 delims=_" %%A in ("%CURRENT_STAMP%") do (
+    if "%%F"=="" if not "%%E"=="" (
+        set "OLD_PY=%%B"
+        set "OLD_REQ=%%D"
+        set "OLD_BACKEND=%%E"
+    )
+)
+if "%OLD_PY%"=="" goto backend_resolved
+if /I not "%OLD_PY:~0,2%"=="py" (
+    set "OLD_PY="
+    set "OLD_REQ="
+    set "OLD_BACKEND="
+    goto backend_resolved
+)
+if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" set "TORCH_BACKEND=%OLD_BACKEND%"
 :backend_resolved
 set "EXPECTED_STAMP={stamp}_%TORCH_BACKEND%"
+set "EXPECTED_REQ={expected_req}"
 set "NEED_SETUP=0"
+set "UPDATE_MODE=full"
 
 if "%FORCE_REINSTALL%"=="1" set "NEED_SETUP=1"
 if not exist "%VENV_PY%" set "NEED_SETUP=1"
@@ -867,13 +964,27 @@ if not "%CURRENT_STAMP%"=="%EXPECTED_STAMP%" set "NEED_SETUP=1"
 :after_stamp_check
 if not "%NEED_SETUP%"=="1" goto launch_app
 
+if "%FORCE_REINSTALL%"=="1" goto announce_full_setup
+if not exist "%VENV_PY%" goto announce_full_setup
+if /I not "%OLD_PY%"=="py{py_ver}" goto announce_full_setup
+if /I not "%OLD_BACKEND%"=="%TORCH_BACKEND%" goto announce_full_setup
+if not "%EXPECTED_REQ%"=="" if /I "%OLD_REQ%"=="%EXPECTED_REQ%" (
+    set "UPDATE_MODE=wheel"
+    echo [StepCOVNet] Applying app update ^(keeping existing Python {py_ver} and %TORCH_BACKEND% runtime^)...
+    goto run_uv_setup
+)
+set "UPDATE_MODE=deps"
+echo [StepCOVNet] Updating packages ^(keeping existing Python {py_ver} and %TORCH_BACKEND% runtime^)...
+goto run_uv_setup
+
+:announce_full_setup
 echo.
 echo ============================================================================
-echo   StepCOVNet Portable Setup (one-time per machine/update)
+echo   StepCOVNet Portable Setup (one-time per machine)
 echo   - Installs isolated Python {py_ver} + CPU PyTorch (~180 MB) by default
 echo   - Pass --gpu (or opt in under Models) for NVIDIA CUDA GPU acceleration
 echo   - Default desktop preset: {preset}
-echo   - 100%% offline after setup
+echo   - Future app updates apply in seconds without re-downloading PyTorch
 echo ============================================================================
 echo.
 
@@ -940,6 +1051,32 @@ if not exist "%REQ_PATH%" set "REQ_PATH=%BUNDLE_ROOT_NORM%\\app\\requirements-de
 set "WHEEL_PATH=%APP_ROOT_NORM%\\app\\{wheel}"
 if not exist "%WHEEL_PATH%" set "WHEEL_PATH=%BUNDLE_ROOT_NORM%\\app\\{wheel}"
 
+if /I "%UPDATE_MODE%"=="wheel" goto fast_wheel_update
+if /I "%UPDATE_MODE%"=="deps" goto fast_deps_update
+goto full_uv_setup
+
+:fast_wheel_update
+"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%WHEEL_PATH%"
+if errorlevel 1 (
+    echo [StepCOVNet] Fast update failed; rebuilding local environment...
+    goto full_uv_setup
+)
+goto setup_finish
+
+:fast_deps_update
+"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
+if errorlevel 1 (
+    echo [StepCOVNet] Incremental package update failed; rebuilding local environment...
+    goto full_uv_setup
+)
+"%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%WHEEL_PATH%"
+if errorlevel 1 (
+    echo [StepCOVNet] Fast update failed; rebuilding local environment...
+    goto full_uv_setup
+)
+goto setup_finish
+
+:full_uv_setup
 echo [1/4] Installing isolated Python {py_ver}...
 "%UV_BIN%" python install {py_ver}
 if errorlevel 1 goto setup_error
@@ -956,10 +1093,11 @@ echo [4/4] Installing StepCOVNet package...
 "%UV_BIN%" pip install --python "%VENV_PY%" --no-deps --force-reinstall "%WHEEL_PATH%"
 if errorlevel 1 goto setup_error
 
+:setup_finish
 > "%STAMP_FILE%" echo %EXPECTED_STAMP%
 if exist "%APP_ROOT_NORM%\\cache\\uv_cache" rmdir /S /Q "%APP_ROOT_NORM%\\cache\\uv_cache" >nul 2>&1
 echo.
-echo [StepCOVNet] Setup complete! Launching StepCOVNet...
+echo [StepCOVNet] Ready! Launching StepCOVNet...
 
 :launch_app
 if not "%CONSOLE_MODE%"=="1" goto launch_gui
@@ -1065,6 +1203,7 @@ def render_posix_launcher(
     wheel = validate_template_token(wheel_filename, field_name="wheel_filename")
     py_ver = validate_template_token(python_version, field_name="python_version")
     stamp = validate_template_token(stamp_id, field_name="stamp_id")
+    expected_req = extract_stamp_req_hash(stamp)
     uv_ver = validate_template_token(uv_version, field_name="uv_version")
     preset = validate_template_token(default_preset, field_name="default_preset")
     uv_sha = _validate_optional_sha256(uv_archive_sha256)
@@ -1178,13 +1317,25 @@ CURRENT_STAMP=""
 if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" || true)"
 fi
-if [[ "$EXPLICIT_BACKEND" == "0" && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+OLD_PY=""
+OLD_REQ=""
+OLD_BACKEND=""
+STAMP_RE='^.+_py([0-9.]+)_[A-Za-z0-9]+_([A-Za-z0-9]+)_([A-Za-z0-9._+-]+)$'
+if [[ "$CURRENT_STAMP" =~ $STAMP_RE ]]; then
+    OLD_PY="${{BASH_REMATCH[1]}}"
+    OLD_REQ="${{BASH_REMATCH[2]}}"
+    OLD_BACKEND="${{BASH_REMATCH[3]}}"
+elif [[ "$CURRENT_STAMP" == "{stamp}_"* ]]; then
     SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
     if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-        TORCH_BACKEND="$SAVED_BACKEND"
+        OLD_BACKEND="$SAVED_BACKEND"
     fi
 fi
+if [[ "$EXPLICIT_BACKEND" == "0" && "$FORCE_REINSTALL" == "0" && -n "$OLD_BACKEND" ]]; then
+    TORCH_BACKEND="$OLD_BACKEND"
+fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
+EXPECTED_REQ="{expected_req}"
 NEED_SETUP=0
 
 if [[ "$FORCE_REINSTALL" == "1" || ! -x "$VENV_PY" || ! -f "$STAMP_FILE" ]]; then
@@ -1194,32 +1345,54 @@ elif [[ "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
 fi
 
 if [[ "$NEED_SETUP" == "1" ]]; then
-    echo ""
-    echo "============================================================================"
-    echo "  StepCOVNet Portable Setup (one-time per machine/update)"
-    echo "  - Installs isolated Python {py_ver} + PyTorch inside this folder"
-    echo "  - Auto-selects {gpu_hint}"
-    echo "  - Default desktop preset: {preset}"
-    echo "  - Recommend at least 8 GB free disk space; 100% offline after setup"
-    echo "============================================================================"
-    echo ""
+    UPDATED_IN_PLACE=0
+    if [[ "$FORCE_REINSTALL" == "0" && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
+        if [[ -n "$EXPECTED_REQ" && "$OLD_REQ" == "$EXPECTED_REQ" ]]; then
+            echo "[StepCOVNet] Applying app update (keeping existing Python {py_ver} and $TORCH_BACKEND runtime)..."
+            if "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"; then
+                UPDATED_IN_PLACE=1
+            else
+                echo "[StepCOVNet] Fast update failed; rebuilding local environment..."
+            fi
+        else
+            echo "[StepCOVNet] Updating packages (keeping existing Python {py_ver} and $TORCH_BACKEND runtime)..."
+            if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt" && \
+               "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"; then
+                UPDATED_IN_PLACE=1
+            else
+                echo "[StepCOVNet] Incremental update failed; rebuilding local environment..."
+            fi
+        fi
+    fi
 
-    echo "[1/4] Installing isolated Python {py_ver}..."
-    "$UV_BIN" python install {py_ver}
+    if [[ "$UPDATED_IN_PLACE" == "0" ]]; then
+        echo ""
+        echo "============================================================================"
+        echo "  StepCOVNet Portable Setup (one-time per machine)"
+        echo "  - Installs isolated Python {py_ver} + PyTorch inside this folder"
+        echo "  - Auto-selects {gpu_hint}"
+        echo "  - Default desktop preset: {preset}"
+        echo "  - Future app updates apply in seconds without re-downloading PyTorch"
+        echo "============================================================================"
+        echo ""
 
-    echo "[2/4] Creating local virtual environment (.venv)..."
-    "$UV_BIN" venv "$APP_ROOT/.venv" --python {py_ver} --clear
+        echo "[1/4] Installing isolated Python {py_ver}..."
+        "$UV_BIN" python install {py_ver}
 
-    echo "[3/4] Installing PyTorch (${{TORCH_BACKEND}}) and desktop inference packages..."
-    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt"
+        echo "[2/4] Creating local virtual environment (.venv)..."
+        "$UV_BIN" venv "$APP_ROOT/.venv" --python {py_ver} --clear
 
-    echo "[4/4] Installing StepCOVNet package..."
-    "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"
+        echo "[3/4] Installing PyTorch (${{TORCH_BACKEND}}) and desktop inference packages..."
+        "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt"
+
+        echo "[4/4] Installing StepCOVNet package..."
+        "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"
+    fi
 
     printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
     rm -rf "$APP_ROOT/cache/uv_cache"
     echo ""
-    echo "[StepCOVNet] Setup complete! Launching StepCOVNet..."
+    echo "[StepCOVNet] Ready! Launching StepCOVNet..."
 fi
 
 exec "$VENV_PY" -m stepcovnet.desktop.launch --app-root "$APP_ROOT" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
@@ -1466,6 +1639,7 @@ __all__ = [
     "LauncherFile",
     "SUPPORTED_PLATFORMS",
     "build_platform_launchers",
+    "extract_stamp_req_hash",
     "render_portable_readme",
     "render_posix_cli_wrapper",
     "render_posix_launcher",

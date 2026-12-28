@@ -175,6 +175,7 @@ def render_macos_app_launcher(
         python_version, field_name="python_version"
     )
     stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
+    expected_req = portable_templates.extract_stamp_req_hash(stamp)
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -242,13 +243,25 @@ CURRENT_STAMP=""
 if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
-if [[ "$EXPLICIT_BACKEND" -eq 0 && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+OLD_PY=""
+OLD_REQ=""
+OLD_BACKEND=""
+STAMP_RE='^.+_py([0-9.]+)_[A-Za-z0-9]+_([A-Za-z0-9]+)_([A-Za-z0-9._+-]+)$'
+if [[ "$CURRENT_STAMP" =~ $STAMP_RE ]]; then
+    OLD_PY="${{BASH_REMATCH[1]}}"
+    OLD_REQ="${{BASH_REMATCH[2]}}"
+    OLD_BACKEND="${{BASH_REMATCH[3]}}"
+elif [[ "$CURRENT_STAMP" == "{stamp}_"* ]]; then
     SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
     if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-        TORCH_BACKEND="$SAVED_BACKEND"
+        OLD_BACKEND="$SAVED_BACKEND"
     fi
 fi
+if [[ "$EXPLICIT_BACKEND" -eq 0 && "$REINSTALL" -eq 0 && -n "$OLD_BACKEND" ]]; then
+    TORCH_BACKEND="$OLD_BACKEND"
+fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
+EXPECTED_REQ="{expected_req}"
 
 if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAMP" ]]; then
     if [[ ! -d "$DATA_DIR/app" ]]; then
@@ -258,6 +271,14 @@ if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$CURRENT_STAMP" == "$EXPECTED_STAM
 fi
 
 sync_bundle_metadata
+
+if [[ "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" && "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" && -n "$EXPECTED_REQ" && "$OLD_REQ" == "$EXPECTED_REQ" ]]; then
+    if "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >/dev/null 2>&1; then
+        printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        rm -rf "$DATA_DIR/cache/uv_cache"
+        exec "$VENV_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
+    fi
+fi
 
 if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
     SETUP_CMD="$DATA_DIR/cache/first_run_setup.command"
@@ -278,15 +299,26 @@ if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
     exit 0
 fi
 
-echo "StepCOVNet Setup"
-echo "[1/4] Python {py_ver}"
-"$UV_BIN" python install {py_ver}
-echo "[2/4] Environment"
-"$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
-echo "[3/4] PyTorch ($TORCH_BACKEND)"
-"$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
-echo "[4/4] Launch"
-"$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
+UPDATED_IN_PLACE=0
+if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
+    echo "Updating StepCOVNet"
+    if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" && \
+       "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"; then
+        UPDATED_IN_PLACE=1
+    fi
+fi
+
+if [[ "$UPDATED_IN_PLACE" -eq 0 ]]; then
+    echo "StepCOVNet Setup"
+    echo "[1/4] Python {py_ver}"
+    "$UV_BIN" python install {py_ver}
+    echo "[2/4] Environment"
+    "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
+    echo "[3/4] PyTorch ($TORCH_BACKEND)"
+    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+    echo "[4/4] Launch"
+    "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
+fi
 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
 rm -rf "$DATA_DIR/cache/uv_cache"
 
@@ -346,6 +378,7 @@ def render_linux_apprun(
         python_version, field_name="python_version"
     )
     stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
+    expected_req = portable_templates.extract_stamp_req_hash(stamp)
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -444,13 +477,25 @@ CURRENT_STAMP=""
 if [[ -f "$STAMP_FILE" ]]; then
     CURRENT_STAMP="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
-if [[ "$EXPLICIT_BACKEND" -eq 0 && "$CURRENT_STAMP" == "{stamp}_"* ]]; then
+OLD_PY=""
+OLD_REQ=""
+OLD_BACKEND=""
+STAMP_RE='^.+_py([0-9.]+)_[A-Za-z0-9]+_([A-Za-z0-9]+)_([A-Za-z0-9._+-]+)$'
+if [[ "$CURRENT_STAMP" =~ $STAMP_RE ]]; then
+    OLD_PY="${{BASH_REMATCH[1]}}"
+    OLD_REQ="${{BASH_REMATCH[2]}}"
+    OLD_BACKEND="${{BASH_REMATCH[3]}}"
+elif [[ "$CURRENT_STAMP" == "{stamp}_"* ]]; then
     SAVED_BACKEND="${{CURRENT_STAMP#{stamp}_}}"
     if [[ "$SAVED_BACKEND" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-        TORCH_BACKEND="$SAVED_BACKEND"
+        OLD_BACKEND="$SAVED_BACKEND"
     fi
 fi
+if [[ "$EXPLICIT_BACKEND" -eq 0 && "$REINSTALL" -eq 0 && -n "$OLD_BACKEND" ]]; then
+    TORCH_BACKEND="$OLD_BACKEND"
+fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"
+EXPECTED_REQ="{expected_req}"
 
 # Fast path for self-contained AppImage: launch bundled Python + CPU PyTorch + PySide6
 # directly offline unless an explicit GPU/custom overlay backend is active.
@@ -467,10 +512,40 @@ if [[ -x "$BUNDLED_PY" && "$TORCH_BACKEND" == "cpu" ]]; then
     exec "$BUNDLED_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARGS[@]+"${{EXTRA_ARGS[@]}}"}}
 fi
 
+_try_wheel_update() {{
+    if [[ "$REINSTALL" -ne 0 || ! -x "$VENV_PY" || "$OLD_PY" != "{py_ver}" || "$OLD_BACKEND" != "$TORCH_BACKEND" || -z "$EXPECTED_REQ" || "$OLD_REQ" != "$EXPECTED_REQ" ]]; then
+        return 1
+    fi
+    if "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >/dev/null 2>&1; then
+        printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+        rm -rf "$DATA_DIR/cache/uv_cache"
+        return 0
+    fi
+    return 1
+}}
+
+_can_incremental_deps_update() {{
+    [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]
+}}
+
 _run_setup_steps() {{
     local log_file="${{1:-}}"
+    local incremental=0
+    if _can_incremental_deps_update; then
+        incremental=1
+    fi
     if [[ -n "$log_file" ]]; then
         : > "$log_file"
+        if [[ "$incremental" -eq 1 ]]; then
+            echo "55"; echo "# PyTorch ($TORCH_BACKEND)"
+            if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" >> "$log_file" 2>&1 && \
+               (echo "85"; echo "# Launch"; "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}" >> "$log_file" 2>&1); then
+                printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+                rm -rf "$DATA_DIR/cache/uv_cache"
+                echo "100"; echo "# Launch"
+                return 0
+            fi
+        fi
         echo "10"; echo "# Python {py_ver}"
         "$UV_BIN" python install {py_ver} >> "$log_file" 2>&1 || return $?
         echo "30"; echo "# Environment"
@@ -483,6 +558,16 @@ _run_setup_steps() {{
         rm -rf "$DATA_DIR/cache/uv_cache"
         echo "100"; echo "# Launch"
     else
+        if [[ "$incremental" -eq 1 ]]; then
+            echo "Updating StepCOVNet"
+            echo "[1/2] PyTorch ($TORCH_BACKEND)"
+            if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" && \
+               (echo "[2/2] Launch"; "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"); then
+                printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
+                rm -rf "$DATA_DIR/cache/uv_cache"
+                return 0
+            fi
+        fi
         echo "StepCOVNet Setup"
         echo "[1/4] Python {py_ver}"
         "$UV_BIN" python install {py_ver}
@@ -568,7 +653,9 @@ _run_first_time_setup() {{
 
 if [[ "$REINSTALL" -eq 1 || ! -x "$VENV_PY" || "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
     sync_bundle_metadata
-    _run_first_time_setup
+    if ! _try_wheel_update; then
+        _run_first_time_setup
+    fi
 else
     ensure_bundle_metadata
 fi

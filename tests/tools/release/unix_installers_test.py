@@ -183,7 +183,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             # Self-contained bundled Python fast path launches directly without touching uv
             # and strips inherited PYTHONHOME/PYTHONPATH.
             bundled_py = bundle / "usr" / "python" / "bin" / "python3"
-            bundled_py.parent.mkdir(parents=True)
+            bundled_py.parent.mkdir(parents=True, exist_ok=True)
             bundled_py.write_text(
                 '#!/usr/bin/env bash\necho "BUNDLED:$PYWEBVIEW_GUI:$QT_API:${PYTHONHOME:-}:${PYTHONPATH:-}:$*"\n',
                 encoding="utf-8",
