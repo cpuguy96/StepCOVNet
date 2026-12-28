@@ -109,6 +109,10 @@ class PrePushHookTest(unittest.TestCase):
             "docs/README.md",
             "scripts/git_hooks/pre-push",
             "web/public/samples/fight-for-future.sm",
+            "paper/figures/F1_domain_primer.png",
+            "resources/architecture.svg",
+            "web/src/pages/paper.astro",
+            "web/src/components/BenchmarkCharts.tsx",
         ):
             with self.subTest(path=rel):
                 argv = self._run_hook_with_changed_paths([rel])
@@ -120,6 +124,101 @@ class PrePushHookTest(unittest.TestCase):
         self.assertIsNone(
             self._run_hook_with_changed_paths(["configs/stage1/example.json"])
         )
+
+    def test_web_asset_changes_trigger_web_check_and_test(self) -> None:
+        for asset_path in (
+            "paper/figures/F1_domain_primer.png",
+            "resources/architecture.svg",
+            "configs/generation/champion.json",
+        ):
+            with self.subTest(path=asset_path), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                repo = root / "repo"
+                repo.mkdir()
+                (repo / "web" / "node_modules").mkdir(parents=True)
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                npm_log = root / "npm_calls.txt"
+                fake_npm = fake_bin / "npm"
+                fake_npm.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf '%s\\n' \"$*\" >> '{npm_log}'\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+                fake_py = root / "fake_py.sh"
+                fake_py.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+
+                def _git(*cmd: str, repo_dir: pathlib.Path = repo) -> str:
+                    return subprocess.run(
+                        ["git", *cmd],
+                        cwd=repo_dir,
+                        env=_clean_git_env(),
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip()
+
+                _git("init")
+                _git("config", "user.email", "test@example.com")
+                _git("config", "user.name", "Test User")
+                (repo / "README.md").write_text("init\n", encoding="utf-8")
+                _git("add", "README.md")
+                _git("commit", "-m", "init")
+                base_sha = _git("rev-parse", "HEAD")
+
+                target = repo / asset_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("changed\n", encoding="utf-8")
+                _git("add", asset_path)
+                _git("commit", "-m", f"update {asset_path}")
+                head_sha = _git("rev-parse", "HEAD")
+
+                env = _clean_git_env()
+                env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+                env["STEPCOVNET_WSL_PYTHON"] = str(fake_py)
+                res = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env=env,
+                    input=f"refs/heads/master {head_sha} refs/heads/master {base_sha}\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+                calls = npm_log.read_text(encoding="utf-8").splitlines()
+                self.assertTrue(
+                    any(line.endswith(" run check") for line in calls), msg=calls
+                )
+                self.assertTrue(
+                    any(line.endswith(" test") for line in calls), msg=calls
+                )
+
+                # Missing npm (and no wsl) must fail closed when web/node_modules exists.
+                no_npm_bin = root / "no_npm_bin"
+                no_npm_bin.mkdir()
+                for tool in ("git", "bash"):
+                    found = subprocess.run(
+                        ["which", tool],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout.strip()
+                    (no_npm_bin / tool).symlink_to(found)
+                res_missing = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env={**_clean_git_env(), "PATH": str(no_npm_bin)},
+                    input=f"refs/heads/master {head_sha} refs/heads/master {base_sha}\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_missing.returncode, 1)
+                self.assertIn("npm not found on PATH", res_missing.stderr)
 
     def test_web_package_change_triggers_npm_audit_and_blocks_on_vuln(self) -> None:
         for web_file in ("web/package-lock.json", "web/package.json"):

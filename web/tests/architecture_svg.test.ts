@@ -695,6 +695,58 @@ describe("Architecture diagram SVG craft & hygiene (resources/architecture.svg)"
     expect(fs.readFileSync(PUBLIC_ARCH_SVG_PATH, "utf-8")).toBe(readArchSvg());
   });
 
+  it("syncs all F1-F7 paper figure PNGs and paper.pdf byte-identically into web/public", () => {
+    const srcFiguresDir = path.join(REPO_ROOT, "paper", "figures");
+    const publicPaperDir = path.join(process.cwd(), "public", "paper");
+    const expectedPngs = fs
+      .readdirSync(srcFiguresDir)
+      .filter((name) => /^F\d+_.*\.png$/.test(name))
+      .sort();
+    expect(expectedPngs.length).toBeGreaterThanOrEqual(7);
+
+    const actualPngs = fs
+      .readdirSync(publicPaperDir)
+      .filter((name) => /^F\d+_.*\.png$/.test(name))
+      .sort();
+    expect(
+      actualPngs,
+      "web/public/paper/ PNG list must match paper/figures/ with no missing or stale figures",
+    ).toEqual(expectedPngs);
+
+    for (const name of expectedPngs) {
+      const srcBytes = fs.readFileSync(path.join(srcFiguresDir, name));
+      const dstBytes = fs.readFileSync(path.join(publicPaperDir, name));
+      expect(
+        Buffer.compare(dstBytes, srcBytes),
+        `web/public/paper/${name} drifted from paper/figures/${name}`,
+      ).toBe(0);
+    }
+
+    const paperAstro = fs.readFileSync(
+      path.join(process.cwd(), "src", "pages", "paper.astro"),
+      "utf-8",
+    );
+    const astroPngs = Array.from(
+      paperAstro.matchAll(/src:\s*"\/paper\/(F\d+_[^"]+\.png)"/g),
+      (m) => m[1],
+    ).sort();
+    expect(astroPngs).toEqual(expectedPngs);
+
+    const publicPdfPath = path.join(process.cwd(), "public", "paper.pdf");
+    const mainPublicPdf = path.join(REPO_ROOT, "paper", "main_public.pdf");
+    const mainPdf = path.join(REPO_ROOT, "paper", "main.pdf");
+    const expectedPdfSrc = fs.existsSync(mainPublicPdf) ? mainPublicPdf : mainPdf;
+    expect(fs.existsSync(expectedPdfSrc)).toBe(true);
+    expect(fs.existsSync(publicPdfPath)).toBe(true);
+    expect(
+      Buffer.compare(
+        fs.readFileSync(publicPdfPath),
+        fs.readFileSync(expectedPdfSrc),
+      ),
+      "web/public/paper.pdf drifted from paper/main*.pdf",
+    ).toBe(0);
+  });
+
   it("keeps README.md architecture prose and preset summaries in sync with resources/architecture.svg and configs", () => {
     const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf-8");
     const champion = JSON.parse(fs.readFileSync(CHAMPION_PRESET_PATH, "utf-8"));

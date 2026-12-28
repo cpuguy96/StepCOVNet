@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261225-07](2026-12-25/JRN-20261225-07.md) | 2026-12-25 11:39:00 | steering | Close three clean-checkout CI parity gaps (gitignored web/worker/lib, undeclared simfile import, and gitignored ui_dist doc check) |
 | [JRN-20261225-06](2026-12-25/JRN-20261225-06.md) | 2026-12-25 10:45:59 | steering | Overhaul StepCOVNet paper, 7-figure suite, web sync, and codify glob-scoped paper-writing rule + mechanical hygiene guard |
 | [JRN-20261225-05](2026-12-25/JRN-20261225-05.md) | 2026-12-25 03:02:00 | steering | Prune hand-rolled workflow shell-lexer bloat into strict single-command allowlist and codify structural guardrail policy |
 | [JRN-20261225-04](2026-12-25/JRN-20261225-04.md) | 2026-12-25 02:10:00 | steering | Close GitHub Dependabot and CodeQL Actions parity gap with mechanical workflow/npm security gates, pre-push enforcement, and git-and-ci rule ratchet |

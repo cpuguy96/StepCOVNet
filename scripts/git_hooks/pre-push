@@ -58,13 +58,27 @@ while IFS= read -r path; do
   if [[ "$path" == notebooks/* || "$path" == src/* || "$path" == tools/* || "$path" == "pyproject.toml" || "$path" == .github/workflows/* ]]; then
     needs_nbmake=1
     needs_gate=1
-  elif [[ "$path" == *.py || "$path" == *.md || "$path" == scripts/git_hooks/* || "$path" == web/public/samples/* ]]; then
+  elif [[ "$path" == *.py || "$path" == *.md || "$path" == scripts/git_hooks/* || "$path" == web/public/samples/* || "$path" == paper/figures/* || "$path" == "resources/architecture.svg" || "$path" == "web/src/pages/paper.astro" || "$path" == "web/src/components/BenchmarkCharts.tsx" ]]; then
     needs_gate=1
   fi
   if [[ "$path" == "web/package.json" || "$path" == "web/package-lock.json" ]]; then
     needs_web_audit=1
   fi
-  if [[ "$path" == web/* ]]; then
+  if [[ "$path" == web/* \
+    || "$path" == "README.md" \
+    || "$path" == configs/generation/* \
+    || "$path" == configs/stage1/* \
+    || "$path" == configs/stage2/* \
+    || "$path" == paper/figures/* \
+    || "$path" == "paper/main.pdf" \
+    || "$path" == "paper/main_public.pdf" \
+    || "$path" == "resources/architecture.svg" \
+    || "$path" == "resources/favicon.svg" \
+    || "$path" == "resources/icon.png" \
+    || "$path" == "resources/icon.ico" \
+    || "$path" == "resources/apple-touch-icon.png" \
+    || "$path" == "resources/og-image.png" \
+    || "$path" == ".github/workflows/web-check.yml" ]]; then
     needs_web_check=1
   fi
 done <<< "$changed_files"
@@ -101,6 +115,9 @@ if [[ "$needs_web_check" -eq 1 && -d "$REPO_ROOT/web/node_modules" ]]; then
       echo "[pre-push] Push blocked: web check/test failed." >&2
       exit 1
     fi
+  else
+    echo "[pre-push] ERROR: npm not found on PATH; cannot run web check/test before push." >&2
+    exit 1
   fi
 fi
 
