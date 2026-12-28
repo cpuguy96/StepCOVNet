@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-07](journal/2026-12-27/JRN-20261227-07.md) | 2026-12-27 23:22:00 | steering | Ban opposing absolute canvas overlays, enforce 4-viewport pairwise non-overlap across modals/views, and eliminate Tooltip click-focus flicker |
 | [JRN-20261227-06](journal/2026-12-27/JRN-20261227-06.md) | 2026-12-27 21:21:00 | steering | Unify Desktop Studio generation progress, Best/Ready parity, option lockout, Console Logs drawer, Edit Chart Info modal, unified chart dock, and Beat This! VRAM Unload |
 | [JRN-20261227-05](journal/2026-12-27/JRN-20261227-05.md) | 2026-12-27 15:52:00 | steering | Fix Desktop Studio walkthrough state awareness, Models false affordances, plain-English copy, header version/update check, and web-ui-design preview gate |
 | [JRN-20261227-04](journal/2026-12-27/JRN-20261227-04.md) | 2026-12-27 13:31:00 | steering | Audit and close Modal GPU image, OTA sync, and backbone preloading gaps with mechanical pyproject desktop-dep parity test |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261225-03](journal/2026-12-25/JRN-20261225-03.md) | 2026-12-25 09:15:00 | steering | Hoist generation bucket-aligned chunking, persistent XDG feature caches, batched Stage-2A, and high-util throughput guard |
 | [JRN-20261225-02](journal/2026-12-25/JRN-20261225-02.md) | 2026-12-25 01:51:00 | steering | Live GPU duty-cycle guard, E2E GPU-flatline elimination, and bounded realistic-scope blind-audit cap |
 | [JRN-20261225-01](journal/2026-12-25/JRN-20261225-01.md) | 2026-12-25 00:45:35 | skill-gap | Enforce full-pack multi-difficulty musical feel audits (pack_feel_audit.py), promote 2026.12.24-s2a-stems48-drumsim, and close blind-pro audit gaps |
-| [JRN-20261224-06](journal/2026-12-24/JRN-20261224-06.md) | 2026-12-24 23:23:00 | steering | Distill brand-identity-iconography skill, deepen web-ui-design foundations, and ship StepPulse Arcade mark + zero-clipping guards |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
