@@ -13,6 +13,7 @@ export interface StarterTrackCredit {
   smUrl: string;
   bannerUrl: string;
   backgroundUrl: string;
+  jacketUrl?: string;
   license: string;
 }
 

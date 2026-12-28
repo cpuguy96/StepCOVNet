@@ -200,4 +200,36 @@ describe("MobilePlayCanvas geometry", () => {
     expect(ctx.drawImage).toHaveBeenCalled();
     expect(ctx.fillText).toHaveBeenCalled();
   });
+
+  it("renders bottom thumb-guide chevrons only in upscroll mode", () => {
+    const countTranslatesAt = (
+      direction: "down" | "up",
+      predicate: (y: number) => boolean,
+    ) => {
+      const ctx = createMockCtx();
+      drawMobilePlayCanvas({
+        ctx,
+        width: 390,
+        height: 760,
+        timeSec: -2.0,
+        beatPos: -4.0,
+        bpm: 120,
+        speed: 1.0,
+        scrollDirection: direction,
+        notes: [],
+        gameState: null,
+        autoplay: false,
+        nowMs: 100,
+      });
+      const calls = (ctx.translate as unknown as ReturnType<typeof vi.fn>).mock.calls;
+      return calls.filter((args) => predicate(Number(args[1]))).length;
+    };
+
+    const downReceptorY = computeMobileReceptorY(760, "down");
+    // In downscroll, no duplicate mini guide chevrons are drawn below the bottom receptors.
+    expect(countTranslatesAt("down", (y) => y > downReceptorY + 24)).toBe(0);
+
+    // In upscroll, 4 subtle guide chevrons are drawn along the bottom thumb zone (y = H - 56).
+    expect(countTranslatesAt("up", (y) => y === 760 - 56)).toBe(4);
+  });
 });

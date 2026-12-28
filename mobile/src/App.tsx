@@ -2,11 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import {
-  computeLeadInSec,
   type FinishResultMeta,
 } from "@chart/chartConstants";
 import type { GameSummary } from "@chart/GameEngine";
-import { parseSm } from "@chart/SmParser";
 import { BottomNav } from "./components/BottomNav";
 import { GenerateScreen, type GeneratePhase } from "./screens/GenerateScreen";
 import { LibraryScreen } from "./screens/LibraryScreen";
@@ -354,50 +352,35 @@ export default function App() {
         } catch {
           // ignore seek before metadata ready
         }
-        const parsed = song.smText ? parseSm(song.smText) : null;
-        const chart =
-          parsed?.charts.find((c) => c.difficulty === config.difficulty) ??
-          parsed?.charts[parsed.charts.length - 1];
-        const leadIn = computeLeadInSec(chart);
         const token = String(++audioUnlockTokenRef.current);
         audio.dataset.scUnlockToken = token;
-        if (leadIn <= 0.02) {
-          audio.dataset.scUnlockState = "playing";
-          audio.muted = false;
-          void audio.play().catch(() => {
+        // PlayAlongScreen always starts with a 3-2-1 countdown (>= 2.4s), so grant
+        // gesture activation silently here and start audible playback cleanly at t = 0.
+        audio.dataset.scUnlockState = "priming";
+        audio.muted = true;
+        void audio
+          .play()
+          .then(() => {
+            if (
+              audio.dataset.scUnlockToken === token &&
+              audio.dataset.scUnlockState === "priming"
+            ) {
+              audio.pause();
+              try {
+                audio.currentTime = 0;
+              } catch {
+                // ignore
+              }
+              audio.muted = false;
+              delete audio.dataset.scUnlockState;
+            }
+          })
+          .catch(() => {
             if (audio.dataset.scUnlockToken === token) {
+              audio.muted = false;
               delete audio.dataset.scUnlockState;
             }
           });
-        } else {
-          // Grant gesture activation on the element while staying silent during lead-in.
-          // PlayAlongScreen coordinates via scUnlockState so it never unmutes prematurely.
-          audio.dataset.scUnlockState = "priming";
-          audio.muted = true;
-          void audio
-            .play()
-            .then(() => {
-              if (
-                audio.dataset.scUnlockToken === token &&
-                audio.dataset.scUnlockState === "priming"
-              ) {
-                audio.pause();
-                try {
-                  audio.currentTime = 0;
-                } catch {
-                  // ignore
-                }
-                audio.muted = false;
-                delete audio.dataset.scUnlockState;
-              }
-            })
-            .catch(() => {
-              if (audio.dataset.scUnlockToken === token) {
-                audio.muted = false;
-                delete audio.dataset.scUnlockState;
-              }
-            });
-        }
       }
       launchCounterRef.current += 1;
       setPrepSong(null);

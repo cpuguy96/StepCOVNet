@@ -80,7 +80,17 @@ export interface PlayAlongScreenProps {
 
 type StagePhase = "leadin" | "playing" | "paused" | "countdown" | "results";
 
-const RESUME_COUNTDOWN_SEC = 1.2;
+export const START_COUNTDOWN_SEC = 2.4;
+export const RESUME_COUNTDOWN_SEC = 2.1;
+
+export function computeCountdownStep(
+  remainingSec: number,
+  totalSec: number,
+): number {
+  if (!Number.isFinite(remainingSec) || remainingSec <= 0) return 1;
+  const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 1;
+  return Math.max(1, Math.min(3, Math.ceil((remainingSec / safeTotal) * 3)));
+}
 
 export function PlayAlongScreen({
   song,
@@ -112,7 +122,10 @@ export function PlayAlongScreen({
   const activeMeter = chart?.meter ?? 1;
   const notes = useMemo(() => chart?.notes ?? [], [chart]);
   const bpm = useMemo(() => primaryBpm(parsed.bpms), [parsed.bpms]);
-  const leadInSec = useMemo(() => computeLeadInSec(chart), [chart]);
+  const startLeadInSec = useMemo(
+    () => Math.max(START_COUNTDOWN_SEC, computeLeadInSec(chart)),
+    [chart],
+  );
   const chartEndSec = useMemo(() => {
     let maxEnd = chart?.durationSec ?? song.durationSec;
     for (const n of notes) {
@@ -149,9 +162,9 @@ export function PlayAlongScreen({
   const reporterRef = useRef(createFinishResultReporter());
 
   const phaseRef = useRef<StagePhase>("leadin");
-  const songTimeRef = useRef<number>(-leadInSec);
+  const songTimeRef = useRef<number>(-startLeadInSec);
   const leadInStartPerfRef = useRef<number>(0);
-  const leadInOffsetSecRef = useRef<number>(-leadInSec);
+  const leadInOffsetSecRef = useRef<number>(-startLeadInSec);
   const countdownStartPerfRef = useRef<number>(0);
   const pausedSongTimeRef = useRef<number>(0);
   const audioOffsetRef = useRef<number>(initialAudioOffsetMs);
@@ -221,7 +234,7 @@ export function PlayAlongScreen({
       void KeepAwake.allowSleep().catch(() => undefined);
       void ScreenOrientation.unlock().catch(() => undefined);
     };
-  }, []);
+  }, [startLeadInSec]);
 
   const isLaneHeldByAnyInput = useCallback((col: LaneIndex): boolean => {
     for (const lane of touchLanesRef.current.values()) {
@@ -232,7 +245,7 @@ export function PlayAlongScreen({
       if (lane === col) return true;
     }
     return false;
-  }, []);
+  }, [startLeadInSec]);
 
   const releaseAllInputs = useCallback(() => {
     touchLanesRef.current.clear();
@@ -242,7 +255,7 @@ export function PlayAlongScreen({
     for (let c = 0; c < 4; c++) {
       releaseLane(gameStateRef.current, c as LaneIndex);
     }
-  }, []);
+  }, [startLeadInSec]);
 
   const triggerLaneDown = useCallback((col: LaneIndex) => {
     pressedVisualRef.current[col] = true;
@@ -363,7 +376,7 @@ export function PlayAlongScreen({
       const alreadyGesturePlaying =
         reuseGestureStart && audio?.dataset.scUnlockState === "playing";
 
-      if (leadInSec > 0.02) {
+      if (startLeadInSec > 0.02) {
         if (audio && !isPriming) {
           delete audio.dataset.scUnlockState;
           audio.pause();
@@ -374,9 +387,10 @@ export function PlayAlongScreen({
           }
           audio.muted = false;
         }
-        songTimeRef.current = -leadInSec;
-        leadInOffsetSecRef.current = -leadInSec;
+        songTimeRef.current = -startLeadInSec;
+        leadInOffsetSecRef.current = -startLeadInSec;
         leadInStartPerfRef.current = nowMs;
+        setCountdownNum(3);
         phaseRef.current = "leadin";
         setPhase("leadin");
       } else {
@@ -414,7 +428,7 @@ export function PlayAlongScreen({
         }
       }
     },
-    [leadInSec, notes, releaseAllInputs],
+    [notes, releaseAllInputs, startLeadInSec],
   );
 
   const handlePause = useCallback(() => {
@@ -442,6 +456,9 @@ export function PlayAlongScreen({
       leadInOffsetSecRef.current = pausedSongTimeRef.current;
       leadInStartPerfRef.current = nowMs;
       songTimeRef.current = pausedSongTimeRef.current;
+      setCountdownNum(
+        computeCountdownStep(-pausedSongTimeRef.current, startLeadInSec),
+      );
       phaseRef.current = "leadin";
       setPhase("leadin");
       return;
@@ -450,7 +467,7 @@ export function PlayAlongScreen({
     setCountdownNum(3);
     phaseRef.current = "countdown";
     setPhase("countdown");
-  }, []);
+  }, [startLeadInSec]);
 
   // Initialize audio element (reusing pre-unlocked element when provided) and launch run
   useEffect(() => {
@@ -640,6 +657,8 @@ export function PlayAlongScreen({
         const elapsedSec = Math.max(0, (nowMs - leadInStartPerfRef.current) / 1000);
         const t = leadInOffsetSecRef.current + elapsedSec;
         songTimeRef.current = t;
+        const step = computeCountdownStep(-t, startLeadInSec);
+        setCountdownNum((prev) => (prev === step ? prev : step));
         if (t >= 0) {
           songTimeRef.current = 0;
           phaseRef.current = "playing";
@@ -659,7 +678,7 @@ export function PlayAlongScreen({
       } else if (curPhase === "countdown") {
         const elapsedSec = Math.max(0, (nowMs - countdownStartPerfRef.current) / 1000);
         const remaining = RESUME_COUNTDOWN_SEC - elapsedSec;
-        const step = Math.max(1, Math.min(3, Math.ceil((remaining / RESUME_COUNTDOWN_SEC) * 3)));
+        const step = computeCountdownStep(remaining, RESUME_COUNTDOWN_SEC);
         setCountdownNum((prev) => (prev === step ? prev : step));
         if (remaining <= 0) {
           const resumeAt = Math.max(0, pausedSongTimeRef.current);
@@ -777,7 +796,7 @@ export function PlayAlongScreen({
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [autoplay, bpm, chartEndSec, finishRun, notes, parsed.bpms, parsed.offset, parsed.stops, scrollDirection]);
+  }, [autoplay, bpm, chartEndSec, finishRun, notes, parsed.bpms, parsed.offset, parsed.stops, scrollDirection, startLeadInSec]);
 
   // Pointer fallback for mouse/stylus desktop testing (ignore touch to prevent double-firing)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -879,7 +898,7 @@ export function PlayAlongScreen({
             <span className="px-2 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.1] text-[10px] font-bold tracking-wider text-[#7DD3FC] sc-mono leading-none">
               {diffBadge}
             </span>
-            <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-none">
+            <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-snug">
               {song.title}
             </span>
           </div>
@@ -907,13 +926,16 @@ export function PlayAlongScreen({
       >
         <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />
 
-        {/* Short translucent resume countdown */}
-        {phase === "countdown" && (
+        {/* Translucent 3-2-1 start / resume countdown */}
+        {(phase === "leadin" || phase === "countdown") && (
           <div
             aria-live="assertive"
-            className="absolute inset-0 flex items-center justify-center bg-[#06080C]/40 pointer-events-none"
+            className="absolute inset-0 flex flex-col items-center justify-center bg-[#06080C]/35 pointer-events-none"
           >
-            <div className="text-[88px] font-black text-[#F8FAFC] sc-mono drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
+            <span className="text-[12px] font-bold uppercase tracking-[0.22em] text-[#7DD3FC] sc-mono drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
+              {phase === "leadin" ? "GET READY" : "RESUMING"}
+            </span>
+            <div className="mt-1 text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
               {countdownNum}
             </div>
           </div>

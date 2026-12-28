@@ -20,6 +20,7 @@ const STARTER_IDS = [
 ];
 
 const TRACK_SUFFIXES = [".mp3", ".sm", "-banner.png", "-bg.png"];
+const OPTIONAL_TRACK_SUFFIXES = ["-jacket.png"];
 
 function copyIfDifferent(src, dst) {
   if (!fs.existsSync(src)) {
@@ -38,6 +39,7 @@ function copyIfDifferent(src, dst) {
 fs.mkdirSync(dstSamplesDir, { recursive: true });
 
 let copied = 0;
+let jackets = 0;
 if (copyIfDifferent(path.join(srcSamplesDir, "credits.json"), path.join(dstSamplesDir, "credits.json"))) {
   copied++;
 }
@@ -49,6 +51,16 @@ for (const id of STARTER_IDS) {
       copied++;
     }
   }
+  for (const suffix of OPTIONAL_TRACK_SUFFIXES) {
+    const fileName = `${id}${suffix}`;
+    const srcFile = path.join(srcSamplesDir, fileName);
+    if (fs.existsSync(srcFile)) {
+      jackets++;
+      if (copyIfDifferent(srcFile, path.join(dstSamplesDir, fileName))) {
+        copied++;
+      }
+    }
+  }
 }
 
 if (copyIfDifferent(srcIcon, dstIcon)) {
@@ -56,5 +68,5 @@ if (copyIfDifferent(srcIcon, dstIcon)) {
 }
 
 console.log(
-  `[sync-mobile-assets] Synced ${STARTER_IDS.length} starter tracks + credits.json + icon.png (${copied} updated).`,
+  `[sync-mobile-assets] Synced ${STARTER_IDS.length} starter tracks + ${jackets} jackets + credits.json + icon.png (${copied} updated).`,
 );

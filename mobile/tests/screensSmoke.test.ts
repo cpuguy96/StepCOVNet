@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
 import { GenerateScreen } from "../src/screens/GenerateScreen";
 import { LibraryScreen } from "../src/screens/LibraryScreen";
-import { PlayAlongScreen } from "../src/screens/PlayAlongScreen";
+import {
+  PlayAlongScreen,
+  RESUME_COUNTDOWN_SEC,
+  START_COUNTDOWN_SEC,
+  computeCountdownStep,
+} from "../src/screens/PlayAlongScreen";
 import { PlayResultsView } from "../src/screens/PlayResultsView";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
 import { SongPrepSheet } from "../src/screens/SongPrepSheet";
@@ -187,6 +192,9 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain('aria-label="Pause game"');
     expect(html).toContain("HARD · 8");
     expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("leading-snug");
+    expect(html).toContain("GET READY");
+    expect(html).toContain(">3<");
     expect(html).toContain("100.0%");
     expect(html).toContain('role="progressbar"');
     expect(html).toContain("absolute inset-0");
@@ -195,6 +203,44 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toContain("Start Play Along");
     expect(html).not.toContain("Mute");
+  });
+
+  it("computes crisp 3-2-1 countdown steps for start and resume countdowns", () => {
+    expect(START_COUNTDOWN_SEC).toBe(2.4);
+    expect(RESUME_COUNTDOWN_SEC).toBe(2.1);
+    expect(computeCountdownStep(2.4, 2.4)).toBe(3);
+    expect(computeCountdownStep(1.61, 2.4)).toBe(3);
+    expect(computeCountdownStep(1.6, 2.4)).toBe(2);
+    expect(computeCountdownStep(0.81, 2.4)).toBe(2);
+    expect(computeCountdownStep(0.8, 2.4)).toBe(1);
+    expect(computeCountdownStep(0.01, 2.4)).toBe(1);
+    expect(computeCountdownStep(0, 2.4)).toBe(1);
+    expect(computeCountdownStep(-0.5, 2.4)).toBe(1);
+    expect(computeCountdownStep(Number.NaN, 2.4)).toBe(1);
+    expect(computeCountdownStep(5.0, 2.4)).toBe(3);
+  });
+
+  it("renders starter jacketUrl at 1:1 scale-100 without -bg.png zoom crop", () => {
+    const starterWithJacket: LibrarySong = {
+      ...SAMPLE_SONGS[0],
+      jacketUrl: "./samples/cyberpunk-moonlight-jacket.png",
+    };
+    const html = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [starterWithJacket],
+        personalBests: {},
+        loading: false,
+        exportingSongId: null,
+        onPlaySong: () => {},
+        onExportSong: () => {},
+        onDeleteSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    expect(html).toContain('src="./samples/cyberpunk-moonlight-jacket.png"');
+    expect(html).toContain("scale-100");
+    expect(html).not.toContain("scale-[1.28]");
+    expect(html).not.toContain('src="./samples/cyberpunk-moonlight-bg.png"');
   });
 
   it("renders PlayResultsView with grade, badges, breakdown, calibration CTA, and actions", () => {

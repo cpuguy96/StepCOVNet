@@ -752,27 +752,28 @@ export function drawMobilePlayCanvas({
     );
   }
 
-  // Subtle translucent guide chevrons in the bottom thumb zone (no separated boxes)
-  const guideY = isDown
-    ? Math.min(H - 34, receptorY + arrowSize * 0.86)
-    : H - 56;
-  if (guideY > receptorY + 24 && guideY < H - 10) {
-    for (let c = 0; c < 4; c++) {
-      const cx = (c + 0.5) * laneW;
-      const lit = autoplay
-        ? Boolean(autoAnim?.pressed[c] || pressedLanes?.[c])
-        : Boolean(gameState?.pressedLanes[c] || pressedLanes?.[c]);
-      drawArrow(
-        ctx,
-        cx,
-        guideY,
-        Math.min(34, arrowSize * 0.46),
-        c as LaneIndex,
-        lit ? "rgba(56, 189, 248, 0.28)" : null,
-        lit ? "rgba(125, 211, 252, 0.65)" : "rgba(148, 163, 184, 0.22)",
-        lit ? 0.95 : 0.7,
-        dpr,
-      );
+  // Subtle translucent guide chevrons in the bottom thumb zone (Upscroll only;
+  // in Downscroll the full-size receptors already anchor the bottom thumb zone).
+  if (!isDown) {
+    const guideY = H - 56;
+    if (guideY > receptorY + 24 && guideY < H - 10) {
+      for (let c = 0; c < 4; c++) {
+        const cx = (c + 0.5) * laneW;
+        const lit = autoplay
+          ? Boolean(autoAnim?.pressed[c] || pressedLanes?.[c])
+          : Boolean(gameState?.pressedLanes[c] || pressedLanes?.[c]);
+        drawArrow(
+          ctx,
+          cx,
+          guideY,
+          Math.min(34, arrowSize * 0.46),
+          c as LaneIndex,
+          lit ? "rgba(56, 189, 248, 0.28)" : null,
+          lit ? "rgba(125, 211, 252, 0.65)" : "rgba(148, 163, 184, 0.22)",
+          lit ? 0.95 : 0.7,
+          dpr,
+        );
+      }
     }
   }
 

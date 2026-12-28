@@ -683,6 +683,10 @@ export class LibraryStore {
   }
 }
 
+export function resolveSampleAssetUrl(url: string): string {
+  return url.startsWith("/") ? `.${url}` : url;
+}
+
 export async function loadStarterLibrarySongs(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LibrarySong[]> {
@@ -694,10 +698,13 @@ export async function loadStarterLibrarySongs(
 
   const songs = await Promise.all(
     credits.map(async (item): Promise<LibrarySong> => {
-      const smPath = item.smUrl.startsWith("/") ? `.${item.smUrl}` : item.smUrl;
-      const audioPath = item.audioUrl.startsWith("/") ? `.${item.audioUrl}` : item.audioUrl;
-      const bannerPath = item.bannerUrl.startsWith("/") ? `.${item.bannerUrl}` : item.bannerUrl;
-      const bgPath = item.backgroundUrl.startsWith("/") ? `.${item.backgroundUrl}` : item.backgroundUrl;
+      const smPath = resolveSampleAssetUrl(item.smUrl);
+      const audioPath = resolveSampleAssetUrl(item.audioUrl);
+      const bannerPath = resolveSampleAssetUrl(item.bannerUrl);
+      const bgPath = resolveSampleAssetUrl(item.backgroundUrl);
+      const jacketUrl = item.jacketUrl
+        ? resolveSampleAssetUrl(item.jacketUrl)
+        : undefined;
 
       const smRes = await fetchImpl(smPath);
       const smText = smRes.ok ? await smRes.text() : "";
@@ -716,6 +723,7 @@ export async function loadStarterLibrarySongs(
         audioFilename: `${item.id}.mp3`,
         bannerUrl: bannerPath,
         backgroundUrl: bgPath,
+        jacketUrl,
         difficulties: meta.difficulties,
         smText,
         license: item.license,

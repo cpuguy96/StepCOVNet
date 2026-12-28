@@ -14,7 +14,10 @@ import {
   triggerTapHaptic,
 } from "../src/components/chart/chartConstants";
 import ChartPreviewer, {
+  WEB_PLAY_COUNTDOWN_SEC,
+  computeCountdownStep,
   computeSuggestedAudioOffsetMs as reexportedSuggestedOffset,
+  computeWebPlayLeadInSec,
   type ChartPreviewerProps,
   type FinishResultMeta,
   type GameResultsSummary,
@@ -477,5 +480,31 @@ describe("onExportZip custom export routing", () => {
       }),
     );
     expect(html).toContain("Export Chart");
+  });
+});
+
+describe("web Play Along 3-2-1 countdown helpers", () => {
+  it("enforces at least WEB_PLAY_COUNTDOWN_SEC in play mode and zero in watch mode", () => {
+    expect(WEB_PLAY_COUNTDOWN_SEC).toBe(2.1);
+    expect(computeWebPlayLeadInSec("watch", 0)).toBe(0);
+    expect(computeWebPlayLeadInSec("watch", 1.5)).toBe(0);
+    expect(computeWebPlayLeadInSec("play", 0)).toBe(2.1);
+    expect(computeWebPlayLeadInSec("play", 0.9)).toBe(2.1);
+    expect(computeWebPlayLeadInSec("play", 3.0)).toBe(3.0);
+    expect(computeWebPlayLeadInSec("play", Number.NaN)).toBe(2.1);
+    expect(computeWebPlayLeadInSec("play", -1)).toBe(2.1);
+  });
+
+  it("maps remaining countdown seconds cleanly to 3, 2, 1", () => {
+    expect(computeCountdownStep(2.1, 2.1)).toBe(3);
+    expect(computeCountdownStep(1.41, 2.1)).toBe(3);
+    expect(computeCountdownStep(1.4, 2.1)).toBe(2);
+    expect(computeCountdownStep(0.71, 2.1)).toBe(2);
+    expect(computeCountdownStep(0.7, 2.1)).toBe(1);
+    expect(computeCountdownStep(0.05, 2.1)).toBe(1);
+    expect(computeCountdownStep(0, 2.1)).toBe(1);
+    expect(computeCountdownStep(-0.2, 2.1)).toBe(1);
+    expect(computeCountdownStep(5, 2.1)).toBe(3);
+    expect(computeCountdownStep(Number.NaN, 2.1)).toBe(1);
   });
 });

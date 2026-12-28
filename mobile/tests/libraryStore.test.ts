@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LibraryStore,
+  loadStarterLibrarySongs,
   personalBestKey,
   resolveJacketExt,
   shouldReplacePersonalBest,
@@ -266,5 +267,49 @@ describe("libraryStore", () => {
     expect(rawFiles.has("pending/stage-1.m4a")).toBe(false);
     expect(rawFiles.has("songs/song-moved/audio.m4a")).toBe(true);
     expect(saved.audioSizeBytes).toBe(5);
+  });
+
+  it("maps optional starter jacketUrl via resolveSampleAssetUrl", async () => {
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "./samples/credits.json") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "with-jacket",
+              title: "With Jacket",
+              genre: "Synthwave",
+              bpm: 128,
+              durationSec: 45,
+              audioUrl: "/samples/with-jacket.mp3",
+              smUrl: "/samples/with-jacket.sm",
+              bannerUrl: "/samples/with-jacket-banner.png",
+              backgroundUrl: "/samples/with-jacket-bg.png",
+              jacketUrl: "/samples/with-jacket-jacket.png",
+              license: "CC0",
+            },
+            {
+              id: "no-jacket",
+              title: "No Jacket",
+              genre: "Dance",
+              bpm: 128,
+              durationSec: 45,
+              audioUrl: "/samples/no-jacket.mp3",
+              smUrl: "/samples/no-jacket.sm",
+              bannerUrl: "/samples/no-jacket-banner.png",
+              backgroundUrl: "/samples/no-jacket-bg.png",
+              license: "CC0",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(SAMPLE_SM, { status: 200 });
+    };
+
+    const songs = await loadStarterLibrarySongs(mockFetch as typeof fetch);
+    expect(songs).toHaveLength(2);
+    expect(songs[0].jacketUrl).toBe("./samples/with-jacket-jacket.png");
+    expect(songs[1].jacketUrl).toBeUndefined();
   });
 });
