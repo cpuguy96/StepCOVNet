@@ -150,3 +150,58 @@ class ConftestLptShardingTest(unittest.TestCase):
             tests_conftest._seed_numba_cache_dir(seed, target)
             self.assertEqual((target / "sub" / "fn.nbi").read_bytes(), b"idx")
             self.assertEqual((target / "sub" / "fn.nbc").read_bytes(), b"obj")
+
+    def test_partition_test_files_balances_and_disjointly_covers_repo(self) -> None:
+        files = [
+            "tests/heavy_a_test.py",
+            "tests/heavy_b_test.py",
+            "tests/med_test.py",
+            "tests/light_1_test.py",
+            "tests/light_2_test.py",
+        ]
+        weights = {
+            "tests/heavy_a_test.py::t1": 20.0,
+            "tests/heavy_b_test.py::t1": 18.0,
+            "tests/med_test.py": 2.5,  # 2.5 * 4 = 10.0
+            "tests/other_missing_test.py::x": 99.0,
+            "tests/heavy_a_test.py::bad": float("nan"),
+        }
+        mapping = tests_conftest.partition_test_files(
+            files, shard_count=2, item_weights=weights
+        )
+        self.assertEqual(set(mapping.keys()), set(files))
+        self.assertTrue(all(v in (0, 1) for v in mapping.values()))
+        # Two heaviest files must be placed on different shards.
+        self.assertNotEqual(
+            mapping["tests/heavy_a_test.py"], mapping["tests/heavy_b_test.py"]
+        )
+        # shard_count <= 1 maps everything to shard 0.
+        self.assertEqual(
+            tests_conftest.partition_test_files(files, shard_count=1),
+            dict.fromkeys(files, 0),
+        )
+
+        # Verify controller detection distinguishes controller vs worker vs single-proc.
+        ctrl = types.SimpleNamespace(option=types.SimpleNamespace(numprocesses="auto"))
+        worker = types.SimpleNamespace(
+            workerinput={"workerid": "gw0"},
+            option=types.SimpleNamespace(numprocesses="auto"),
+        )
+        single = types.SimpleNamespace(option=types.SimpleNamespace(numprocesses=None))
+        self.assertTrue(tests_conftest._is_xdist_controller(ctrl))  # type: ignore[arg-type]
+        self.assertFalse(tests_conftest._is_xdist_controller(worker))  # type: ignore[arg-type]
+        self.assertFalse(tests_conftest._is_xdist_controller(single))  # type: ignore[arg-type]
+
+        # Real repo partition across 7 and 9 shards covers every *_test.py disjointly.
+        repo_files = sorted(
+            p.relative_to(tests_conftest._REPO_ROOT).as_posix()
+            for p in tests_conftest._TESTS_ROOT.rglob("*_test.py")
+            if p.is_file()
+        )
+        repo_weights = tests_conftest._load_shard_weights()
+        for n_shards in (7, 9):
+            repo_map = tests_conftest.partition_test_files(
+                repo_files, shard_count=n_shards, item_weights=repo_weights
+            )
+            self.assertEqual(set(repo_map.keys()), set(repo_files))
+            self.assertEqual(set(repo_map.values()), set(range(n_shards)))
