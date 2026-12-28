@@ -167,6 +167,7 @@ def build_cache_key(
         or dataset_config.use_sustain_to_next_input
         or dataset_config.use_local_audio_sim_input
         or dataset_config.use_drum_local_sim_input
+        or dataset_config.use_chroma_contour_sim_input
         or dataset_config.use_motif_input
         or dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
     )
@@ -180,19 +181,31 @@ def build_cache_key(
         if (is_mert and dataset_config.extra_sources)
         else []
     )
-    seen_songs: set[tuple[str, str, bool]] = set()
+    seen_songs: set[tuple[str, str, bool, bool]] = set()
     audio_stats: list[list[Any]] = []
     any_file_on_disk = False
 
     for chart in charts:
         if dataset_config.use_drum_local_sim_input and chart.stems48_44k is not None:
             return None
+        if dataset_config.use_chroma_contour_sim_input and chart.chroma is not None:
+            return None
         disallow_flag = (
             bool(chart.disallow_sibling_stems48)
             if dataset_config.use_drum_local_sim_input
             else False
         )
-        song_ident = (chart.song_key, chart.audio_path, disallow_flag)
+        disallow_chroma_flag = (
+            bool(chart.disallow_sibling_chroma)
+            if dataset_config.use_chroma_contour_sim_input
+            else False
+        )
+        song_ident = (
+            chart.song_key,
+            chart.audio_path,
+            disallow_flag,
+            disallow_chroma_flag,
+        )
         if song_ident in seen_songs:
             continue
         seen_songs.add(song_ident)
@@ -238,6 +251,16 @@ def build_cache_key(
             entry_stats.append([disallow_flag, *st_stat])
             if st_stat[1] is not None:
                 any_file_on_disk = True
+        if dataset_config.use_chroma_contour_sim_input:
+            chroma_p = (
+                None
+                if (disallow_chroma_flag or not chart.audio_path)
+                else motif.resolve_chroma_path(chart.audio_path)
+            )
+            ch_stat = _stat_file(str(chroma_p) if chroma_p is not None else "")
+            entry_stats.append([disallow_chroma_flag, *ch_stat])
+            if ch_stat[1] is not None:
+                any_file_on_disk = True
         audio_stats.append(entry_stats)
 
     if (
@@ -280,6 +303,8 @@ def build_cache_key(
         payload["use_local_audio_sim_input"] = True
     if dataset_config.use_drum_local_sim_input:
         payload["use_drum_local_sim_input"] = True
+    if dataset_config.use_chroma_contour_sim_input:
+        payload["use_chroma_contour_sim_input"] = True
     hasher = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
@@ -347,8 +372,16 @@ def _load_core_bundle(
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
+    need_chroma_sim = bool(dataset_config.use_chroma_contour_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
-    if not (need_accent or need_s2n or need_local_sim or need_drum_sim or need_motif):
+    if not (
+        need_accent
+        or need_s2n
+        or need_local_sim
+        or need_drum_sim
+        or need_chroma_sim
+        or need_motif
+    ):
         return True
     if not core_path.is_file():
         return False
@@ -370,6 +403,7 @@ def _load_core_bundle(
             s2n_all: np.ndarray | None = None
             lsim_all: np.ndarray | None = None
             dsim_all: np.ndarray | None = None
+            csim_all: np.ndarray | None = None
             m_idx_all: np.ndarray | None = None
             m_sim_all: np.ndarray | None = None
             m_lag_all: np.ndarray | None = None
@@ -389,6 +423,10 @@ def _load_core_bundle(
             if need_drum_sim:
                 dsim_all = np.asarray(npz["drum_local_sim"], dtype=np.float32)
                 if dsim_all.shape != (total_steps, motif.DRUM_LOCAL_SIM_DIM):
+                    return False
+            if need_chroma_sim:
+                csim_all = np.asarray(npz["chroma_contour_sim"], dtype=np.float32)
+                if csim_all.shape != (total_steps, motif.CHROMA_CONTOUR_SIM_DIM):
                     return False
             if need_motif:
                 if int(motif_k) > 1:
@@ -434,6 +472,10 @@ def _load_core_bundle(
             dsim = dsim_all[start:end]
             dsim.setflags(write=False)
             chart._drum_local_sim_cache = dsim
+        if csim_all is not None:
+            csim = csim_all[start:end]
+            csim.setflags(write=False)
+            chart._chroma_contour_sim_cache = csim
         if m_idx_all is not None and m_sim_all is not None and m_lag_all is not None:
             ci = m_idx_all[start:end]
             cs = m_sim_all[start:end]
@@ -472,9 +514,17 @@ def _save_core_bundle(
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
+    need_chroma_sim = bool(dataset_config.use_chroma_contour_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
     if (
-        not (need_accent or need_s2n or need_local_sim or need_drum_sim or need_motif)
+        not (
+            need_accent
+            or need_s2n
+            or need_local_sim
+            or need_drum_sim
+            or need_chroma_sim
+            or need_motif
+        )
         or core_path.is_file()
     ):
         return False
@@ -527,6 +577,17 @@ def _save_core_bundle(
         if len(dsim_parts) != len(charts):
             return False
         arrays["drum_local_sim"] = np.concatenate(dsim_parts, axis=0).astype(
+            np.float32, copy=False
+        )
+    if need_chroma_sim:
+        csim_parts = [
+            c._chroma_contour_sim_cache
+            for c in charts
+            if c._chroma_contour_sim_cache is not None
+        ]
+        if len(csim_parts) != len(charts):
+            return False
+        arrays["chroma_contour_sim"] = np.concatenate(csim_parts, axis=0).astype(
             np.float32, copy=False
         )
     if need_motif:

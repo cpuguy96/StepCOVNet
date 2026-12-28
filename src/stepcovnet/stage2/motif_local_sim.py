@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
 
 from stepcovnet.stage2 import constants
 
 LOCAL_AUDIO_SIM_DIM: int = constants.LOCAL_AUDIO_SIM_DIM
 DRUM_LOCAL_SIM_DIM: int = constants.DRUM_LOCAL_SIM_DIM
+CHROMA_CONTOUR_SIM_DIM: int = constants.CHROMA_CONTOUR_SIM_DIM
+DEFAULT_CHROMA_SR: int = 22050
+DEFAULT_CHROMA_HOP_LENGTH: int = 220
+_CHROMA_BINS: int = 12
+_CHROMA_WIN_FRAMES: int = 3
+_CHROMA_MIN_DT_SEC: float = 0.02
+_CHROMA_MAX_DT_SEC: float = 2.0
+_CHROMA_MONO_RUN_CAP: int = 8
 _DRUM_FULLBAND_COLS: tuple[int, ...] = (
     0,
     1,
@@ -298,10 +308,170 @@ def compute_drum_local_sim_features(
     return out
 
 
+def resolve_chroma_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
+    """Resolve an optional sibling ``*.chroma.npy`` sidecar for ``audio_path``."""
+    ap = pathlib.Path(audio_path)
+    direct = ap.with_suffix(".chroma.npy")
+    if direct.is_file():
+        return direct
+    if ap.parent.is_dir():
+        matches = sorted(ap.parent.glob("*.chroma.npy"))
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def compute_chroma_contour_sim_features(
+    chroma: np.ndarray | None,
+    times_sec: np.ndarray,
+    *,
+    sr: int = DEFAULT_CHROMA_SR,
+    hop_length: int = DEFAULT_CHROMA_HOP_LENGTH,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+) -> np.ndarray:
+    """Compute 6 Klein-4-invariant harmonic chroma & unsigned contour scalars.
+
+    Uses strictly 12-bin harmonic chroma ``(12, T)`` and onset timestamps (ZERO
+    arrow/hold labels and ZERO signed pitch-to-panel direction) so every column
+    is 100% invariant under Klein-4 symmetries ``(e, H, V, HV)`` and pitch
+    inversion:
+      0. ``chroma_cos_prev1_z``: song-z-scored ``cos(chroma[t], chroma[t-1])``
+      1. ``chroma_cos_prev1_raw``: clipped raw ``cos(chroma[t], chroma[t-1])``
+      2. ``chroma_cos_prev2_z``: song-z-scored ``cos(chroma[t], chroma[t-2])``
+      3. ``chroma_cos_next1_z``: song-z-scored ``cos(chroma[t], chroma[t+1])``
+      4. ``abs_dp_z``: song-z-scored unsigned circular pitch-class step distance
+      5. ``unsigned_contour_run_len``: ``min(mono_run, 8) / 8.0`` monotonic run
+    """
+    mode = str(audio_corruption).strip().lower()
+    if mode not in constants.VALID_GROUNDING_MODES:
+        raise ValueError(
+            f"audio_corruption must be in {constants.VALID_GROUNDING_MODES}, "
+            f"got {audio_corruption!r}"
+        )
+    times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    n_steps = int(times.shape[0])
+    out = np.zeros((n_steps, CHROMA_CONTOUR_SIM_DIM), dtype=np.float32)
+    if (
+        n_steps <= 1
+        or mode == constants.GROUNDING_ZEROS
+        or chroma is None
+        or chroma.ndim != 2
+        or int(chroma.shape[0]) != _CHROMA_BINS
+        or int(chroma.shape[1]) == 0
+        or int(sr) <= 0
+        or int(hop_length) <= 0
+    ):
+        return out
+
+    ch_arr = np.asarray(chroma, dtype=np.float32)
+    ch_arr = np.where(np.isfinite(ch_arr), ch_arr, 0.0)
+    n_frames = int(ch_arr.shape[1])
+    frame_norms = np.linalg.norm(ch_arr, axis=0)
+    ch_u = ch_arr / np.maximum(frame_norms, _NORM_EPS)[np.newaxis, :]
+
+    csum = np.zeros((_CHROMA_BINS, n_frames + 1), dtype=np.float64)
+    np.cumsum(ch_u.astype(np.float64, copy=False), axis=1, out=csum[:, 1:])
+
+    finite_t = np.isfinite(times)
+    safe_t = np.where(finite_t, times, 0.0)
+    fps = float(sr) / float(hop_length)
+    f0 = np.clip(np.rint(safe_t * fps).astype(np.int64), 0, n_frames - 1)
+    f1 = np.clip(f0 + _CHROMA_WIN_FRAMES, f0 + 1, n_frames)
+    step_raw = (csum[:, f1] - csum[:, f0]).T / (f1 - f0).astype(np.float64)[
+        :, np.newaxis
+    ]
+    step_raw = np.where(finite_t[:, np.newaxis], step_raw, 0.0)
+    norms = np.linalg.norm(step_raw, axis=-1)
+    valid_step = finite_t & (norms > _NORM_EPS)
+    safe_norms = np.where(valid_step, norms, 1.0)
+    unit = np.where(
+        valid_step[:, np.newaxis],
+        step_raw / safe_norms[:, np.newaxis],
+        0.0,
+    ).astype(np.float32)
+
+    pair1_ok = valid_step[1:] & valid_step[:-1]
+    cos1 = np.zeros((n_steps,), dtype=np.float32)
+    cos1[1:] = np.where(
+        pair1_ok,
+        np.clip(np.sum(unit[1:] * unit[:-1], axis=-1), -1.0, 1.0),
+        0.0,
+    )
+    cos1_z = np.zeros((n_steps,), dtype=np.float32)
+    cos1_z[1:] = _clipped_zscore(cos1[1:])
+
+    cos2_z = np.zeros((n_steps,), dtype=np.float32)
+    if n_steps > 2:
+        pair2_ok = valid_step[2:] & valid_step[:-2]
+        cos2_raw = np.where(
+            pair2_ok,
+            np.clip(np.sum(unit[2:] * unit[:-2], axis=-1), -1.0, 1.0),
+            0.0,
+        )
+        cos2_z[2:] = _clipped_zscore(cos2_raw)
+
+    cos_next1_z = np.zeros((n_steps,), dtype=np.float32)
+    cos_next1_z[:-1] = cos1_z[1:]
+
+    dom_pc = np.argmax(unit, axis=-1)
+    raw_diff = (dom_pc[1:] - dom_pc[:-1]) % _CHROMA_BINS
+    abs_dp = np.minimum(raw_diff, _CHROMA_BINS - raw_diff).astype(np.float32)
+    abs_dp = np.where(pair1_ok, abs_dp, 0.0)
+    abs_dp_z = np.zeros((n_steps,), dtype=np.float32)
+    abs_dp_z[1:] = _clipped_zscore(abs_dp)
+
+    half_bins = _CHROMA_BINS // 2
+    signed_dp = np.where(raw_diff > half_bins, raw_diff - _CHROMA_BINS, raw_diff)
+    dt_sec = np.diff(safe_t)
+    mono_run = np.zeros((n_steps,), dtype=np.float32)
+    prev_sign = 0
+    run_len = 0
+    for i in range(1, n_steps):
+        dt_i = float(dt_sec[i - 1])
+        if (
+            not bool(pair1_ok[i - 1])
+            or dt_i <= _CHROMA_MIN_DT_SEC
+            or dt_i > _CHROMA_MAX_DT_SEC
+        ):
+            prev_sign = 0
+            run_len = 0
+            continue
+        s_dp = int(signed_dp[i - 1])
+        cur_sign = 1 if s_dp > 0 else (-1 if s_dp < 0 else 0)
+        if cur_sign != 0 and cur_sign == prev_sign:
+            run_len += 1
+        elif cur_sign != 0:
+            run_len = 1
+        else:
+            run_len = 0
+        prev_sign = cur_sign
+        mono_run[i] = float(min(run_len, _CHROMA_MONO_RUN_CAP)) / float(
+            _CHROMA_MONO_RUN_CAP
+        )
+
+    out[:, 0] = cos1_z
+    out[:, 1] = cos1
+    out[:, 2] = cos2_z
+    out[:, 3] = cos_next1_z
+    out[:, 4] = abs_dp_z
+    out[:, 5] = mono_run
+
+    if mode == constants.GROUNDING_SHUFFLE:
+        rng = np.random.default_rng(int(corruption_seed))
+        out = out[rng.permutation(n_steps)].copy()
+    return out
+
+
 __all__ = [
+    "CHROMA_CONTOUR_SIM_DIM",
+    "DEFAULT_CHROMA_HOP_LENGTH",
+    "DEFAULT_CHROMA_SR",
     "DRUM_LOCAL_SIM_DIM",
     "LOCAL_AUDIO_SIM_DIM",
+    "compute_chroma_contour_sim_features",
     "compute_drum_local_sim_features",
     "compute_local_audio_sim_features",
     "compute_post_means",
+    "resolve_chroma_path",
 ]

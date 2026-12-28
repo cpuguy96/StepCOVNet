@@ -112,6 +112,7 @@ def _clear_charts_aux_cache(charts: Sequence[datasets.SelectionChart]) -> None:
         ch._sustain_to_next_cache = None
         ch._local_audio_sim_cache = None
         ch._drum_local_sim_cache = None
+        ch._chroma_contour_sim_cache = None
         ch._drum_repeat_mask_cache = None
         ch._mirrored_codes_cache.clear()
         ch._mirrored_prev_cache.clear()

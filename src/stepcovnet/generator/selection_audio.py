@@ -116,6 +116,52 @@ def arrow_model_requires_stems48(arrow_model: Any) -> bool:
     return bool(getattr(ds, "use_drum_local_sim_input", False))
 
 
+def arrow_model_requires_chroma(arrow_model: Any) -> bool:
+    """Return True if any loaded Stage-2 model enables ``use_chroma_contour_sim_input``."""
+    if arrow_model is None:
+        return False
+    members = getattr(arrow_model, "members", None)
+    if members is not None:
+        return any(arrow_model_requires_chroma(m) for m in members)
+    exp = getattr(arrow_model, "experiment", None)
+    if exp is None and isinstance(arrow_model, tuple) and len(arrow_model) >= 2:
+        exp = arrow_model[1]
+    ds = getattr(exp, "dataset", None)
+    return bool(getattr(ds, "use_chroma_contour_sim_input", False))
+
+
+def _load_chroma_for_song(audio_path: str) -> np.ndarray | None:
+    """Load 12-bin harmonic chroma once per song, sharing active musicality cache."""
+    if not audio_path:
+        return None
+    from stepcovnet.musicality import audio as musicality_audio  # noqa: PLC0415
+    from stepcovnet.stage2 import motif_local_sim  # noqa: PLC0415
+
+    sidecar = motif_local_sim.resolve_chroma_path(audio_path)
+    if sidecar is not None:
+        try:
+            arr = np.load(sidecar, allow_pickle=False)
+            if arr.ndim == 2 and arr.shape[0] == 12:
+                return np.asarray(arr, dtype=np.float32)
+        except (OSError, ValueError):
+            pass
+    active_cache = musicality_audio.get_active_musicality_audio_cache()
+    key = str(pathlib.Path(audio_path).resolve()) if active_cache is not None else ""
+    if active_cache is not None and key in active_cache:
+        feats = active_cache[key]
+        return feats.chroma if feats is not None else None
+    disk_dir = musicality_audio.get_active_musicality_audio_cache_dir()
+    feats = musicality_audio.extract_audio_features_for_musicality(
+        audio_path,
+        sr=motif_local_sim.DEFAULT_CHROMA_SR,
+        hop_length=motif_local_sim.DEFAULT_CHROMA_HOP_LENGTH,
+        cache_dir=disk_dir,
+    )
+    if active_cache is not None and feats is not None:
+        active_cache[key] = feats
+    return feats.chroma if feats is not None else None
+
+
 def build_selection_chart_for_onsets(
     onsets: np.ndarray,
     *,
@@ -132,6 +178,10 @@ def build_selection_chart_for_onsets(
     motif_prior_alpha: float = 0.0,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
+    chroma_sr: int = 22050,
+    chroma_hop_length: int = 220,
+    disallow_sibling_chroma: bool = False,
 ) -> selection_datasets.SelectionChart:
     """Construct a :class:`SelectionChart` from placed onset timestamps.
 
@@ -217,6 +267,10 @@ def build_selection_chart_for_onsets(
         s1_jump_probs=aligned_s1_jumps,
         stems48_44k=stems48_44k,
         disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
+        chroma_sr=int(chroma_sr),
+        chroma_hop_length=int(chroma_hop_length),
+        disallow_sibling_chroma=bool(disallow_sibling_chroma),
         motif_prior_alpha=float(motif_prior_alpha),
         _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
     )
@@ -273,6 +327,7 @@ class PreloadedSelectionAudio:
     sel_ens: arrow_models.SelectionEnsembleArrowModelWrapper | None
     song_audio: np.ndarray | None
     song_audio_map: dict[tuple[str, str], np.ndarray | None] | None
+    chroma: np.ndarray | None = None
 
 
 def preload_selection_audio_for_song(
@@ -326,11 +381,17 @@ def preload_selection_audio_for_song(
         if sel_ens is not None
         else None
     )
+    chroma = (
+        _load_chroma_for_song(audio_path)
+        if arrow_model_requires_chroma(arrow_model)
+        else None
+    )
     return PreloadedSelectionAudio(
         sel_pair=sel_pair,
         sel_ens=sel_ens,
         song_audio=song_audio,
         song_audio_map=song_audio_map,
+        chroma=chroma,
     )
 
 
@@ -400,5 +461,6 @@ __all__ = [
     "load_selection_song_audio_map",
     "preload_selection_audio_for_song",
     "selection_audio_cache_key",
+    "arrow_model_requires_chroma",
     "arrow_model_requires_stems48",
 ]

@@ -108,6 +108,9 @@ LOCAL_AUDIO_SIM_DIM = (
 DRUM_LOCAL_SIM_DIM = (
     6  # drum cos_prev1_z, cos_prev1_raw, cos_prev2_z, cos_next1_z, energy_z, sim_ema
 )
+CHROMA_CONTOUR_SIM_DIM = (
+    6  # chroma cos_prev1_z, raw, prev2_z, next1_z, abs_dp_z, unsigned_mono_run
+)
 FOOT_STANCE_DIM = (
     15  # last_foot(3) + L_panel(4) + R_panel(4) + crossed + du + since_jmp/he
 )

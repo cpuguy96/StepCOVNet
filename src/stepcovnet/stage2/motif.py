@@ -9,16 +9,19 @@ import numpy as np
 
 from stepcovnet.stage2 import constants, motif_audio, motif_index, motif_v3
 from stepcovnet.stage2.motif_audio import (
+    CHROMA_CONTOUR_SIM_DIM,
     DRUM_LOCAL_SIM_DIM,
     FUTURE_RHYTHM_LOOKAHEAD_DIM,
     LOCAL_AUDIO_SIM_DIM,
     MERT_ACCENT_DIM,
     SUSTAIN_TO_NEXT_DIM,
+    compute_chroma_contour_sim_features,
     compute_drum_local_sim_features,
     compute_future_rhythm_lookahead_features,
     compute_local_audio_sim_features,
     compute_mert_accent_features,
     compute_sustain_to_next_features,
+    resolve_chroma_path,
 )
 from stepcovnet.stage2.motif_index import (
     DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS,
@@ -544,6 +547,7 @@ __all__ = [
     "DEFAULT_MOTIF_MIN_SIM",
     "DEFAULT_MOTIF_TOP_K",
     "DEFAULT_MOTIF_V3_TOP_K",
+    "CHROMA_CONTOUR_SIM_DIM",
     "DRUM_LOCAL_SIM_DIM",
     "FUTURE_RHYTHM_LOOKAHEAD_DIM",
     "LOCAL_AUDIO_SIM_DIM",
@@ -555,6 +559,7 @@ __all__ = [
     "MOTIF_V3_RHYTHM_CONTEXT_DIM",
     "SUSTAIN_TO_NEXT_DIM",
     "compute_causal_motif_index",
+    "compute_chroma_contour_sim_features",
     "compute_drum_local_sim_features",
     "compute_future_rhythm_lookahead_features",
     "compute_local_audio_sim_features",
@@ -565,5 +570,6 @@ __all__ = [
     "motif_feature_dim",
     "motif_features_for_step",
     "motif_v3_candidates_for_step",
+    "resolve_chroma_path",
     "update_consec_du",
 ]

@@ -512,6 +512,9 @@ def decode_pack_arrows_for_onsets(
                             post_id,
                             stems_id,
                             dis_sib,
+                            id(item_loaded.chroma)
+                            if item_loaded.chroma is not None
+                            else 0,
                             round(row_motif_alpha, 6),
                         )
                         variants = []
@@ -539,6 +542,7 @@ def decode_pack_arrows_for_onsets(
                                     motif_prior_alpha=row_motif_alpha,
                                     stems48_44k=stems_arr,
                                     disallow_sibling_stems48=dis_sib,
+                                    chroma=item_loaded.chroma,
                                 )
                                 ch.s1_slot_probs = sp_arr
                                 ch.stage2a_posteriors = post_arr

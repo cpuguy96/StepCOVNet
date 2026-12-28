@@ -96,6 +96,7 @@ def _aux_cache_key(
             else 0
         ),
         bool(dataset_config.use_drum_local_sim_input),
+        bool(dataset_config.use_chroma_contour_sim_input),
     )
 
 
@@ -255,6 +256,13 @@ def build_aux_features(
     if dataset_config.use_drum_local_sim_input:
         cols.append(
             chart.get_drum_local_sim_features(
+                audio_corruption=mode_corr,
+                corruption_seed=corruption_seed,
+            )
+        )
+    if dataset_config.use_chroma_contour_sim_input:
+        cols.append(
+            chart.get_chroma_contour_sim_features(
                 audio_corruption=mode_corr,
                 corruption_seed=corruption_seed,
             )
@@ -610,6 +618,7 @@ def precompute_selection_aux(
     need_s2n = bool(dataset_config.use_sustain_to_next_input)
     need_local_sim = bool(dataset_config.use_local_audio_sim_input)
     need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
+    need_chroma_sim = bool(dataset_config.use_chroma_contour_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
     need_pooled = bool(
         include_ddcl_mert_pooled
@@ -620,6 +629,7 @@ def precompute_selection_aux(
         or need_s2n
         or need_local_sim
         or need_drum_sim
+        or need_chroma_sim
         or need_motif
         or need_pooled
     )
@@ -655,18 +665,30 @@ def precompute_selection_aux(
 
     derived_from_base = False
     if (
-        (need_local_sim or need_drum_sim)
+        (need_local_sim or need_drum_sim or need_chroma_sim)
         and r_cfg >= 1
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
         and cache_dir is not None
         and cache_key is not None
         and (not core_hit or (need_pooled and not pooled_hit))
     ):
-        base_cfg = dataclasses.replace(
-            dataset_config,
-            use_local_audio_sim_input=False,
-            use_drum_local_sim_input=False,
+        base_candidates: list[config.SelectionDatasetConfig] = []
+        if need_chroma_sim and (need_local_sim or need_drum_sim):
+            base_candidates.append(
+                dataclasses.replace(
+                    dataset_config,
+                    use_chroma_contour_sim_input=False,
+                )
+            )
+        base_candidates.append(
+            dataclasses.replace(
+                dataset_config,
+                use_local_audio_sim_input=False,
+                use_drum_local_sim_input=False,
+                use_chroma_contour_sim_input=False,
+            )
         )
+        base_cfg = base_candidates[-1]
         base_key = aux_disk_cache.build_cache_key(charts, base_cfg, motif_k=motif_k)
         if base_key is not None and core_hit:
             base_pooled_path = cache_dir / f"{base_key}.pooled.npy"
@@ -680,26 +702,53 @@ def precompute_selection_aux(
             ):
                 aux_disk_cache.disk_cache.touch_cache_hit(base_pooled_path)
                 pooled_hit = True
-        elif base_key is not None:
-            need_base_pooled = need_local_sim or need_pooled
-            base_core_hit, base_pooled_hit = aux_disk_cache.try_load_cached_aux(
-                cache_dir,
-                base_key,
-                charts,
-                base_cfg,
-                motif_k=motif_k,
-                need_pooled=need_base_pooled,
-                force_mmap_pooled=force_mmap_pooled or (not need_pooled),
-                allow_prewarm=bool(need_pooled and not need_local_sim),
-                register_active_mmap=need_pooled,
-            )
-            if base_core_hit and (base_pooled_hit or not need_base_pooled):
+        elif not core_hit:
+            chosen_base_cfg: config.SelectionDatasetConfig | None = None
+            chosen_base_key: str | None = None
+            for cand_cfg in base_candidates:
+                cand_key = aux_disk_cache.build_cache_key(
+                    charts, cand_cfg, motif_k=motif_k
+                )
+                if cand_key is None:
+                    continue
+                need_base_pooled = (
+                    need_local_sim and not cand_cfg.use_local_audio_sim_input
+                ) or need_pooled
+                b_core_hit, b_pooled_hit = aux_disk_cache.try_load_cached_aux(
+                    cache_dir,
+                    cand_key,
+                    charts,
+                    cand_cfg,
+                    motif_k=motif_k,
+                    need_pooled=need_base_pooled,
+                    force_mmap_pooled=force_mmap_pooled or (not need_pooled),
+                    allow_prewarm=bool(need_pooled and not need_local_sim),
+                    register_active_mmap=need_pooled,
+                )
+                if b_core_hit and (b_pooled_hit or not need_base_pooled):
+                    chosen_base_cfg = cand_cfg
+                    chosen_base_key = cand_key
+                    break
+                if b_pooled_hit and not need_pooled:
+                    for chart in charts:
+                        chart._ddcl_mert_pooled_cache = None
+            if chosen_base_cfg is not None and chosen_base_key is not None:
+                base_key = chosen_base_key
+                derive_local = need_local_sim and (
+                    not chosen_base_cfg.use_local_audio_sim_input
+                )
+                derive_drum = need_drum_sim and (
+                    not chosen_base_cfg.use_drum_local_sim_input
+                )
+                derive_chroma = need_chroma_sim and (
+                    not chosen_base_cfg.use_chroma_contour_sim_input
+                )
                 cand_roots = aux_disk_cache._core._candidate_source_roots(
                     dataset_config
                 )
                 mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
                 n_frames_by_song: dict[str, int | None] = {}
-                if need_local_sim:
+                if derive_local:
                     # Pass 1: read base pooled mmap strictly sequentially in chart
                     # order (matching .pooled.npy disk layout) to avoid random
                     # page-fault thrashing across multi-GB caches.
@@ -751,7 +800,7 @@ def precompute_selection_aux(
                         chart._local_audio_sim_cache = (r_cfg, lsim)
                         if not need_pooled:
                             chart._ddcl_mert_pooled_cache = None
-                if need_drum_sim:
+                if derive_drum:
                     # Pass 2: group charts by stems48_44k source so each song's
                     # stem array is loaded once instead of once per difficulty.
                     last_stems_key: tuple[str, bool, int] | None = None
@@ -785,6 +834,48 @@ def precompute_selection_aux(
                         dsim.setflags(write=False)
                         chart._drum_local_sim_cache = dsim
                     last_stems_arr = None
+                if derive_chroma:
+                    # Pass 3: group charts by chroma source so each song's
+                    # harmonic chroma is extracted/loaded once per song.
+                    last_ch_key: tuple[str, bool, int, int, int] | None = None
+                    last_ch_val: tuple[np.ndarray, int, int] | None = None
+                    chroma_order = sorted(
+                        range(len(charts)),
+                        key=lambda i: (
+                            charts[i].audio_path or charts[i].song_key,
+                            bool(charts[i].disallow_sibling_chroma),
+                            id(charts[i].chroma) if charts[i].chroma is not None else 0,
+                            int(charts[i].chroma_sr),
+                            int(charts[i].chroma_hop_length),
+                        ),
+                    )
+                    for c_idx in chroma_order:
+                        chart = charts[c_idx]
+                        ckey = (
+                            chart.audio_path or chart.song_key,
+                            bool(chart.disallow_sibling_chroma),
+                            id(chart.chroma) if chart.chroma is not None else 0,
+                            int(chart.chroma_sr),
+                            int(chart.chroma_hop_length),
+                        )
+                        if ckey != last_ch_key:
+                            last_ch_val = chart._resolve_chroma()
+                            last_ch_key = ckey
+                        if last_ch_val is None:
+                            csim = np.zeros(
+                                (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
+                                dtype=np.float32,
+                            )
+                        else:
+                            csim = motif_audio.compute_chroma_contour_sim_features(
+                                last_ch_val[0],
+                                chart.times_sec,
+                                sr=last_ch_val[1],
+                                hop_length=last_ch_val[2],
+                            )
+                        csim.setflags(write=False)
+                        chart._chroma_contour_sim_cache = csim
+                    last_ch_val = None
                 aux_disk_cache.save_cached_aux(
                     cache_dir,
                     cache_key,
@@ -800,14 +891,11 @@ def precompute_selection_aux(
                 derived_from_base = True
                 elapsed = time.monotonic() - t_start
                 print(
-                    f"[selection_aux] base-cache HIT + derived local/drum_sim "
+                    f"[selection_aux] base-cache HIT + derived local/drum/chroma_sim "
                     f"(base_key={base_key[:12]}, charts={len(charts)}, "
                     f"steps={total_steps}, pooled={need_pooled}, {elapsed:.2f}s)",
                     flush=True,
                 )
-            elif base_pooled_hit and not need_pooled:
-                for chart in charts:
-                    chart._ddcl_mert_pooled_cache = None
 
     if need_any_audio and core_hit and (not need_pooled or pooled_hit):
         for chart in charts:
@@ -910,6 +998,11 @@ def precompute_selection_aux(
                         if need_drum_sim
                         else []
                     )
+                    uncached_chroma_sim = (
+                        [c for c in group_charts if c._chroma_contour_sim_cache is None]
+                        if need_chroma_sim
+                        else []
+                    )
                     uncached_motif = (
                         [
                             c
@@ -935,6 +1028,7 @@ def precompute_selection_aux(
                         or uncached_s2n
                         or uncached_local_sim
                         or uncached_drum_sim
+                        or uncached_chroma_sim
                         or uncached_motif
                         or uncached_pooled
                     ):
@@ -958,6 +1052,37 @@ def precompute_selection_aux(
                             )
                             dsim.setflags(write=False)
                             chart._drum_local_sim_cache = dsim
+
+                    if uncached_chroma_sim:
+                        grp_chroma: dict[
+                            tuple[str, bool, int, int, int],
+                            tuple[np.ndarray, int, int] | None,
+                        ] = {}
+                        for chart in uncached_chroma_sim:
+                            ckey = (
+                                chart.audio_path or chart.song_key,
+                                bool(chart.disallow_sibling_chroma),
+                                id(chart.chroma) if chart.chroma is not None else 0,
+                                int(chart.chroma_sr),
+                                int(chart.chroma_hop_length),
+                            )
+                            if ckey not in grp_chroma:
+                                grp_chroma[ckey] = chart._resolve_chroma()
+                            resolved_ch = grp_chroma[ckey]
+                            if resolved_ch is None:
+                                csim = np.zeros(
+                                    (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
+                                    dtype=np.float32,
+                                )
+                            else:
+                                csim = motif_audio.compute_chroma_contour_sim_features(
+                                    resolved_ch[0],
+                                    chart.times_sec,
+                                    sr=resolved_ch[1],
+                                    hop_length=resolved_ch[2],
+                                )
+                            csim.setflags(write=False)
+                            chart._chroma_contour_sim_cache = csim
 
                     if not (
                         uncached_acc

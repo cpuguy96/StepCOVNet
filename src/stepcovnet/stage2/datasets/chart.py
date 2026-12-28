@@ -218,6 +218,10 @@ class SelectionChart:
     roll_targets: np.ndarray | None = None
     stems48_44k: np.ndarray | None = None
     disallow_sibling_stems48: bool = False
+    chroma: np.ndarray | None = None
+    chroma_sr: int = 22050
+    chroma_hop_length: int = 220
+    disallow_sibling_chroma: bool = False
     motif_prior_alpha: float = 0.0
     motif_prior_min_sim: float = 0.78
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
@@ -241,6 +245,11 @@ class SelectionChart:
         compare=False,
     )
     _drum_local_sim_cache: np.ndarray | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _chroma_contour_sim_cache: np.ndarray | None = dataclasses.field(
         default=None,
         repr=False,
         compare=False,
@@ -605,6 +614,117 @@ class SelectionChart:
         return motif.compute_drum_local_sim_features(
             stems_arr,
             self.beats,
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
+
+    def _resolve_chroma(self) -> tuple[np.ndarray, int, int] | None:
+        """Return explicit ``chroma``, sibling ``*.chroma.npy``, or musicality chroma."""
+        if self.chroma is not None:
+            return (self.chroma, int(self.chroma_sr), int(self.chroma_hop_length))
+        if self.disallow_sibling_chroma or not self.audio_path:
+            return None
+        path = motif.resolve_chroma_path(self.audio_path)
+        if path is not None:
+            try:
+                arr = np.load(path, allow_pickle=False)
+                if arr.ndim == 2 and arr.shape[0] == 12:
+                    return (
+                        arr,
+                        int(self.chroma_sr),
+                        int(self.chroma_hop_length),
+                    )
+            except (OSError, ValueError):
+                pass
+        from stepcovnet.musicality import audio as musicality_audio  # noqa: PLC0415
+
+        sr_i = int(self.chroma_sr)
+        hop_i = int(self.chroma_hop_length)
+        active_cache = musicality_audio.get_active_musicality_audio_cache()
+        cache_key = (
+            str(pathlib.Path(self.audio_path).resolve())
+            if active_cache is not None
+            else ""
+        )
+        if active_cache is not None and cache_key in active_cache:
+            feats = active_cache[cache_key]
+            if feats is not None and feats.sr == sr_i and feats.hop_length == hop_i:
+                return (feats.chroma, int(feats.sr), int(feats.hop_length))
+        disk_dir = musicality_audio.get_active_musicality_audio_cache_dir()
+        if disk_dir is None:
+            env_dir = os.environ.get(
+                "STEPCOVNET_MUSICALITY_AUDIO_CACHE_DIR", ""
+            ).strip()
+            disk_dir = pathlib.Path(env_dir) if env_dir else None
+        feats = musicality_audio.extract_audio_features_for_musicality(
+            self.audio_path,
+            sr=sr_i,
+            hop_length=hop_i,
+            cache_dir=disk_dir,
+        )
+        if (
+            active_cache is not None
+            and feats is not None
+            and sr_i == 22050
+            and hop_i == 220
+        ):
+            active_cache[cache_key] = feats
+        if feats is None:
+            return None
+        return (feats.chroma, int(feats.sr), int(feats.hop_length))
+
+    def get_chroma_contour_sim_features(
+        self,
+        *,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+        preloaded_chroma: np.ndarray | None = None,
+        chroma_sr: int | None = None,
+        chroma_hop_length: int | None = None,
+    ) -> np.ndarray:
+        """Return ``(N, 6)`` Klein-4-invariant harmonic chroma & contour features."""
+        mode = str(audio_corruption).strip().lower()
+        if mode == constants.GROUNDING_NONE and preloaded_chroma is None:
+            cached = self._chroma_contour_sim_cache
+            if cached is not None:
+                return cached
+            resolved = self._resolve_chroma()
+            if resolved is None:
+                arr = np.zeros(
+                    (self.n_steps, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32
+                )
+            else:
+                ch_arr, sr_i, hop_i = resolved
+                arr = motif.compute_chroma_contour_sim_features(
+                    ch_arr,
+                    self.times_sec,
+                    sr=sr_i,
+                    hop_length=hop_i,
+                    audio_corruption=mode,
+                )
+            arr.setflags(write=False)
+            self._chroma_contour_sim_cache = arr
+            return arr
+        if preloaded_chroma is not None:
+            ch_arr = preloaded_chroma
+            sr_i = int(chroma_sr if chroma_sr is not None else self.chroma_sr)
+            hop_i = int(
+                chroma_hop_length
+                if chroma_hop_length is not None
+                else self.chroma_hop_length
+            )
+        else:
+            resolved = self._resolve_chroma()
+            if resolved is None:
+                return np.zeros(
+                    (self.n_steps, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32
+                )
+            ch_arr, sr_i, hop_i = resolved
+        return motif.compute_chroma_contour_sim_features(
+            ch_arr,
+            self.times_sec,
+            sr=sr_i,
+            hop_length=hop_i,
             audio_corruption=mode,
             corruption_seed=corruption_seed,
         )

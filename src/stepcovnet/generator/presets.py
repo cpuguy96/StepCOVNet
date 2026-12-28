@@ -66,6 +66,7 @@ RUNTIME_PRESET_CAPABILITIES: frozenset[str] = frozenset(
         "accomp_hpss48",
         "superflux48",
         "drum_local_sim",
+        "chroma_contour_sim",
         "stage2a",
         "best_of_n",
     }
@@ -452,6 +453,8 @@ def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
         preset.stage2.decoding.get("selection_drum_repeat_guard")
     ):
         caps.add("drum_local_sim")
+    if any("chroma_sim" in p or "chroma_contour_sim" in p for p in s2_paths):
+        caps.add("chroma_contour_sim")
     if kp_path:
         caps.add("stage2a")
     if int(preset.stage2.decoding.get("selection_best_of_n", 1)) > 1:
