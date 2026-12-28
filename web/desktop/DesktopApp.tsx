@@ -8,7 +8,6 @@ import {
   clearQueue,
   exportChartZip,
   formatBytes,
-  formatHardwareLabel,
   getAppUpdateStatus,
   getBootstrap,
   getModelsOverview,
@@ -45,6 +44,7 @@ import {
 } from "./api";
 import { BrandMark } from "./components/BrandMark";
 import { ConsoleLogsDrawer } from "./components/ConsoleLogsDrawer";
+import { HardwareMenu } from "./components/HardwareMenu";
 import { HelpMenu } from "./components/HelpMenu";
 import { ModelsView } from "./components/ModelsView";
 import { QueueView } from "./components/QueueView";
@@ -104,6 +104,7 @@ export default function DesktopApp() {
 
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
+  const [hardwareMenuOpen, setHardwareMenuOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logEntries, setLogEntries] = useState<ConsoleLogEntry[]>([]);
@@ -117,6 +118,8 @@ export default function DesktopApp() {
   const browserFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isGenerating = activeJob !== null && activeJob.status === "running";
+  const isQueueRunning = queue.status === "running";
+  const hardwareLocked = modelsBusy || isGenerating || isQueueRunning;
 
   const pushToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "info") => {
@@ -285,14 +288,19 @@ export default function DesktopApp() {
     };
   }, [logsOpen]);
 
-  // Refresh model readiness whenever entering Models view
+  // Refresh model readiness whenever entering Models view or opening Hardware popover
   useEffect(() => {
-    if (view === "models") {
-      void getModelsOverview()
-        .then(setModels)
-        .catch(() => {});
-    }
-  }, [view]);
+    if (view !== "models" && !hardwareMenuOpen) return;
+    let active = true;
+    void getModelsOverview()
+      .then((next) => {
+        if (active) setModels(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [view, hardwareMenuOpen]);
 
   // Non-blocking background update check (6-hour cached server-side; silent offline)
   useEffect(() => {
@@ -711,14 +719,93 @@ export default function DesktopApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handlePickTrack, handleStartGenerate, view]);
 
+  const handleUnloadModels = useCallback(async () => {
+    setModelsBusy(true);
+    try {
+      const res = await unloadModels();
+      setModels(res.models);
+      pushToast("Models unloaded", "info");
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "Failed to unload models",
+        "error",
+      );
+    } finally {
+      setModelsBusy(false);
+    }
+  }, [pushToast]);
+
+  const handleToggleForceCpu = useCallback((next: boolean) => {
+    setPrefs((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, force_cpu: next },
+    }));
+    void savePrefs({ settings: { force_cpu: next } })
+      .then(() => getModelsOverview())
+      .then(setModels)
+      .catch(() => {});
+  }, []);
+
+  const handleEnableGpu = useCallback(async () => {
+    if (hardwareLocked) return;
+    setModelsBusy(true);
+    try {
+      accelUnsubRef.current?.();
+      const snap = await startAccelerationSwitch("cuda");
+      setAcceleration(snap);
+      if (snap.relaunching) {
+        pushToast("Opening GPU setup…", "info");
+        return;
+      }
+      let accelTerminal = false;
+      accelUnsubRef.current = subscribeAccelerationEvents(
+        snap.op_id,
+        (ev) => {
+          setAcceleration(ev);
+          if (ev.status === "done") {
+            accelTerminal = true;
+            accelUnsubRef.current?.();
+            accelUnsubRef.current = null;
+            pushToast("GPU ready after restart", "success");
+          } else if (ev.status === "error") {
+            accelTerminal = true;
+            accelUnsubRef.current?.();
+            accelUnsubRef.current = null;
+            pushToast(ev.error || "GPU install failed", "error");
+          }
+        },
+        () => {
+          if (accelTerminal) return;
+          accelTerminal = true;
+          accelUnsubRef.current?.();
+          accelUnsubRef.current = null;
+          setAcceleration((cur) =>
+            cur && (cur.status === "running" || cur.status === "relaunching")
+              ? {
+                  ...cur,
+                  status: "error",
+                  relaunching: false,
+                  error: "Connection lost during GPU update",
+                  message: "GPU update interrupted",
+                }
+              : cur,
+          );
+          pushToast("Connection lost during GPU update", "error");
+        },
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "GPU install failed",
+        "error",
+      );
+    } finally {
+      setModelsBusy(false);
+    }
+  }, [hardwareLocked, pushToast]);
+
   const queueCount = queue.items.filter(
     (it) => it.status === "queued" || it.status === "running",
   ).length;
-
-  const hardware = models?.hardware ?? null;
-  const session = models?.session ?? null;
-
-  const shortDevice = formatHardwareLabel(hardware, { compact: true });
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#06080C] text-[#F8FAFC]">
@@ -805,33 +892,31 @@ export default function DesktopApp() {
               </button>
             </Tooltip>
           )}
-          <Tooltip
-            side="bottom"
-            className="hidden md:inline-flex"
-            content={
-              session?.warm_preset
-                ? "Active compute device with models loaded in memory. Open Models to unload or switch CPU/GPU."
-                : "Active compute device (idle). Open Models to switch CPU/GPU."
-            }
-          >
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#06080C] border border-white/[0.08] text-xs sc-mono text-[#CBD5E1] max-w-[240px] truncate">
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{
-                  backgroundColor: session?.warm_preset ? "#10B981" : "#64748B",
-                }}
-                aria-hidden="true"
-              />
-              <span className="truncate">{shortDevice}</span>
-            </div>
-          </Tooltip>
+          <HardwareMenu
+            open={hardwareMenuOpen}
+            models={models}
+            settings={prefs.settings}
+            acceleration={acceleration}
+            busy={hardwareLocked}
+            onToggle={() => {
+              setHelpMenuOpen(false);
+              setHardwareMenuOpen((prev) => !prev);
+            }}
+            onClose={() => setHardwareMenuOpen(false)}
+            onUnload={() => void handleUnloadModels()}
+            onToggleForceCpu={handleToggleForceCpu}
+            onEnableGpu={() => void handleEnableGpu()}
+          />
 
           <HelpMenu
             open={helpMenuOpen}
             logsOpen={logsOpen}
             updateInfo={updateInfo}
             checkingUpdate={checkingUpdate}
-            onToggle={() => setHelpMenuOpen((v) => !v)}
+            onToggle={() => {
+              setHardwareMenuOpen(false);
+              setHelpMenuOpen((v) => !v);
+            }}
             onClose={() => setHelpMenuOpen(false)}
             onStartTour={() => {
               setView("studio");
@@ -962,75 +1047,7 @@ export default function DesktopApp() {
           models={models}
           settings={prefs.settings}
           download={download}
-          acceleration={acceleration}
-          busy={modelsBusy || isGenerating}
-          onUnload={async () => {
-            setModelsBusy(true);
-            try {
-              const res = await unloadModels();
-              setModels(res.models);
-              pushToast("Models unloaded", "info");
-            } finally {
-              setModelsBusy(false);
-            }
-          }}
-          onToggleForceCpu={(next) => updateSettings({ force_cpu: next })}
-          onEnableGpu={async () => {
-            if (modelsBusy) return;
-            setModelsBusy(true);
-            try {
-              accelUnsubRef.current?.();
-              const snap = await startAccelerationSwitch("cuda");
-              setAcceleration(snap);
-              if (snap.relaunching) {
-                pushToast("Opening GPU setup…", "info");
-                return;
-              }
-              let accelTerminal = false;
-              accelUnsubRef.current = subscribeAccelerationEvents(
-                snap.op_id,
-                (ev) => {
-                  setAcceleration(ev);
-                  if (ev.status === "done") {
-                    accelTerminal = true;
-                    accelUnsubRef.current?.();
-                    accelUnsubRef.current = null;
-                    pushToast("GPU ready after restart", "success");
-                  } else if (ev.status === "error") {
-                    accelTerminal = true;
-                    accelUnsubRef.current?.();
-                    accelUnsubRef.current = null;
-                    pushToast(ev.error || "GPU install failed", "error");
-                  }
-                },
-                () => {
-                  if (accelTerminal) return;
-                  accelTerminal = true;
-                  accelUnsubRef.current?.();
-                  accelUnsubRef.current = null;
-                  setAcceleration((cur) =>
-                    cur && (cur.status === "running" || cur.status === "relaunching")
-                      ? {
-                          ...cur,
-                          status: "error",
-                          relaunching: false,
-                          error: "Connection lost during GPU update",
-                          message: "GPU update interrupted",
-                        }
-                      : cur,
-                  );
-                  pushToast("Connection lost during GPU update", "error");
-                },
-              );
-            } catch (err) {
-              pushToast(
-                err instanceof Error ? err.message : "GPU install failed",
-                "error",
-              );
-            } finally {
-              setModelsBusy(false);
-            }
-          }}
+          busy={hardwareLocked}
           onImportFolder={async () => {
             try {
               const folder = await pickFolderNative("Select Models Folder");

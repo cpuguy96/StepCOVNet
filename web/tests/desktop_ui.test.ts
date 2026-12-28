@@ -38,6 +38,7 @@ import {
   formatLogTimestamp,
 } from "../desktop/components/ConsoleLogsDrawer";
 import { EditChartModal } from "../desktop/components/EditChartModal";
+import { HardwareMenu } from "../desktop/components/HardwareMenu";
 import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
 import { QuickPolish } from "../desktop/components/QuickPolish";
@@ -683,11 +684,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
           arrow_model_path: "/tmp/custom_arrow.pt",
         },
         download: null,
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},
@@ -706,7 +703,6 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
-    expect(modelsHtml).toContain("free GPU and RAM without deleting files");
     expect(modelsHtml).toContain("disabled:pointer-events-none");
     expect(modelsHtml).toContain("Included with Best");
     expect(modelsHtml).toContain(">Ready<");
@@ -714,15 +710,66 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsHtml).not.toContain("Studio Best");
     expect(modelsHtml).toContain("Presets");
     expect(modelsHtml).toContain("Audio Encoders");
-    expect(modelsHtml).toContain("VRAM 256 MB / 8.0 GB");
+    expect(modelsHtml).not.toContain("Force CPU");
+    expect(modelsHtml).not.toContain(">Import Folder<");
+    expect(modelsHtml).not.toContain("Import offline folder");
     expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Best</);
     expect(modelsHtml).toContain(">Remove<");
     expect(modelsHtml).toContain(">Remove Models<");
     expect(modelsHtml).toContain('aria-label="Clear custom onset model"');
     expect(modelsHtml).toContain('aria-label="Clear custom arrow model"');
 
+    // HardwareMenu moves GPU/VRAM, Force CPU, Enable GPU, and Unload into the top-right popover.
+    const hwPopoverIdleHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: modelsFixture,
+        settings: DEFAULT_SETTINGS,
+        acceleration: null,
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwPopoverIdleHtml).toContain("CUDA · GeForce RTX 4070");
+    expect(hwPopoverIdleHtml).toContain("256 MB / 8.0 GB");
+    expect(hwPopoverIdleHtml).toContain("Force CPU");
+    expect(hwPopoverIdleHtml).toContain("No models loaded in memory");
+    expect(hwPopoverIdleHtml).not.toContain(">Unload Models<");
+
+    const hwPopoverWarmHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          ...modelsFixture,
+          session: {
+            ...modelsFixture.session,
+            loaded: true,
+            warm_preset: "champion",
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        acceleration: null,
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwPopoverWarmHtml).toContain("Loaded: Best");
+    expect(hwPopoverWarmHtml).toContain(">Unload Models<");
+    expect(hwPopoverWarmHtml).toContain(
+      "Frees GPU and RAM memory without deleting any downloaded models.",
+    );
+
     // External/read-only weights (removable_bytes=0, shared_only=false) must never
-    // render a dead disabled Remove or Remove Models button.
+    // render a dead disabled Remove or Remove Models button, and hides Import offline
+    // folder when all presets are already Ready.
     const modelsExternalHtml = renderToStaticMarkup(
       createElement(ModelsView, {
         models: {
@@ -751,11 +798,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         settings: DEFAULT_SETTINGS,
         download: null,
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},
@@ -773,6 +816,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsExternalHtml).not.toContain("External weights");
     expect(modelsExternalHtml).not.toContain(">Weights<");
+    expect(modelsExternalHtml).not.toContain("Import offline folder");
     expect(modelsExternalHtml).not.toContain(">Remove<");
     expect(modelsExternalHtml).not.toContain(">Remove Models<");
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
@@ -808,11 +852,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         settings: DEFAULT_SETTINGS,
         download: null,
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},
@@ -844,11 +884,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         settings: DEFAULT_SETTINGS,
         download: null,
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},
@@ -861,6 +897,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsMixedHtml).toContain("132 MB (+800 MB outside app)");
     expect(modelsMixedHtml).toContain(">Remove Models<");
+    expect(modelsMixedHtml).toContain("Import offline folder");
 
     // Local Audio Encoders only (no external presets ready) uses "Remove Encoders".
     const modelsEncodersOnlyHtml = renderToStaticMarkup(
@@ -879,11 +916,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         settings: DEFAULT_SETTINGS,
         download: null,
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},
@@ -990,11 +1023,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
           message: "Downloading",
           error: null,
         },
-        acceleration: null,
         busy: false,
-        onUnload: () => {},
-        onToggleForceCpu: () => {},
-        onEnableGpu: () => {},
         onImportFolder: () => {},
         onDownloadPreset: () => {},
         onRemovePreset: () => {},

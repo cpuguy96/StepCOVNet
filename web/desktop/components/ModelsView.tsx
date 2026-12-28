@@ -1,23 +1,15 @@
 import { useState } from "react";
-import { formatBytes, formatHardwareLabel, formatVramUsage } from "../api";
+import { formatBytes } from "../api";
 import type {
-  AccelerationEvent,
   DesktopSettings,
   ModelDownloadEvent,
   ModelsOverview,
   QualityPreset,
 } from "../types";
+import { formatLoadedPresetLabel } from "./HardwareMenu";
 import { Tooltip } from "./Tooltip";
 
-export function formatLoadedPresetLabel(raw: string | null | undefined): string {
-  if (!raw) return "";
-  const base = raw.split("|")[0].trim().toLowerCase();
-  if (base === "fast") return "Fast";
-  if (base === "champion") return "Best";
-  if (base === "default") return "Fallback";
-  if (base === "custom") return "Custom";
-  return base || "Custom";
-}
+export { formatLoadedPresetLabel };
 
 const PRESET_SUMMARIES: Record<string, string> = {
   fast: "Lighter preset for fast generation and smaller downloads.",
@@ -29,11 +21,7 @@ export interface ModelsViewProps {
   models: ModelsOverview | null;
   settings: DesktopSettings;
   download: ModelDownloadEvent | null;
-  acceleration: AccelerationEvent | null;
   busy: boolean;
-  onUnload: () => void;
-  onToggleForceCpu: (next: boolean) => void;
-  onEnableGpu: () => void;
   onImportFolder: () => void;
   onDownloadPreset: (preset: QualityPreset) => void;
   onRemovePreset: (preset: "fast" | "champion" | "encoders" | "all") => void;
@@ -48,11 +36,7 @@ export function ModelsView({
   models,
   settings,
   download,
-  acceleration,
   busy,
-  onUnload,
-  onToggleForceCpu,
-  onEnableGpu,
   onImportFolder,
   onDownloadPreset,
   onRemovePreset,
@@ -65,184 +49,37 @@ export function ModelsView({
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmRemoveAll, setConfirmRemoveAll] = useState(false);
   const [confirmRemovePreset, setConfirmRemovePreset] = useState<string | null>(null);
-  const [confirmGpu, setConfirmGpu] = useState(false);
 
-  const hw = models?.hardware;
-  const session = models?.session;
   const disk = models?.disk;
   const presets = (models?.presets ?? []).filter(
     (p) => p.key !== "custom" && p.key !== "default",
   );
-  const accelRunning =
-    acceleration !== null &&
-    (acceleration.status === "running" || acceleration.status === "relaunching");
   const anyDownloading = download !== null && download.status === "running";
-  const detectedGpuShort = hw?.nvidia_gpu_name
-    ? hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")
-    : null;
+  const anyPresetMissing = presets.some((p) => !p.ready);
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
       <div className="max-w-4xl mx-auto space-y-5">
-        {/* Hardware Card */}
-        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{
-                    backgroundColor: session?.warm_preset ? "#10B981" : "#475569",
-                  }}
-                />
-                <span className="text-sm font-semibold text-[#F8FAFC] truncate">
-                  {hw ? formatHardwareLabel(hw, { compact: false }) : "Hardware"}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs sc-mono text-[#94A3B8] tabular-nums">
-                <span>PyTorch {hw?.torch_version ?? "..."}</span>
-                {detectedGpuShort && !hw?.cuda_available && (
-                  <span className="text-[#7DD3FC]">GPU available: {detectedGpuShort}</span>
-                )}
-                {hw?.device_type === "cuda" &&
-                  session?.vram_mb !== null &&
-                  session?.vram_mb !== undefined && (
-                    <Tooltip
-                      side="bottom"
-                      content="GPU memory reserved by StepCOVNet out of your GPU's total VRAM. Use Unload to release it."
-                    >
-                      <span>
-                        VRAM {formatVramUsage(session.vram_mb, session.vram_total_mb)}
-                      </span>
-                    </Tooltip>
-                  )}
-                <span>
-                  {session?.warm_preset
-                    ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
-                    : "Idle"}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {hw?.can_install_cuda &&
-                (confirmGpu ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmGpu(false)}
-                      className="h-8 px-2.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || accelRunning}
-                      onClick={() => {
-                        setConfirmGpu(false);
-                        onEnableGpu();
-                      }}
-                      className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
-                    >
-                      Install CUDA (~2.5 GB)
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || accelRunning}
-                    onClick={() => setConfirmGpu(true)}
-                    className="h-8 px-3 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
-                  >
-                    {accelRunning ? "Installing GPU…" : "Enable GPU"}
-                  </button>
-                ))}
-              {(hw?.cuda_available || hw?.mps_available || settings.force_cpu) && (
-                <Tooltip
-                  side="bottom"
-                  content="Run chart generation on your CPU instead of your GPU."
-                >
-                  <label
-                    className={`inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] select-none ${
-                      busy ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={busy}
-                      checked={settings.force_cpu}
-                      onChange={(e) => onToggleForceCpu(e.target.checked)}
-                      className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB] disabled:pointer-events-none"
-                    />
-                    <span>Force CPU</span>
-                  </label>
-                </Tooltip>
-              )}
+        {/* Presets Grid */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#94A3B8]">Presets</span>
+            {anyPresetMissing && (
               <Tooltip
                 side="bottom"
-                label="Unload from memory"
-                content={
-                  session?.warm_preset
-                    ? "Frees GPU and RAM memory without deleting any downloaded models."
-                    : "No models are loaded right now. After generating a song, use Unload to free GPU and RAM without deleting files."
-                }
-                className={`inline-flex ${busy || !session?.warm_preset ? "cursor-not-allowed" : ""}`}
-              >
-                <button
-                  type="button"
-                  disabled={busy || !session?.warm_preset}
-                  onClick={onUnload}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
-                >
-                  Unload
-                </button>
-              </Tooltip>
-              <Tooltip
-                side="bottom"
-                content="Copy existing StepCOVNet model files from a local folder into this app."
+                content="Offline install: copy Fast or Best preset files from a local folder instead of downloading."
               >
                 <button
                   type="button"
                   disabled={busy}
                   onClick={onImportFolder}
-                  className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+                  className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                 >
-                  Import Folder
+                  Import offline folder
                 </button>
               </Tooltip>
-            </div>
+            )}
           </div>
-
-          {acceleration && (
-            <div className="pt-1 space-y-1.5">
-              {accelRunning && (
-                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="h-full bg-[#38BDF8] rounded-full transition-all duration-200 animate-pulse"
-                    style={{
-                      width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
-                    }}
-                  />
-                </div>
-              )}
-              <div
-                className={`text-xs sc-mono ${
-                  acceleration.status === "error"
-                    ? "text-[#FF5C77]"
-                    : acceleration.status === "done"
-                      ? "text-[#34D399]"
-                      : "text-[#94A3B8]"
-                }`}
-              >
-                {acceleration.error || acceleration.message}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Presets Grid */}
-        <section className="space-y-2.5">
-          <span className="text-xs font-medium text-[#94A3B8]">Presets</span>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {presets.map((preset) => {
               const isDownloading =
