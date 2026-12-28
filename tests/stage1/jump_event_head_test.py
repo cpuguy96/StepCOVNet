@@ -260,10 +260,11 @@ class JumpEventHeadTest(unittest.TestCase):
             s1_jump_prior_center=np.array([0.25], dtype=np.float64),
         )
         expected_delta = 1.5 * (0.85 - 0.25)
+        two_foot_jumps = hold_state.two_foot_jump_mask(0)
         self.assertTrue(
-            np.allclose(scored_on[0, s2_const.IS_JUMP_CLASS], expected_delta, atol=1e-5)
+            np.allclose(scored_on[0, two_foot_jumps], expected_delta, atol=1e-5)
         )
-        self.assertTrue(np.allclose(scored_on[0, ~s2_const.IS_JUMP_CLASS], 0.0))
+        self.assertTrue(np.allclose(scored_on[0, ~two_foot_jumps], 0.0))
 
         # Preset serialization round-trip preserves jump_weight and jump decoding knobs.
         p = presets.GenerationPreset(

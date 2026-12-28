@@ -493,6 +493,15 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
                 autospec=True,
             ) as mock_decode,
         ):
+            # Warm one-time librosa/Numba JIT outside evaluate_e2e_pipeline's
+            # wall-clock timer so a cold worker's 14s JIT compile cannot trip
+            # the 10s overhead_pct > 30% perf-profile WARN threshold.
+            import librosa
+
+            _warm_y = np.zeros(2048, dtype=np.float32)
+            librosa.onset.onset_strength(y=_warm_y, sr=22050)
+            librosa.piptrack(y=_warm_y, sr=22050)
+
             report1 = e2e_eval.evaluate_e2e_pipeline(
                 groups,
                 onset_model=object(),

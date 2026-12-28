@@ -43,9 +43,7 @@ class SamplingBatchStateTest(unittest.TestCase):
             )
             actual = base_logits.copy()
             if has_act:
-                actual[constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS] -= (
-                    3.0 * float(1 + n_sr)
-                )
+                actual[constants.IS_HOLD_START_CLASS] -= 3.0 * float(1 + n_sr)
             if n_sr >= 2:
                 actual[constants.IS_HOLD_START_CLASS] -= 3.0 * float(n_sr - 1)
             np.testing.assert_array_equal(actual, ref)
@@ -80,9 +78,7 @@ class SamplingBatchStateTest(unittest.TestCase):
             )
             actual = base_logits.copy()
             if has_act:
-                actual[constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS] -= (
-                    3.0 * float(1 + n_sr)
-                )
+                actual[constants.IS_HOLD_START_CLASS] -= 3.0 * float(1 + n_sr)
             if n_sr >= 2:
                 actual[constants.IS_HOLD_START_CLASS] -= 3.0 * float(n_sr - 1)
             np.testing.assert_array_equal(actual, ref)
