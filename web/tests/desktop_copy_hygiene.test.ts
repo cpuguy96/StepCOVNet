@@ -176,4 +176,61 @@ describe("Desktop Studio UI copy hygiene", () => {
       ).not.toMatch(staticTitleRe);
     }
   });
+
+  it("bans opposing independent absolute left/right corner overlays across Desktop Studio", () => {
+    const classLiteralRe =
+      /\bclass(?:Name)?\s*=\s*(?:"([^"]+)"|'([^']+)'|\{`([^`]+)`\})/g;
+
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      const topLeft: string[] = [];
+      const topRight: string[] = [];
+      const bottomLeft: string[] = [];
+      const bottomRight: string[] = [];
+
+      let match: RegExpExecArray | null;
+      while ((match = classLiteralRe.exec(cleaned)) !== null) {
+        const raw = (match[1] ?? match[2] ?? match[3] ?? "").replace(
+          /\$\{[^}]*\}/g,
+          " ",
+        );
+        const tokens = raw.trim().split(/\s+/).filter(Boolean);
+        if (!tokens.includes("absolute")) continue;
+        if (
+          tokens.some(
+            (t) =>
+              t === "inset-0" ||
+              t.startsWith("inset-x-") ||
+              t === "left-1/2" ||
+              t === "right-1/2",
+          )
+        ) {
+          continue;
+        }
+        const stripPrefix = (t: string) => t.split(":").pop() ?? t;
+        const hasTop = tokens.some((t) => /^top-(?!full\b|auto\b)/.test(stripPrefix(t)));
+        const hasBottom = tokens.some((t) =>
+          /^bottom-(?!full\b|auto\b)/.test(stripPrefix(t)),
+        );
+        const hasLeft = tokens.some((t) => /^left-(?!1\/2\b|auto\b)/.test(stripPrefix(t)));
+        const hasRight = tokens.some((t) =>
+          /^right-(?!1\/2\b|auto\b)/.test(stripPrefix(t)),
+        );
+
+        if (hasTop && hasLeft && !hasRight) topLeft.push(raw);
+        if (hasTop && hasRight && !hasLeft) topRight.push(raw);
+        if (hasBottom && hasLeft && !hasRight) bottomLeft.push(raw);
+        if (hasBottom && hasRight && !hasLeft) bottomRight.push(raw);
+      }
+
+      expect(
+        topLeft.length > 0 && topRight.length > 0,
+        `Opposing independent absolute top-left / top-right overlays in ${relPath} collide at narrow widths; combine into one shared absolute inset-x-* flex justify-between gap-2 container`,
+      ).toBe(false);
+      expect(
+        bottomLeft.length > 0 && bottomRight.length > 0,
+        `Opposing independent absolute bottom-left / bottom-right overlays in ${relPath} collide at narrow widths; combine into one shared absolute inset-x-* flex justify-between gap-2 container`,
+      ).toBe(false);
+    }
+  });
 });

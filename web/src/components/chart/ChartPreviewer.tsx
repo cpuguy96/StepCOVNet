@@ -2238,51 +2238,55 @@ export default function ChartPreviewer({
               }`
         }
       >
-        <div className="pointer-events-none absolute top-2.5 left-3 z-10 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8]">
-          <span className="text-[#CBD5E1] font-medium">
-            {Math.round(bpm)} BPM
-          </span>
-          {activeChart && (
-            <>
-              <span aria-hidden="true" className="text-[#475569]">
-                ·
+        <div className="pointer-events-none absolute inset-x-2.5 sm:inset-x-3 top-2 z-10 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8] py-0.5">
+            <span className="text-[#CBD5E1] font-medium whitespace-nowrap">
+              {Math.round(bpm)} BPM
+            </span>
+            {activeChart && (
+              <>
+                <span aria-hidden="true" className="text-[#475569]">
+                  ·
+                </span>
+                <span className="text-[#94A3B8] whitespace-nowrap">
+                  Lv {activeChart.meter}
+                </span>
+              </>
+            )}
+          </div>
+          {!fullStageActive && (
+            <div
+              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden shrink-0"
+              role="group"
+              aria-label="Scroll speed"
+            >
+              <button
+                type="button"
+                disabled={speed <= MIN_SPEED}
+                onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
+                aria-label="Decrease scroll speed"
+                className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                −
+              </button>
+              <span
+                aria-live="polite"
+                className="w-10 text-center text-[#60A5FA] font-semibold select-none"
+              >
+                {formatSpeed(speed)}
               </span>
-              <span className="text-[#94A3B8]">Lv {activeChart.meter}</span>
-            </>
+              <button
+                type="button"
+                disabled={speed >= MAX_SPEED}
+                onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
+                aria-label="Increase scroll speed"
+                className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                +
+              </button>
+            </div>
           )}
         </div>
-        {!fullStageActive && (
-          <div
-            className="sm:hidden absolute top-2 right-2.5 z-10 inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden"
-            role="group"
-            aria-label="Scroll speed"
-          >
-            <button
-              type="button"
-              disabled={speed <= MIN_SPEED}
-              onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
-              aria-label="Decrease scroll speed"
-              className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              −
-            </button>
-            <span
-              aria-live="polite"
-              className="w-10 text-center text-[#60A5FA] font-semibold select-none"
-            >
-              {formatSpeed(speed)}
-            </span>
-            <button
-              type="button"
-              disabled={speed >= MAX_SPEED}
-              onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
-              aria-label="Increase scroll speed"
-              className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              +
-            </button>
-          </div>
-        )}
         <canvas
           ref={canvasRef}
           onContextMenu={(e) => {
@@ -2352,43 +2356,48 @@ export default function ChartPreviewer({
           aria-label="4-panel scrolling dance chart studio"
         />
 
-        {isPlaying && isMuted && mode === "watch" && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              applyMuted(false, true);
-            }}
-            className="absolute bottom-3 left-3 z-10 px-2.5 py-1.5 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg cursor-pointer"
-          >
-            🔇 Tap for sound
-          </button>
-        )}
-
         {mode === "watch" && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              handleSelectPlayMode();
-            }}
-            className="absolute bottom-3 right-3 z-10 px-3 py-1.5 rounded-lg bg-[#0A1122]/90 backdrop-blur-sm border border-[#38BDF8]/65 hover:border-[#38BDF8] hover:bg-[#111D38] text-[#E0F2FE] hover:text-white text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              className="text-[#38BDF8]"
-              aria-hidden="true"
+          <div className="pointer-events-none absolute inset-x-2.5 sm:inset-x-3 bottom-2.5 sm:bottom-3 z-10 flex flex-wrap items-center justify-between gap-2">
+            {isPlaying && isMuted && (
+              <button
+                type="button"
+                aria-label="Tap for sound"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  applyMuted(false, true);
+                }}
+                className="pointer-events-auto max-w-full px-2.5 py-1.5 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <span aria-hidden="true">🔇</span>
+                <span className="hidden min-[340px]:inline">Tap for sound</span>
+                <span className="min-[340px]:hidden">Sound</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                handleSelectPlayMode();
+              }}
+              className="pointer-events-auto ml-auto max-w-full px-3 py-1.5 rounded-lg bg-[#0A1122]/90 backdrop-blur-sm border border-[#38BDF8]/65 hover:border-[#38BDF8] hover:bg-[#111D38] text-[#E0F2FE] hover:text-white text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
             >
-              <polygon points="12 2 16.5 7.5 7.5 7.5" />
-              <polygon points="12 22 16.5 16.5 7.5 16.5" />
-              <polygon points="2 12 7.5 7.5 7.5 16.5" />
-              <polygon points="22 12 16.5 7.5 16.5 16.5" />
-            </svg>
-            <span>Play Along</span>
-          </button>
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                className="text-[#38BDF8]"
+                aria-hidden="true"
+              >
+                <polygon points="12 2 16.5 7.5 7.5 7.5" />
+                <polygon points="12 22 16.5 16.5 7.5 16.5" />
+                <polygon points="2 12 7.5 7.5 7.5 16.5" />
+                <polygon points="22 12 16.5 7.5 16.5 16.5" />
+              </svg>
+              <span>Play Along</span>
+            </button>
+          </div>
         )}
 
         {!isPlaying && !resultsSummary && (
