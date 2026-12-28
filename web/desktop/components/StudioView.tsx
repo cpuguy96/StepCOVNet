@@ -235,7 +235,7 @@ export function StudioView({
               <button
                 type="button"
                 onClick={onPickTrack}
-                className="h-6 px-2 rounded-md border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-[11px] font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
               >
                 Change
               </button>
@@ -299,7 +299,7 @@ export function StudioView({
                 onClick={() =>
                   onUpdateSettings({ difficulties: [...ALL_DIFFICULTIES] })
                 }
-                className="h-6 px-2 rounded-md border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-[11px] font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
               >
                 All
               </button>
@@ -339,7 +339,7 @@ export function StudioView({
               <button
                 type="button"
                 onClick={() => onNavigate("models")}
-                className="h-6 px-2 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-[11px] font-medium text-[#FBBF24] inline-flex items-center justify-center cursor-pointer transition"
+                className="h-7 px-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-xs font-medium text-[#FBBF24] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
               >
                 Models
               </button>

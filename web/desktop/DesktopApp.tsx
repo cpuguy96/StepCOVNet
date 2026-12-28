@@ -822,11 +822,11 @@ export default function DesktopApp() {
       />
 
       {/* Slim 48px Top Bar */}
-      <header className="h-12 px-3 sm:px-4 border-b border-white/[0.08] bg-[#0C1019]/90 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-12 px-2 sm:px-4 border-b border-white/[0.08] bg-[#0C1019]/90 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-2 shrink-0">
             <BrandMark size={22} />
-            <span className="text-sm font-semibold tracking-tight text-[#F8FAFC]">
+            <span className="hidden sm:inline text-sm font-semibold tracking-tight text-[#F8FAFC]">
               StepCOVNet
             </span>
           </div>
@@ -853,8 +853,8 @@ export default function DesktopApp() {
                   onClick={() => setView(tab.id)}
                   className={
                     active
-                      ? "px-2.5 py-1 rounded-md bg-[#1E293B] border border-white/[0.12] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      : "px-2.5 py-1 rounded-md border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      ? "px-2 sm:px-2.5 py-1 rounded-md bg-[#1E293B] border border-white/[0.12] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      : "px-2 sm:px-2.5 py-1 rounded-md border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   }
                 >
                   <span>{tab.label}</span>
@@ -869,10 +869,11 @@ export default function DesktopApp() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           {updateInfo?.update_available && (
             <Tooltip
               side="bottom"
+              className="hidden lg:inline-flex shrink-0"
               content={
                 updateInfo.channel === "msix"
                   ? `StepCOVNet v${updateInfo.latest_version} is available in Microsoft Store.`

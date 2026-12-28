@@ -69,9 +69,9 @@ export function GrooveRadar({
   playabilityErrors,
   embedded = false,
 }: GrooveRadarProps) {
-  const cx = 118;
-  const cy = 100;
-  const radius = 60;
+  const cx = 125;
+  const cy = 104;
+  const radius = 64;
   const color = difficulty ? DIFF_ACCENT[difficulty.name] : "#38BDF8";
   const errorCount = difficulty?.validity_errors ?? playabilityErrors;
   const radar: GrooveRadarData = difficulty?.radar ?? {
@@ -87,8 +87,13 @@ export function GrooveRadar({
     return `${pt.x},${pt.y}`;
   }).join(" ");
 
-  const midPoints = RADAR_AXES.map((_, idx) => {
-    const pt = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius * 0.5);
+  const twoThirdsPoints = RADAR_AXES.map((_, idx) => {
+    const pt = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius * (2 / 3));
+    return `${pt.x},${pt.y}`;
+  }).join(" ");
+
+  const oneThirdPoints = RADAR_AXES.map((_, idx) => {
+    const pt = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius / 3);
     return `${pt.x},${pt.y}`;
   }).join(" ");
 
@@ -141,9 +146,9 @@ export function GrooveRadar({
         className="inline-flex self-center sm:self-auto shrink-0"
       >
         <svg
-          viewBox="0 0 236 196"
-          width="152"
-          height="128"
+          viewBox="0 0 250 204"
+          width="186"
+          height="156"
           role="img"
           aria-label={
             difficulty ? `${difficulty.name} groove radar` : "Groove radar"
@@ -153,13 +158,19 @@ export function GrooveRadar({
           <polygon
             points={outerPoints}
             fill="rgba(255,255,255,0.025)"
-            stroke="rgba(255,255,255,0.12)"
+            stroke="rgba(255,255,255,0.13)"
             strokeWidth="1"
           />
           <polygon
-            points={midPoints}
+            points={twoThirdsPoints}
             fill="none"
-            stroke="rgba(255,255,255,0.07)"
+            stroke="rgba(255,255,255,0.08)"
+            strokeWidth="1"
+          />
+          <polygon
+            points={oneThirdPoints}
+            fill="none"
+            stroke="rgba(255,255,255,0.06)"
             strokeWidth="1"
           />
           {RADAR_AXES.map((axis, idx) => {
@@ -169,7 +180,7 @@ export function GrooveRadar({
               RADAR_AXES.length,
               cx,
               cy,
-              radius + 24,
+              radius + 26,
             );
             return (
               <g key={axis.key}>
@@ -197,9 +208,9 @@ export function GrooveRadar({
           })}
           <polygon
             points={dataPoints}
-            fill={`${color}30`}
+            fill={`${color}34`}
             stroke={color}
-            strokeWidth="2"
+            strokeWidth="2.2"
             strokeLinejoin="round"
           />
         </svg>

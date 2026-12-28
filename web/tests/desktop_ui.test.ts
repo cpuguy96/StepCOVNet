@@ -736,6 +736,9 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(hwPopoverIdleHtml).toContain("CUDA · GeForce RTX 4070");
+    expect(hwPopoverIdleHtml).toContain("md:hidden");
+    expect(hwPopoverIdleHtml).toContain(">CUDA<");
+    expect(hwPopoverIdleHtml).toContain("fixed right-3 top-14 sm:absolute");
     expect(hwPopoverIdleHtml).toContain("256 MB / 8.0 GB");
     expect(hwPopoverIdleHtml).toContain("Force CPU");
     expect(hwPopoverIdleHtml).toContain("No models loaded in memory");
@@ -1198,6 +1201,9 @@ describe("GrooveRadar geometry", () => {
       }),
     );
     expect(radarHtml).toContain("Beginner · Level 2");
+    expect(radarHtml).toContain('width="186"');
+    expect(radarHtml).toContain('height="156"');
+    expect((radarHtml.match(/<polygon /g) ?? []).length).toBe(4);
     expect(radarHtml).toContain("0 playability errors");
     expect(radarHtml).toContain("Voltage");
     expect(radarHtml).toContain("Holds &amp; Rolls");
@@ -1322,7 +1328,7 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect((asideHtml.match(/\bOGG\b/g) ?? []).length).toBe(1);
     expect(asideHtml).toContain("OGG · 3:14");
     expect(asideHtml).toMatch(
-      /<button[^>]*border border-white\/\[0\.12\] bg-\[#131927\][^>]*>Change<\/button>/,
+      /<button[^>]*h-7 px-2\.5 rounded-lg border border-white\/\[0\.12\] bg-\[#131927\][^>]*>Change<\/button>/,
     );
   });
 });

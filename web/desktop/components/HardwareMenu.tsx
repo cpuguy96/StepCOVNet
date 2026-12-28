@@ -99,12 +99,20 @@ export function HardwareMenu({
     : session?.warm_preset
       ? "#10B981"
       : "#64748B";
+  const compactBadge = accelRunning
+    ? "GPU…"
+    : hw?.device_type === "cuda"
+      ? "CUDA"
+      : hw?.device_type === "mps"
+        ? "MPS"
+        : "CPU";
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <div ref={containerRef} className="relative shrink-0 min-w-0">
       <Tooltip
         side="bottom"
         disabled={open}
+        className="inline-flex max-w-full"
         content={
           session?.warm_preset
             ? "Compute device & memory (models loaded). Click to view VRAM, unload, or switch CPU/GPU."
@@ -117,19 +125,22 @@ export function HardwareMenu({
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={onToggle}
-          className={`h-8 px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer shrink-0 max-w-[180px] sm:max-w-[260px] transition ${
+          className={`h-8 w-8 px-0 justify-center min-[420px]:w-auto min-[420px]:px-2 sm:px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer max-w-full sm:max-w-[260px] overflow-hidden transition ${
             open
               ? "border-[#38BDF8]/70 bg-[#131927] text-white"
               : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
           }`}
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${accelRunning ? "animate-pulse" : ""}`}
+            className={`w-2 h-2 min-[420px]:w-1.5 min-[420px]:h-1.5 rounded-full shrink-0 ${accelRunning ? "animate-pulse" : ""}`}
             style={{ backgroundColor: dotColor }}
             aria-hidden="true"
           />
-          <span className="truncate">
+          <span className="hidden md:inline truncate">
             {accelRunning ? "Installing GPU…" : shortDevice}
+          </span>
+          <span className="hidden min-[420px]:inline md:hidden truncate">
+            {compactBadge}
           </span>
           <svg
             width="11"
@@ -139,7 +150,7 @@ export function HardwareMenu({
             stroke="currentColor"
             strokeWidth="2.2"
             aria-hidden="true"
-            className={`shrink-0 text-[#64748B] transition-transform ${open ? "rotate-180 text-[#CBD5E1]" : ""}`}
+            className={`hidden sm:block shrink-0 text-[#64748B] transition-transform ${open ? "rotate-180 text-[#CBD5E1]" : ""}`}
           >
             <polyline points="6 9 12 15 18 9" />
           </svg>
@@ -150,7 +161,7 @@ export function HardwareMenu({
         <div
           role="dialog"
           aria-label="Hardware and memory"
-          className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl p-3.5 z-50 space-y-3"
+          className="fixed right-3 top-14 sm:absolute sm:top-auto sm:right-0 sm:mt-2 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl p-3.5 z-50 space-y-3"
         >
           {/* Device summary */}
           <div className="space-y-1">
