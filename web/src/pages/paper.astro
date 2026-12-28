@@ -88,12 +88,19 @@ const architectureDiagram = {
   src: "/paper/architecture.svg",
   title: "Architecture Diagram",
   caption:
-    "Full system dataflow from raw audio input through beat alignment, step timing, and 4-panel choreography.",
-  alt: "StepCOVNet system architecture diagram",
+    "Two-tier system dataflow from raw audio through beat alignment, shared musical features, multi-stage timing and note-kind planning, 4-panel choreography, and Best-of-8 verification.",
+  alt: "StepCOVNet two-tier raw-audio choreography architecture diagram",
+  theme: "dark" as const,
 };
 
 const lightboxItems = [
-  ...figures.map(({ src, title, caption, alt }) => ({ src, title, caption, alt })),
+  ...figures.map(({ src, title, caption, alt }) => ({
+    src,
+    title,
+    caption,
+    alt,
+    theme: "light" as const,
+  })),
   architectureDiagram,
 ];
 
@@ -492,7 +499,7 @@ const navSections = [
     aria-labelledby="lightbox-title"
     aria-describedby="lightbox-caption"
     data-items={JSON.stringify(lightboxItems)}
-    class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-5xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
+    class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
   >
     <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
       <div class="px-5 py-3.5 border-b border-white/[0.08] bg-[#080B13] flex items-center justify-between gap-4">
@@ -786,6 +793,7 @@ const navSections = [
       title: string;
       caption: string;
       alt: string;
+      theme?: "light" | "dark";
     }
 
     const dialog = document.getElementById("figure-lightbox") as HTMLDialogElement | null;
@@ -856,11 +864,19 @@ const navSections = [
       const probe = new Image();
       const showLoaded = () => {
         if (seq !== loadSeq || !imgEl) return;
+        const isDark = item.theme === "dark";
+        if (frameEl) {
+          frameEl.className = isDark
+            ? "rounded-xl bg-[#06080C] p-1 sm:p-1.5 ring-1 ring-white/[0.12] max-w-full"
+            : "rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full";
+        }
+        imgEl.className = isDark
+          ? "max-h-[70vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
+          : "max-h-[62vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150";
         imgEl.src = item.src;
         imgEl.alt = item.alt;
         loadingEl?.classList.add("hidden");
         errorEl?.classList.add("hidden");
-        frameEl?.classList.remove("hidden");
         requestAnimationFrame(() => {
           if (seq === loadSeq) {
             imgEl.classList.remove("opacity-0");
