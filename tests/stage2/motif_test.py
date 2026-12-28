@@ -616,6 +616,7 @@ class MotifAndAccentTest(unittest.TestCase):
         for prev1_t, prev2_t, prev1_j, prev2_j, exp_col in (
             (4, 16, 16, 1, 82),  # DU prev1 only, p2 D vs R mismatch
             (5, 16, 80, 1, 83),  # rot180 prev1 only, p2 D vs R mismatch
+            (5, 64, 80, 1, 83),  # rot180 exact 2-step match (p1=L+D->U+R, p2=R->L)
         ):
             c_idx = np.full((5, 2), -1, dtype=np.int64)
             c_idx[4, 0] = 2

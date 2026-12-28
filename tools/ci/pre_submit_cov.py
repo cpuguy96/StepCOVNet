@@ -126,22 +126,37 @@ def _imported_modules_from_source(source: str, *, cur_pkg: str) -> set[str]:
     return imported
 
 
+def _package_scope_prefix(rel_posix: str, prefixes: tuple[str, ...]) -> str | None:
+    """Return ``<prefix>/<subpkg>/`` for a file inside a locked subpackage, else None."""
+    for pref in prefixes:
+        if not rel_posix.startswith(pref + "/"):
+            continue
+        rest = rel_posix[len(pref) + 1 :]
+        if "/" in rest:
+            return f"{pref}/{rest.split('/', 1)[0]}/"
+    return None
+
+
 def expand_with_reverse_importers(
     changed_files: Sequence[str], *, root: pathlib.Path
 ) -> list[str]:
-    """Expand ``changed_files`` with direct and ``__init__.py``-facade reverse importers.
+    """Expand ``changed_files`` with reverse importers and same-subpackage siblings.
 
-    Scans locked ``.py`` files under ``root`` and adds any locked consumer that
-    imports a changed module directly or through one or more re-exporting
-    ``__init__.py`` package facades (for example ``beat_grid.py`` ->
-    ``beat_tracking/__init__.py`` -> ``generator/intro_holds.py``).
+    Scans locked ``.py`` files under ``root`` and adds:
+    1. Any locked sibling in the same top-level locked subpackage
+       (e.g. ``src/stepcovnet/stage2/*.py`` when ``stage2/hold_state.py`` changes)
+       so incidental coverage shifts in co-called helpers are caught locally.
+    2. Any locked consumer that imports a changed module directly or through one
+       or more re-exporting ``__init__.py`` package facades (for example
+       ``beat_grid.py`` -> ``beat_tracking/__init__.py`` ->
+       ``generator/intro_holds.py``).
 
     Args:
         changed_files: Changed locked POSIX file paths.
         root: Repository root directory.
 
     Returns:
-        Sorted deduplicated list of changed files plus reverse importers.
+        Sorted deduplicated list of changed files plus sibling/reverse targets.
     """
     seed = sorted({_normalize_rel(p) for p in changed_files if p})
     if not seed:
@@ -182,6 +197,16 @@ def expand_with_reverse_importers(
                 rev_edges.setdefault(target, set()).add(rel)
 
     expanded: set[str] = set(seed)
+    scope_prefixes = {
+        scope
+        for path in seed
+        if (scope := _package_scope_prefix(path, prefixes)) is not None
+    }
+    if scope_prefixes:
+        for rel in locked_files:
+            if any(rel.startswith(scope) for scope in scope_prefixes):
+                expanded.add(rel)
+
     facade_queue: list[str] = []
     seen_facades: set[str] = set()
 

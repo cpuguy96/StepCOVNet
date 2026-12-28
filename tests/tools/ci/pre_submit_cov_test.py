@@ -188,11 +188,23 @@ class PreSubmitCovTest(unittest.TestCase):
         self,
     ) -> None:
         # Regression check on the real repository graph: modifying beat_grid.py
-        # must expand targeted coverage to include generator/intro_holds.py.
+        # must expand targeted coverage to include generator/intro_holds.py, and
+        # modifying stage2/hold_state.py must cover same-subpackage stage2 siblings
+        # (playability.py, motif.py, motif_v3_batch.py) whose incidental coverage
+        # can shift when decoding changes.
         expanded_real = pre_submit_cov.expand_with_reverse_importers(
             ["src/stepcovnet/beat_tracking/beat_grid.py"], root=REPO_ROOT
         )
         self.assertIn("src/stepcovnet/generator/intro_holds.py", expanded_real)
+        expanded_s2 = pre_submit_cov.expand_with_reverse_importers(
+            ["src/stepcovnet/stage2/hold_state.py"], root=REPO_ROOT
+        )
+        for sibling in (
+            "src/stepcovnet/stage2/playability.py",
+            "src/stepcovnet/stage2/motif.py",
+            "src/stepcovnet/stage2/motif_v3_batch.py",
+        ):
+            self.assertIn(sibling, expanded_s2)
 
         # Unmocked end-to-end subprocess check: changing pkg_a/core.py catches an
         # uncovered branch in unchanged consumer pkg_b/consumer.py via pkg_a facade.

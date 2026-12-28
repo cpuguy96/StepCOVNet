@@ -186,3 +186,35 @@ def test_motif_v3_batch_edge_branches() -> None:
         out_valid=out_v,
     )
     assert not np.any(out_v)
+
+    # All valid prev-cont candidates match on 2-step history -> `rem` is empty (145->149).
+    match2_idx = motif_index.CausalMotifIndex(
+        match_idx=np.array([-1, -1, 1, 2], dtype=np.int64),
+        match_sim=np.array([0.0, 0.0, 0.9, 0.9], dtype=np.float32),
+        match_beat_lag=np.array([0.0, 0.0, 1.0, 1.0], dtype=np.float32),
+    )
+    tbl_m2 = motif_v3_batch.build_v3_group_batch_tables(
+        [match2_idx],
+        real_b_cnt=1,
+        max_n=4,
+        min_sim=0.5,
+        include_prev_cont=True,
+    )
+    assert tbl_m2 is not None
+    out_f2 = np.zeros((1, tbl_m2.total_k, d_cand), dtype=np.float32)
+    out_t2 = np.zeros((1, tbl_m2.total_k, 4), dtype=np.int64)
+    out_v2 = np.zeros((1, tbl_m2.total_k), dtype=bool)
+    motif_v3_batch.fill_v3_candidates_step_batch(
+        tbl_m2,
+        3,
+        active_mask=np.array([True]),
+        codes_mat=np.array([[64, 64, 64, -1]], dtype=np.int64),
+        bar_phase_pad=np.zeros((1, 4), dtype=np.float32),
+        consec_du_mat=np.zeros((1, 4), dtype=np.int64),
+        include_prev_cont=True,
+        include_rhythm_context=True,
+        out_feats=out_f2,
+        out_targets=out_t2,
+        out_valid=out_v2,
+    )
+    assert bool(np.any(out_v2))

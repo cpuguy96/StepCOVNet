@@ -164,6 +164,17 @@ class PlayabilityTest(unittest.TestCase):
         self.assertAlmostEqual(dist["seconds"]["min"], 0.5)
         self.assertAlmostEqual(dist["seconds"]["max"], 1.25)
 
+        # Completed hold exceeding every upper bucket edge hits the overflow bucket.
+        long_codes = [_code(left=2)] + [_code(right=1)] * 17 + [_code(left=3)]
+        long_beats = [float(i) * 0.5 for i in range(len(long_codes))]
+        long_times = [float(i) * 0.25 for i in range(len(long_codes))]
+        long_dist = playability.compute_hold_duration_distribution(
+            long_codes, beats=long_beats, times=long_times
+        )
+        self.assertEqual(long_dist["steps"]["buckets"][">16"], 1)
+        self.assertEqual(long_dist["beats"]["buckets"][">4.0"], 1)
+        self.assertEqual(long_dist["seconds"]["buckets"][">2.0"], 1)
+
     def test_confusion_counts_and_combined_analyze_playability(self) -> None:
         gt = [
             _code(left=2),  # hold_start, single
