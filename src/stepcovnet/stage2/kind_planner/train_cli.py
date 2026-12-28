@@ -40,6 +40,8 @@ def _collate_charts(
     indices: list[int],
     *,
     use_stems48: bool,
+    use_accomp_hpss48: bool = False,
+    use_spectral48_44k: bool = False,
     max_len: int = 2048,
     training: bool = False,
     rng: np.random.Generator | None = None,
@@ -60,13 +62,28 @@ def _collate_charts(
         )
     )
 
-    rhythm = np.zeros((bsz, t_pad, kpf.RHYTHM_FEATURE_DIM), dtype=np.float32)
+    r_dim = int(pool.rhythm.shape[1])
+    rhythm = np.zeros((bsz, t_pad, r_dim), dtype=np.float32)
     muq = np.zeros((bsz, t_pad, kpf.MUQ_POOLED_DIM), dtype=np.float16)
     stems = (
         np.zeros((bsz, t_pad, kpf.STEMS_POOLED_DIM), dtype=np.float16)
         if use_stems48
         else None
     )
+    accomp_hpss = (
+        np.zeros((bsz, t_pad, kpf.ACCOMP_HPSS_POOLED_DIM), dtype=np.float16)
+        if use_accomp_hpss48
+        else None
+    )
+    spectral = (
+        np.zeros((bsz, t_pad, kpf.SPECTRAL48_44K_POOLED_DIM), dtype=np.float16)
+        if use_spectral48_44k
+        else None
+    )
+    if use_accomp_hpss48 and pool.accomp_hpss is None:
+        raise ValueError("Pool is missing accomp_hpss.npy for use_accomp_hpss48=True")
+    if use_spectral48_44k and pool.spectral is None:
+        raise ValueError("Pool is missing spectral.npy for use_spectral48_44k=True")
     kind = np.full((bsz, t_pad), -100, dtype=np.int64)
     hact = np.zeros((bsz, t_pad), dtype=np.float32)
     is_jmp = np.zeros((bsz, t_pad), dtype=np.float32)
@@ -88,28 +105,74 @@ def _collate_charts(
         r_row = pool.rhythm[s:e]
         m_row = pool.muq_unique[pool.muq_row_idx[s:e]]
         s_row = pool.stems[s:e] if stems is not None else None
+        h_feat_row = (
+            pool.accomp_hpss[s:e]
+            if (accomp_hpss is not None and pool.accomp_hpss is not None)
+            else None
+        )
+        sp_feat_row = (
+            pool.spectral[s:e]
+            if (spectral is not None and pool.spectral is not None)
+            else None
+        )
         k_row = pool.kind[s:e]
         h_row = pool.hold_active[s:e]
         j_row = pool.is_jump[s:e]
         if do_aug and rng is not None:
-            r_row, m_row, k_row, h_row, j_row, s_row = kpa.apply_s1_grid_augmentation(
-                r_row,
-                m_row,
-                k_row,
-                h_row,
-                j_row,
-                stems=s_row,
-                max_len=t_pad,
-                rng=rng,
-                drop_prob=s1_grid_drop_prob,
-                insert_prob=s1_grid_insert_prob,
-                dt_jitter_sec=s1_dt_jitter_sec,
+            # Pack auxiliary slot48 tensors so drop/insert masks stay 100% aligned.
+            extra_parts: list[np.ndarray] = []
+            extra_widths: list[int] = []
+            if s_row is not None:
+                extra_parts.append(s_row)
+                extra_widths.append(int(s_row.shape[1]))
+            if h_feat_row is not None:
+                extra_parts.append(h_feat_row)
+                extra_widths.append(int(h_feat_row.shape[1]))
+            if sp_feat_row is not None:
+                extra_parts.append(sp_feat_row)
+                extra_widths.append(int(sp_feat_row.shape[1]))
+            packed_aux = (
+                np.concatenate(extra_parts, axis=1)
+                if len(extra_parts) > 1
+                else (extra_parts[0] if extra_parts else None)
             )
+            r_row, m_row, k_row, h_row, j_row, packed_aux = (
+                kpa.apply_s1_grid_augmentation(
+                    r_row,
+                    m_row,
+                    k_row,
+                    h_row,
+                    j_row,
+                    stems=packed_aux,
+                    max_len=t_pad,
+                    rng=rng,
+                    drop_prob=s1_grid_drop_prob,
+                    insert_prob=s1_grid_insert_prob,
+                    dt_jitter_sec=s1_dt_jitter_sec,
+                )
+            )
+            if packed_aux is not None:
+                cursor_c = 0
+                if s_row is not None:
+                    w = int(s_row.shape[1])
+                    s_row = packed_aux[:, cursor_c : cursor_c + w]
+                    cursor_c += w
+                if h_feat_row is not None:
+                    w = int(h_feat_row.shape[1])
+                    h_feat_row = packed_aux[:, cursor_c : cursor_c + w]
+                    cursor_c += w
+                if sp_feat_row is not None:
+                    w = int(sp_feat_row.shape[1])
+                    sp_feat_row = packed_aux[:, cursor_c : cursor_c + w]
             ln = int(r_row.shape[0])
         rhythm[row_i, :ln] = r_row
         muq[row_i, :ln] = m_row
         if stems is not None and s_row is not None:
             stems[row_i, :ln] = s_row
+        if accomp_hpss is not None and h_feat_row is not None:
+            accomp_hpss[row_i, :ln] = h_feat_row
+        if spectral is not None and sp_feat_row is not None:
+            spectral[row_i, :ln] = sp_feat_row
         kind[row_i, :ln] = k_row
         hact[row_i, :ln] = h_row
         is_jmp[row_i, :ln] = j_row
@@ -125,7 +188,23 @@ def _collate_charts(
     }
     if stems is not None:
         out["stems"] = torch.from_numpy(stems)
+    if accomp_hpss is not None:
+        out["accomp_hpss"] = torch.from_numpy(accomp_hpss)
+    if spectral is not None:
+        out["spectral"] = torch.from_numpy(spectral)
     return out
+
+
+def _safe_pearson(preds: list[float], targets: list[float]) -> float:
+    if len(preds) < 2:
+        return 0.0
+    a = np.asarray(preds, dtype=np.float64)
+    b = np.asarray(targets, dtype=np.float64)
+    sa = float(np.std(a))
+    sb = float(np.std(b))
+    if sa < 1e-12 or sb < 1e-12:
+        return 0.0
+    return float(np.corrcoef(a, b)[0, 1])
 
 
 @torch.no_grad()
@@ -135,6 +214,8 @@ def evaluate_pool(
     *,
     device: torch.device,
     use_stems48: bool,
+    use_accomp_hpss48: bool = False,
+    use_spectral48_44k: bool = False,
     amp_dtype: torch.dtype,
     w_hold_active: float = 0.5,
     hold_start_bias: float = 0.0,
@@ -145,6 +226,10 @@ def evaluate_pool(
     by_suite: dict[str, dict[str, list[np.ndarray]]] = {}
     nll_sum = {"all": 0.0, "allpad": 0.0, "id_mg": 0.0}
     n_tok = {"all": 0, "allpad": 0, "id_mg": 0}
+    cr_pred_jmp: dict[str, list[float]] = {}
+    cr_gt_jmp: dict[str, list[float]] = {}
+    cr_pred_hs: dict[str, list[float]] = {}
+    cr_gt_hs: dict[str, list[float]] = {}
 
     for meta in pool.charts:
         n, off = meta.length, meta.offset
@@ -162,6 +247,20 @@ def evaluate_pool(
             if use_stems48
             else None
         )
+        accomp_hpss = (
+            torch.from_numpy(np.array(pool.accomp_hpss[off : off + n], copy=True))[
+                None
+            ].to(device)
+            if (use_accomp_hpss48 and pool.accomp_hpss is not None)
+            else None
+        )
+        spectral = (
+            torch.from_numpy(np.array(pool.spectral[off : off + n], copy=True))[
+                None
+            ].to(device)
+            if (use_spectral48_44k and pool.spectral is not None)
+            else None
+        )
         valid = torch.ones((1, n), dtype=torch.bool, device=device)
 
         with torch.amp.autocast(
@@ -172,11 +271,22 @@ def evaluate_pool(
                 muq.to(rhythm.dtype),
                 valid_mask=valid,
                 stems=stems.to(rhythm.dtype) if stems is not None else None,
+                accomp_hpss=(
+                    accomp_hpss.to(rhythm.dtype) if accomp_hpss is not None else None
+                ),
+                spectral=spectral.to(rhythm.dtype) if spectral is not None else None,
             )
         k_logits = out["kind_logits"][0].float().cpu().numpy()
         ha_logits = out["hold_active_logits"][0].float().cpu().numpy()
         gt_k = np.array(pool.kind[off : off + n], dtype=np.int64, copy=True)
         gt_jmp = np.array(pool.is_jump[off : off + n], dtype=bool, copy=True)
+        cr_probs = (
+            torch.sigmoid(out["chart_rate_logits"][0].float()).cpu().numpy()
+            if "chart_rate_logits" in out
+            else None
+        )
+        gt_j_rate = float(np.mean(gt_jmp)) if n > 0 else 0.0
+        gt_hs_rate = float(np.mean(gt_k == 2)) if n > 0 else 0.0
 
         ce = float(
             fn.cross_entropy(
@@ -205,6 +315,11 @@ def evaluate_pool(
             )
             bucket["gt"].append(gt_k)
             bucket["gt_jmp"].append(gt_jmp)
+            if cr_probs is not None:
+                cr_pred_jmp.setdefault(sk, []).append(float(cr_probs[0]))
+                cr_gt_jmp.setdefault(sk, []).append(gt_j_rate)
+                cr_pred_hs.setdefault(sk, []).append(float(cr_probs[1]))
+                cr_gt_hs.setdefault(sk, []).append(gt_hs_rate)
 
     results: dict[str, dict[str, float]] = {}
     for sk, b in by_suite.items():
@@ -218,6 +333,15 @@ def evaluate_pool(
         m_vit["raw_kind_acc"] = m_raw["kind_acc"]
         m_vit["raw_hold_f1"] = m_raw["hold_start_f1"]
         m_vit["raw_illegal_he"] = m_raw["illegal_he"]
+        if sk in cr_pred_jmp:
+            m_vit["chart_jmp_rate_mae"] = float(
+                np.mean(np.abs(np.asarray(cr_pred_jmp[sk]) - np.asarray(cr_gt_jmp[sk])))
+            )
+            m_vit["chart_hs_rate_mae"] = float(
+                np.mean(np.abs(np.asarray(cr_pred_hs[sk]) - np.asarray(cr_gt_hs[sk])))
+            )
+            m_vit["chart_jmp_rate_r"] = _safe_pearson(cr_pred_jmp[sk], cr_gt_jmp[sk])
+            m_vit["chart_hs_rate_r"] = _safe_pearson(cr_pred_hs[sk], cr_gt_hs[sk])
         results[sk] = m_vit
     return results
 
@@ -238,16 +362,35 @@ def _build_length_sorted_batches(
     return batches
 
 
+def _compute_chart_rate_loss(
+    chart_rate_logits: torch.Tensor,
+    is_jmp: torch.Tensor,
+    kind: torch.Tensor,
+    valid: torch.Tensor,
+) -> torch.Tensor:
+    v_f = valid.to(dtype=torch.float32)
+    denom = v_f.sum(dim=1).clamp_min(1.0)
+    tgt_jmp = (is_jmp.float() * v_f).sum(dim=1) / denom
+    kv_f = (kind >= 0).to(dtype=torch.float32)
+    k_denom = kv_f.sum(dim=1).clamp_min(1.0)
+    tgt_hs = ((kind == 2).to(dtype=torch.float32) * kv_f).sum(dim=1) / k_denom
+    targets = torch.stack([tgt_jmp, tgt_hs], dim=1)
+    return fn.binary_cross_entropy_with_logits(chart_rate_logits.float(), targets)
+
+
 def _compute_batch_loss(
     train_step_model: Any,
     batch: dict[str, torch.Tensor],
     *,
     device: torch.device,
     use_stems48: bool,
+    use_accomp_hpss48: bool = False,
+    use_spectral48_44k: bool = False,
     amp_dtype: torch.dtype,
     rdrop_weight: float,
     hact_weight: float,
     jump_weight: float,
+    chart_rate_weight: float = 0.0,
     stream_entry_jump_weight: float = 0.0,
     downbeat_jump_weight: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -256,6 +399,16 @@ def _compute_batch_loss(
     stems = (
         batch["stems"].to(device, dtype=rhythm.dtype, non_blocking=True)
         if use_stems48
+        else None
+    )
+    accomp_hpss = (
+        batch["accomp_hpss"].to(device, dtype=rhythm.dtype, non_blocking=True)
+        if use_accomp_hpss48
+        else None
+    )
+    spectral = (
+        batch["spectral"].to(device, dtype=rhythm.dtype, non_blocking=True)
+        if use_spectral48_44k
         else None
     )
     kind = batch["kind"].to(device, non_blocking=True)
@@ -282,12 +435,34 @@ def _compute_batch_loss(
     ):
         if rdrop_weight > 0.0:
             s2 = torch.cat([stems, stems], dim=0) if stems is not None else None
-            out2 = train_step_model(
-                torch.cat([rhythm, rhythm], dim=0),
-                torch.cat([muq, muq], dim=0),
-                valid_mask=torch.cat([valid, valid], dim=0),
-                stems=s2,
+            hp2 = (
+                torch.cat([accomp_hpss, accomp_hpss], dim=0)
+                if accomp_hpss is not None
+                else None
             )
+            sp2 = (
+                torch.cat([spectral, spectral], dim=0) if spectral is not None else None
+            )
+            if use_accomp_hpss48 or use_spectral48_44k:
+                extra_fwd_kw: dict[str, Any] = {}
+                if use_accomp_hpss48:
+                    extra_fwd_kw["accomp_hpss"] = hp2
+                if use_spectral48_44k:
+                    extra_fwd_kw["spectral"] = sp2
+                out2 = train_step_model(
+                    torch.cat([rhythm, rhythm], dim=0),
+                    torch.cat([muq, muq], dim=0),
+                    valid_mask=torch.cat([valid, valid], dim=0),
+                    stems=s2,
+                    **extra_fwd_kw,
+                )
+            else:
+                out2 = train_step_model(
+                    torch.cat([rhythm, rhythm], dim=0),
+                    torch.cat([muq, muq], dim=0),
+                    valid_mask=torch.cat([valid, valid], dim=0),
+                    stems=s2,
+                )
             k1, k2 = out2["kind_logits"].chunk(2, dim=0)
             h1, h2 = out2["hold_active_logits"].chunk(2, dim=0)
             j1, j2 = out2["is_jump_logits"].chunk(2, dim=0)
@@ -345,8 +520,29 @@ def _compute_batch_loss(
                 + hact_weight * ha_loss
                 + jump_weight * jmp_loss
             )
+            if chart_rate_weight > 0.0 and "chart_rate_logits" in out2:
+                cr1, cr2 = out2["chart_rate_logits"].chunk(2, dim=0)
+                cr_loss = 0.5 * (
+                    _compute_chart_rate_loss(cr1, is_jmp, kind, valid)
+                    + _compute_chart_rate_loss(cr2, is_jmp, kind, valid)
+                )
+                loss = loss + chart_rate_weight * cr_loss
         else:
-            out = train_step_model(rhythm, muq, valid_mask=valid, stems=stems)
+            if use_accomp_hpss48 or use_spectral48_44k:
+                extra_fwd_kw = {}
+                if use_accomp_hpss48:
+                    extra_fwd_kw["accomp_hpss"] = accomp_hpss
+                if use_spectral48_44k:
+                    extra_fwd_kw["spectral"] = spectral
+                out = train_step_model(
+                    rhythm,
+                    muq,
+                    valid_mask=valid,
+                    stems=stems,
+                    **extra_fwd_kw,
+                )
+            else:
+                out = train_step_model(rhythm, muq, valid_mask=valid, stems=stems)
             if tok_w is not None:
                 ce_tok = fn.cross_entropy(
                     out["kind_logits"].reshape(-1, 4),
@@ -372,10 +568,20 @@ def _compute_batch_loss(
                 out["hold_active_logits"][valid], hact[valid]
             )
             loss = ce + hact_weight * ha_loss + jump_weight * jmp_loss
+            if chart_rate_weight > 0.0 and "chart_rate_logits" in out:
+                loss = loss + chart_rate_weight * _compute_chart_rate_loss(
+                    out["chart_rate_logits"], is_jmp, kind, valid
+                )
     return loss, ce
 
 
-def _maybe_preload_train_pool(pool: kpf.Stage2AChartPool, use_stems48: bool) -> None:
+def _maybe_preload_train_pool(
+    pool: kpf.Stage2AChartPool,
+    use_stems48: bool,
+    *,
+    use_accomp_hpss48: bool = False,
+    use_spectral48_44k: bool = False,
+) -> None:
     try:
         mem_avail_gb = 0.0
         with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as fh:
@@ -390,6 +596,10 @@ def _maybe_preload_train_pool(pool: kpf.Stage2AChartPool, use_stems48: bool) -> 
             pool.muq_row_idx = np.array(pool.muq_row_idx, copy=True)
             if use_stems48:
                 pool.stems = np.array(pool.stems, copy=True)
+            if use_accomp_hpss48 and pool.accomp_hpss is not None:
+                pool.accomp_hpss = np.array(pool.accomp_hpss, copy=True)
+            if use_spectral48_44k and pool.spectral is not None:
+                pool.spectral = np.array(pool.spectral, copy=True)
             print(
                 f"[stage2a] preloaded train pool into RAM ({mem_avail_gb:.1f} GiB avail, "
                 f"{time.perf_counter() - t_ram:.1f}s)",
@@ -418,6 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output_dir", "--model_output_dir", dest="output_dir", required=True
     )
     parser.add_argument("--use_stems48", action="store_true")
+    parser.add_argument("--use_accomp_hpss48", action="store_true")
+    parser.add_argument("--use_spectral48_44k", action="store_true")
+    parser.add_argument("--use_chart_rate_head", action="store_true")
+    parser.add_argument("--drop_raw_meter", action="store_true")
+    parser.add_argument("--use_pack_invariant_rhythm", action="store_true")
     parser.add_argument("--causal", action="store_true")
     parser.add_argument("--d_model", type=int, default=256)
     parser.add_argument("--n_heads", type=int, default=8)
@@ -432,6 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rdrop_weight", type=float, default=0.3)
     parser.add_argument("--hact_weight", type=float, default=0.4)
     parser.add_argument("--jump_weight", type=float, default=0.2)
+    parser.add_argument("--chart_rate_weight", type=float, default=0.0)
     parser.add_argument("--s1_grid_drop_prob", type=float, default=0.0)
     parser.add_argument("--s1_grid_insert_prob", type=float, default=0.0)
     parser.add_argument("--s1_dt_jitter_sec", type=float, default=0.0)
@@ -492,15 +708,43 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     full_ap_ds.exclude_normalized_ids = ()
     val_allpad_104 = s2_loader.load_selection_split(full_ap_ds, split="val")
 
+    use_hpss = bool(args.use_accomp_hpss48)
+    use_spec = bool(args.use_spectral48_44k)
+    drop_meter = bool(args.drop_raw_meter)
+    use_pack_inv = bool(args.use_pack_invariant_rhythm)
+    use_chart_rate = bool(args.use_chart_rate_head)
+
+    pool_extra_kw: dict[str, Any] = {}
+    if use_hpss or use_spec or drop_meter or use_pack_inv:
+        pool_extra_kw = {
+            "include_accomp_hpss48": use_hpss,
+            "include_spectral48_44k": use_spec,
+            "drop_raw_meter": drop_meter,
+            "use_pack_invariant_rhythm": use_pack_inv,
+        }
     train_pool = kpf.build_or_load_chart_pool(
-        train_charts, cache_root=args.pool_dir, split_tag="train_mg_clean"
+        train_charts,
+        cache_root=args.pool_dir,
+        split_tag="train_mg_clean",
+        **pool_extra_kw,
     )
-    _maybe_preload_train_pool(train_pool, bool(args.use_stems48))
+    _maybe_preload_train_pool(
+        train_pool,
+        bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
+    )
     val_pool = kpf.build_or_load_chart_pool(
-        val_charts, cache_root=args.pool_dir, split_tag="val_228v"
+        val_charts,
+        cache_root=args.pool_dir,
+        split_tag="val_228v",
+        **pool_extra_kw,
     )
     val_ap104_pool = kpf.build_or_load_chart_pool(
-        val_allpad_104, cache_root=args.pool_dir, split_tag="val_allpad_104"
+        val_allpad_104,
+        cache_root=args.pool_dir,
+        split_tag="val_allpad_104",
+        **pool_extra_kw,
     )
     print(
         f"[stage2a] pools ready in {time.perf_counter() - t0:.1f}s: "
@@ -515,6 +759,12 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         dropout=args.dropout,
         audio_dropout=args.audio_dropout,
         use_stems48=bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
+        use_chart_rate_head=use_chart_rate,
+        drop_raw_meter=drop_meter,
+        use_pack_invariant_rhythm=use_pack_inv,
+        rhythm_dim=kpf.rhythm_feature_dim(use_pack_inv),
         causal=bool(args.causal),
     )
     model = kp.BidirectionalNoteKindPlanner(model_cfg).to(device)
@@ -527,7 +777,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     )
     arch_tag = "causal_conformer" if args.causal else "bi_conformer"
     print(
-        f"[stage2a] model={arch_tag} stems48={args.use_stems48} params={n_params:,} "
+        f"[stage2a] model={arch_tag} stems48={args.use_stems48} hpss48={use_hpss} "
+        f"spec48={use_spec} nometer={drop_meter} packinv={use_pack_inv} "
+        f"ratehead={use_chart_rate} params={n_params:,} "
         f"d={args.d_model} L={args.n_layers} device={device} amp={amp_dtype}",
         flush=True,
     )
@@ -578,6 +830,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             train_pool,
             b_idx,
             use_stems48=bool(args.use_stems48),
+            use_accomp_hpss48=use_hpss,
+            use_spectral48_44k=use_spec,
             training=True,
             rng=np.random.default_rng(seed_i),
             s1_grid_drop_prob=float(args.s1_grid_drop_prob),
@@ -634,10 +888,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                     batch,
                     device=device,
                     use_stems48=bool(args.use_stems48),
+                    use_accomp_hpss48=use_hpss,
+                    use_spectral48_44k=use_spec,
                     amp_dtype=amp_dtype,
                     rdrop_weight=float(args.rdrop_weight),
                     hact_weight=float(args.hact_weight),
                     jump_weight=float(args.jump_weight),
+                    chart_rate_weight=float(args.chart_rate_weight),
                     stream_entry_jump_weight=float(args.stream_entry_jump_weight),
                     downbeat_jump_weight=float(args.downbeat_jump_weight),
                 )
@@ -665,6 +922,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             val_pool,
             device=device,
             use_stems48=bool(args.use_stems48),
+            use_accomp_hpss48=use_hpss,
+            use_spectral48_44k=use_spec,
             amp_dtype=amp_dtype,
         )
         val_s = time.perf_counter() - t_v0
@@ -704,6 +963,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         val_pool,
         device=device,
         use_stems48=bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
         amp_dtype=amp_dtype,
     )
     final_ap104 = evaluate_pool(
@@ -711,6 +972,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         val_ap104_pool,
         device=device,
         use_stems48=bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
         amp_dtype=amp_dtype,
     )
     summary = {

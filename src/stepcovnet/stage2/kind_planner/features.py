@@ -20,33 +20,46 @@ DIFFICULTY_NAMES: tuple[str, ...] = ("beginner", "easy", "medium", "hard", "chal
 DIFFICULTY_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(DIFFICULTY_NAMES)}
 
 RHYTHM_BASE_DIM = 36
+COL_METER = 26
 MUQ_SUSTAIN_SCALAR_DIM = 8  # [cos_mid, cos_tail, cos_pre, ratio_mid] + prev step
 RHYTHM_FEATURE_DIM = RHYTHM_BASE_DIM + MUQ_SUSTAIN_SCALAR_DIM  # 44
+PACK_INVARIANT_RHYTHM_DIM = (
+    8  # [log_bpm, q10, q25, q50, q75, q90, fast_subdiv, eighth_subdiv]
+)
+RHYTHM_PACK_INVARIANT_FEATURE_DIM = RHYTHM_FEATURE_DIM + PACK_INVARIANT_RHYTHM_DIM  # 52
 MUQ_DIM = 1024
 MUQ_POOLED_DIM = MUQ_DIM * 2  # [onset (idx-1..idx+1), post_minus_pre]
 STEMS48_44K_DIM = 36
 STEMS_POOLED_DIM = (
     STEMS48_44K_DIM * 5
 )  # onset, pre, span_mean, span_tail, prev_span_mean
+ACCOMP_HPSS48_DIM = 4
+ACCOMP_HPSS_POOLED_DIM = (
+    ACCOMP_HPSS48_DIM * 5
+)  # onset, pre, span_mean, span_tail, prev_span_mean
+SPECTRAL48_44K_DIM = 48
+SPECTRAL48_44K_POOLED_DIM = (
+    SPECTRAL48_44K_DIM * 5
+)  # onset, pre, span_mean, span_tail, prev_span_mean
+_LOG1P_MAX_BPM = math.log1p(400.0)
+_SUBDIV_FAST_MAX_BEAT = 0.25 + 1e-3
+_SUBDIV_EIGHTH_MAX_BEAT = 0.50 + 1e-3
 
 
-def resolve_stems48_44k_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
-    """Resolve the sibling ``*.stems48_44k.npy`` path for a song audio file."""
-    ap = pathlib.Path(audio_path)
-    direct = ap.with_suffix(".stems48_44k.npy")
-    if direct.exists():
-        return direct
-    if ap.parent.exists():
-        matches = sorted(ap.parent.glob("*.stems48_44k.npy"))
-        if matches:
-            return matches[0]
-    return None
+def rhythm_feature_dim(use_pack_invariant_rhythm: bool = False) -> int:
+    """Return rhythm feature width for the requested conditioning mode."""
+    return (
+        RHYTHM_PACK_INVARIANT_FEATURE_DIM
+        if use_pack_invariant_rhythm
+        else RHYTHM_FEATURE_DIM
+    )
 
 
-def resolve_muq_path(
-    audio_path: str | pathlib.Path, suffix: str = ".muq.npy"
+def _resolve_sibling_suffix(
+    audio_path: str | pathlib.Path,
+    suffix: str,
 ) -> pathlib.Path | None:
-    """Resolve the sibling ``*.muq.npy`` path for a song audio file."""
+    """Resolve direct sibling ``<stem><suffix>`` or first parent glob match."""
     ap = pathlib.Path(audio_path)
     direct = ap.with_suffix(suffix)
     if direct.exists():
@@ -58,6 +71,28 @@ def resolve_muq_path(
     return None
 
 
+def resolve_stems48_44k_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
+    """Resolve the sibling ``*.stems48_44k.npy`` path for a song audio file."""
+    return _resolve_sibling_suffix(audio_path, ".stems48_44k.npy")
+
+
+def resolve_accomp_hpss48_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
+    """Resolve the sibling ``*.accomp_hpss48.npy`` path for a song audio file."""
+    return _resolve_sibling_suffix(audio_path, ".accomp_hpss48.npy")
+
+
+def resolve_spectral48_44k_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
+    """Resolve the sibling ``*.spectral48_44k.npy`` path for a song audio file."""
+    return _resolve_sibling_suffix(audio_path, ".spectral48_44k.npy")
+
+
+def resolve_muq_path(
+    audio_path: str | pathlib.Path, suffix: str = ".muq.npy"
+) -> pathlib.Path | None:
+    """Resolve the sibling ``*.muq.npy`` path for a song audio file."""
+    return _resolve_sibling_suffix(audio_path, suffix)
+
+
 def extract_rhythm_features(
     beats: np.ndarray,
     times_sec: np.ndarray,
@@ -66,6 +101,7 @@ def extract_rhythm_features(
     meter: float,
     bpm: float,
     density: float,
+    include_raw_meter: bool = True,
 ) -> np.ndarray:
     """Build strictly leak-free per-step rhythm, phase, density, and chart features.
 
@@ -147,9 +183,10 @@ def extract_rhythm_features(
     pos = np.linspace(0.0, 1.0, n, dtype=np.float64) if n > 1 else np.zeros(n)
     b_span = max(float(b[-1] - b[0]), 1.0)
     b_pos = (b - b[0]) / b_span
+    meter_val = min(float(meter), 30.0) / 30.0 if include_raw_meter else 0.0
     cols.extend(
         [
-            np.full(n, min(float(meter), 30.0) / 30.0, dtype=np.float64),
+            np.full(n, meter_val, dtype=np.float64),
             np.full(n, min(float(bpm), 400.0) / 400.0, dtype=np.float64),
             np.full(n, min(float(density), 8.0) / 8.0, dtype=np.float64),
             pos,
@@ -163,6 +200,96 @@ def extract_rhythm_features(
     )
     assert mat.shape == (n, RHYTHM_BASE_DIM), f"got {mat.shape}"
     return mat.astype(np.float32, copy=False)
+
+
+def extract_pack_invariant_from_dt_beats(
+    dt_beats: np.ndarray,
+    *,
+    n_steps: int,
+    log_bpm_norm: float,
+) -> np.ndarray:
+    """Build broadcast 8-dim chart-level pack-invariant rhythm descriptors.
+
+    Features are ``[log_bpm_norm, gap_q10, gap_q25, gap_q50, gap_q75, gap_q90,
+    subdiv_fast_ratio, subdiv_eighth_ratio]``.
+    """
+    n = int(n_steps)
+    if n == 0:
+        return np.zeros((0, PACK_INVARIANT_RHYTHM_DIM), dtype=np.float32)
+    db = np.asarray(dt_beats, dtype=np.float64).reshape(-1)
+    db = db[np.isfinite(db)]
+    if db.size > 0:
+        db = np.maximum(db, 0.0)
+        qs = np.log1p(np.quantile(db, (0.10, 0.25, 0.50, 0.75, 0.90)) * 4.0) / 4.0
+        fast_ratio = float(np.mean(db <= _SUBDIV_FAST_MAX_BEAT))
+        eighth_ratio = float(
+            np.mean((db > _SUBDIV_FAST_MAX_BEAT) & (db <= _SUBDIV_EIGHTH_MAX_BEAT))
+        )
+    else:
+        qs = np.zeros(5, dtype=np.float64)
+        fast_ratio = 0.0
+        eighth_ratio = 0.0
+    vec = np.array(
+        [
+            float(log_bpm_norm),
+            float(qs[0]),
+            float(qs[1]),
+            float(qs[2]),
+            float(qs[3]),
+            float(qs[4]),
+            fast_ratio,
+            eighth_ratio,
+        ],
+        dtype=np.float32,
+    )
+    return np.broadcast_to(vec[np.newaxis, :], (n, PACK_INVARIANT_RHYTHM_DIM)).copy()
+
+
+def extract_pack_invariant_rhythm_features(
+    beats: np.ndarray,
+    *,
+    bpm: float,
+) -> np.ndarray:
+    """Compute leak-free 8-dim pack-invariant difficulty descriptors from ``beats``."""
+    b = np.asarray(beats, dtype=np.float64).reshape(-1)
+    n = int(b.shape[0])
+    if n == 0:
+        return np.zeros((0, PACK_INVARIANT_RHYTHM_DIM), dtype=np.float32)
+    bpm_clamped = min(max(float(bpm), 0.0), 400.0)
+    log_bpm_norm = math.log1p(bpm_clamped) / _LOG1P_MAX_BPM
+    dt_beats = np.maximum(np.diff(b), 0.0) if n > 1 else np.zeros(0, dtype=np.float64)
+    return extract_pack_invariant_from_dt_beats(
+        dt_beats, n_steps=n, log_bpm_norm=log_bpm_norm
+    )
+
+
+def build_step_rhythm_matrix(
+    beats: np.ndarray,
+    times_sec: np.ndarray,
+    song_muq: np.ndarray,
+    *,
+    difficulty: str,
+    meter: float,
+    bpm: float,
+    density: float,
+    drop_raw_meter: bool = False,
+    use_pack_invariant_rhythm: bool = False,
+) -> np.ndarray:
+    """Assemble full per-step rhythm matrix shared by pool build and live inference."""
+    base_r = extract_rhythm_features(
+        beats,
+        times_sec,
+        difficulty=difficulty,
+        meter=float(meter),
+        bpm=float(bpm),
+        density=float(density),
+        include_raw_meter=not bool(drop_raw_meter),
+    )
+    sus_r = extract_muq_sustain_scalars(song_muq, times_sec)
+    parts = [base_r, sus_r]
+    if use_pack_invariant_rhythm:
+        parts.append(extract_pack_invariant_rhythm_features(beats, bpm=float(bpm)))
+    return np.concatenate(parts, axis=1)
 
 
 def extract_muq_sustain_scalars(
@@ -242,22 +369,29 @@ def extract_muq_unique_frames(
     return np.concatenate([onset, delta], axis=1).astype(np.float16, copy=False)
 
 
-def extract_stems48_step_features(
-    stems48: np.ndarray,
+def extract_slot48_step_features(
+    arr: np.ndarray,
     beats: np.ndarray,
     *,
+    name: str = "slot48",
+    expected_channels: int | None = None,
     slots_per_beat: int = 48,
     max_span_slots: int = 192,
 ) -> np.ndarray:
-    """Pool 44.1 kHz Demucs stems48 ``(onset, pre, span_mean, span_tail, prev_span_mean)``."""
+    """Pool 48-slot/beat tensor ``(onset, pre, span_mean, span_tail, prev_span_mean)``."""
     b = np.asarray(beats, dtype=np.float64)
     n = int(b.shape[0])
-    if stems48.ndim != 3:
+    if arr.ndim != 3 or int(arr.shape[1]) != int(slots_per_beat):
         raise ValueError(
-            f"Expected stems48 shape (n_beats, 48, C), got {stems48.shape!r}"
+            f"Expected {name} shape (n_beats, {slots_per_beat}, C), got {arr.shape!r}"
         )
-    c = int(stems48.shape[2])
-    flat = stems48.reshape(-1, c)
+    c = int(arr.shape[2])
+    if expected_channels is not None and c != int(expected_channels):
+        raise ValueError(
+            f"Expected {name} shape (n_beats, {slots_per_beat}, {expected_channels}), "
+            f"got {arr.shape!r}"
+        )
+    flat = arr.reshape(-1, c)
     total_slots = int(flat.shape[0])
     if n == 0 or total_slots == 0:
         return np.zeros((n, 5 * c), dtype=np.float16)
@@ -297,6 +431,60 @@ def extract_stems48_step_features(
     return np.concatenate(
         [onset, pre, span_mean, span_tail, prev_span_mean], axis=1
     ).astype(np.float16, copy=False)
+
+
+def extract_stems48_step_features(
+    stems48: np.ndarray,
+    beats: np.ndarray,
+    *,
+    slots_per_beat: int = 48,
+    max_span_slots: int = 192,
+) -> np.ndarray:
+    """Pool 44.1 kHz Demucs stems48 ``(onset, pre, span_mean, span_tail, prev_span_mean)``."""
+    return extract_slot48_step_features(
+        stems48,
+        beats,
+        name="stems48",
+        expected_channels=STEMS48_44K_DIM,
+        slots_per_beat=slots_per_beat,
+        max_span_slots=max_span_slots,
+    )
+
+
+def extract_accomp_hpss48_step_features(
+    accomp_hpss48: np.ndarray,
+    beats: np.ndarray,
+    *,
+    slots_per_beat: int = 48,
+    max_span_slots: int = 192,
+) -> np.ndarray:
+    """Pool 4-ch vocal-free ``accomp_hpss48`` across ``(onset, pre, span, tail, prev)``."""
+    return extract_slot48_step_features(
+        accomp_hpss48,
+        beats,
+        name="accomp_hpss48",
+        expected_channels=ACCOMP_HPSS48_DIM,
+        slots_per_beat=slots_per_beat,
+        max_span_slots=max_span_slots,
+    )
+
+
+def extract_spectral48_44k_step_features(
+    spectral48_44k: np.ndarray,
+    beats: np.ndarray,
+    *,
+    slots_per_beat: int = 48,
+    max_span_slots: int = 192,
+) -> np.ndarray:
+    """Pool 48-ch 44.1 kHz ``spectral48_44k`` transients across 5 span windows."""
+    return extract_slot48_step_features(
+        spectral48_44k,
+        beats,
+        name="spectral48_44k",
+        expected_channels=SPECTRAL48_44K_DIM,
+        slots_per_beat=slots_per_beat,
+        max_span_slots=max_span_slots,
+    )
 
 
 def extract_note_kind_targets(
@@ -339,6 +527,14 @@ class Stage2AChartPool:
         self.muq_unique = np.load(self.pool_dir / "muq_unique.npy", mmap_mode="r")
         self.muq_row_idx = np.load(self.pool_dir / "muq_row_idx.npy", mmap_mode="r")
         self.stems = np.load(self.pool_dir / "stems.npy", mmap_mode="r")
+        hpss_path = self.pool_dir / "accomp_hpss.npy"
+        self.accomp_hpss: np.ndarray | None = (
+            np.load(hpss_path, mmap_mode="r") if hpss_path.exists() else None
+        )
+        spec_path = self.pool_dir / "spectral.npy"
+        self.spectral: np.ndarray | None = (
+            np.load(spec_path, mmap_mode="r") if spec_path.exists() else None
+        )
         self.kind = np.load(self.pool_dir / "kind.npy", mmap_mode="r")
         self.hold_active = np.load(self.pool_dir / "hold_active.npy", mmap_mode="r")
         self.is_jump = np.load(self.pool_dir / "is_jump.npy", mmap_mode="r")
@@ -347,9 +543,32 @@ class Stage2AChartPool:
         return len(self.charts)
 
 
-def _pool_signature(charts: Sequence[Any], split_tag: str) -> str:
+def _pool_signature(
+    charts: Sequence[Any],
+    split_tag: str,
+    *,
+    include_accomp_hpss48: bool = False,
+    include_spectral48_44k: bool = False,
+    drop_raw_meter: bool = False,
+    use_pack_invariant_rhythm: bool = False,
+) -> str:
     h = hashlib.sha256()
-    h.update(f"stage2a_v2_dedup|{split_tag}|{len(charts)}".encode())
+    if (
+        include_accomp_hpss48
+        or include_spectral48_44k
+        or drop_raw_meter
+        or use_pack_invariant_rhythm
+    ):
+        header = (
+            f"stage2a_v3_dedup|hpss={int(include_accomp_hpss48)}"
+            f"|spec={int(include_spectral48_44k)}"
+            f"|nometer={int(drop_raw_meter)}"
+            f"|packinv={int(use_pack_invariant_rhythm)}"
+            f"|{split_tag}|{len(charts)}"
+        )
+    else:
+        header = f"stage2a_v2_dedup|{split_tag}|{len(charts)}"
+    h.update(header.encode())
     for ch in charts:
         ap = str(ch.audio_path)
         diff = str(ch.difficulty)
@@ -363,9 +582,20 @@ def build_or_load_chart_pool(
     *,
     cache_root: str | pathlib.Path,
     split_tag: str,
+    include_accomp_hpss48: bool = False,
+    include_spectral48_44k: bool = False,
+    drop_raw_meter: bool = False,
+    use_pack_invariant_rhythm: bool = False,
 ) -> Stage2AChartPool:
     """Build (once, song-grouped with unique-step MuQ dedup) or mmap-load a pool."""
-    sig = _pool_signature(charts, split_tag)
+    sig = _pool_signature(
+        charts,
+        split_tag,
+        include_accomp_hpss48=include_accomp_hpss48,
+        include_spectral48_44k=include_spectral48_44k,
+        drop_raw_meter=drop_raw_meter,
+        use_pack_invariant_rhythm=use_pack_invariant_rhythm,
+    )
     pool_dir = pathlib.Path(cache_root) / f"{split_tag}_{sig}"
     done_marker = pool_dir / "DONE"
     if done_marker.exists() and (pool_dir / "meta.json").exists():
@@ -373,6 +603,7 @@ def build_or_load_chart_pool(
 
     pool_dir.mkdir(parents=True, exist_ok=True)
     total_steps = sum(int(ch.n_steps) for ch in charts)
+    r_dim = rhythm_feature_dim(use_pack_invariant_rhythm)
 
     by_song: dict[str, list[int]] = {}
     for idx, ch in enumerate(charts):
@@ -401,7 +632,7 @@ def build_or_load_chart_pool(
         pool_dir / "rhythm.npy",
         mode="w+",
         dtype=np.float32,
-        shape=(total_steps, RHYTHM_FEATURE_DIM),
+        shape=(total_steps, r_dim),
     )
     muq_unique_mm = np.lib.format.open_memmap(
         pool_dir / "muq_unique.npy",
@@ -421,6 +652,26 @@ def build_or_load_chart_pool(
         dtype=np.float16,
         shape=(total_steps, STEMS_POOLED_DIM),
     )
+    hpss_mm = (
+        np.lib.format.open_memmap(
+            pool_dir / "accomp_hpss.npy",
+            mode="w+",
+            dtype=np.float16,
+            shape=(total_steps, ACCOMP_HPSS_POOLED_DIM),
+        )
+        if include_accomp_hpss48
+        else None
+    )
+    spec_mm = (
+        np.lib.format.open_memmap(
+            pool_dir / "spectral.npy",
+            mode="w+",
+            dtype=np.float16,
+            shape=(total_steps, SPECTRAL48_44K_POOLED_DIM),
+        )
+        if include_spectral48_44k
+        else None
+    )
     kind_mm = np.lib.format.open_memmap(
         pool_dir / "kind.npy", mode="w+", dtype=np.int8, shape=(total_steps,)
     )
@@ -439,13 +690,15 @@ def build_or_load_chart_pool(
 
     meta_rows: list[dict[str, object]] = [{} for _ in range(len(charts))]
     missing_stems = 0
+    missing_hpss = 0
+    missing_spec = 0
     song_items: list[tuple[str, list[int], int]] = []
     uniq_cursor = 0
     for song_path, chart_indices in by_song.items():
         song_items.append((song_path, chart_indices, uniq_cursor))
         uniq_cursor += int(song_unique_frames[song_path].shape[0])
 
-    def _process_song(item: tuple[str, list[int], int]) -> int:
+    def _process_song(item: tuple[str, list[int], int]) -> tuple[int, int, int]:
         song_path, chart_indices, u_off = item
         muq_path = resolve_muq_path(song_path)
         if muq_path is None:
@@ -464,7 +717,25 @@ def build_or_load_chart_pool(
         song_stems = (
             np.load(stems_path, mmap_mode="r") if stems_path is not None else None
         )
-        miss = 1 if song_stems is None else 0
+        miss_stems = 1 if song_stems is None else 0
+
+        song_hpss: np.ndarray | None = None
+        miss_hpss = 0
+        if hpss_mm is not None:
+            hpss_path = resolve_accomp_hpss48_path(song_path)
+            if hpss_path is not None:
+                song_hpss = np.load(hpss_path, mmap_mode="r")
+            else:
+                miss_hpss = 1
+
+        song_spec: np.ndarray | None = None
+        miss_spec = 0
+        if spec_mm is not None:
+            spec_path = resolve_spectral48_44k_path(song_path)
+            if spec_path is not None:
+                song_spec = np.load(spec_path, mmap_mode="r")
+            else:
+                miss_spec = 1
 
         suite = "id_mg" if "multigenre" in song_path.replace("\\", "/") else "allpad"
         for idx in chart_indices:
@@ -474,16 +745,17 @@ def build_or_load_chart_pool(
             beats = np.asarray(ch.beats, dtype=np.float64)
             times = np.asarray(ch.times_sec, dtype=np.float64)
 
-            base_r = extract_rhythm_features(
+            rhythm_mm[off : off + n] = build_step_rhythm_matrix(
                 beats,
                 times,
+                song_muq,
                 difficulty=str(ch.difficulty),
                 meter=float(ch.meter),
                 bpm=float(ch.bpm),
                 density=float(ch.density),
+                drop_raw_meter=drop_raw_meter,
+                use_pack_invariant_rhythm=use_pack_invariant_rhythm,
             )
-            sus_r = extract_muq_sustain_scalars(song_muq, times)
-            rhythm_mm[off : off + n] = np.concatenate([base_r, sus_r], axis=1)
 
             f_idx = np.rint(times / float(constants.MEL_HOP_SEC)).astype(np.int64)
             rel_rows = np.searchsorted(uniq_raw, f_idx)
@@ -495,6 +767,22 @@ def build_or_load_chart_pool(
                 )
             else:
                 stems_mm[off : off + n] = 0.0
+
+            if hpss_mm is not None:
+                if song_hpss is not None:
+                    hpss_mm[off : off + n] = extract_accomp_hpss48_step_features(
+                        song_hpss, beats
+                    )
+                else:
+                    hpss_mm[off : off + n] = 0.0
+
+            if spec_mm is not None:
+                if song_spec is not None:
+                    spec_mm[off : off + n] = extract_spectral48_44k_step_features(
+                        song_spec, beats
+                    )
+                else:
+                    spec_mm[off : off + n] = 0.0
 
             k4, hact, is_jmp = extract_note_kind_targets(
                 np.asarray(ch.arrow_codes),
@@ -511,14 +799,16 @@ def build_or_load_chart_pool(
                 "difficulty": str(ch.difficulty),
                 "suite": suite,
             }
-        return miss
+        return miss_stems, miss_hpss, miss_spec
 
     t_build = time.perf_counter()
     n_songs = len(song_items)
     done_songs = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        for miss in ex.map(_process_song, song_items):
-            missing_stems += miss
+        for m_st, m_hp, m_sp in ex.map(_process_song, song_items):
+            missing_stems += m_st
+            missing_hpss += m_hp
+            missing_spec += m_sp
             done_songs += 1
             if done_songs % 250 == 0 or done_songs == n_songs:
                 dt = max(time.perf_counter() - t_build, 1e-6)
@@ -528,7 +818,7 @@ def build_or_load_chart_pool(
                     flush=True,
                 )
 
-    for mm in (
+    mms = [
         rhythm_mm,
         muq_unique_mm,
         muq_row_idx_mm,
@@ -536,20 +826,29 @@ def build_or_load_chart_pool(
         kind_mm,
         hact_mm,
         jmp_mm,
-    ):
+    ]
+    if hpss_mm is not None:
+        mms.append(hpss_mm)
+    if spec_mm is not None:
+        mms.append(spec_mm)
+    for mm in mms:
         mm.flush()
 
-    (pool_dir / "meta.json").write_text(
-        json.dumps(
-            {
-                "split_tag": split_tag,
-                "total_steps": total_steps,
-                "total_unique_muq_rows": total_unique,
-                "missing_stems_songs": missing_stems,
-                "charts": meta_rows,
-            }
-        ),
-        encoding="utf-8",
-    )
+    meta_payload: dict[str, object] = {
+        "split_tag": split_tag,
+        "total_steps": total_steps,
+        "total_unique_muq_rows": total_unique,
+        "missing_stems_songs": missing_stems,
+        "charts": meta_rows,
+    }
+    if include_accomp_hpss48:
+        meta_payload["missing_accomp_hpss_songs"] = missing_hpss
+    if include_spectral48_44k:
+        meta_payload["missing_spectral_songs"] = missing_spec
+    if drop_raw_meter:
+        meta_payload["drop_raw_meter"] = True
+    if use_pack_invariant_rhythm:
+        meta_payload["use_pack_invariant_rhythm"] = True
+    (pool_dir / "meta.json").write_text(json.dumps(meta_payload), encoding="utf-8")
     done_marker.write_text("ok\n", encoding="utf-8")
     return Stage2AChartPool(pool_dir)

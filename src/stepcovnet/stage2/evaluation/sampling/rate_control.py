@@ -36,6 +36,7 @@ __all__ = [
     "resolve_pad_rate_control_spec",
     "resolve_s1_hold_rate_bands",
     "resolve_s2a_adaptive_bands",
+    "resolve_s2a_chart_rate_adaptive_bands",
     "resolve_s2a_jump_adaptive_bands",
     "resolve_stream_jump_min",
     "stream_jump_damping_scope",
@@ -421,34 +422,87 @@ def resolve_s2a_adaptive_bands(
     return hold_band, jump_band
 
 
+def resolve_s2a_chart_rate_adaptive_bands(
+    difficulty: str,
+    predicted_chart_rates: tuple[float, float] | None,
+    *,
+    stage2a_posteriors: np.ndarray | None = None,
+    hold_margin: float = S2A_ADAPTIVE_HOLD_MARGIN,
+    jump_margin: float = S2A_ADAPTIVE_JUMP_MARGIN,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Build difficulty-bounded bands from auxiliary ``(jump_rate, hold_rate)`` head.
+
+    Falls back to :func:`resolve_s2a_adaptive_bands` when ``predicted_chart_rates``
+    is ``None`` or non-finite.
+    """
+    if predicted_chart_rates is None or len(predicted_chart_rates) != 2:
+        return resolve_s2a_adaptive_bands(difficulty, stage2a_posteriors)
+    j_rate = float(predicted_chart_rates[0])
+    h_rate = float(predicted_chart_rates[1])
+    if not (math.isfinite(j_rate) and math.isfinite(h_rate)):
+        return resolve_s2a_adaptive_bands(difficulty, stage2a_posteriors)
+    key = str(difficulty).strip().lower()
+    (h_floor, h_ceil), (j_floor, j_ceil) = S2A_ADAPTIVE_HUMAN_BOUNDS.get(
+        key, _S2A_ADAPTIVE_FALLBACK_HUMAN_BOUNDS
+    )
+    hold_band = _clamp_adaptive_interval(
+        float(np.clip(h_rate, 0.0, 1.0)),
+        margin=float(hold_margin),
+        min_width=S2A_ADAPTIVE_HOLD_MIN_WIDTH,
+        floor=h_floor,
+        ceiling=h_ceil,
+    )
+    jump_band = _clamp_adaptive_interval(
+        float(np.clip(j_rate, 0.0, 1.0)),
+        margin=float(jump_margin),
+        min_width=S2A_ADAPTIVE_JUMP_MIN_WIDTH,
+        floor=j_floor,
+        ceiling=j_ceil,
+    )
+    return hold_band, jump_band
+
+
 def resolve_s2a_jump_adaptive_bands(
     difficulty: str,
     stage2a_posteriors: np.ndarray | None,
+    *,
+    predicted_chart_rates: tuple[float, float] | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float]]:
     """Keep exact ``cp0_hihold2`` hold bands and ``jump_min`` while adapting ``jump_max``.
 
     Widens ``jump_max`` upward (bounded by ``S2A_JUMP_MAX_CEILING_BY_DIFF``)
     when Stage-2A predicts a jump-heavy song so bell/chorus jump bursts are not
     pushed down at ``8.5%``, without touching hold bands or weakening ``jump_min``.
+    When ``predicted_chart_rates`` is provided (opt-in auxiliary chart-rate head),
+    its finite ``target_jump_rate`` overrides the posterior mean; default ``None``
+    is bit-exact with shipped ``cp0_hihold2_s2ajmp``.
     """
     key = str(difficulty).strip().lower()
     hold_band, (j_min, j_max) = CP0_HIHOLD2_PAD_NOTE_KIND_BANDS.get(
         key, _UNKNOWN_DIFF_FALLBACK_BANDS
     )
-    if stage2a_posteriors is None:
-        return hold_band, (j_min, j_max)
-    arr = np.asarray(stage2a_posteriors, dtype=np.float64)
-    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < _S2A_MIN_ACTIVE_KINDS:
-        return hold_band, (j_min, j_max)
-    cols = arr[:, :_S2A_MIN_ACTIVE_KINDS]
-    valid_rows = np.all(np.isfinite(cols), axis=1)
-    if not bool(np.any(valid_rows)):
-        return hold_band, (j_min, j_max)
-    valid_cols = cols[valid_rows]
-    row_max = np.max(valid_cols, axis=1, keepdims=True)
-    exp_v = np.exp(valid_cols - row_max)
-    probs = exp_v / np.maximum(np.sum(exp_v, axis=1, keepdims=True), _S2A_SOFTMAX_EPS)
-    mean_jump = float(np.mean(probs[:, _S2A_PROB_COL_JUMP]))
+    mean_jump: float | None = None
+    if predicted_chart_rates is not None and len(predicted_chart_rates) == 2:
+        cand_j = float(predicted_chart_rates[0])
+        if math.isfinite(cand_j):
+            mean_jump = float(np.clip(cand_j, 0.0, 1.0))
+    if mean_jump is None:
+        if stage2a_posteriors is None:
+            return hold_band, (j_min, j_max)
+        arr = np.asarray(stage2a_posteriors, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < _S2A_MIN_ACTIVE_KINDS:
+            return hold_band, (j_min, j_max)
+        cols = arr[:, :_S2A_MIN_ACTIVE_KINDS]
+        valid_rows = np.all(np.isfinite(cols), axis=1)
+        if not bool(np.any(valid_rows)):
+            return hold_band, (j_min, j_max)
+        valid_cols = cols[valid_rows]
+        row_max = np.max(valid_cols, axis=1, keepdims=True)
+        exp_v = np.exp(valid_cols - row_max)
+        probs = exp_v / np.maximum(
+            np.sum(exp_v, axis=1, keepdims=True), _S2A_SOFTMAX_EPS
+        )
+        mean_jump = float(np.mean(probs[:, _S2A_PROB_COL_JUMP]))
     j_ceil = S2A_JUMP_MAX_CEILING_BY_DIFF.get(key, _S2A_JUMP_MAX_FALLBACK_CEILING)
     eff_j_max = max(
         float(j_max),
@@ -465,6 +519,7 @@ def resolve_pad_rate_control_spec(
     *,
     bands: str | None = None,
     stage2a_posteriors: np.ndarray | None = None,
+    predicted_chart_rates: tuple[float, float] | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float], int]:
     """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
     key = str(difficulty).strip().lower()
@@ -472,9 +527,20 @@ def resolve_pad_rate_control_spec(
         _ACTIVE_RATE_CONTROL_BANDS.get() if bands is None else bands
     )
     if band_mode == S2A_ADAPTIVE_BANDS_NAME:
-        hold_band, jump_band = resolve_s2a_adaptive_bands(key, stage2a_posteriors)
+        if predicted_chart_rates is not None:
+            hold_band, jump_band = resolve_s2a_chart_rate_adaptive_bands(
+                key,
+                predicted_chart_rates,
+                stage2a_posteriors=stage2a_posteriors,
+            )
+        else:
+            hold_band, jump_band = resolve_s2a_adaptive_bands(key, stage2a_posteriors)
     elif band_mode == CP0_HIHOLD2_S2AJMP_BANDS_NAME:
-        hold_band, jump_band = resolve_s2a_jump_adaptive_bands(key, stage2a_posteriors)
+        hold_band, jump_band = resolve_s2a_jump_adaptive_bands(
+            key,
+            stage2a_posteriors,
+            predicted_chart_rates=predicted_chart_rates,
+        )
     else:
         band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
         hold_band, jump_band = band_table.get(key, _UNKNOWN_DIFF_FALLBACK_BANDS)
@@ -549,12 +615,14 @@ class NoteKindRateController:
         stream_jump_damping: float | None = None,
         fast_stream_dt_sec: float | None = None,
         stage2a_posteriors: np.ndarray | None = None,
+        predicted_chart_rates: tuple[float, float] | None = None,
     ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
             difficulty,
             bands=bands,
             stage2a_posteriors=stage2a_posteriors,
+            predicted_chart_rates=predicted_chart_rates,
         )
         h_min, h_max = resolve_s1_hold_rate_bands(
             h_min,

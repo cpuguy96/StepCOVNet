@@ -27,15 +27,52 @@ class KindPlannerChartInput:
     meter: float
     target_density: float
     stems48: np.ndarray | None = None
+    accomp_hpss48: np.ndarray | None = None
+    spectral48_44k: np.ndarray | None = None
     song_muq: np.ndarray | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class KindPlannerPrediction:
+    """Full batched prediction for one chart including optional chart-level rates."""
+
+    p_hs: np.ndarray
+    p_he: np.ndarray
+    p_jump: np.ndarray
+    posteriors: np.ndarray
+    predicted_chart_rates: tuple[float, float] | None = None
+
+
+def _resolve_slot48_beats(
+    beat_grid: Any,
+    times_sec: np.ndarray,
+    default_beats: np.ndarray,
+) -> np.ndarray:
+    bt = getattr(beat_grid, "beat_times", None)
+    if bt is not None and len(bt) > 0:
+        return np.asarray(
+            beat_grid.times_to_beats(times_sec, anchor_time_sec=float(bt[0])),
+            dtype=np.float64,
+        )
+    return default_beats
 
 
 def _prepare_chart_features(
     item: KindPlannerChartInput,
     *,
     use_stems48: bool,
+    use_accomp_hpss48: bool,
+    use_spectral48_44k: bool,
+    drop_raw_meter: bool,
+    use_pack_invariant_rhythm: bool,
     muq_disk_cache: dict[str, np.ndarray],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+]:
     t = np.asarray(item.times_sec, dtype=np.float64).reshape(-1)
     beats = np.asarray(item.beat_grid.times_to_beats(t), dtype=np.float64)
     bpm = float(item.beat_grid.bpm)
@@ -55,7 +92,11 @@ def _prepare_chart_features(
             else item.song_muq
         )
 
-    stems_beats = beats
+    slot_beats = (
+        _resolve_slot48_beats(item.beat_grid, t, beats)
+        if (use_stems48 or use_accomp_hpss48 or use_spectral48_44k)
+        else beats
+    )
     st_feats: np.ndarray | None = None
     if use_stems48:
         if item.stems48 is None:
@@ -63,39 +104,55 @@ def _prepare_chart_features(
                 "KindPlanner checkpoint requires stems48; pass beat_grid-aligned stems48 explicitly "
                 "(never load GT-grid .stems48_44k.npy during live E2E)."
             )
-        st_arr = np.asarray(item.stems48)
-        if (
-            st_arr.ndim != 3
-            or int(st_arr.shape[1]) != 48
-            or int(st_arr.shape[2]) != feat.STEMS48_44K_DIM
-        ):
-            raise ValueError(
-                f"Expected beat_grid-aligned stems48 shape (n_beats, 48, "
-                f"{feat.STEMS48_44K_DIM}), got {st_arr.shape!r}"
-            )
-        bt = getattr(item.beat_grid, "beat_times", None)
-        if bt is not None and len(bt) > 0:
-            if int(st_arr.shape[0]) != int(len(bt)):
-                raise ValueError(
-                    f"stems48 n_beats ({int(st_arr.shape[0])}) does not match "
-                    f"beat_grid.n_beats ({int(len(bt))}); pass beat_grid-aligned stems48."
-                )
-            stems_beats = np.asarray(
-                item.beat_grid.times_to_beats(t, anchor_time_sec=float(bt[0])),
-                dtype=np.float64,
-            )
-        st_feats = feat.extract_stems48_step_features(st_arr, stems_beats)
+        st_arr = kind_planner.model._validate_slot48_array(
+            item.stems48,
+            name="stems48",
+            expected_channels=feat.STEMS48_44K_DIM,
+            beat_grid=item.beat_grid,
+        )
+        st_feats = feat.extract_stems48_step_features(st_arr, slot_beats)
 
-    base_r = feat.extract_rhythm_features(
+    hp_feats: np.ndarray | None = None
+    if use_accomp_hpss48:
+        if item.accomp_hpss48 is None:
+            raise ValueError(
+                "KindPlanner checkpoint requires accomp_hpss48; pass beat_grid-aligned "
+                "accomp_hpss48 explicitly (never load GT-grid .accomp_hpss48.npy during live E2E)."
+            )
+        hp_arr = kind_planner.model._validate_slot48_array(
+            item.accomp_hpss48,
+            name="accomp_hpss48",
+            expected_channels=feat.ACCOMP_HPSS48_DIM,
+            beat_grid=item.beat_grid,
+        )
+        hp_feats = feat.extract_accomp_hpss48_step_features(hp_arr, slot_beats)
+
+    sp_feats: np.ndarray | None = None
+    if use_spectral48_44k:
+        if item.spectral48_44k is None:
+            raise ValueError(
+                "KindPlanner checkpoint requires spectral48_44k; pass beat_grid-aligned "
+                "spectral48_44k explicitly (never load GT-grid .spectral48_44k.npy during live E2E)."
+            )
+        sp_arr = kind_planner.model._validate_slot48_array(
+            item.spectral48_44k,
+            name="spectral48_44k",
+            expected_channels=feat.SPECTRAL48_44K_DIM,
+            beat_grid=item.beat_grid,
+        )
+        sp_feats = feat.extract_spectral48_44k_step_features(sp_arr, slot_beats)
+
+    rhythm = feat.build_step_rhythm_matrix(
         beats,
         t,
+        muq_arr,
         difficulty=item.difficulty,
         meter=float(item.meter),
         bpm=bpm,
         density=float(item.target_density),
+        drop_raw_meter=drop_raw_meter,
+        use_pack_invariant_rhythm=use_pack_invariant_rhythm,
     )
-    sus_r = feat.extract_muq_sustain_scalars(muq_arr, t)
-    rhythm = np.concatenate([base_r, sus_r], axis=1)
     n_frames = int(muq_arr.shape[0])
     f_idx = np.clip(
         np.rint(t / float(s2_const.MEL_HOP_SEC)).astype(np.int64),
@@ -103,34 +160,35 @@ def _prepare_chart_features(
         max(0, n_frames - 1),
     )
     muq_feats = feat.extract_muq_unique_frames(muq_arr, f_idx)
-    return rhythm, muq_feats, st_feats
+    return rhythm, muq_feats, st_feats, hp_feats, sp_feats
 
 
 @torch.no_grad()
-def predict_charts_kind_priors_and_posteriors_batched(
+def predict_charts_kind_outputs_batched(
     ckpt_path: str | pathlib.Path,
     items: collections.abc.Sequence[KindPlannerChartInput],
     *,
     device: str | torch.device | None = None,
     batch_size: int = 32,
-) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Run length-sorted batched Stage-2A inference matching per-chart outputs exactly."""
+) -> list[KindPlannerPrediction]:
+    """Run length-sorted batched Stage-2A inference returning rich predictions."""
     n_items = len(items)
     if n_items == 0:
         return []
-    results: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None] = [
-        None
-    ] * n_items
+    results: list[KindPlannerPrediction | None] = [None] * n_items
     non_empty_indices: list[tuple[int, int]] = []
     for idx, item in enumerate(items):
         n_steps = int(np.asarray(item.times_sec).size)
         if n_steps == 0:
             empty = np.zeros((0,), dtype=np.float32)
-            results[idx] = (
-                empty,
-                empty,
-                empty,
-                np.zeros((0, kind_planner.STAGE2A_POSTERIOR_DIM), dtype=np.float32),
+            results[idx] = KindPlannerPrediction(
+                p_hs=empty,
+                p_he=empty,
+                p_jump=empty,
+                posteriors=np.zeros(
+                    (0, kind_planner.STAGE2A_POSTERIOR_DIM), dtype=np.float32
+                ),
+                predicted_chart_rates=None,
             )
         else:
             non_empty_indices.append((idx, n_steps))
@@ -144,16 +202,36 @@ def predict_charts_kind_priors_and_posteriors_batched(
     )
     model = kind_planner.load_kind_planner(ckpt_path, dev)
     use_stems48 = bool(model.cfg.use_stems48)
+    use_accomp_hpss48 = bool(model.cfg.use_accomp_hpss48)
+    use_spectral48_44k = bool(model.cfg.use_spectral48_44k)
+    drop_raw_meter = bool(model.cfg.drop_raw_meter)
+    use_pack_invariant_rhythm = bool(model.cfg.use_pack_invariant_rhythm)
     muq_disk_cache: dict[str, np.ndarray] = {}
 
-    non_empty: list[tuple[int, int, np.ndarray, np.ndarray, np.ndarray | None]] = []
+    non_empty: list[
+        tuple[
+            int,
+            int,
+            np.ndarray,
+            np.ndarray,
+            np.ndarray | None,
+            np.ndarray | None,
+            np.ndarray | None,
+        ]
+    ] = []
     for idx, n_steps in non_empty_indices:
-        rhythm, muq_feats, st_feats = _prepare_chart_features(
+        rhythm, muq_feats, st_feats, hp_feats, sp_feats = _prepare_chart_features(
             items[idx],
             use_stems48=use_stems48,
+            use_accomp_hpss48=use_accomp_hpss48,
+            use_spectral48_44k=use_spectral48_44k,
+            drop_raw_meter=drop_raw_meter,
+            use_pack_invariant_rhythm=use_pack_invariant_rhythm,
             muq_disk_cache=muq_disk_cache,
         )
-        non_empty.append((idx, n_steps, rhythm, muq_feats, st_feats))
+        non_empty.append(
+            (idx, n_steps, rhythm, muq_feats, st_feats, hp_feats, sp_feats)
+        )
 
     non_empty.sort(key=lambda tup: tup[1])
     bs_cap = max(1, int(batch_size))
@@ -172,19 +250,37 @@ def predict_charts_kind_priors_and_posteriors_batched(
             first_st = chunk[0][4]
             assert first_st is not None
             s_pad = np.zeros((bsz, max_len, int(first_st.shape[1])), dtype=np.float32)
+        h_pad: np.ndarray | None = None
+        if use_accomp_hpss48:
+            first_hp = chunk[0][5]
+            assert first_hp is not None
+            h_pad = np.zeros((bsz, max_len, int(first_hp.shape[1])), dtype=np.float32)
+        sp_pad: np.ndarray | None = None
+        if use_spectral48_44k:
+            first_sp = chunk[0][6]
+            assert first_sp is not None
+            sp_pad = np.zeros((bsz, max_len, int(first_sp.shape[1])), dtype=np.float32)
 
-        for b_i, (_orig_i, n_steps, r_arr, m_arr, st_arr) in enumerate(chunk):
+        for b_i, (_orig_i, n_steps, r_arr, m_arr, st_arr, hp_arr, sp_arr) in enumerate(
+            chunk
+        ):
             r_pad[b_i, :n_steps] = r_arr
             m_pad[b_i, :n_steps] = m_arr
             valid_pad[b_i, :n_steps] = True
             if s_pad is not None and st_arr is not None:
                 s_pad[b_i, :n_steps] = st_arr
+            if h_pad is not None and hp_arr is not None:
+                h_pad[b_i, :n_steps] = hp_arr
+            if sp_pad is not None and sp_arr is not None:
+                sp_pad[b_i, :n_steps] = sp_arr
 
         r_t = torch.from_numpy(r_pad).to(dev)
         m_t = torch.from_numpy(m_pad).to(dev)
         v_t = torch.from_numpy(valid_pad).to(dev)
         s_t = torch.from_numpy(s_pad).to(dev) if s_pad is not None else None
-        out = model(r_t, m_t, valid_mask=v_t, stems=s_t)
+        h_t = torch.from_numpy(h_pad).to(dev) if h_pad is not None else None
+        sp_t = torch.from_numpy(sp_pad).to(dev) if sp_pad is not None else None
+        out = model(r_t, m_t, valid_mask=v_t, stems=s_t, accomp_hpss=h_t, spectral=sp_t)
 
         log_p4_b = (
             fn.log_softmax(out["kind_logits"].float(), dim=-1)
@@ -202,7 +298,12 @@ def predict_charts_kind_priors_and_posteriors_batched(
         logit_jmp_b = (
             out["is_jump_logits"].float().cpu().numpy().astype(np.float32, copy=False)
         )
-        for b_i, (orig_i, n_steps, _r, _m, _s) in enumerate(chunk):
+        chart_rates_b: np.ndarray | None = None
+        if "chart_rate_logits" in out:
+            chart_rates_b = (
+                torch.sigmoid(out["chart_rate_logits"].float()).cpu().numpy()
+            )
+        for b_i, (orig_i, n_steps, _r, _m, _s, _h, _sp) in enumerate(chunk):
             lp = log_p4_b[b_i, :n_steps]
             ha = logit_ha_b[b_i, :n_steps]
             lj = logit_jmp_b[b_i, :n_steps]
@@ -211,12 +312,40 @@ def predict_charts_kind_priors_and_posteriors_batched(
                 1.0 / (1.0 + np.exp(-np.clip(lj.astype(np.float64), -40.0, 40.0)))
             ).astype(np.float32)
             posteriors = kind_planner.pack_stage2a_posteriors(lp, ha)
-            results[orig_i] = (p4[:, 2], p4[:, 3], p_jmp, posteriors)
+            cr = (
+                (float(chart_rates_b[b_i, 0]), float(chart_rates_b[b_i, 1]))
+                if chart_rates_b is not None
+                else None
+            )
+            results[orig_i] = KindPlannerPrediction(
+                p_hs=p4[:, 2],
+                p_he=p4[:, 3],
+                p_jump=p_jmp,
+                posteriors=posteriors,
+                predicted_chart_rates=cr,
+            )
 
     return [r for r in results if r is not None]
 
 
+@torch.no_grad()
+def predict_charts_kind_priors_and_posteriors_batched(
+    ckpt_path: str | pathlib.Path,
+    items: collections.abc.Sequence[KindPlannerChartInput],
+    *,
+    device: str | torch.device | None = None,
+    batch_size: int = 32,
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Run length-sorted batched Stage-2A inference matching per-chart outputs exactly."""
+    preds = predict_charts_kind_outputs_batched(
+        ckpt_path, items, device=device, batch_size=batch_size
+    )
+    return [(p.p_hs, p.p_he, p.p_jump, p.posteriors) for p in preds]
+
+
 __all__ = [
     "KindPlannerChartInput",
+    "KindPlannerPrediction",
+    "predict_charts_kind_outputs_batched",
     "predict_charts_kind_priors_and_posteriors_batched",
 ]

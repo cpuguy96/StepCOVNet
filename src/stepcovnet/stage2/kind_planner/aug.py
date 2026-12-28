@@ -7,6 +7,8 @@ import math
 import numpy as np
 import torch
 
+from stepcovnet.stage2.kind_planner import features as kp_feat
+
 # Exact rhythm feature column indices from kind_planner_features.py:
 COL_DT_PREV_B: int = 0
 COL_DT_NEXT_B: int = 1
@@ -293,6 +295,16 @@ def apply_s1_grid_augmentation(
         new_pb = np.maximum(dt_pb * scale_p, 0.0)
         new_nb = np.maximum(dt_nb * scale_n, 0.0)
         _write_dt_cols(cur_r, new_pb, new_nb, new_ps, new_ns)
+
+    if cur_r.shape[1] >= kp_feat.RHYTHM_PACK_INVARIANT_FEATURE_DIM:
+        dt_nb = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
+        log_bpm_norm = float(cur_r[0, kp_feat.RHYTHM_FEATURE_DIM])
+        dt_inner = dt_nb[:-1] if cur_r.shape[0] > 1 else np.zeros(0, dtype=np.float32)
+        cur_r[
+            :, kp_feat.RHYTHM_FEATURE_DIM : kp_feat.RHYTHM_PACK_INVARIANT_FEATURE_DIM
+        ] = kp_feat.extract_pack_invariant_from_dt_beats(
+            dt_inner, n_steps=int(cur_r.shape[0]), log_bpm_norm=log_bpm_norm
+        )
 
     return cur_r, cur_m, cur_k, cur_h, cur_j, cur_s
 
