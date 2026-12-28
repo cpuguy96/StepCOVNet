@@ -12,6 +12,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Onset evaluation & metrics** | [onset-evaluation](.agents/skills/onset-evaluation/SKILL.md) · [ONSET_METRICS.md](docs/research/ONSET_METRICS.md) |
 | **Dataset prep / recreating training data** | [DATASET_PREP_PIPELINE.md](docs/research/DATASET_PREP_PIPELINE.md) · [TRAINING_DATA_SETUP.md](docs/research/TRAINING_DATA_SETUP.md) |
 | **GPU / TPU training — Colab (preferred) or WSL** | [colab-gpu-stepcovnet](.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [wsl-gpu-stepcovnet](.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
+| **New machine / travel laptop setup & Drive workspace sync** | [colab-gpu-stepcovnet](.agents/skills/colab-gpu-stepcovnet/SKILL.md) → [bootstrap-and-sync.md](.agents/skills/colab-gpu-stepcovnet/references/bootstrap-and-sync.md) |
 | **Repo layout** (`src/`, `scripts/`, `configs/`, data) | [project-layout.md](docs/agents/project-layout.md) |
 | **Git, commits, CI & PR hygiene** | [git-and-ci.md](.agents/rules/git-and-ci.md) |
 | **Python env, style & tests** | [python-env.md](.agents/rules/python-env.md) · [python-style.md](.agents/rules/python-style.md) · [python-tests.md](.agents/rules/python-tests.md) |
@@ -19,7 +20,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Continuous RSI & self-improvement (all tasks)** | [continuous-rsi.md](.agents/rules/continuous-rsi.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) |
 | **Research doc schemas** | [docs-and-research.md](.agents/rules/docs-and-research.md) |
 | **Steering correction / brain audit / evals** | [steering-capture.md](.agents/rules/steering-capture.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
-| **Website & Desktop Studio UI / UX (`web/`)** | [web-ui-design](.agents/skills/web-ui-design/SKILL.md) |
+| **Website, Desktop Studio & architecture SVG (`web/`, `resources/architecture.svg`)** | [web-ui-design](.agents/skills/web-ui-design/SKILL.md) |
 | **Brand identity, logos, favicons & app icons** | [brand-identity-iconography](.agents/skills/brand-identity-iconography/SKILL.md) |
 | **Swarm model tiering (Orchestrator)** | [swarm-models.md](.agents/rules/swarm-models.md) |
 

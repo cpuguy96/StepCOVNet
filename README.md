@@ -30,7 +30,7 @@
 | **Ready-to-play export** | Complete StepMania / ITGmania song folders (`.sm`, audio, `#JACKET` art, preview, `Beginner`–`Challenge`). |
 | **Built for pad play** | Musically timed holds, rolls & jumps, ergonomic footwork guardrails, and verified conflict-free, playable patterns. |
 | **Zero-setup inference** | Built-in **Beat This!** beat tracking (`librosa` fallback), versioned `champion` & `fast` presets (`configs/generation/`), CLI, GUI, or portable desktop app. |
-| **Two-stage PyTorch stack** | Beat-aligned self-supervised audio & stem step placement → symmetry-aware autoregressive arrow selection (architecture & latest benchmarks in [paper/main.pdf](paper/main.pdf) and [EXPERIMENT_LOG.md](docs/research/EXPERIMENT_LOG.md)). |
+| **Two-tier PyTorch stack** | Shared per-song perception (`48/beat`) → Stage 1 timing, Stage 2A note-kind planning, Stage 2B arrow selection & Best-of-8 verification ([paper](paper/main.pdf) · [log](docs/research/EXPERIMENT_LOG.md)). |
 
 ## Quick Start
 
@@ -56,7 +56,7 @@ python scripts/generate.py \
   --output_dir "output/StepMania_Songs"
 ```
 
-Missing checkpoints for `--preset champion` or `--preset fast` are downloaded and SHA-256 verified automatically from the public GitHub `weights` release (disable with `--no-auto_download_preset` or `HF_HUB_OFFLINE=1`; maintainers with a private `rclone` mirror can still use `python scripts/sync_generation_models.py --pull`). Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder, or `--preset fast` for low-VRAM solo inference (`--list_presets` to inspect active bundles under `configs/generation/`). Leaving `--preset` omitted falls back to auto-downloaded default single models. After `pip install .`, you can also invoke `stepcovnet-generate` (and `stepcovnet-desktop`) directly from `PATH`.
+Missing checkpoints for `--preset champion` or `--preset fast` auto-download with SHA-256 verification from the public GitHub `weights` release (disable via `--no-auto_download_preset` or `HF_HUB_OFFLINE=1`; private `rclone` mirror: `python scripts/sync_generation_models.py --pull`). Use `--preset fast` for single-take low-VRAM inference (`--list_presets` to inspect `configs/generation/`), or `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file. After `pip install .`, `stepcovnet-generate` and `stepcovnet-desktop` are also on `PATH`.
 
 **Desktop App (Native Installer or From Source):**
 
@@ -129,6 +129,11 @@ python scripts/build_portable_bundle.py --platform linux-x64 --download-uv
 <p align="center">
   <img src="resources/architecture.svg" alt="StepCOVNet End-to-End Architecture" width="100%" />
 </p>
+
+| Preset | Models | Mode | Stack |
+| :--- | :--- | :--- | :--- |
+| **`champion`** ([config](configs/generation/champion.json)) | 18 choreography models | `Best-of-8` | Stage 1 & 2B ensembles · Stage 2A planner · GRU MetaStacker |
+| **`fast`** ([config](configs/generation/fast.json)) | 3 choreography models | `Single take` | Shared ensemble-distilled Stage 1 & 2B · Solo Stage 2A |
 
 ## Training & Evaluation
 

@@ -23,8 +23,8 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 | DDC placement on original Fraxtil | `configs/baselines/placement_fraxtil.json` |
 | Stage-2 DDC selection (`All-PAD`) | `configs/baselines/ddc_selection_256u_allpad_plateau80.json` |
 | Stage-2 ITGPT selection (`Fraxtil`) | `configs/baselines/itgpt_mert_pad_ft_fraxtil_orig.json` |
-| Generation champion preset (`CLI` / `UI`) | `configs/generation/champion.json` (`--preset default` / `--preset champion`) |
-| Generation fast solo preset (`CLI` / `UI`) | `configs/generation/fast.json` (`--preset fast`) |
+| Generation champion preset (`CLI` / `UI`, 18 choreography models · Best-of-8) | `configs/generation/champion.json` (`--preset default` / `--preset champion`) |
+| Generation fast preset (`CLI` / `UI`, 3 choreography models · shared ensemble-distilled Stage 1 & 2B + solo Stage 2A · Single take) | `configs/generation/fast.json` (`--preset fast`) |
 | Sync preset `.pt` weights across machines | `python scripts/sync_generation_models.py --push` / `--pull` / `--verify` |
 
 ## Onset timing metrics

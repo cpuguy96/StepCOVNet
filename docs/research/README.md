@@ -8,7 +8,7 @@ Lab notebook and paper-oriented notes for StepCOVNet research (onset detection a
 
 | File                                                                       | Role                                                          |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md)                       | **North star** — two-stage pure-PyTorch pipeline (PRE → Stage 1 Placement → Stage 2 Selection → POST → METRICS) |
+| [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md)                       | **North star** — two-tier pure-PyTorch pipeline (Tier 1 Perception → Stage 1 Placement → Stage 2A Planner → Stage 2B Selection → Best-of-8 Verifier) |
 | [ONSET_METRICS.md](ONSET_METRICS.md)                                       | **Metrics** — `M-slot48`, `M-ddc-20ms`, `M-event-20ms`, `M-grounding`, `timing_match` |
 | [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md)                     | **Training logs** — TensorBoard scalars and checkpoint gates across PyTorch trainers |
 | [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md)               | **Offline eval** — placement, raw-audio (`Beat This!` vs Oracle), selection, and scoreboards |

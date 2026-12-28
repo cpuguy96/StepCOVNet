@@ -651,3 +651,189 @@ def test_new_journal_entries_include_root_cause() -> None:
     assert not errors, "Journal root-cause / artifact gate failed:\n" + "\n".join(
         errors
     )
+
+
+def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
+    """Keep architecture SVG, README, PIPELINE_ARCHITECTURE, configs README & web synced with live presets."""
+    import json
+
+    champ = json.loads(
+        (REPO_ROOT / "configs/generation/champion.json").read_text(encoding="utf-8")
+    )
+    fast = json.loads(
+        (REPO_ROOT / "configs/generation/fast.json").read_text(encoding="utf-8")
+    )
+
+    champ_total = (
+        len(champ["stage1"]["models"])
+        + int(bool(champ["stage2"]["decoding"].get("selection_kind_planner_path")))
+        + len(champ["stage2"]["models"])
+        + int(bool(champ["stage2"].get("meta_stacker_path")))
+    )
+    fast_total = (
+        len(fast["stage1"]["models"])
+        + int(bool(fast["stage2"]["decoding"].get("selection_kind_planner_path")))
+        + len(fast["stage2"]["models"])
+        + int(bool(fast["stage2"].get("meta_stacker_path")))
+    )
+    champ_bon = int(champ["stage2"]["decoding"]["selection_best_of_n"])
+    fast_bon = int(fast["stage2"]["decoding"]["selection_best_of_n"])
+    assert fast_bon == 1
+
+    # Verify live shared KD-student lineage for Fast Stage 1 & 2B + unshared solo Stage 2A
+    sha64_re = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+    fast_s1 = fast["stage1"]["models"][0]
+    fast_s2 = fast["stage2"]["models"][0]
+    assert sha64_re.match(str(fast_s1.get("sha256", "")))
+    assert sha64_re.match(str(fast_s2.get("sha256", "")))
+    assert any(
+        m["path"] == fast_s1["path"] and m["sha256"] == fast_s1["sha256"]
+        for m in champ["stage1"]["models"]
+    )
+    assert any(
+        m["path"] == fast_s2["path"] and m["sha256"] == fast_s2["sha256"]
+        for m in champ["stage2"]["models"]
+    )
+    s1_cfg = json.loads(
+        (
+            REPO_ROOT
+            / "configs/stage1"
+            / f"{pathlib.Path(fast_s1['path']).parent.name}.json"
+        ).read_text(encoding="utf-8")
+    )
+    s2_cfg = json.loads(
+        (
+            REPO_ROOT
+            / "configs/stage2"
+            / f"{pathlib.Path(fast_s2['path']).parent.name}.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert s1_cfg["run"]["kd_teacher_probs_path"]
+    assert float(s1_cfg["run"]["kd_loss_weight"]) > 0
+    assert s2_cfg["run"]["kd_teacher_logits_path"]
+    assert float(s2_cfg["run"]["kd_kl_weight"]) > 0
+    assert (
+        fast["stage2"]["decoding"]["selection_kind_planner_path"]
+        != champ["stage2"]["decoding"]["selection_kind_planner_path"]
+    )
+    assert (
+        fast["stage2"]["kind_planner_sha256"] != champ["stage2"]["kind_planner_sha256"]
+    )
+
+    def _find_distillation_overclaim(text: str) -> str | None:
+        direct_re = re.compile(
+            r"\b(?:"
+            r"single-pass\s+champion|"
+            r"single\s+take\s*\([^)]*distill(?:ed|s|ing)?|"
+            r"all\s+(?:3|three)\b[^\n|.;·]*distill(?:ed|s|ing)?|"
+            r"(?:3|three)\s+(?:choreography\s+)?models[^\n|.;·]*\ball\s+distill(?:ed|s|ing)?|"
+            r"(?:3|three)\s+distilled\s+(?:choreography\s+)?models|"
+            r"distill(?:ed|s|ing)?\s+(?:all|every|full|entire|best-of-\d+|verifier|planner)|"
+            r"(?:best-of-\d+|verifier)(?:\s+\w+){0,2}\s+(?:is\s+|are\s+)?distilled"
+            r")\b",
+            re.IGNORECASE,
+        )
+        m = direct_re.search(text)
+        if m:
+            return m.group(0)
+        # Clause-level Stage-2A check: reject any clause claiming Stage 2A is distilled
+        # unless Stage 2A is explicitly qualified as solo/unshared/not-distilled.
+        for clause in re.split(r"[.;|\n·]+", text):
+            if not re.search(r"\bdistill(?:ed|s|ing)?\b", clause, re.IGNORECASE):
+                continue
+            if re.search(
+                r"\b(?:stage\s*)?2a\b", clause, re.IGNORECASE
+            ) and not re.search(
+                r"\b(?:solo|unshared|not\s+distill(?:ed|s|ing)?|alongside\s+a\s+solo)\b",
+                clause,
+                re.IGNORECASE,
+            ):
+                return clause.strip()
+        return None
+
+    # 1. Architecture SVG <-> web/public/paper/architecture.svg parity
+    svg_text = (REPO_ROOT / "resources/architecture.svg").read_text(encoding="utf-8")
+    pub_svg_path = REPO_ROOT / "web/public/paper/architecture.svg"
+    if pub_svg_path.is_file():
+        assert pub_svg_path.read_text(encoding="utf-8") == svg_text, (
+            "web/public/paper/architecture.svg drifted from resources/architecture.svg "
+            "(run `npm --prefix web run sync`)"
+        )
+    for token in (
+        f"{champ_total} choreography models",
+        f"Best-of-{champ_bon}",
+        f"{fast_total} choreography models",
+        "Single take",
+        "Distilled",
+        "Stage 1 &amp; 2B",
+        "Solo Stage 2A",
+    ):
+        assert token in svg_text, f"Missing {token!r} in resources/architecture.svg"
+    assert _find_distillation_overclaim(svg_text) is None
+
+    # 2. Root README.md parity
+    readme = _read_md_text(REPO_ROOT / "README.md")
+    assert "resources/architecture.svg" in readme
+    assert "Two-stage PyTorch stack" not in readme, (
+        "README.md still describes a stale Two-stage PyTorch stack"
+    )
+    for token in (
+        "Two-tier PyTorch stack",
+        "Stage 2A",
+        f"Best-of-{champ_bon}",
+        f"{champ_total} choreography models",
+        f"{fast_total} choreography models",
+        "shared ensemble-distilled Stage 1 & 2B",
+        "solo Stage 2A",
+        "Single take",
+    ):
+        assert token.lower() in readme.lower(), (
+            f"README.md out of sync with live architecture/presets: missing {token!r}"
+        )
+    assert _find_distillation_overclaim(readme) is None
+
+    # 3. North-star PIPELINE_ARCHITECTURE.md & docs/research/README.md parity
+    pipe_doc = _read_md_text(REPO_ROOT / "docs/research/PIPELINE_ARCHITECTURE.md")
+    assert pipe_doc.startswith("# Pipeline architecture — two-tier PyTorch pipeline")
+    assert "Motif v2" not in pipe_doc
+    for token in (
+        "Stage 2A",
+        "Motif v3",
+        "MetaStacker",
+        f"Best-of-{champ_bon}",
+        f"{champ_total} choreography models",
+        f"{fast_total} choreography models",
+        "configs/generation/champion.json",
+        "configs/generation/fast.json",
+        "shared ensemble-distilled Stage 1",
+    ):
+        assert token.lower() in pipe_doc.lower(), (
+            f"docs/research/PIPELINE_ARCHITECTURE.md missing {token!r}"
+        )
+    assert _find_distillation_overclaim(pipe_doc) is None
+
+    research_readme = _read_md_text(REPO_ROOT / "docs/research/README.md")
+    assert "two-stage pure-PyTorch pipeline" not in research_readme
+    assert "Stage 2A" in research_readme
+    assert _find_distillation_overclaim(research_readme) is None
+
+    # 4. configs/README.md parity
+    cfg_readme = _read_md_text(REPO_ROOT / "configs/README.md")
+    for token in (
+        f"{champ_total} choreography models",
+        f"Best-of-{champ_bon}",
+        f"{fast_total} choreography models",
+        "shared ensemble-distilled Stage 1 & 2B",
+        "solo Stage 2A",
+        "Single take",
+    ):
+        assert token.lower() in cfg_readme.lower(), (
+            f"configs/README.md missing {token!r}"
+        )
+    assert _find_distillation_overclaim(cfg_readme) is None
+
+    # 5. /paper interactive walkthrough parity (web/src/components/BenchmarkCharts.tsx)
+    bench_tsx = (REPO_ROOT / "web/src/components/BenchmarkCharts.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "A single shared pass generates all difficulty levels" not in bench_tsx
