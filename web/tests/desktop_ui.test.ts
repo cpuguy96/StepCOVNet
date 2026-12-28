@@ -53,7 +53,12 @@ import {
 } from "../desktop/components/WalkthroughOverlay";
 import { QueueView } from "../desktop/components/QueueView";
 import { StudioView } from "../desktop/components/StudioView";
-import { computeTooltipPlacement } from "../desktop/components/Tooltip";
+import {
+  INTERACTIVE_TARGET_SELECTOR,
+  computeTooltipPlacement,
+  isInteractiveTooltipTarget,
+  shouldOpenTooltipOnFocus,
+} from "../desktop/components/Tooltip";
 import {
   WAVEFORM_BAR_COUNT,
   buildSyntheticPeaks,
@@ -969,6 +974,103 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(rightClip.side).toBe("left");
     expect(rightClip.left).toBeLessThan(1200);
+
+    // Mouse-triggered focus after pointerdown must never flash a tooltip open before a popup;
+    // keyboard (:focus-visible) focus still opens tooltips cleanly, and clicking non-interactive
+    // info elements (metric cards, badges) keeps the tooltip readable instead of dismissing it.
+    const kbTarget = { matches: (sel: string) => sel === ":focus-visible" } as unknown as EventTarget;
+    const mouseTarget = { matches: () => false } as unknown as EventTarget;
+    expect(shouldOpenTooltipOnFocus(true, kbTarget)).toBe(false);
+    expect(shouldOpenTooltipOnFocus(false, mouseTarget)).toBe(false);
+    expect(shouldOpenTooltipOnFocus(false, kbTarget)).toBe(true);
+
+    // Verify the selector contract passed to Element.closest so dropping :not(:disabled),
+    // a[href], or aria-disabled guards fails immediately.
+    const selectorParts = INTERACTIVE_TARGET_SELECTOR.split(",").map((s) => s.trim());
+    expect(selectorParts).toContain("button:not(:disabled)");
+    expect(selectorParts).toContain("a[href]");
+    expect(selectorParts).toContain("input:not(:disabled)");
+    expect(selectorParts).toContain('[role="button"]:not([aria-disabled="true"])');
+    expect(selectorParts).toContain('[role="menuitem"]:not([aria-disabled="true"])');
+    expect(selectorParts).toContain('[role="tab"]:not([aria-disabled="true"])');
+
+    const observedSelectors: string[] = [];
+    const expectSelectorMatch = (result: Element | null) => ({
+      closest: (sel: string) => {
+        observedSelectors.push(sel);
+        return sel === INTERACTIVE_TARGET_SELECTOR ? result : null;
+      },
+    }) as unknown as EventTarget;
+
+    const fakeBtn = { tagName: "BUTTON", getAttribute: () => null } as unknown as Element;
+    const fakeAriaDisabledBtn = {
+      tagName: "BUTTON",
+      getAttribute: (name: string) => (name === "aria-disabled" ? "true" : null),
+    } as unknown as Element;
+    const fakeActiveLabel = {
+      tagName: "LABEL",
+      control: { disabled: false, matches: () => false, getAttribute: () => null },
+      getAttribute: () => null,
+    } as unknown as Element;
+    const fakeDisabledLabel = {
+      tagName: "LABEL",
+      control: { disabled: true, matches: (sel: string) => sel === ":disabled", getAttribute: () => null },
+      getAttribute: () => null,
+    } as unknown as Element;
+    const fakeFieldsetDisabledLabel = {
+      tagName: "LABEL",
+      control: { disabled: false, matches: (sel: string) => sel === ":disabled", getAttribute: () => null },
+      getAttribute: () => null,
+    } as unknown as Element;
+    const fakeAriaDisabledLabel = {
+      tagName: "LABEL",
+      control: {
+        disabled: false,
+        matches: () => false,
+        getAttribute: (name: string) => (name === "aria-disabled" ? "true" : null),
+      },
+      getAttribute: () => null,
+    } as unknown as Element;
+    const fakeUnboundLabel = {
+      tagName: "LABEL",
+      control: null,
+      getAttribute: () => null,
+    } as unknown as Element;
+    const fakeOutsideBtn = { tagName: "BUTTON", getAttribute: () => null } as unknown as Element;
+    const fakeTrigger = {
+      contains: (el: Element) =>
+        el === fakeBtn ||
+        el === fakeAriaDisabledBtn ||
+        el === fakeActiveLabel ||
+        el === fakeDisabledLabel ||
+        el === fakeFieldsetDisabledLabel ||
+        el === fakeAriaDisabledLabel ||
+        el === fakeUnboundLabel,
+    } as unknown as Element;
+    const clickableTarget = expectSelectorMatch(fakeBtn);
+    const textNodeInsideClickable = {
+      parentElement: expectSelectorMatch(fakeBtn),
+    } as unknown as EventTarget;
+    const ariaDisabledTarget = expectSelectorMatch(fakeAriaDisabledBtn);
+    const activeLabelTarget = expectSelectorMatch(fakeActiveLabel);
+    const disabledLabelTarget = expectSelectorMatch(fakeDisabledLabel);
+    const fieldsetDisabledLabelTarget = expectSelectorMatch(fakeFieldsetDisabledLabel);
+    const ariaDisabledLabelTarget = expectSelectorMatch(fakeAriaDisabledLabel);
+    const unboundLabelTarget = expectSelectorMatch(fakeUnboundLabel);
+    const outsideBoundaryTarget = expectSelectorMatch(fakeOutsideBtn);
+    const staticInfoTarget = expectSelectorMatch(null);
+    expect(isInteractiveTooltipTarget(clickableTarget, fakeTrigger)).toBe(true);
+    expect(isInteractiveTooltipTarget(textNodeInsideClickable, fakeTrigger)).toBe(true);
+    expect(isInteractiveTooltipTarget(activeLabelTarget, fakeTrigger)).toBe(true);
+    expect(isInteractiveTooltipTarget(ariaDisabledTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(disabledLabelTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(fieldsetDisabledLabelTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(ariaDisabledLabelTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(unboundLabelTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(outsideBoundaryTarget, fakeTrigger)).toBe(false);
+    expect(isInteractiveTooltipTarget(staticInfoTarget, fakeTrigger)).toBe(false);
+    expect(observedSelectors.length).toBe(10);
+    expect(observedSelectors.every((s) => s === INTERACTIVE_TARGET_SELECTOR)).toBe(true);
     expect(studioHtml).not.toContain("Auto-save");
     expect(studioHtml).toContain("Drop audio");
     expect(studioHtml).not.toContain('data-walkthrough-stage-preview="true"');

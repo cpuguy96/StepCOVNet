@@ -121,6 +121,7 @@ export function QuickPolish({
         <div className="grid grid-cols-2 flex-1 xl:flex-none gap-2 min-w-0">
           <Tooltip
             side="top"
+            disabled={editModalOpen}
             className="flex min-w-0"
             content="Edit song details, timing offset, preview clip, and cover, banner, or background art."
           >

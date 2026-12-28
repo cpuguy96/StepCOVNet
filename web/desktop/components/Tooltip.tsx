@@ -5,6 +5,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -45,6 +48,84 @@ export interface TooltipPlacement {
 const TOOLTIP_GAP_PX = 8;
 const VIEWPORT_MARGIN_PX = 10;
 const HOVER_DELAY_MS = 100;
+export const INTERACTIVE_TARGET_SELECTOR =
+  'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), label, [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="tab"]:not([aria-disabled="true"])';
+
+function resolveTargetElement(target: EventTarget | null): Element | null {
+  if (!target) return null;
+  if (typeof (target as { closest?: unknown }).closest === "function") {
+    return target as Element;
+  }
+  const parent = (target as { parentElement?: Element | null }).parentElement;
+  if (parent && typeof parent.closest === "function") {
+    return parent;
+  }
+  return null;
+}
+
+function isControlDisabled(control: unknown): boolean {
+  if (!control || typeof control !== "object") return true;
+  const ctrl = control as {
+    disabled?: boolean;
+    matches?: (selector: string) => boolean;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (ctrl.disabled) return true;
+  if (typeof ctrl.getAttribute === "function" && ctrl.getAttribute("aria-disabled") === "true") {
+    return true;
+  }
+  if (typeof ctrl.matches === "function") {
+    try {
+      if (ctrl.matches(":disabled")) return true;
+    } catch {
+      // Ignore environments without :disabled selector matching support.
+    }
+  }
+  return false;
+}
+
+export function isInteractiveTooltipTarget(
+  target: EventTarget | null,
+  boundary: Element | null = null,
+): boolean {
+  const el = resolveTargetElement(target);
+  if (!el) return false;
+  let match: Element | null = null;
+  try {
+    match = el.closest(INTERACTIVE_TARGET_SELECTOR);
+  } catch {
+    return false;
+  }
+  if (!match) return false;
+  if (boundary && !boundary.contains(match)) return false;
+  if (typeof match.getAttribute === "function" && match.getAttribute("aria-disabled") === "true") {
+    return false;
+  }
+  if (typeof match.tagName === "string" && match.tagName.toUpperCase() === "LABEL") {
+    const labelEl = match as HTMLLabelElement;
+    if ("control" in labelEl) {
+      return Boolean(labelEl.control && !isControlDisabled(labelEl.control));
+    }
+    return false;
+  }
+  return true;
+}
+
+export function shouldOpenTooltipOnFocus(
+  suppressPointerFocus: boolean,
+  target: EventTarget | null,
+): boolean {
+  if (suppressPointerFocus) return false;
+  const matchable = target as { matches?: (selector: string) => boolean } | null;
+  if (matchable && typeof matchable.matches === "function") {
+    try {
+      return matchable.matches(":focus-visible");
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
 
 export function computeTooltipPlacement(
   trigger: TooltipRect,
@@ -132,6 +213,7 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
+  const suppressFocusRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<TooltipPlacement | null>(null);
 
@@ -162,6 +244,49 @@ export function Tooltip({
     clearTimer();
     setOpen(true);
   }, [clearTimer, content, disabled]);
+
+  const handleMouseEnter = useCallback(() => {
+    suppressFocusRef.current = false;
+    scheduleOpen();
+  }, [scheduleOpen]);
+
+  const handleMouseLeave = useCallback(() => {
+    suppressFocusRef.current = false;
+    hide();
+  }, [hide]);
+
+  const handlePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLSpanElement>) => {
+      if (!isInteractiveTooltipTarget(e.target, triggerRef.current)) return;
+      suppressFocusRef.current = true;
+      hide();
+    },
+    [hide],
+  );
+
+  const handleClick = useCallback(
+    (e: ReactMouseEvent<HTMLSpanElement>) => {
+      if (!isInteractiveTooltipTarget(e.target, triggerRef.current)) return;
+      suppressFocusRef.current = true;
+      hide();
+    },
+    [hide],
+  );
+
+  const handleFocus = useCallback(
+    (e: FocusEvent<HTMLSpanElement>) => {
+      if (!shouldOpenTooltipOnFocus(suppressFocusRef.current, e.target)) {
+        return;
+      }
+      openImmediate();
+    },
+    [openImmediate],
+  );
+
+  const handleBlur = useCallback(() => {
+    suppressFocusRef.current = false;
+    hide();
+  }, [hide]);
 
   useEffect(() => {
     if (disabled || !content) {
@@ -248,11 +373,12 @@ export function Tooltip({
       data-tooltip={content}
       data-tooltip-label={label || undefined}
       aria-describedby={open ? tooltipId : undefined}
-      onMouseEnter={scheduleOpen}
-      onMouseLeave={hide}
-      onPointerDown={hide}
-      onFocus={openImmediate}
-      onBlur={hide}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onPointerDownCapture={handlePointerDown}
+      onClick={handleClick}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
       className={className}
     >
       {children}
