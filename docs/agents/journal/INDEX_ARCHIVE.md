@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261224-05](2026-12-24/JRN-20261224-05.md) | 2026-12-24 20:41:00 | steering | Enforce spatial signposting, Watch/Play Along mute symmetry, and quiet canvas restraint in web-ui-design |
 | [JRN-20261224-04](2026-12-24/JRN-20261224-04.md) | 2026-12-24 19:53:00 | steering | Enforce customer-facing public Research/UI hygiene, narrow PII consent scoping, and distilled web-ui-design skill |
 | [JRN-20261224-03](2026-12-24/JRN-20261224-03.md) | 2026-12-24 14:35:00 | steering | Enforce zero-PII newcomer UX sibling sweeps, question-form steering detection, and sentence-scoped ACT-DONT-ASK hook guards |
 | [JRN-20261224-02](2026-12-24/JRN-20261224-02.md) | 2026-12-24 12:12:00 | steering | Promote reference-free 5-dimension musicality & choreography metrics across audit_generated_charts and eval_e2e_charts with playtest-to-metric skill rule |
