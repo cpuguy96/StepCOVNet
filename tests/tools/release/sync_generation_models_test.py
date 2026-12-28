@@ -276,6 +276,14 @@ class SyncGenerationModelsTest(unittest.TestCase):
             gen_dir = root / "configs" / "generation"
             gen_dir.mkdir(parents=True)
             self.assertEqual(sync_mod.main(["--repo-root", str(root)]), 0)
+            with self.assertRaises(FileNotFoundError):
+                sync_mod._load_preset_manifest_json("default", presets_dir=gen_dir)
+            with self.assertRaises(FileNotFoundError):
+                sync_mod._load_preset_manifest_json("missing", presets_dir=gen_dir)
+            (gen_dir / "bad.json").write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                sync_mod._load_preset_manifest_json("bad", presets_dir=gen_dir)
+            (gen_dir / "bad.json").unlink()
             p_a = gen_dir / "a.json"
             p_b = gen_dir / "b.json"
             p_a.write_text(

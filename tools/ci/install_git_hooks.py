@@ -20,7 +20,15 @@ def _repo_root() -> pathlib.Path:
 def ensure_hooks_installed(
     repo_root: pathlib.Path, *, check_only: bool = False
 ) -> bool:
-    """Ensure ``core.hooksPath`` points to ``scripts/git_hooks`` and hooks are +x."""
+    """Ensure ``core.hooksPath`` points to ``scripts/git_hooks`` and hooks are ``+x``.
+
+    Args:
+        repo_root: Repository root directory.
+        check_only: Verify existing configuration without mutating git config.
+
+    Returns:
+        ``True`` if hooks are properly configured, ``False`` otherwise.
+    """
     hook_file = repo_root / EXPECTED_HOOKS_PATH / "pre-push"
     if not hook_file.is_file():
         print(f"Missing tracked hook file: {hook_file}", file=sys.stderr)
@@ -51,8 +59,10 @@ def ensure_hooks_installed(
             print(f"Git hooks active: core.hooksPath={current_val}")
         return ok
 
-    mode = hook_file.stat().st_mode
-    hook_file.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    for hook_name in ("pre-push", "post-commit", "post-merge"):
+        cand = repo_root / EXPECTED_HOOKS_PATH / hook_name
+        if cand.is_file():
+            cand.chmod(cand.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     res = subprocess.run(
         ["git", "config", "core.hooksPath", EXPECTED_HOOKS_PATH],
         cwd=repo_root,
@@ -69,7 +79,14 @@ def ensure_hooks_installed(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for installing or checking git hooks."""
+    """CLI entrypoint for installing or checking git hooks.
+
+    Args:
+        argv: Optional CLI argument list.
+
+    Returns:
+        ``0`` when hooks are installed/valid, ``1`` otherwise.
+    """
     parser = argparse.ArgumentParser(
         description="Configure git core.hooksPath to tracked scripts/git_hooks."
     )

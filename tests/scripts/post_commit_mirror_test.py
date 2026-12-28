@@ -155,3 +155,146 @@ class PostCommitMirrorHookTest(unittest.TestCase):
                 _git(repo, "config", "--get", "core.hooksPath"), str(hooks_dir)
             )
             self.assertEqual(_git(repo, "config", "--get", "user.name"), "Test User")
+
+    def test_drive_sync_hooks_opt_in_worktree_skip_mirror_guard_and_env_scrub(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            repo = root / "my repo"
+            repo.mkdir()
+            hooks_dir = root / "hooks"
+            hooks_dir.mkdir()
+            for hook in (POST_COMMIT_HOOK, POST_MERGE_HOOK):
+                dst = hooks_dir / hook.name
+                shutil.copy2(hook, dst)
+                dst.chmod(0o755)
+
+            marker_log = root / "hook_calls.log"
+            scripts_dir = repo / "scripts"
+            scripts_dir.mkdir()
+            (scripts_dir / "workspace_drive_sync.py").write_text(
+                "import os, pathlib, sys\n"
+                "leaked = sorted(k for k in os.environ if k.startswith('GIT_DIR') or k == 'GIT_INDEX_FILE')\n"
+                f"with pathlib.Path({str(marker_log)!r}).open('a') as f:\n"
+                "    f.write('workspace|' + '|'.join(sys.argv[1:]) + '|leaked=' + ','.join(leaked) + '\\n')\n",
+                encoding="utf-8",
+            )
+            (scripts_dir / "sync_generation_models.py").write_text(
+                "import os, pathlib, sys\n"
+                "leaked = sorted(k for k in os.environ if k.startswith('GIT_DIR') or k == 'GIT_INDEX_FILE')\n"
+                f"with pathlib.Path({str(marker_log)!r}).open('a') as f:\n"
+                "    f.write('models|' + '|'.join(sys.argv[1:]) + '|leaked=' + ','.join(leaked) + '\\n')\n",
+                encoding="utf-8",
+            )
+
+            env = {
+                **_clean_git_env(),
+                "HOME": str(root / "fake_home"),
+                "STEPCOVNET_MIRROR_SYNC_FOREGROUND": "1",
+                "STEPCOVNET_DRIVE_SYNC_FOREGROUND": "1",
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            _git(repo, "init", "-b", "master", env=env)
+            _git(repo, "config", "core.hooksPath", str(hooks_dir), env=env)
+            (repo / "README.md").write_text("v1\n", encoding="utf-8")
+            _git(repo, "add", "README.md", env=env)
+            # Opt-in disabled by default -> zero calls.
+            _git(repo, "commit", "-m", "init", env=env)
+            self.assertFalse(marker_log.exists())
+
+            # Enable repo-local stepcovnet.driveSync -> commit triggers workspace sync with exact repo path & scrubbed GIT_* env.
+            _git(
+                repo,
+                "config",
+                "--local",
+                "--bool",
+                "stepcovnet.driveSync",
+                "true",
+                env=env,
+            )
+            (repo / "README.md").write_text("v2\n", encoding="utf-8")
+            _git(repo, "commit", "-a", "-m", "v2", env=env)
+            calls = marker_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                calls,
+                [f"workspace|--sync|--repo-root|{repo.resolve()}|leaked="],
+            )
+
+            # STEPCOVNET_MIRROR_SYNCING=1 suppresses duplicate Drive sync.
+            marker_log.unlink()
+            (repo / "README.md").write_text("v2b\n", encoding="utf-8")
+            _git(
+                repo,
+                "commit",
+                "-a",
+                "-m",
+                "v2b",
+                env={**env, "STEPCOVNET_MIRROR_SYNCING": "1"},
+            )
+            self.assertFalse(marker_log.exists())
+
+            # Foreground mirror sync MUST NOT leak STEPCOVNET_MIRROR_SYNCING=1
+            # into primary clone's Drive sync!
+            sibling_mirror = root / "sibling_mirror"
+            subprocess.run(
+                ["git", "clone", str(repo), str(sibling_mirror)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=_clean_git_env(env),
+            )
+            _git(repo, "config", "stepcovnet.mirrorRepo", str(sibling_mirror), env=env)
+            (repo / "README.md").write_text("v2c\n", encoding="utf-8")
+            _git(repo, "commit", "-a", "-m", "v2c", env=env)
+            self.assertEqual(
+                marker_log.read_text(encoding="utf-8").splitlines(),
+                [f"workspace|--sync|--repo-root|{repo.resolve()}|leaked="],
+            )
+            marker_log.unlink()
+            _git(repo, "config", "--unset", "stepcovnet.mirrorRepo", env=env)
+
+            # Linked worktree skips Drive sync even though .git/config is shared.
+            wt = root / "linked_wt"
+            _git(repo, "worktree", "add", "-b", "wt-branch", str(wt), env=env)
+            (wt / "README.md").write_text("wt-edit\n", encoding="utf-8")
+            _git(wt, "commit", "-a", "-m", "wt commit", env=env)
+            self.assertFalse(marker_log.exists())
+            _git(repo, "worktree", "remove", "--force", str(wt), env=env)
+
+            # Merge changing configs/generation/champion.json triggers model pull too.
+            _git(repo, "checkout", "-b", "preset-bump", env=env)
+            gen_dir = repo / "configs" / "generation"
+            gen_dir.mkdir(parents=True)
+            (gen_dir / "champion.json").write_text("{}\n", encoding="utf-8")
+            _git(repo, "add", "configs/generation/champion.json", env=env)
+            _git(repo, "commit", "-m", "bump preset", env=env)
+            _git(repo, "checkout", "master", env=env)
+            marker_log.unlink()
+            _git(repo, "merge", "--no-ff", "preset-bump", "-m", "merge preset", env=env)
+            merge_calls = marker_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                merge_calls,
+                [
+                    f"workspace|--sync|--repo-root|{repo.resolve()}|leaked=",
+                    f"models|--pull|--repo-root|{repo.resolve()}|leaked=",
+                ],
+            )
+
+            # Merge touching a non-JSON file under configs/generation/ skips model pull.
+            marker_log.unlink()
+            _git(repo, "checkout", "-b", "doc-only", env=env)
+            (gen_dir / "README.md").write_text("notes\n", encoding="utf-8")
+            _git(repo, "add", "configs/generation/README.md", env=env)
+            _git(repo, "commit", "-m", "gen docs", env=env)
+            _git(repo, "checkout", "master", env=env)
+            marker_log.unlink()
+            _git(repo, "merge", "--no-ff", "doc-only", "-m", "merge doc", env=env)
+            doc_calls = marker_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                doc_calls,
+                [f"workspace|--sync|--repo-root|{repo.resolve()}|leaked="],
+            )

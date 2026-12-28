@@ -19,6 +19,9 @@ def test_ensure_hooks_installed_missing_check_and_install(capsys) -> None:
         hook.parent.mkdir(parents=True)
         hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         hook.chmod(0o644)
+        post_commit = hook.parent / "post-commit"
+        post_commit.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        post_commit.chmod(0o644)
 
         with mock.patch.object(
             install_git_hooks.subprocess,

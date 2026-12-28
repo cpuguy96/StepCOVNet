@@ -230,6 +230,7 @@ scripts/*
 !scripts/rsi_hook.py
 !scripts/sync_doc_indexes.py
 !scripts/sync_generation_models.py
+!scripts/workspace_drive_sync.py
 !scripts/hyperparameter_search_arrow.py
 !scripts/investigate_bad_val_cases.py
 !scripts/build_training_index.py

@@ -11,6 +11,20 @@ Companion reference to [SKILL.md](../SKILL.md) for environment setup, Google Dri
 
 If `rclone` fails with `invalid_grant`, refresh from WSL: `bash scripts/colab_sync.sh reconnect`.
 
+## New Machine / Travel Laptop Bootstrap (Autonomous)
+
+When the user asks to set up a new computer or sync their StepCOVNet workspace/evals/models from Drive, **execute the bootstrap autonomously** (never hand the user setup commands to run themselves; only pause for interactive OAuth sign-in if Drive or Colab credentials are not yet configured):
+
+```bash
+bash scripts/colab_cloud_bootstrap.sh
+python3 scripts/workspace_drive_sync.py --init
+```
+
+- Runs cleanly on plain system `python3` with **zero PyTorch/venv required** (`sync_generation_models.py` is pure stdlib).
+- Two-way syncs `gdrive:StepCOVNet/workspace_sync/` for `.agents/` evals (`/rules/evals/**.json`, `/skills/*/evals/**.json`), `experiments/meta/`, and `logs/agent_evals/` — **explicitly excluding `output/`, `data/`, and `.git/`**.
+- Pulls and SHA-256-verifies released checkpoints into `models/release/` (`scripts/sync_generation_models.py --pull`), activates tracked git hooks (`core.hooksPath = scripts/git_hooks`) + repo-local `stepcovnet.driveSync = true` (detached background sync on commits/merges + preset weight auto-pull when `configs/generation/*.json` changes), and installs the 10-minute `systemd --user` timer (`--skip-timer` on non-systemd hosts such as macOS or native Windows).
+- Verify with `python3 scripts/workspace_drive_sync.py --status` and `python3 scripts/sync_generation_models.py --verify`; upload any local-only `experiments/colab/` runs append-only via `python3 scripts/workspace_drive_sync.py --push-local-runs`.
+
 ## Fresh Cloud VM / Linux Bootstrap
 
 When `~/.local/bin/colab` or `rclone` is missing, bootstrap directly instead of claiming Colab is unavailable:

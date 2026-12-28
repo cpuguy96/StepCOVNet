@@ -12,14 +12,14 @@ import argparse
 import collections.abc
 import dataclasses
 import hashlib
+import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
-
-from stepcovnet.generator import presets
+from typing import Any
 
 DEFAULT_REMOTE = "gdrive:StepCOVNet/release_models"
 REMOTE_ENV_VAR = "STEPCOVNET_MODEL_REMOTE"
@@ -66,6 +66,42 @@ def _normalize_repo_rel_path(raw_path: str) -> str:
     return pure.as_posix()
 
 
+def _default_presets_dir(repo_root: pathlib.Path) -> pathlib.Path:
+    return repo_root / "configs" / "generation"
+
+
+def _load_preset_manifest_json(
+    name: str, *, presets_dir: pathlib.Path
+) -> dict[str, Any]:
+    """Load a generation preset JSON manifest using pure stdlib (zero torch).
+
+    Args:
+        name: Preset name or ``"default"`` pointer.
+        presets_dir: Directory containing ``*.json`` preset manifests.
+
+    Returns:
+        Parsed JSON object mapping for the resolved preset manifest.
+
+    Raises:
+        FileNotFoundError: If the pointer or target preset manifest is missing.
+        ValueError: If the manifest file does not contain a JSON object.
+    """
+    key = name.strip()
+    if key == "default":
+        default_path = presets_dir / "default.json"
+        if not default_path.is_file():
+            raise FileNotFoundError(f"Default preset pointer not found: {default_path}")
+        pointer = json.loads(default_path.read_text(encoding="utf-8"))
+        key = str(pointer.get("default", "")).strip()
+    manifest_path = presets_dir / f"{key}.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Preset manifest not found: {manifest_path}")
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Preset manifest must be a JSON object: {manifest_path}")
+    return data
+
+
 def collect_preset_checkpoints(
     preset_names: collections.abc.Sequence[str] | None = None,
     *,
@@ -87,9 +123,7 @@ def collect_preset_checkpoints(
             pinned SHA-256 hashes, or if a path escapes the repository root.
     """
     resolved_dir = (
-        presets_dir
-        if presets_dir is not None
-        else presets.get_default_presets_dir(_repo_root())
+        presets_dir if presets_dir is not None else _default_presets_dir(_repo_root())
     )
     requested = list(preset_names) if preset_names else ["all"]
     if any(name.strip().lower() == "all" for name in requested):
@@ -122,19 +156,27 @@ def collect_preset_checkpoints(
         by_path[rel] = (merged_sha, owners)
 
     for name in names_to_load:
-        manifest = presets.load_preset(name, presets_dir=resolved_dir)
-        label = manifest.name
-        for spec in (*manifest.stage1.models, *manifest.stage2.models):
-            _record(spec.path, spec.sha256, label)
-        if manifest.stage2.meta_stacker_path:
+        manifest = _load_preset_manifest_json(name, presets_dir=resolved_dir)
+        label = str(manifest.get("name") or name).strip()
+        stage1 = manifest.get("stage1") or {}
+        stage2 = manifest.get("stage2") or {}
+        for spec in (*stage1.get("models", ()), *stage2.get("models", ())):
+            _record(str(spec.get("path", "")), str(spec.get("sha256", "")), label)
+        meta_path = stage2.get("meta_stacker_path")
+        if meta_path:
             _record(
-                manifest.stage2.meta_stacker_path,
-                manifest.stage2.meta_stacker_sha256,
+                str(meta_path),
+                str(stage2.get("meta_stacker_sha256") or ""),
                 label,
             )
-        kp_path = manifest.stage2.decoding.get("selection_kind_planner_path")
+        decoding = stage2.get("decoding") or {}
+        kp_path = decoding.get("selection_kind_planner_path")
         if kp_path:
-            _record(str(kp_path), manifest.stage2.kind_planner_sha256, label)
+            _record(
+                str(kp_path),
+                str(stage2.get("kind_planner_sha256") or ""),
+                label,
+            )
 
     return [
         CheckpointEntry(
@@ -405,7 +447,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
     repo_root = (
         pathlib.Path(args.repo_root).resolve() if args.repo_root else _repo_root()
     )
-    presets_dir = presets.get_default_presets_dir(repo_root)
+    presets_dir = _default_presets_dir(repo_root)
     entries = collect_preset_checkpoints(args.presets, presets_dir=presets_dir)
     if not entries:
         print("[sync_generation_models] No checkpoints referenced by selected presets.")

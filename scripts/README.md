@@ -14,6 +14,7 @@ Portable CLI entry points and shell helpers for StepCOVNet.
 | `scripts/promote_champion.py` | Stamp/update a versioned preset under `configs/generation/` and auto-sync weights |
 | `scripts/publish_weights_release.py` | Publish verified generation preset checkpoints to GitHub Releases |
 | `scripts/sync_generation_models.py` | Push, pull, or SHA-256 verify preset `.pt` weights via private `rclone` remote |
+| `scripts/workspace_drive_sync.py` | Two-way `rclone bisync` for local-only evals/meta/logs (excludes `output/`), local run uploads & `systemd --user` timer |
 
 ## Dataset Preparation & Feature Extraction
 

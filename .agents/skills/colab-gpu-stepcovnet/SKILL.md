@@ -1,12 +1,12 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1 only — never V6E1 — for static-shape dense-matmul workloads, routed by general workload properties & perf-audit feedback) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1 only — never V6E1 — for static-shape dense-matmul workloads, routed by general workload properties & perf-audit feedback) via google-colab-cli and private Google Drive (rclone), including autonomous new-machine / travel-laptop workspace bootstrap & two-way Drive sync of local evals, meta stackers, logs, and released models (`workspace_drive_sync.py --init`), fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
 # Colab GPU / TPU (StepCOVNet)
 
 Run StepCOVNet training and eval on Google Colab GPUs (`L4`, `T4`, `A100` standard-mem) and TPU (`V5E1` only, never `V6E1`) via `google-colab-cli` (`~/.local/bin/colab`) + Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).  
-For WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reconnect`), Drive dataset sync (`colab_sync.sh`), and parallel git worktrees (`colab_worktree.sh`), see [references/bootstrap-and-sync.md](references/bootstrap-and-sync.md).
+For autonomous new-machine / travel-laptop bootstrap (`workspace_drive_sync.py --init`), WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reconnect`), Drive dataset sync (`colab_sync.sh`), and parallel git worktrees (`colab_worktree.sh`), see [references/bootstrap-and-sync.md](references/bootstrap-and-sync.md).
 
 ## Policies
 

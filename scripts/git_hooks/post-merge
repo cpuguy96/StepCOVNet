@@ -1,3 +1,108 @@
 #!/usr/bin/env bash
-# Mirror sync after merge/pull via sibling post-commit hook.
-exec "$(dirname "$0")/post-commit" "$@"
+# Mirror + Drive workspace sync after merge/pull, plus preset weight auto-pull
+# when configs/generation/*.json changed and repo-local stepcovnet.driveSync=true.
+set -euo pipefail
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+bash "$HOOK_DIR/post-commit" || true
+
+if [[ "${STEPCOVNET_DRIVE_SYNC_DISABLE:-0}" == "1" || "${STEPCOVNET_MIRROR_SYNCING:-0}" == "1" ]]; then
+  exit 0
+fi
+
+SRC="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z "$SRC" ]]; then
+  exit 0
+fi
+
+# Skip linked worktrees so disposable checkouts never pull multi-GB model weights.
+GDIR="$(git -C "$SRC" rev-parse --git-dir 2>/dev/null || true)"
+GCOMMON="$(git -C "$SRC" rev-parse --git-common-dir 2>/dev/null || true)"
+if [[ -n "$GDIR" && -n "$GCOMMON" ]]; then
+  [[ "$GDIR" != /* ]] && GDIR="$SRC/$GDIR"
+  [[ "$GCOMMON" != /* ]] && GCOMMON="$SRC/$GCOMMON"
+  GDIR="$(realpath -m "$GDIR" 2>/dev/null || printf '%s' "$GDIR")"
+  GCOMMON="$(realpath -m "$GCOMMON" 2>/dev/null || printf '%s' "$GCOMMON")"
+  if [[ "$GDIR" != "$GCOMMON" ]]; then
+    exit 0
+  fi
+fi
+
+ENABLED="$(git -C "$SRC" config --local --bool --get stepcovnet.driveSync 2>/dev/null || true)"
+if [[ "$ENABLED" != "true" ]]; then
+  exit 0
+fi
+
+# Compute changed preset manifests synchronously BEFORE backgrounding so a
+# follow-up git command cannot race on ORIG_HEAD / HEAD.
+if ! git -C "$SRC" rev-parse --verify -q ORIG_HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+CHANGED="$(git -C "$SRC" diff --diff-filter=ACMR --name-only ORIG_HEAD HEAD -- 'configs/generation/*.json' 2>/dev/null || true)"
+if [[ -z "$CHANGED" ]]; then
+  exit 0
+fi
+
+SCRIPT_PATH="$SRC/scripts/sync_generation_models.py"
+[[ -f "$SCRIPT_PATH" ]] || exit 0
+
+PY_BIN=""
+for cand in \
+  "${STEPCOVNET_WSL_PYTHON:-}" \
+  "$HOME/stepcovnet-venv-wsl/bin/python" \
+  "$SRC/venv/bin/python" \
+  "$SRC/venv/Scripts/python.exe"; do
+  if [[ -n "$cand" && -f "$cand" && -x "$cand" ]]; then
+    PY_BIN="$cand"
+    break
+  fi
+done
+if [[ -z "$PY_BIN" ]] && command -v python3 >/dev/null 2>&1; then
+  cand="$(command -v python3)"
+  if [[ "$cand" != *"/WindowsApps/"* ]]; then
+    PY_BIN="$cand"
+  fi
+fi
+[[ -n "$PY_BIN" ]] || exit 0
+
+_run_preset_pull() {
+  local var
+  for var in $(git rev-parse --local-env-vars 2>/dev/null || true); do
+    unset "$var" || true
+  done
+  if [[ -n "${HOME:-}" ]] && mkdir -p "${HOME}/.cache/stepcovnet/drive_sync" 2>/dev/null; then
+    local lock_file="${HOME}/.cache/stepcovnet/drive_sync/hook_models.lock"
+    local log_file="${HOME}/.cache/stepcovnet/drive_sync/hook_models.log"
+    if command -v flock >/dev/null 2>&1; then
+      flock -n "$lock_file" "$PY_BIN" "$SCRIPT_PATH" --pull --repo-root "$SRC" >"$log_file" 2>&1 || true
+    else
+      "$PY_BIN" "$SCRIPT_PATH" --pull --repo-root "$SRC" >"$log_file" 2>&1 || true
+    fi
+  else
+    "$PY_BIN" "$SCRIPT_PATH" --pull --repo-root "$SRC" >/dev/null 2>&1 || true
+  fi
+}
+
+if [[ "${STEPCOVNET_DRIVE_SYNC_FOREGROUND:-0}" == "1" ]]; then
+  _run_preset_pull
+else
+  if command -v nohup >/dev/null 2>&1; then
+    (nohup bash -c '
+      for v in $(git rev-parse --local-env-vars 2>/dev/null || true); do unset "$v" || true; done
+      if [[ -n "${HOME:-}" ]] && mkdir -p "${HOME}/.cache/stepcovnet/drive_sync" 2>/dev/null; then
+        lock_file="${HOME}/.cache/stepcovnet/drive_sync/hook_models.lock"
+        log_file="${HOME}/.cache/stepcovnet/drive_sync/hook_models.log"
+        if command -v flock >/dev/null 2>&1; then
+          flock -n "$lock_file" "$1" "$2" --pull --repo-root "$3" >"$log_file" 2>&1 || true
+        else
+          "$1" "$2" --pull --repo-root "$3" >"$log_file" 2>&1 || true
+        fi
+      else
+        "$1" "$2" --pull --repo-root "$3" >/dev/null 2>&1 || true
+      fi
+    ' _ "$PY_BIN" "$SCRIPT_PATH" "$SRC" </dev/null >/dev/null 2>&1 &)
+  else
+    (_run_preset_pull </dev/null >/dev/null 2>&1 &)
+  fi
+fi
+exit 0
