@@ -15,6 +15,7 @@ _EXPECTED_HALFTIME_ALL = frozenset(
     {
         "align_section_downbeats",
         "maybe_double_halftime_from_onset_envelope",
+        "maybe_halve_doubletime_from_onset_envelope",
         "should_double_halftime_track",
         "should_double_halftime_window",
         "two_beat_highband_symmetry",
@@ -157,6 +158,139 @@ class LatticeHalftimeTest(unittest.TestCase):
             lattice_halftime.should_double_halftime_track(
                 100.0, env_a, t_a, cache_asym, y_asym, sr
             )
+        )
+
+    def test_maybe_halve_doubletime_halves_asymmetric_210_to_105(self) -> None:
+        sr = 22050
+        dur = 40.0
+        n_samp = int(round(dur * sr))
+        ibi_210 = 60.0 / 210.0
+        bt = 0.05 + np.arange(int((dur - 0.5) / ibi_210), dtype=np.float64) * ibi_210
+        for dom_parity in (0, 1):
+            y = np.zeros(n_samp, dtype=np.float32)
+            strong_bt = bt[dom_parity::2]
+            weak_bt = bt[(1 - dom_parity) :: 2]
+            _add_kick_and_hat(y, sr, strong_bt, kick_amp=0.95, hat_amp=0.45)
+            _add_kick_and_hat(y, sr, weak_bt, kick_amp=0.0, hat_amp=0.04)
+            env, t_env = onset_envelope.compute_attack_onset_envelope(y, sr)
+            grid = beat_grid.BeatGrid(
+                beat_times=bt,
+                downbeat_times=bt[dom_parity::8],
+                bpm=210.0,
+                tracker=beat_grid.TRACKER_BEAT_THIS,
+            )
+            halved = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid, env, t_env, y=y, sr=sr
+            )
+            self.assertAlmostEqual(float(halved.bpm), 105.0, places=3)
+            self.assertEqual(halved.beat_times.size, strong_bt.size)
+            self.assertTrue(np.allclose(halved.beat_times, strong_bt))
+            self.assertGreater(halved.downbeat_times.size, 0)
+            self.assertTrue(
+                np.allclose(halved.downbeat_times, bt[dom_parity::8], atol=1e-6)
+            )
+
+    def test_maybe_halve_doubletime_blocks_symmetric_and_mismatched_grids(
+        self,
+    ) -> None:
+        sr = 22050
+        dur = 40.0
+        n_samp = int(round(dur * sr))
+        ibi_200 = 60.0 / 200.0
+        bt = 0.05 + np.arange(int((dur - 0.5) / ibi_200), dtype=np.float64) * ibi_200
+
+        # 1. Symmetric true 200 BPM groove must NOT halve.
+        y_sym = np.zeros(n_samp, dtype=np.float32)
+        _add_kick_and_hat(y_sym, sr, bt, kick_amp=0.9, hat_amp=0.4)
+        env_sym, t_sym = onset_envelope.compute_attack_onset_envelope(y_sym, sr)
+        grid_sym = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_sym, env_sym, t_sym, y=y_sym, sr=sr
+            ),
+            grid_sym,
+        )
+
+        # 2. Full-band strong on even beats but low-band kicks strong on ALL beats
+        # (e.g. genuine 200 BPM track with alternating clap/hat) must NOT halve.
+        y_lo = np.zeros(n_samp, dtype=np.float32)
+        _add_kick_and_hat(y_lo, sr, bt[0::2], kick_amp=0.85, hat_amp=0.75)
+        _add_kick_and_hat(y_lo, sr, bt[1::2], kick_amp=0.85, hat_amp=0.0)
+        env_lo, t_lo = onset_envelope.compute_attack_onset_envelope(y_lo, sr)
+        grid_lo = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_lo, env_lo, t_lo, y=y_lo, sr=sr
+            ),
+            grid_lo,
+        )
+
+        # 3. Half-half flipped dominant parity across song quarters must NOT halve.
+        y_flip = np.zeros(n_samp, dtype=np.float32)
+        mid = dur * 0.5
+        ev_first = bt[0::2][bt[0::2] < mid]
+        od_second = bt[1::2][bt[1::2] >= mid]
+        _add_kick_and_hat(y_flip, sr, ev_first, kick_amp=0.95, hat_amp=0.45)
+        _add_kick_and_hat(y_flip, sr, od_second, kick_amp=0.95, hat_amp=0.45)
+        env_flip, t_flip = onset_envelope.compute_attack_onset_envelope(y_flip, sr)
+        grid_flip = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_flip, env_flip, t_flip, y=y_flip, sr=sr
+            ),
+            grid_flip,
+        )
+
+        # 4. Out-of-range tempo (160 BPM -> 80 BPM) must NOT halve.
+        ibi_160 = 60.0 / 160.0
+        bt_160 = (
+            0.05 + np.arange(int((dur - 0.5) / ibi_160), dtype=np.float64) * ibi_160
+        )
+        env_160 = _gaussian_env(t_sym, [(bt_160[0::2], 1.0), (bt_160[1::2], 0.1)])
+        grid_160 = beat_grid.BeatGrid(
+            beat_times=bt_160,
+            downbeat_times=bt_160[::4],
+            bpm=160.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_160, env_160, t_sym
+            ),
+            grid_160,
+        )
+
+        # 5. Variable-tempo grid must NOT halve.
+        bt_var = bt.copy()
+        bt_var[bt_var.size // 2 :] += (
+            np.arange(bt_var.size - bt_var.size // 2, dtype=np.float64) * 0.02
+        )
+        grid_var = beat_grid.BeatGrid(
+            beat_times=bt_var,
+            downbeat_times=bt_var[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_var, env_sym, t_sym
+            ),
+            grid_var,
         )
 
     def test_align_section_downbeats_preserves_phase_and_handles_empty(self) -> None:

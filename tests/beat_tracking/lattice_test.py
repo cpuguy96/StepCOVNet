@@ -156,6 +156,43 @@ class LatticeTest(unittest.TestCase):
         self.assertAlmostEqual(float(refined.bpm), 128.0, places=6)
         self.assertLess(float(np.std(np.diff(refined.beat_times))), 1e-9)
 
+    def test_refine_snaps_decisive_integer_bpm_with_soft_quarter_and_offbeat_intro(
+        self,
+    ) -> None:
+        dur = 120.0
+        dt = 0.002
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi_128 = 60.0 / 128.0
+        d_on = np.abs(((env_times - 0.31 + 0.5 * ibi_128) % ibi_128) - 0.5 * ibi_128)
+        d_off = np.abs(
+            ((env_times - (0.31 + 0.5 * ibi_128) + 0.5 * ibi_128) % ibi_128)
+            - 0.5 * ibi_128
+        )
+        # Q3 & Q4 sharp on-beat (> 3.0 ratio); Q1 offbeat-dominant; Q2 soft breakdown.
+        env = 0.25 + 4.5 * np.exp(-((d_on / 0.008) ** 2))
+        q1 = env_times < 30.0
+        env[q1] = (
+            0.25
+            + 1.0 * np.exp(-((d_on[q1] / 0.008) ** 2))
+            + 1.6 * np.exp(-((d_off[q1] / 0.008) ** 2))
+        )
+        q2 = (env_times >= 30.0) & (env_times < 60.0)
+        # Calibrate Q2 so its peak-to-mean contrast sits in [1.35, 1.50).
+        env[q2] = 0.80 + 0.42 * np.exp(-((d_on[q2] / 0.025) ** 2))
+
+        drifted_bpm = 127.962
+        drifted_ibi = 60.0 / drifted_bpm
+        bt = np.arange(0.282, dur - 0.5, drifted_ibi, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=drifted_bpm,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        refined = lattice.refine_constant_bpm_from_onset_envelope(grid, env, env_times)
+        self.assertAlmostEqual(float(refined.bpm), 128.0, places=6)
+        self.assertLess(float(np.std(np.diff(refined.beat_times))), 1e-9)
+
     def test_refine_does_not_nudge_exact_integer_or_genuine_fractional_constant_grid(
         self,
     ) -> None:

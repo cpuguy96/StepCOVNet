@@ -330,6 +330,59 @@ def compute_highband_onset_envelope(
     return np.asarray(e_hi, dtype=np.float64), np.asarray(t_hi, dtype=np.float64)
 
 
+def compute_lowband_onset_envelope(
+    y: np.ndarray,
+    sr: int,
+    *,
+    max_hz: float = 200.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute centered log-STFT attack flux at or below ``max_hz`` for kick/bass checks.
+
+    Args:
+        y: Mono 1D audio waveform.
+        sr: Sample rate in Hz.
+        max_hz: Upper cutoff frequency in Hz (default ``200.0``).
+
+    Returns:
+        Tuple ``(envelope, env_times_sec)`` on a ~5.8 ms frame grid at 44.1 kHz.
+    """
+    y_arr = np.asarray(y, dtype=np.float32).reshape(-1)
+    if y_arr.size < 1024 or int(sr) <= 0:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    stft_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _fb_t, win_t = attack_mel_tensors(int(sr), 1024, 64, stft_dev)
+    freqs = np.fft.rfftfreq(1024, d=1.0 / float(sr))
+    lo_mask = torch.from_numpy(freqs <= float(max_hz)).to(stft_dev)
+    if not bool(lo_mask.any()):
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    with torch.inference_mode():
+        y_t = torch.from_numpy(np.ascontiguousarray(y_arr, dtype=np.float32)).to(
+            stft_dev
+        )
+        spec_mag = torch.stft(
+            y_t,
+            n_fft=1024,
+            hop_length=256,
+            win_length=1024,
+            window=win_t,
+            center=True,
+            pad_mode="constant",
+            return_complex=True,
+        ).abs()
+        spec_lo = spec_mag[lo_mask]
+        log_lo = torch.log1p(10.0 * spec_lo.double())
+        e_lo = (
+            torch.clamp(log_lo[:, 2:] - log_lo[:, :-2], min=0.0)
+            .mean(dim=0)
+            .cpu()
+            .numpy()
+        )
+    t_lo = librosa.frames_to_time(
+        np.arange(1, 1 + e_lo.size), sr=int(sr), hop_length=256
+    )
+    return np.asarray(e_lo, dtype=np.float64), np.asarray(t_lo, dtype=np.float64)
+
+
 def _bar_aligned_sample_length_sec(
     start_sec: float,
     beat_grid: beat_grid_mod.BeatGrid,
@@ -523,5 +576,6 @@ __all__ = [
     "audible_mask_for_times",
     "filter_silent_onsets",
     "compute_highband_onset_envelope",
+    "compute_lowband_onset_envelope",
     "estimate_sample_preview",
 ]

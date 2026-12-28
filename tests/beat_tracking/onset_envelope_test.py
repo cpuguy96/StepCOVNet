@@ -30,6 +30,15 @@ class OnsetEnvelopeTest(unittest.TestCase):
         hb_env, hb_times = onset_envelope.compute_highband_onset_envelope(y, sr)
         self.assertEqual(hb_env.shape, hb_times.shape)
 
+        lb_env, lb_times = onset_envelope.compute_lowband_onset_envelope(y, sr)
+        self.assertEqual(lb_env.shape, lb_times.shape)
+        self.assertGreater(float(np.max(lb_env)), 0.0)
+        empty_lb, empty_lt = onset_envelope.compute_lowband_onset_envelope(
+            np.zeros(256, dtype=np.float32), sr
+        )
+        self.assertEqual(empty_lb.size, 0)
+        self.assertEqual(empty_lt.size, 0)
+
         with tempfile.TemporaryDirectory() as tmp:
             wav = pathlib.Path(tmp) / "clicks.wav"
             sf.write(str(wav), y, sr)

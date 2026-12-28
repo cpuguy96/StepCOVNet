@@ -20,6 +20,15 @@ SIXTEENTH_DOMINANT_QUARTER_RATIO: float = 0.40
 HIGHBAND_STANDARD_MAX_BPM: float = 100.0
 HIGHBAND_FAST_MIN_FULL_RATIO: float = 0.88
 HIGHBAND_FAST_MIN_H_RATIO: float = 0.88
+DOUBLETIME_MIN_BPM: float = 180.0
+DOUBLETIME_MAX_BPM: float = 250.0
+DOUBLETIME_MIN_HALF_COMB_GAIN: float = 1.25
+DOUBLETIME_MIN_HALF_COMB_RATIO: float = 2.0
+DOUBLETIME_MAX_PARITY_RATIO: float = 0.45
+DOUBLETIME_MAX_FULL_COMB_HALF_RATIO: float = 0.55
+DOUBLETIME_MAX_LOWBAND_PARITY_RATIO: float = 0.55
+DOUBLETIME_MIN_QUARTER_MATCH_FRAC: float = 0.75
+DOUBLETIME_MAX_QUARTER_PARITY_RATIO: float = 0.60
 
 
 def _has_strong_sixteenth_pulse(
@@ -502,9 +511,176 @@ def maybe_double_halftime_from_onset_envelope(
     )
 
 
+def _align_halved_downbeats(
+    halved_bt: np.ndarray,
+    orig_db: np.ndarray,
+    *,
+    inlier_tol_sec: float = 0.035,
+) -> np.ndarray:
+    """Align existing downbeats to the dominant mod-4 bar phase on ``halved_bt``."""
+    if orig_db.size == 0 or halved_bt.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    idx_hi = np.searchsorted(halved_bt, orig_db, side="left")
+    idx_lo = np.clip(idx_hi - 1, 0, halved_bt.size - 1)
+    idx_hi = np.clip(idx_hi, 0, halved_bt.size - 1)
+    err_lo = np.abs(orig_db - halved_bt[idx_lo])
+    err_hi = np.abs(orig_db - halved_bt[idx_hi])
+    nearest = np.where(err_hi < err_lo, idx_hi, idx_lo)
+    min_err = np.minimum(err_lo, err_hi)
+    valid = nearest[min_err <= float(inlier_tol_sec)]
+    if valid.size == 0:
+        return halved_bt[::4]
+    counts = np.bincount(np.mod(valid, 4), minlength=4)
+    bar_phase = int(np.argmax(counts))
+    return halved_bt[bar_phase::4]
+
+
+def maybe_halve_doubletime_from_onset_envelope(
+    beat_grid: beat_grid_mod.BeatGrid,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    *,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
+) -> beat_grid_mod.BeatGrid:
+    """Halve a steady 2× double-time beat grid when attacks occupy one parity.
+
+    Neural beat trackers occasionally lock onto ``2×`` tempo (e.g., ``210 BPM``
+    on a ``105 BPM`` hip-hop groove), placing alternating beats on weak 8th-note
+    positions between real transients. This guard halves a constant-BPM grid in
+    ``[180, 250] BPM`` (so the halved pulse lands in the core ``[90, 125] BPM``
+    zone rather than halving valid ``160 BPM`` tracks to ``80 BPM``) only when
+    all orthogonal acoustic checks concur:
+
+    1. Half-tempo comb contrast decisively exceeds full-tempo contrast
+       (``>= max(2.0, 1.25 * cur_ratio)``).
+    2. Full-band even/odd beat attack parity is strongly asymmetric
+       (``min / max <= 0.45``).
+    3. Half-beat comb peak relative to main beat at ``0.5 * bpm`` is ``<= 0.55``.
+    4. When ``y`` and ``sr`` are provided, low-band (``<= 200 Hz``) kick/bass
+       even/odd parity confirms the same dominant parity with ``ratio <= 0.55``.
+    5. Across active song quarters, at least 3 quarters (and ``>= 75%`` of active
+       quarters) agree on the same dominant parity with ``q_ratio <= 0.60``.
+
+    Args:
+        beat_grid: Input :class:`BeatGrid`.
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        y: Optional mono audio waveform for ``<= 200 Hz`` kick/bass verification.
+        sr: Optional audio sample rate paired with ``y``.
+
+    Returns:
+        Halved :class:`BeatGrid` on the dominant beat parity, or ``beat_grid``
+        unchanged when any guard rejects halving.
+    """
+    bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
+    if bt.size < 16 or env_times.size < 64:
+        return beat_grid
+    ibis = np.diff(bt)
+    if float(np.max(ibis) - np.min(ibis)) > 0.005:
+        return beat_grid
+    dur = float(env_times[-1])
+    cur_bpm = float(beat_grid.bpm)
+    if dur < 20.0 or not (DOUBLETIME_MIN_BPM <= cur_bpm <= DOUBLETIME_MAX_BPM):
+        return beat_grid
+    dt = float(env_times[1] - env_times[0])
+    if dt <= 0.0:
+        return beat_grid
+
+    half_bpm = 0.5 * cur_bpm
+    cur_ratio, _, _, _ = lattice_core.onset_comb_score(
+        onset_env, env_times, dt, cur_bpm, dur, check_quarters=False
+    )
+    half_ratio, _, _, _ = lattice_core.onset_comb_score(
+        onset_env, env_times, dt, half_bpm, dur, check_quarters=False
+    )
+    if half_ratio < max(
+        DOUBLETIME_MIN_HALF_COMB_RATIO, DOUBLETIME_MIN_HALF_COMB_GAIN * cur_ratio
+    ):
+        return beat_grid
+
+    acc_half, _ = lattice_core.onset_comb_profile(onset_env, env_times, dt, half_bpm)
+    n_bins = acc_half.size
+    b0 = int(np.argmax(acc_half))
+    b_half = (b0 + n_bins // 2) % n_bins
+    half_win = max(float(acc_half[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    full_comb_ratio = half_win / max(float(acc_half[b0]), 1e-6)
+    if full_comb_ratio > DOUBLETIME_MAX_FULL_COMB_HALF_RATIO:
+        return beat_grid
+
+    in_range = (bt >= float(env_times[0])) & (bt <= dur)
+    bt_in = bt[in_range]
+    if bt_in.size < 12:
+        return beat_grid
+    even_e = float(np.mean(np.interp(bt_in[0::2], env_times, onset_env)))
+    odd_e = float(np.mean(np.interp(bt_in[1::2], env_times, onset_env)))
+    parity_ratio = min(even_e, odd_e) / max(even_e, odd_e, 1e-9)
+    if parity_ratio > DOUBLETIME_MAX_PARITY_RATIO:
+        return beat_grid
+    dom_parity = 0 if even_e >= odd_e else 1
+
+    if y is not None and sr is not None:
+        env_lo, t_lo = onset_envelope.compute_lowband_onset_envelope(y, int(sr))
+        if t_lo.size >= 64:
+            lo_in = (bt >= float(t_lo[0])) & (bt <= float(t_lo[-1]))
+            bt_lo = bt[lo_in]
+            if bt_lo.size >= 12:
+                lo_even = float(np.mean(np.interp(bt_lo[0::2], t_lo, env_lo)))
+                lo_odd = float(np.mean(np.interp(bt_lo[1::2], t_lo, env_lo)))
+                lo_dom = 0 if lo_even >= lo_odd else 1
+                lo_ratio = min(lo_even, lo_odd) / max(lo_even, lo_odd, 1e-9)
+                if (
+                    lo_dom != dom_parity
+                    or lo_ratio > DOUBLETIME_MAX_LOWBAND_PARITY_RATIO
+                ):
+                    return beat_grid
+
+    mean_env = float(np.mean(onset_env))
+    n_active_q = 0
+    n_agree_q = 0
+    for qi in range(4):
+        t0_q = qi * dur / 4.0
+        t1_q = (qi + 1) * dur / 4.0
+        q_env_mask = (env_times >= t0_q) & (env_times < t1_q)
+        if not np.any(q_env_mask):
+            continue
+        if mean_env > 1e-12 and float(np.mean(onset_env[q_env_mask])) < 0.15 * mean_env:
+            continue
+        q_idxs = np.where((bt >= t0_q) & (bt < t1_q) & in_range)[0]
+        q_even_idxs = q_idxs[q_idxs % 2 == 0]
+        q_odd_idxs = q_idxs[q_idxs % 2 == 1]
+        if q_even_idxs.size < 2 or q_odd_idxs.size < 2:
+            continue
+        n_active_q += 1
+        q_ev = float(np.mean(np.interp(bt[q_even_idxs], env_times, onset_env)))
+        q_od = float(np.mean(np.interp(bt[q_odd_idxs], env_times, onset_env)))
+        q_dom = 0 if q_ev >= q_od else 1
+        q_ratio = min(q_ev, q_od) / max(q_ev, q_od, 1e-9)
+        if q_dom == dom_parity and q_ratio <= DOUBLETIME_MAX_QUARTER_PARITY_RATIO:
+            n_agree_q += 1
+
+    if n_active_q < 3 or n_agree_q < 3:
+        return beat_grid
+    if float(n_agree_q) / float(n_active_q) < DOUBLETIME_MIN_QUARTER_MATCH_FRAC:
+        return beat_grid
+
+    halved_bt = bt[dom_parity::2]
+    if halved_bt.size < 2:
+        return beat_grid
+    orig_db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
+    halved_db = _align_halved_downbeats(halved_bt, orig_db)
+    return beat_grid_mod.BeatGrid(
+        beat_times=halved_bt,
+        downbeat_times=halved_db,
+        bpm=beat_grid_mod.robust_bpm_from_beats(halved_bt),
+        tracker=beat_grid.tracker,
+    )
+
+
 __all__ = [
     "align_section_downbeats",
     "maybe_double_halftime_from_onset_envelope",
+    "maybe_halve_doubletime_from_onset_envelope",
     "should_double_halftime_track",
     "should_double_halftime_window",
     "two_beat_highband_symmetry",

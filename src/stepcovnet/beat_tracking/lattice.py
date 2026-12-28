@@ -23,6 +23,9 @@ build_regularized_beat_grid = lattice_core.build_regularized_beat_grid
 maybe_double_halftime_from_onset_envelope = (
     lattice_halftime.maybe_double_halftime_from_onset_envelope
 )
+maybe_halve_doubletime_from_onset_envelope = (
+    lattice_halftime.maybe_halve_doubletime_from_onset_envelope
+)
 repair_chaotic_leading_intro = lattice_intro.repair_chaotic_leading_intro
 
 # Legacy private aliases preserved outside __all__ for existing callers/tests.
@@ -287,8 +290,30 @@ def _maybe_snap_constant_grid_integer_bpm(
         skip_silent=True,
         min_q_ratio=1.50,
     )
-    if n_active_q < 3 or active_q_ok < 3:
+    if n_active_q < 3:
         return None
+    if active_q_ok < 3:
+        # Allow one quieter breakdown quarter (ratio >= 1.35 instead of 1.50)
+        # only when the integer tempo sits tightly at the local comb peak
+        # (<= 0.010 BPM) and delivers a decisive contrast gain (>= max(3.0, 1.35x)).
+        if not (
+            abs(local_best_bpm - int_bpm) <= 0.010 + 1e-6
+            and int_ratio >= max(3.0, cur_ratio * 1.35)
+        ):
+            return None
+        _n_act_soft, active_q_ok_soft, _ = lattice_core.quarter_comb_stats(
+            onset_env,
+            env_times,
+            ibi_int,
+            acc_int.size,
+            int(np.argmax(acc_int)),
+            int_anchor,
+            dur,
+            skip_silent=True,
+            min_q_ratio=1.35,
+        )
+        if active_q_ok_soft < 3:
+            return None
 
     # Keep beat phase aligned with the tracker beats (median absolute residual
     # catches ±0.5*ibi branch-cut straddling that cancels under signed median).
@@ -460,9 +485,21 @@ def snap_beats_to_onsets(
         beat_grid = refine_constant_bpm_from_onset_envelope(
             beat_grid, onset_env, env_times
         )
-        beat_grid = lattice_halftime.maybe_double_halftime_from_onset_envelope(
+        doubled_grid = lattice_halftime.maybe_double_halftime_from_onset_envelope(
             beat_grid, onset_env, env_times, y=y, sr=int(sr)
         )
+        if doubled_grid is not beat_grid:
+            beat_grid = refine_constant_bpm_from_onset_envelope(
+                doubled_grid, onset_env, env_times
+            )
+        else:
+            halved_grid = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                beat_grid, onset_env, env_times, y=y, sr=int(sr)
+            )
+            if halved_grid is not beat_grid:
+                beat_grid = refine_constant_bpm_from_onset_envelope(
+                    halved_grid, onset_env, env_times
+                )
         beat_grid = lattice_intro.repair_chaotic_leading_intro(
             beat_grid, onset_env, env_times
         )
@@ -583,6 +620,7 @@ __all__ = [
     "build_regularized_beat_grid",
     "refine_constant_bpm_from_onset_envelope",
     "maybe_double_halftime_from_onset_envelope",
+    "maybe_halve_doubletime_from_onset_envelope",
     "repair_chaotic_leading_intro",
     "snap_beats_to_onsets",
 ]
