@@ -15,6 +15,7 @@ import uuid
 
 import torch
 
+from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
@@ -42,6 +43,8 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
             stems48.release_hdemucs_cache()
         with contextlib.suppress(Exception):
             kind_planner.release_cached_kind_planners()
+        with contextlib.suppress(Exception):
+            beat_this_model.clear_cached_bundles()
         gc.collect()
     else:
         with contextlib.suppress(Exception):
@@ -57,7 +60,7 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
 
 _PRESET_LABELS: dict[str, str] = {
     "fast": "Fast",
-    "champion": "Studio Best",
+    "champion": "Best",
     "custom": "Custom",
 }
 
@@ -164,18 +167,25 @@ class ModelSessionCache:
             device = self._device
             loaded = self._onset_model is not None and self._arrow_model is not None
         vram_mb = 0.0
+        vram_total_mb: float | None = None
         if torch.cuda.is_available():
             try:
-                vram_mb = round(
-                    float(torch.cuda.memory_allocated()) / (1024.0 * 1024.0), 1
-                )
+                allocated = float(torch.cuda.memory_allocated())
+                reserved = float(torch.cuda.memory_reserved())
+                vram_mb = round(max(allocated, reserved) / (1024.0 * 1024.0), 1)
             except Exception:  # noqa: BLE001
                 vram_mb = 0.0
+            try:
+                total_bytes = float(torch.cuda.get_device_properties(0).total_memory)
+                vram_total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
+            except Exception:  # noqa: BLE001
+                vram_total_mb = None
         return {
             "warm_preset": warm_preset,
             "device": device,
             "loaded": loaded,
             "vram_mb": vram_mb,
+            "vram_total_mb": vram_total_mb,
         }
 
 
@@ -251,18 +261,18 @@ def _directory_size_no_follow(path: pathlib.Path) -> int:
     return total
 
 
-def _installed_generation_models_bytes(
+def _installed_generation_models_breakdown(
     *,
     app_root: pathlib.Path,
     default_files: list[pathlib.Path],
     cache_dir: pathlib.Path,
-) -> int:
-    """Return deduplicated disk bytes used by installed model and audio encoder weights."""
+) -> tuple[int, int]:
+    """Return ``(presets_bytes, encoders_bytes)`` used by installed models on disk."""
     seen: set[pathlib.Path] = set()
-    total = 0
+    presets_total = 0
 
     def _add_file(file_path: pathlib.Path) -> None:
-        nonlocal total
+        nonlocal presets_total
         if _is_reparse_or_symlink(file_path):
             return
         try:
@@ -270,7 +280,7 @@ def _installed_generation_models_bytes(
             if resolved in seen or not resolved.is_file():
                 return
             seen.add(resolved)
-            total += int(resolved.stat().st_size)
+            presets_total += int(resolved.stat().st_size)
         except OSError:
             return
 
@@ -302,9 +312,26 @@ def _installed_generation_models_bytes(
         if not _is_reparse_or_symlink(df.parent):
             _add_file(df)
 
-    for aux_model_dir in (cache_dir / "hf_cache", cache_dir / "torch_cache"):
-        total += _directory_size_no_follow(aux_model_dir)
-    return total
+    encoders_total = sum(
+        _directory_size_no_follow(aux_model_dir)
+        for aux_model_dir in (cache_dir / "hf_cache", cache_dir / "torch_cache")
+    )
+    return presets_total, encoders_total
+
+
+def _installed_generation_models_bytes(
+    *,
+    app_root: pathlib.Path,
+    default_files: list[pathlib.Path],
+    cache_dir: pathlib.Path,
+) -> int:
+    """Return deduplicated disk bytes used by installed model and audio encoder weights."""
+    presets_bytes, encoders_bytes = _installed_generation_models_breakdown(
+        app_root=app_root,
+        default_files=default_files,
+        cache_dir=cache_dir,
+    )
+    return presets_bytes + encoders_bytes
 
 
 def _feature_cache_bytes(cache_dir: pathlib.Path) -> int:
@@ -573,11 +600,12 @@ def get_models_overview(
         }
     )
 
-    models_bytes = _installed_generation_models_bytes(
+    presets_bytes, encoders_bytes = _installed_generation_models_breakdown(
         app_root=root,
         default_files=default_files,
         cache_dir=cache_dir,
     )
+    models_bytes = presets_bytes + encoders_bytes
     cache_bytes = _feature_cache_bytes(cache_dir)
     accel_caps = desktop_accel.get_acceleration_capabilities(
         root, cuda_available=accel.cuda_available
@@ -598,6 +626,8 @@ def get_models_overview(
         "session": session_cache.status(),
         "disk": {
             "app_root": str(root),
+            "presets_bytes": presets_bytes,
+            "encoders_bytes": encoders_bytes,
             "models_bytes": models_bytes,
             "cache_bytes": cache_bytes,
         },

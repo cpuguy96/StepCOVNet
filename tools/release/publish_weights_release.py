@@ -330,7 +330,7 @@ def publish_weights_release(
             )
             notes = (
                 "SHA-256 verified generation preset checkpoints for StepCOVNet Desktop "
-                "(Fast & Studio Best presets). Downloaded automatically from the Models tab."
+                "(Fast & Best presets). Downloaded automatically from the Models tab."
             )
             if view_res.returncode != 0:
                 create_res = subprocess.run(
@@ -394,7 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for ``tools.release.publish_weights_release``."""
     parser = argparse.ArgumentParser(
         description=(
-            "Verify and upload Fast & Studio Best preset checkpoints to GitHub "
+            "Verify and upload Fast & Best preset checkpoints to GitHub "
             "Releases so StepCOVNet Desktop can download them from the Models tab."
         )
     )

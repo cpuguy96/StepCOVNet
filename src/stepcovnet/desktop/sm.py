@@ -89,6 +89,18 @@ def read_sm_tag(sm_text: str, tag: str) -> str:
     return sm_text[value_start:end].strip()
 
 
+def read_sm_float_tag(sm_text: str, tag: str, default: float = 0.0) -> float:
+    """Read a numeric ``#TAG:value;`` header, falling back to ``default``."""
+    raw = read_sm_tag(sm_text, tag)
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
 def upsert_sm_tag(sm_text: str, tag: str, value: str) -> str:
     """Replace an existing ``#TAG:...;`` entry or insert one before ``#NOTES:``.
 
@@ -376,6 +388,90 @@ def _resolve_dedicated_song_dir(
     return song_dir
 
 
+def _validate_artwork_slot(
+    song_dir: pathlib.Path | None,
+    *,
+    image_path: str | None,
+    clear: bool,
+) -> tuple[pathlib.Path | None, str, bool]:
+    """Validate one artwork slot upfront without touching disk."""
+    clean_path = image_path.strip() if isinstance(image_path, str) else ""
+    if not clean_path and not clear:
+        return (None, "", False)
+    if song_dir is None:
+        raise ValueError(
+            "Artwork customization requires a StepMania song folder "
+            "(not a standalone .sm file)."
+        )
+    if clear and not clean_path:
+        return (None, "", True)
+    src_img = pathlib.Path(clean_path)
+    if not src_img.is_file():
+        raise FileNotFoundError(f"Artwork image not found: {src_img}")
+    ext = src_img.suffix.lower()
+    if ext not in SUPPORTED_IMAGE_EXTENSIONS:
+        raise ValueError(f"Unsupported image format: {ext or '(none)'}")
+    return (src_img, ext, False)
+
+
+def _apply_artwork_slot(
+    sm_text: str,
+    updated: dict[str, typing.Any],
+    *,
+    song_dir: pathlib.Path,
+    tag: str,
+    stem: str,
+    url_key: str,
+    src_img: pathlib.Path | None,
+    ext: str,
+    clear: bool,
+    register_media: typing.Callable[[str | pathlib.Path], str] | None,
+) -> str:
+    """Atomically install or clear a pre-validated StepMania artwork slot."""
+    if clear and src_img is None:
+        for old_ext in SUPPORTED_IMAGE_EXTENSIONS:
+            old_img = song_dir / f"{stem}{old_ext}"
+            if old_img.is_file() or old_img.is_symlink():
+                with contextlib.suppress(OSError):
+                    old_img.unlink()
+        updated[url_key] = ""
+        return upsert_sm_tag(sm_text, tag, "")
+
+    assert src_img is not None
+    song_dir.mkdir(parents=True, exist_ok=True)
+    dest_img = song_dir / f"{stem}{ext}"
+    same_target = (
+        dest_img.exists()
+        and not dest_img.is_symlink()
+        and src_img.resolve() == dest_img.resolve()
+    )
+    if not same_target:
+        tmp_path: pathlib.Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=str(song_dir),
+                prefix=f".{stem}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_f:
+                tmp_path = pathlib.Path(tmp_f.name)
+            shutil.copy2(src_img, tmp_path)
+            tmp_path.replace(dest_img)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+    for old_ext in SUPPORTED_IMAGE_EXTENSIONS:
+        old_img = song_dir / f"{stem}{old_ext}"
+        if old_img != dest_img and (old_img.is_file() or old_img.is_symlink()):
+            with contextlib.suppress(OSError):
+                old_img.unlink()
+    updated[url_key] = register_media(dest_img) if register_media is not None else ""
+    return upsert_sm_tag(sm_text, tag, dest_img.name)
+
+
 def apply_quick_polish(
     chart_record: dict[str, typing.Any],
     *,
@@ -384,10 +480,18 @@ def apply_quick_polish(
     title: str | None = None,
     artist: str | None = None,
     subtitle: str | None = None,
+    genre: str | None = None,
+    sample_start_sec: float | None = None,
+    sample_length_sec: float | None = None,
     cover_image_path: str | None = None,
+    clear_cover: bool = False,
+    banner_image_path: str | None = None,
+    clear_banner: bool = False,
+    bg_image_path: str | None = None,
+    clear_bg: bool = False,
     register_media: typing.Callable[[str | pathlib.Path], str] | None = None,
 ) -> dict[str, typing.Any]:
-    """Update ``.sm`` header metadata and optional cover image atomically.
+    """Update ``.sm`` header metadata and optional artwork atomically.
 
     Args:
         chart_record: Existing chart payload dictionary containing ``sm_path``.
@@ -397,7 +501,15 @@ def apply_quick_polish(
         title: Optional updated ``#TITLE`` tag.
         artist: Optional updated ``#ARTIST`` tag.
         subtitle: Optional updated ``#SUBTITLE`` tag.
+        genre: Optional updated ``#GENRE`` tag.
+        sample_start_sec: Optional ``#SAMPLESTART`` preview start in seconds.
+        sample_length_sec: Optional ``#SAMPLELENGTH`` preview duration in seconds.
         cover_image_path: Optional image file path to copy as ``jacket<ext>``.
+        clear_cover: Remove the chart's ``#JACKET`` artwork when ``True``.
+        banner_image_path: Optional image file path to copy as ``banner<ext>``.
+        clear_banner: Remove the chart's ``#BANNER`` artwork when ``True``.
+        bg_image_path: Optional image file path to copy as ``bg<ext>``.
+        clear_bg: Remove the chart's ``#BACKGROUND`` artwork when ``True``.
         register_media: Optional callback returning a served ``/api/media/<id>``
             URL for a local file path.
 
@@ -405,7 +517,7 @@ def apply_quick_polish(
         Refreshed chart payload dictionary.
 
     Raises:
-        FileNotFoundError: If the chart's ``.sm`` file or supplied cover image
+        FileNotFoundError: If the chart's ``.sm`` file or supplied artwork image
             does not exist.
     """
     sm_path = pathlib.Path(str(chart_record["sm_path"]))
@@ -438,43 +550,57 @@ def apply_quick_polish(
     updated = dict(chart_record)
     updated["offset_sec"] = round(new_offset, 6)
 
-    if title is not None:
-        clean_title = sm_format.sanitize_sm_tag(title)
-        sm_text = upsert_sm_tag(sm_text, "TITLE", clean_title)
-        updated["title"] = clean_title
-    if artist is not None:
-        clean_artist = sm_format.sanitize_sm_tag(artist)
-        sm_text = upsert_sm_tag(sm_text, "ARTIST", clean_artist)
-        updated["artist"] = clean_artist
-    if subtitle is not None:
-        clean_subtitle = sm_format.sanitize_sm_tag(subtitle)
-        sm_text = upsert_sm_tag(sm_text, "SUBTITLE", clean_subtitle)
-        updated["subtitle"] = clean_subtitle
+    for field, tag, value in (
+        ("title", "TITLE", title),
+        ("artist", "ARTIST", artist),
+        ("subtitle", "SUBTITLE", subtitle),
+        ("genre", "GENRE", genre),
+    ):
+        if value is not None:
+            clean_val = sm_format.sanitize_sm_tag(value)
+            sm_text = upsert_sm_tag(sm_text, tag, clean_val)
+            updated[field] = clean_val
 
-    if cover_image_path and cover_image_path.strip():
-        src_img = pathlib.Path(cover_image_path.strip())
-        if not src_img.is_file():
-            raise FileNotFoundError(f"Cover image not found: {src_img}")
-        ext = src_img.suffix.lower()
-        if ext not in SUPPORTED_IMAGE_EXTENSIONS:
-            raise ValueError(f"Unsupported cover image format: {ext or '(none)'}")
-        song_dir = _resolve_dedicated_song_dir(updated)
-        if song_dir is None:
-            raise ValueError(
-                "Cover art requires a StepMania song folder (not a standalone .sm file)."
-            )
-        song_dir.mkdir(parents=True, exist_ok=True)
-        dest_img = song_dir / f"jacket{ext}"
-        for old_ext in SUPPORTED_IMAGE_EXTENSIONS:
-            old_jacket = song_dir / f"jacket{old_ext}"
-            if old_jacket != dest_img and old_jacket.is_file():
-                with contextlib.suppress(OSError):
-                    old_jacket.unlink()
-        if src_img.resolve() != dest_img.resolve():
-            shutil.copy2(src_img, dest_img)
-        sm_text = upsert_sm_tag(sm_text, "JACKET", dest_img.name)
-        updated["cover_url"] = (
-            register_media(dest_img) if register_media is not None else ""
+    if sample_start_sec is not None:
+        parsed_start = float(sample_start_sec)
+        if not math.isfinite(parsed_start) or parsed_start < 0.0:
+            raise ValueError("Preview start must be a non-negative number.")
+        sm_text = upsert_sm_tag(sm_text, "SAMPLESTART", f"{parsed_start:.3f}")
+        updated["sample_start_sec"] = round(parsed_start, 3)
+    if sample_length_sec is not None:
+        parsed_len = float(sample_length_sec)
+        if not math.isfinite(parsed_len) or parsed_len <= 0.0:
+            raise ValueError("Preview length must be a positive number.")
+        sm_text = upsert_sm_tag(sm_text, "SAMPLELENGTH", f"{parsed_len:.3f}")
+        updated["sample_length_sec"] = round(parsed_len, 3)
+
+    # Validate all artwork slots before mutating any file on disk.
+    song_dir = _resolve_dedicated_song_dir(updated)
+    planned_art: list[tuple[str, str, str, pathlib.Path | None, str, bool]] = []
+    for tag, stem, url_key, img_path, do_clear in (
+        ("JACKET", "jacket", "cover_url", cover_image_path, clear_cover),
+        ("BANNER", "banner", "banner_url", banner_image_path, clear_banner),
+        ("BACKGROUND", "bg", "bg_url", bg_image_path, clear_bg),
+    ):
+        src_img, ext, validated_clear = _validate_artwork_slot(
+            song_dir, image_path=img_path, clear=do_clear
+        )
+        if src_img is not None or validated_clear:
+            planned_art.append((tag, stem, url_key, src_img, ext, validated_clear))
+
+    for tag, stem, url_key, src_img, ext, validated_clear in planned_art:
+        assert song_dir is not None
+        sm_text = _apply_artwork_slot(
+            sm_text,
+            updated,
+            song_dir=song_dir,
+            tag=tag,
+            stem=stem,
+            url_key=url_key,
+            src_img=src_img,
+            ext=ext,
+            clear=validated_clear,
+            register_media=register_media,
         )
 
     atomic_write_text(sm_path, sm_text)

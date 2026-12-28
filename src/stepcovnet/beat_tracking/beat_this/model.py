@@ -283,6 +283,11 @@ def load_cached_bundle(
 _load_cached_bundle = load_cached_bundle
 
 
+def clear_cached_bundles() -> None:
+    """Evict cached Beat This! models from GPU/CPU memory."""
+    load_cached_bundle.cache_clear()
+
+
 def _resolve_bundle_loader() -> Any:
     """Honor monkeypatches on either ``load_cached_bundle`` or ``_load_cached_bundle``."""
     return (
@@ -457,6 +462,7 @@ __all__ = [
     "Unsqueeze",
     "aggregate_prediction",
     "clean_state_dict",
+    "clear_cached_bundles",
     "deduplicate_peaks",
     "load_beat_this_model",
     "load_cached_bundle",

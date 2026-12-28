@@ -223,12 +223,85 @@ class DesktopSmHelpersTest(unittest.TestCase):
             # Replacing jacket.png with jacket.webp cleans stale jacket.png.
             webp_cover = song_dir / "alt_cover.webp"
             webp_cover.write_bytes(b"RIFFWEBP")
+            banner_src = pathlib.Path(tmp) / "wide_banner.png"
+            banner_src.write_bytes(b"\x89PNGbanner")
+            bg_src = pathlib.Path(tmp) / "stage_bg.jpg"
+            bg_src.write_bytes(b"\xff\xd8bg")
             swapped = desktop_sm.apply_quick_polish(
-                updated, cover_image_path=str(webp_cover)
+                updated,
+                genre="Synthwave",
+                sample_start_sec=12.5,
+                sample_length_sec=20.0,
+                cover_image_path=str(webp_cover),
+                banner_image_path=str(banner_src),
+                bg_image_path=str(bg_src),
+                register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
             )
             self.assertTrue((song_dir / "jacket.webp").is_file())
             self.assertFalse((song_dir / "jacket.png").exists())
+            self.assertTrue((song_dir / "banner.png").is_file())
+            self.assertTrue((song_dir / "bg.jpg").is_file())
+            self.assertEqual(swapped["genre"], "Synthwave")
+            self.assertAlmostEqual(swapped["sample_start_sec"], 12.5, places=3)
+            self.assertAlmostEqual(swapped["sample_length_sec"], 20.0, places=3)
+            self.assertEqual(swapped["banner_url"], "/api/media/banner.png")
+            self.assertEqual(swapped["bg_url"], "/api/media/bg.jpg")
             self.assertIn("#JACKET:jacket.webp;", swapped["sm_text"])
+            self.assertIn("#BANNER:banner.png;", swapped["sm_text"])
+            self.assertIn("#BACKGROUND:bg.jpg;", swapped["sm_text"])
+            self.assertIn("#GENRE:Synthwave;", swapped["sm_text"])
+            self.assertIn("#SAMPLESTART:12.500;", swapped["sm_text"])
+            self.assertIn("#SAMPLELENGTH:20.000;", swapped["sm_text"])
+
+            # Invalid preview start/length values raise ValueError.
+            with self.assertRaises(ValueError):
+                desktop_sm.apply_quick_polish(swapped, sample_start_sec=-1.0)
+            with self.assertRaises(ValueError):
+                desktop_sm.apply_quick_polish(swapped, sample_length_sec=0.0)
+
+            # Clearing banner and background removes files and blanks tags.
+            cleared_art = desktop_sm.apply_quick_polish(
+                swapped,
+                clear_banner=True,
+                clear_bg=True,
+            )
+            self.assertFalse((song_dir / "banner.png").exists())
+            self.assertFalse((song_dir / "bg.jpg").exists())
+            self.assertEqual(cleared_art["banner_url"], "")
+            self.assertEqual(cleared_art["bg_url"], "")
+            self.assertIn("#BANNER:;", cleared_art["sm_text"])
+            self.assertIn("#BACKGROUND:;", cleared_art["sm_text"])
+
+            # Invalid second artwork slot fails upfront without touching first slot on disk.
+            prev_jacket_bytes = (song_dir / "jacket.webp").read_bytes()
+            new_cover = pathlib.Path(tmp) / "new_cover.png"
+            new_cover.write_bytes(b"\x89PNGnewcover")
+            with self.assertRaises(FileNotFoundError):
+                desktop_sm.apply_quick_polish(
+                    cleared_art,
+                    cover_image_path=str(new_cover),
+                    banner_image_path=str(song_dir / "missing_banner.png"),
+                )
+            self.assertTrue((song_dir / "jacket.webp").is_file())
+            self.assertEqual((song_dir / "jacket.webp").read_bytes(), prev_jacket_bytes)
+            self.assertFalse((song_dir / "jacket.png").exists())
+
+            # Copy failure during atomic artwork staging cleans up temp file and preserves existing art.
+            with (
+                mock.patch.object(
+                    desktop_sm.shutil,
+                    "copy2",
+                    side_effect=OSError("disk full"),
+                    autospec=True,
+                ),
+                self.assertRaises(OSError),
+            ):
+                desktop_sm.apply_quick_polish(
+                    cleared_art,
+                    cover_image_path=str(new_cover),
+                )
+            self.assertTrue((song_dir / "jacket.webp").is_file())
+            self.assertEqual(list(song_dir.glob(".jacket.*.tmp")), [])
 
             # Re-applying the already-installed jacket skips copy2 cleanly.
             same_cover = desktop_sm.apply_quick_polish(
@@ -244,6 +317,10 @@ class DesktopSmHelpersTest(unittest.TestCase):
             )
             recovered = desktop_sm.apply_quick_polish(updated, offset_delta_ms=50.0)
             self.assertAlmostEqual(recovered["offset_sec"], 0.05, places=6)
+            self.assertEqual(
+                desktop_sm.read_sm_float_tag("#OFFSET:bogus;", "OFFSET", 1.25), 1.25
+            )
+            self.assertEqual(desktop_sm.read_sm_float_tag("", "OFFSET", 2.5), 2.5)
             # Cover art cannot be written onto a standalone .sm (empty or legacy song_dir == output_dir).
             for bad_rec in (
                 {**updated, "song_dir": ""},

@@ -17,6 +17,7 @@ from stepcovnet import generator
 from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import jobs as desktop_jobs
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.generator import preset_loading, presets
@@ -306,12 +307,16 @@ class MediaRegistry:
             return media_id
 
     def media_url(self, file_path: str | pathlib.Path) -> str:
-        """Register ``file_path`` and return its tokenized ``/api/media/<id>`` URL."""
+        """Register ``file_path`` and return its tokenized, cache-busted ``/api/media/<id>`` URL."""
         media_id = self.register(file_path)
+        resolved = pathlib.Path(file_path).resolve()
+        st = resolved.stat()
+        ver = f"{st.st_mtime_ns}-{st.st_size}"
         with self._lock:
             token = self._token
-        suffix = f"?token={token}" if token else ""
-        return f"/api/media/{media_id}{suffix}"
+        if token:
+            return f"/api/media/{media_id}?token={token}&v={ver}"
+        return f"/api/media/{media_id}?v={ver}"
 
     def resolve(self, media_id: str) -> pathlib.Path | None:
         """Resolve an approved ``media_id`` to its local path, or ``None``."""
@@ -503,6 +508,8 @@ class DesktopState:
         self._active_model_op: str | None = None
         self._preview_charts: dict[str, dict[str, typing.Any]] = {}
         self._close_window_cb: collections.abc.Callable[[], None] | None = None
+        self._token = token
+        self.logs = desktop_logs.DesktopLogBuffer(token_getter=lambda: self._token)
         self.prefs = load_prefs(self.cache_dir)
         self.media = MediaRegistry(token=token)
         self.session_cache = desktop_models.ModelSessionCache()
@@ -636,6 +643,7 @@ class DesktopState:
 
     def set_token(self, token: str) -> None:
         """Update session auth token used on generated media URLs."""
+        self._token = token
         self.media.set_token(token)
 
     @property
@@ -695,9 +703,20 @@ class DesktopState:
             if sm_path.is_file():
                 sm_text = sm_path.read_text(encoding="utf-8")
                 record["sm_text"] = sm_text
-                if sm_path.suffix.lower() == ".sm" and not record.get("difficulties"):
-                    record["difficulties"] = desktop_sm.summarize_sm_difficulties(
-                        sm_text
+                if sm_path.suffix.lower() == ".sm":
+                    if not record.get("difficulties"):
+                        record["difficulties"] = desktop_sm.summarize_sm_difficulties(
+                            sm_text
+                        )
+                    record["genre"] = desktop_sm.read_sm_tag(sm_text, "GENRE")
+                    record["credit"] = desktop_sm.read_sm_tag(sm_text, "CREDIT") or str(
+                        record.get("credit") or "StepCOVNet"
+                    )
+                    record["sample_start_sec"] = round(
+                        desktop_sm.read_sm_float_tag(sm_text, "SAMPLESTART", 0.0), 3
+                    )
+                    record["sample_length_sec"] = round(
+                        desktop_sm.read_sm_float_tag(sm_text, "SAMPLELENGTH", 15.0), 3
                     )
         audio_raw = str(record.get("audio_path", "")).strip()
         if audio_raw and pathlib.Path(audio_raw).is_file():
@@ -706,35 +725,29 @@ class DesktopState:
         if song_dir_raw:
             song_dir = pathlib.Path(song_dir_raw)
             if song_dir.is_dir():
-                jacket_tag = desktop_sm.read_sm_tag(
-                    str(record.get("sm_text", "")), "JACKET"
-                ).strip()
-                cover_candidates: list[str] = []
-                if jacket_tag:
-                    cover_candidates.append(
-                        pathlib.PurePosixPath(jacket_tag.replace("\\", "/")).name
-                    )
-                cover_candidates.extend(
-                    (
-                        "jacket.jpg",
-                        "jacket.jpeg",
-                        "jacket.png",
-                        "jacket.webp",
-                        "jacket.gif",
-                    )
-                )
+                sm_body = str(record.get("sm_text", ""))
                 song_dir_norm = os.path.normpath(os.path.realpath(str(song_dir)))
                 song_dir_prefix = (
                     song_dir_norm
                     if song_dir_norm.endswith(os.sep)
                     else song_dir_norm + os.sep
                 )
-                for key, candidates in (
-                    ("cover_url", tuple(cover_candidates)),
-                    ("banner_url", ("banner.png", "banner.jpg")),
-                    ("bg_url", ("bg.png", "bg.jpg")),
+                for key, tag, stem in (
+                    ("cover_url", "JACKET", "jacket"),
+                    ("banner_url", "BANNER", "banner"),
+                    ("bg_url", "BACKGROUND", "bg"),
                 ):
-                    for name in candidates:
+                    tag_val = desktop_sm.read_sm_tag(sm_body, tag).strip()
+                    candidates: list[str] = []
+                    if tag_val:
+                        candidates.append(
+                            pathlib.PurePosixPath(tag_val.replace("\\", "/")).name
+                        )
+                    candidates.extend(
+                        f"{stem}{ext}" for ext in desktop_sm.SUPPORTED_IMAGE_EXTENSIONS
+                    )
+                    matched_url = ""
+                    for name in dict.fromkeys(candidates):
                         cand_norm = os.path.normpath(
                             os.path.realpath(str(pathlib.Path(song_dir_norm) / name))
                         )
@@ -742,8 +755,9 @@ class DesktopState:
                             cand_norm.startswith(song_dir_prefix)
                             and pathlib.Path(cand_norm).is_file()
                         ):
-                            record[key] = self.media.media_url(cand_norm)
+                            matched_url = self.media.media_url(cand_norm)
                             break
+                    record[key] = matched_url
         return record
 
     def bootstrap_payload(self, *, token: str = "") -> dict[str, typing.Any]:

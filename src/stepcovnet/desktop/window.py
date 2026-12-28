@@ -643,12 +643,11 @@ def launch_desktop_studio(
                 return 0
             except Exception as exc:  # noqa: BLE001
                 state.set_close_window_callback(None)
-                if sys.stderr is not None:
-                    print(
-                        f"[stepcovnet-desktop] WebView unavailable ({exc}); "
-                        f"opening browser at {server.url}",
-                        file=sys.stderr,
-                    )
+                print(
+                    f"[stepcovnet-desktop] WebView unavailable ({exc}); "
+                    f"opening browser at {server.url}",
+                    file=sys.stderr,
+                )
 
         try:
             state.set_close_window_callback(server.stop_event.set)

@@ -21,6 +21,7 @@ import urllib.parse
 
 from stepcovnet.core import wsl_gpu
 from stepcovnet.desktop import dialogs as desktop_dialogs
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import state as desktop_state
@@ -31,7 +32,7 @@ TOKEN_HEADER = "X-StepCOVNet-Token"
 DEFAULT_UI_DIST_DIR = pathlib.Path(__file__).resolve().parent / "ui_dist"
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _STREAM_CHUNK_BYTES = 64 * 1024
-_SSE_HEARTBEAT_SEC = 1.0
+SSE_HEARTBEAT_SEC = 1.0
 _STATIC_MIME_TYPES: dict[str, str] = {
     ".js": "application/javascript; charset=utf-8",
     ".mjs": "application/javascript; charset=utf-8",
@@ -61,6 +62,8 @@ _DIALOG_TITLE_ALLOWLIST: dict[str, str] = {
     "Select Models Folder": "Select Models Folder",
     "Select Model (.pt)": "Select Model (.pt)",
     "Select Cover Image": "Select Cover Image",
+    "Select Banner Image": "Select Banner Image",
+    "Select Background Image": "Select Background Image",
     "Export ZIP": "Export ZIP",
 }
 
@@ -412,14 +415,18 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return None
             return parsed
 
-        def _begin_sse(self) -> None:
+        def _begin_sse(self) -> bool:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.flush()
+            try:
+                self.end_headers()
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
 
         def _write_sse(self, event_name: str, payload: dict[str, typing.Any]) -> bool:
             try:
@@ -547,45 +554,56 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
-        def _stream_job_events(self, job_id: str) -> None:
-            state = self.server.studio_state
-            sub = state.jobs.subscribe(job_id)
-            if sub is None:
-                self._send_json(404, {"error": "Job not found."})
-                return
-            self._begin_sse()
+        def _stream_sse_loop(
+            self,
+            sub: queue.Queue[typing.Any],
+            *,
+            unsubscribe: typing.Callable[[], None],
+            event_name: str | None = None,
+            initial_event: tuple[str, dict[str, typing.Any]] | None = None,
+        ) -> None:
             try:
+                if not self._begin_sse():
+                    return
+                if initial_event is not None and not self._write_sse(
+                    initial_event[0], initial_event[1]
+                ):
+                    return
                 while not self.server.stop_event.is_set():
                     try:
-                        item = sub.get(timeout=_SSE_HEARTBEAT_SEC)
+                        item = sub.get(timeout=SSE_HEARTBEAT_SEC)
                     except queue.Empty:
                         if not self._write_sse_comment():
                             break
                         continue
                     if item is None:
                         break
-                    ev_name, payload = item
+                    ev_name, payload = (
+                        (event_name, item) if event_name is not None else item
+                    )
                     if not self._write_sse(ev_name, payload):
                         break
             finally:
-                state.jobs.unsubscribe(job_id, sub)
+                unsubscribe()
+
+        def _stream_job_events(self, job_id: str) -> None:
+            state = self.server.studio_state
+            sub = state.jobs.subscribe(job_id)
+            if sub is None:
+                self._send_json(404, {"error": "Job not found."})
+                return
+            self._stream_sse_loop(
+                sub, unsubscribe=lambda: state.jobs.unsubscribe(job_id, sub)
+            )
 
         def _stream_queue_events(self) -> None:
             state = self.server.studio_state
             sub = state.queue.subscribe()
-            self._begin_sse()
-            try:
-                while not self.server.stop_event.is_set():
-                    try:
-                        snap = sub.get(timeout=_SSE_HEARTBEAT_SEC)
-                    except queue.Empty:
-                        if not self._write_sse_comment():
-                            break
-                        continue
-                    if not self._write_sse("queue", snap):
-                        break
-            finally:
-                state.queue.unsubscribe(sub)
+            self._stream_sse_loop(
+                sub,
+                unsubscribe=lambda: state.queue.unsubscribe(sub),
+                event_name="queue",
+            )
 
         def _stream_download_events(self, dl_id: str) -> None:
             state = self.server.studio_state
@@ -593,21 +611,11 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             if sub is None:
                 self._send_json(404, {"error": "Download not found."})
                 return
-            self._begin_sse()
-            try:
-                while not self.server.stop_event.is_set():
-                    try:
-                        snap = sub.get(timeout=_SSE_HEARTBEAT_SEC)
-                    except queue.Empty:
-                        if not self._write_sse_comment():
-                            break
-                        continue
-                    if snap is None:
-                        break
-                    if not self._write_sse("download", snap):
-                        break
-            finally:
-                state.downloads.unsubscribe(dl_id, sub)
+            self._stream_sse_loop(
+                sub,
+                unsubscribe=lambda: state.downloads.unsubscribe(dl_id, sub),
+                event_name="download",
+            )
 
         def _stream_accel_events(self, op_id: str) -> None:
             state = self.server.studio_state
@@ -615,21 +623,20 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             if sub is None:
                 self._send_json(404, {"error": "Acceleration task not found."})
                 return
-            self._begin_sse()
-            try:
-                while not self.server.stop_event.is_set():
-                    try:
-                        snap = sub.get(timeout=_SSE_HEARTBEAT_SEC)
-                    except queue.Empty:
-                        if not self._write_sse_comment():
-                            break
-                        continue
-                    if snap is None:
-                        break
-                    if not self._write_sse("acceleration", snap):
-                        break
-            finally:
-                state.accel.unsubscribe(op_id, sub)
+            self._stream_sse_loop(
+                sub,
+                unsubscribe=lambda: state.accel.unsubscribe(op_id, sub),
+                event_name="acceleration",
+            )
+
+        def _stream_log_events(self) -> None:
+            state = self.server.studio_state
+            sub, snap = state.logs.subscribe()
+            self._stream_sse_loop(
+                sub,
+                unsubscribe=lambda: state.logs.unsubscribe(sub),
+                initial_event=("snapshot", snap),
+            )
 
         def do_GET(self) -> None:  # noqa: N802
             if not self._validate_host_and_origin():
@@ -677,6 +684,17 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     force=force,
                 )
                 self._send_json(200, info)
+                return
+            if path == "/api/logs":
+                raw_after = str((query.get("after") or ["0"])[0]).strip()
+                try:
+                    after_seq = max(0, int(raw_after))
+                except ValueError:
+                    after_seq = 0
+                self._send_json(200, state.logs.snapshot(after_seq=after_seq))
+                return
+            if path == "/api/logs/events":
+                self._stream_log_events()
                 return
             if m := re.fullmatch(r"/api/jobs/([^/]+)/events", path):
                 self._stream_job_events(m.group(1))
@@ -800,6 +818,12 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                         subtitle=body.get("subtitle"),
                         pack_name=body.get("pack_name"),
                     )
+                state.logs.append(
+                    f"Started generation: {pathlib.Path(audio_path).name} "
+                    f"(preset={settings.get('preset', 'fast')})",
+                    stream="system",
+                    level="info",
+                )
                 self._send_json(202, {"job_id": snap["job_id"], "job": snap})
                 return True
             if m := re.fullmatch(r"/api/jobs/([^/]+)/cancel", path):
@@ -814,16 +838,15 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 if chart is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
-                raw_cover = body.get("cover_image_path")
-                cover_path = (
-                    _validate_local_path(
-                        str(raw_cover),
-                        allowed_roots=allowed_roots,
-                        field_name="cover_image_path",
-                    )
-                    if isinstance(raw_cover, str) and raw_cover.strip()
-                    else None
-                )
+
+                def _opt_img_path(field: str) -> str | None:
+                    raw_val = body.get(field)
+                    if isinstance(raw_val, str) and raw_val.strip():
+                        return _validate_local_path(
+                            raw_val, allowed_roots=allowed_roots, field_name=field
+                        )
+                    return None
+
                 updated = desktop_sm.apply_quick_polish(
                     chart,
                     offset_delta_ms=body.get("offset_delta_ms"),
@@ -831,12 +854,24 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     title=body.get("title"),
                     artist=body.get("artist"),
                     subtitle=body.get("subtitle"),
-                    cover_image_path=cover_path,
+                    genre=body.get("genre"),
+                    sample_start_sec=body.get("sample_start_sec"),
+                    sample_length_sec=body.get("sample_length_sec"),
+                    cover_image_path=_opt_img_path("cover_image_path"),
+                    clear_cover=bool(body.get("clear_cover", False)),
+                    banner_image_path=_opt_img_path("banner_image_path"),
+                    clear_banner=bool(body.get("clear_banner", False)),
+                    bg_image_path=_opt_img_path("bg_image_path"),
+                    clear_bg=bool(body.get("clear_bg", False)),
                     register_media=state.media.media_url,
                 )
                 hydrated = state.hydrate_chart(updated)
                 state.record_chart(hydrated)
                 self._send_json(200, hydrated)
+                return True
+            if path == "/api/logs/clear":
+                state.logs.clear()
+                self._send_json(200, {"ok": True})
                 return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/save", path):
                 raw_out = str(body.get("output_dir") or "").strip()
@@ -1303,6 +1338,7 @@ class DesktopApiServer:
         )
         self._thread: threading.Thread | None = None
         self._prune_thread: threading.Thread | None = None
+        self._log_capture: desktop_logs.ConsoleCaptureHandle | None = None
         self.host = "127.0.0.1"
         self.port = self._httpd.bound_port
 
@@ -1316,6 +1352,12 @@ class DesktopApiServer:
         if self._thread is not None and self._thread.is_alive():
             return self
         self.stop_event.clear()
+        self._log_capture = desktop_logs.install_console_capture(self.state.logs)
+        self.state.logs.append(
+            f"StepCOVNet Studio ready at {self.url}",
+            stream="system",
+            level="info",
+        )
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
             kwargs={"poll_interval": 0.1},
@@ -1369,6 +1411,9 @@ class DesktopApiServer:
         if self._prune_thread is not None:
             self._prune_thread.join(timeout=2.0)
             self._prune_thread = None
+        if self._log_capture is not None:
+            self._log_capture.uninstall()
+            self._log_capture = None
 
 
 __all__ = [

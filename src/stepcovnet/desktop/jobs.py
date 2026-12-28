@@ -619,14 +619,15 @@ def execute_single_generation(
         desktop_sm.atomic_write_text(sm_path, sm_text)
 
     raw_offset = desktop_sm.read_sm_tag(sm_text, "OFFSET")
-    try:
-        offset_sec = (
-            float(raw_offset)
-            if raw_offset
-            else float(getattr(output_data, "offset", 0.0))
-        )
-    except ValueError:
-        offset_sec = 0.0
+    offset_sec = (
+        desktop_sm.read_sm_float_tag(sm_text, "OFFSET", 0.0)
+        if raw_offset
+        else float(getattr(output_data, "offset", 0.0))
+    )
+    sample_start_sec = desktop_sm.read_sm_float_tag(sm_text, "SAMPLESTART", 0.0)
+    sample_length_sec = desktop_sm.read_sm_float_tag(sm_text, "SAMPLELENGTH", 15.0)
+    resolved_genre = desktop_sm.read_sm_tag(sm_text, "GENRE")
+    resolved_credit = desktop_sm.read_sm_tag(sm_text, "CREDIT") or "StepCOVNet"
 
     difficulties = desktop_sm.summarize_sm_difficulties(sm_text)
     chart_id = uuid.uuid4().hex[:12]
@@ -636,8 +637,12 @@ def execute_single_generation(
         "title": resolved_title,
         "artist": resolved_artist,
         "subtitle": resolved_subtitle,
+        "genre": resolved_genre,
+        "credit": resolved_credit,
         "bpm": round(detected_bpm, 2),
         "offset_sec": round(offset_sec, 6),
+        "sample_start_sec": round(sample_start_sec, 3),
+        "sample_length_sec": round(sample_length_sec, 3),
         "sm_path": str(sm_path.resolve()),
         "output_dir": str(base_dir.resolve()) if is_saved else "",
         "song_dir": song_dir_str,

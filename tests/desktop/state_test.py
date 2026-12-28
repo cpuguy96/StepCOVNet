@@ -199,6 +199,8 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
 
             reg.set_token("tok456")
             self.assertIn("?token=tok456", reg.media_url(audio))
+            reg_no_tok = desktop_state.MediaRegistry(token="")
+            self.assertIn("?v=", reg_no_tok.media_url(audio))
 
             # Second inspect with identical cover bytes reuses cached cover file and
             # supports media_registry=None.

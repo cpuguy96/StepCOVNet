@@ -3,6 +3,7 @@ import json
 import pathlib
 import tempfile
 import types
+import typing
 import unittest
 import wave
 import zipfile
@@ -948,6 +949,213 @@ class DesktopApiIntegrationTest(unittest.TestCase):
                 body={},
             )
             self.assertEqual(st_503, 503)
+
+    def test_console_logs_endpoints_sse_and_full_polish_artwork(self) -> None:
+        # Unauthenticated log requests rejected.
+        st_no_tok, _, _ = _request(self.port, "GET", "/api/logs")
+        self.assertEqual(st_no_tok, 401)
+
+        # Authenticated GET /api/logs returns startup banner + after filtering.
+        st_logs, _, raw_logs = _request(
+            self.port, "GET", "/api/logs?after=bad", headers=self.tok_hdr
+        )
+        self.assertEqual(st_logs, 200)
+        snap = json.loads(raw_logs)
+        self.assertGreaterEqual(snap["total"], 1)
+        self.assertTrue(
+            any("StepCOVNet Studio ready" in e["text"] for e in snap["entries"])
+        )
+
+        # SSE stream emits initial snapshot, keepalive heartbeat, then live appended entry.
+        import threading as _threading
+
+        def _append_later() -> None:
+            import time as _time
+
+            _time.sleep(0.08)
+            self.state.logs.append("Live stream test line", stream="stdout")
+
+        def _wait_zero_log_subs() -> None:
+            import time as _time
+
+            deadline = _time.monotonic() + 2.0
+            while self.state.logs._subscribers and _time.monotonic() < deadline:
+                _time.sleep(0.01)
+            self.assertEqual(len(self.state.logs._subscribers), 0)
+
+        with mock.patch.object(desktop_api, "SSE_HEARTBEAT_SEC", 0.02):
+            t = _threading.Thread(target=_append_later, daemon=True)
+            t.start()
+            events = _read_sse_events(
+                self.port,
+                f"/api/logs/events?token={self.server.token}",
+                max_events=2,
+                stop_event_names={"log"},
+            )
+            t.join(timeout=2.0)
+            _wait_zero_log_subs()
+        self.assertEqual(events[0][0], "snapshot")
+        self.assertEqual(events[1][0], "log")
+        self.assertEqual(events[1][1]["text"], "Live stream test line")
+
+        # Early socket write failure during _begin_sse / initial snapshot unsubscribes cleanly.
+        handler_cls = self.server._httpd.RequestHandlerClass
+        orig_end_headers = handler_cls.end_headers
+
+        def _broken_headers(self_h: object) -> None:
+            raise BrokenPipeError("early disconnect")
+
+        with mock.patch.object(
+            handler_cls, "end_headers", side_effect=_broken_headers, autospec=True
+        ):
+            raw_conn_early = http.client.HTTPConnection(
+                "127.0.0.1", self.port, timeout=3.0
+            )
+            raw_conn_early.request("GET", f"/api/logs/events?token={self.server.token}")
+            with self.assertRaises((http.client.HTTPException, OSError)):
+                raw_conn_early.getresponse()
+            raw_conn_early.close()
+        _wait_zero_log_subs()
+
+        # Write failure on initial snapshot event also unsubscribes cleanly.
+        class _BrokenWfile:
+            def write(self, _data: bytes) -> int:
+                raise BrokenPipeError("snapshot disconnect")
+
+            def flush(self) -> None:
+                return None
+
+        def _break_wfile_after_headers(self_h: typing.Any) -> None:
+            orig_end_headers(self_h)
+            self_h.wfile = _BrokenWfile()
+
+        with mock.patch.object(
+            handler_cls,
+            "end_headers",
+            side_effect=_break_wfile_after_headers,
+            autospec=True,
+        ):
+            raw_conn_snap = http.client.HTTPConnection(
+                "127.0.0.1", self.port, timeout=3.0
+            )
+            raw_conn_snap.request("GET", f"/api/logs/events?token={self.server.token}")
+            snap_resp = raw_conn_snap.getresponse()
+            self.assertEqual(snap_resp.status, 200)
+            snap_resp.read()
+            raw_conn_snap.close()
+        _wait_zero_log_subs()
+
+        # Client disconnecting immediately on /api/logs/events exits cleanly without error.
+        with mock.patch.object(desktop_api, "SSE_HEARTBEAT_SEC", 0.02):
+            raw_conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
+            raw_conn.request("GET", f"/api/logs/events?token={self.server.token}")
+            raw_resp = raw_conn.getresponse()
+            self.assertEqual(raw_resp.status, 200)
+            raw_resp.readline()
+            raw_conn.close()
+            # Trigger a write against the closed SSE connection and wait for keepalive exit.
+            self.state.logs.append("post-disconnect line", stream="stdout")
+            import time as _time
+
+            _time.sleep(0.06)
+
+        # Hydrating a legacy .txt chart skips .sm header parsing cleanly.
+        txt_chart = self.root / "legacy_chart.txt"
+        txt_chart.write_text("TITLE Legacy\n", encoding="utf-8")
+        hydrated_txt = self.state.hydrate_chart({"sm_path": str(txt_chart)})
+        self.assertEqual(hydrated_txt["sm_text"], "TITLE Legacy\n")
+
+        # POST /api/logs/clear clears buffered lines.
+        st_clr, _, raw_clr = _request(
+            self.port, "POST", "/api/logs/clear", headers=self.tok_hdr, body={}
+        )
+        self.assertEqual(st_clr, 200)
+        self.assertTrue(json.loads(raw_clr)["ok"])
+        st_after, _, raw_after = _request(
+            self.port, "GET", "/api/logs", headers=self.tok_hdr
+        )
+        self.assertEqual(st_after, 200)
+        self.assertEqual(json.loads(raw_after)["entries"], [])
+
+        # Full polish endpoint updates genre, credit, sample preview, banner, and background.
+        audio = self.root / "track2.wav"
+        _write_wav(audio, frames=2000)
+        st_j, _, raw_j = _request(
+            self.port,
+            "POST",
+            "/api/jobs",
+            headers=self.tok_hdr,
+            body={
+                "audio_path": str(audio),
+                "title": "FullEdit",
+                "settings": {"preset": "default"},
+            },
+        )
+        self.assertEqual(st_j, 202)
+        job_id = json.loads(raw_j)["job_id"]
+        job_events = _read_sse_events(
+            self.port,
+            f"/api/jobs/{job_id}/events?token={self.server.token}",
+            max_events=30,
+            stop_event_names={"done", "error", "cancelled"},
+        )
+        chart_id = job_events[-1][1]["chart"]["id"]
+        banner_img = self.root / "banner_custom.png"
+        banner_img.write_bytes(b"\x89PNGbanner")
+        bg_img = self.root / "bg_custom.webp"
+        bg_img.write_bytes(b"RIFFbg")
+
+        st_pol, _, raw_pol = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{chart_id}/polish",
+            headers=self.tok_hdr,
+            body={
+                "genre": "Trance",
+                "offset_sec": -0.045,
+                "sample_start_sec": 22.0,
+                "sample_length_sec": 18.0,
+                "banner_image_path": str(banner_img),
+                "bg_image_path": str(bg_img),
+            },
+        )
+        self.assertEqual(st_pol, 200)
+        polished = json.loads(raw_pol)
+        self.assertEqual(polished["genre"], "Trance")
+        self.assertEqual(polished["credit"], "StepCOVNet")
+        self.assertAlmostEqual(polished["offset_sec"], -0.045, places=6)
+        self.assertAlmostEqual(polished["sample_start_sec"], 22.0, places=3)
+        self.assertAlmostEqual(polished["sample_length_sec"], 18.0, places=3)
+        self.assertTrue(polished["banner_url"].startswith("/api/media/"))
+        self.assertTrue(polished["bg_url"].startswith("/api/media/"))
+        self.assertIn("&v=", polished["banner_url"])
+
+        # Replacing same-extension banner produces a fresh cache-busted URL.
+        banner_img_v2 = self.root / "banner_custom_v2.png"
+        banner_img_v2.write_bytes(b"\x89PNGbanner-updated-longer-payload")
+        st_pol2, _, raw_pol2 = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{chart_id}/polish",
+            headers=self.tok_hdr,
+            body={"banner_image_path": str(banner_img_v2)},
+        )
+        self.assertEqual(st_pol2, 200)
+        polished2 = json.loads(raw_pol2)
+        self.assertNotEqual(polished2["banner_url"], polished["banner_url"])
+
+        # Clearing banner and bg removes them cleanly through hydrate_chart.
+        st_clr_art, _, raw_clr_art = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{chart_id}/polish",
+            headers=self.tok_hdr,
+            body={"clear_banner": True, "clear_bg": True},
+        )
+        self.assertEqual(st_clr_art, 200)
+        cleared_chart = json.loads(raw_clr_art)
+        self.assertEqual(cleared_chart["banner_url"], "")
+        self.assertEqual(cleared_chart["bg_url"], "")
 
 
 if __name__ == "__main__":

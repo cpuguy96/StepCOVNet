@@ -6,6 +6,7 @@ import os
 import pathlib
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -261,13 +262,32 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                     cache, app_root=root
                 )
                 self.assertEqual(
-                    overview_with_aux["disk"]["models_bytes"],
+                    overview_with_aux["disk"]["presets_bytes"],
                     len(s1_bytes)
                     + len(s2_bytes)
                     + len(unmatched_bytes)
-                    + 1  # default_model
-                    + 4  # hf_cache/hub.bin
-                    + 6,  # torch_cache/beat_this.ckpt
+                    + 1,  # default_model
+                )
+                self.assertEqual(
+                    overview_with_aux["disk"]["encoders_bytes"],
+                    4 + 6,  # hf_cache/hub.bin + torch_cache/beat_this.ckpt
+                )
+                self.assertEqual(
+                    overview_with_aux["disk"]["models_bytes"],
+                    overview_with_aux["disk"]["presets_bytes"]
+                    + overview_with_aux["disk"]["encoders_bytes"],
+                )
+                self.assertEqual(
+                    desktop_models._PRESET_LABELS["champion"],
+                    "Best",
+                )
+                self.assertEqual(
+                    desktop_models._installed_generation_models_bytes(
+                        app_root=root,
+                        default_files=[default_model],
+                        cache_dir=cache_dir,
+                    ),
+                    overview_with_aux["disk"]["models_bytes"],
                 )
                 self.assertEqual(
                     overview_with_aux["disk"]["cache_bytes"],
@@ -1264,6 +1284,82 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
             ):
                 mgr.start("fast")
             self.assertFalse(mgr.is_running())
+
+            # ModelSessionCache.status uses max(allocated, reserved) and get_device_properties.
+            vram_cache = desktop_models.ModelSessionCache()
+            with (
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "is_available",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "memory_allocated",
+                    return_value=128 * 1024 * 1024,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "memory_reserved",
+                    return_value=256 * 1024 * 1024,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "get_device_properties",
+                    return_value=types.SimpleNamespace(total_memory=8192 * 1024 * 1024),
+                    autospec=True,
+                ),
+            ):
+                vram_st = vram_cache.status()
+            self.assertEqual(vram_st["vram_mb"], 256.0)
+            self.assertEqual(vram_st["vram_total_mb"], 8192.0)
+
+            with (
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "is_available",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "memory_allocated",
+                    side_effect=RuntimeError("cuda"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.torch.cuda,
+                    "get_device_properties",
+                    side_effect=RuntimeError("cuda"),
+                    autospec=True,
+                ),
+            ):
+                vram_err = vram_cache.status()
+            self.assertEqual(vram_err["vram_mb"], 0.0)
+            self.assertIsNone(vram_err["vram_total_mb"])
+
+            with mock.patch.object(
+                desktop_models.torch.cuda,
+                "is_available",
+                return_value=False,
+                autospec=True,
+            ):
+                vram_cpu = vram_cache.status()
+            self.assertEqual(vram_cpu["vram_mb"], 0.0)
+            self.assertIsNone(vram_cpu["vram_total_mb"])
+
+            # release_aux_feature_models(evict=True) also evicts Beat This! LRU cache.
+            with mock.patch.object(
+                desktop_models.beat_this_model,
+                "clear_cached_bundles",
+                wraps=desktop_models.beat_this_model.clear_cached_bundles,
+                autospec=True,
+            ) as m_bt_clear:
+                desktop_models.release_aux_feature_models(evict=True)
+            m_bt_clear.assert_called_once()
 
 
 if __name__ == "__main__":
