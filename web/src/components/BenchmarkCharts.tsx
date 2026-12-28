@@ -23,20 +23,20 @@ const PIPELINE_STAGES = [
   {
     num: "03",
     shortTitle: "Beat & Steps",
-    title: "Beat & Step Timing",
+    title: "Beat Sync & Note Planning",
     summary:
-      "Tracks musical beats, snaps them to drum attacks, and places taps, holds, and jumps aligned within ±20 ms of human timing.",
+      "Tracks musical beats, snaps them to drum attacks, and plans taps, holds, and jumps aligned within ±20 ms of human timing.",
     detail:
-      "A single shared pass generates all difficulty levels from Beginner to Challenge while keeping quiet breaks completely silent.",
+      "Musical listening and beat alignment run once per song and are reused across every difficulty from Beginner to Challenge, while full-song lookahead plans sustained holds cleanly.",
   },
   {
     num: "04",
     shortTitle: "Footwork",
-    title: "Playable Choreography",
+    title: "Playable Choreography & Verification",
     summary:
-      "Turns step timings into left, down, up, and right arrows designed for alternating feet, clean holds, and zero impossible moves.",
+      "Turns planned steps into left, down, up, and right arrows designed for alternating feet, recurring motifs, and zero impossible moves.",
     detail:
-      "Tracks held panels in real time and respects left/right pad symmetry so every stream, crossover, and jump feels natural on a dance pad.",
+      "Tracks held panels in real time, respects pad symmetry, ranks multiple candidate takes on flow and legality, and exports one playable StepMania song folder.",
   },
 ] as const;
 

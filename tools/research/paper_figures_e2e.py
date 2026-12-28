@@ -18,14 +18,12 @@ from tools.research import paper_figures_style as pfs
 PALETTE = pfs.PALETTE
 
 
-def build_f5_e2e_ood_and_musicality(
-    out_dir: pathlib.Path,
-) -> tuple[pathlib.Path, pathlib.Path]:
-    """Build F5: 4-suite E2E progression, Best-of-8 musicality closure, & DPO Pareto."""
-    fig = plt.figure(figsize=(12.6, 7.0))
-    outer = gridspec.GridSpec(2, 1, height_ratios=[0.98, 1.12], hspace=0.46)
+def render_f5_e2e_ood_and_musicality() -> plt.Figure:
+    """Render F5: 4-suite E2E progression, Best-of-8 musicality closure, & DPO Pareto."""
+    fig = plt.figure(figsize=(12.6, 7.15))
+    outer = gridspec.GridSpec(2, 1, height_ratios=[0.94, 1.12], hspace=0.54)
 
-    # ── Top Row: 4 cleanly faceted E2E panels ───────────────────────────────
+    # ── Top Row: 4 cleanly faceted E2E panels (unified Cobalt trajectory + Emerald champion) ──
     top = gridspec.GridSpecFromSubplotSpec(1, 4, subplot_spec=outer[0], wspace=0.28)
     milestones = [
         "Legacy\n(FAIL)",
@@ -39,7 +37,6 @@ def build_f5_e2e_ood_and_musicality(
             "(a) ID AllPAD (104 ch)",
             [0.9125, 0.9144, 0.91506, 0.91579, 0.91470],
             (0.9112, 0.9172),
-            PALETTE["cobalt"],
             "11/11 PASS (+2.3 pp JF1 vs Dec 17)",
             False,
         ),
@@ -47,7 +44,6 @@ def build_f5_e2e_ood_and_musicality(
             "(b) Blind OOD: Cute (90 ch)",
             [0.9099, 0.9120, 0.91390, 0.91354, 0.91395],
             (0.9086, 0.9156),
-            PALETTE["vermilion"],
             "Best promoted (+0.08 pp vs N=1)",
             True,
         ),
@@ -55,7 +51,6 @@ def build_f5_e2e_ood_and_musicality(
             "(c) Blind OOD: Sweet3 (32 ch)",
             [0.9115, 0.9160, 0.91801, 0.91926, 0.91944],
             (0.9098, 0.9214),
-            PALETTE["teal"],
             "+0.08 pp vs N=1 (+1.2 pp HF1)",
             True,
         ),
@@ -63,13 +58,12 @@ def build_f5_e2e_ood_and_musicality(
             "(d) Blind OOD: Multi-Genre (198 ch)",
             [np.nan, np.nan, 0.88536, 0.88568, 0.88583],
             (0.8845, 0.8868),
-            PALETTE["plum"],
             "+0.01 pp vs N=1 (+0.2 pp KA)",
             True,
         ),
     ]
     x_m = np.arange(len(milestones))
-    for idx, (stitle, vals, ylim, col, note, end_above) in enumerate(suites):
+    for idx, (stitle, vals, ylim, note, end_above) in enumerate(suites):
         ax = fig.add_subplot(top[idx])
         arr = np.array(vals, dtype=np.float64)
         valid = np.isfinite(arr)
@@ -84,37 +78,58 @@ def build_f5_e2e_ood_and_musicality(
                 va="top",
                 fontsize=6.8,
                 fontweight="bold",
-                color=PALETTE["coral"],
+                color=PALETTE["crimson"],
             )
-        ax.plot(x_m[valid], arr[valid], marker="o", lw=2.1, ms=5.8, color=col, zorder=3)
+        else:
+            ax.axvspan(-0.45, 1.45, color=PALETTE["surface_alt"], zorder=0)
+            ax.text(
+                0.50,
+                ylim[0] + 0.56 * span,
+                "Pre-MG\n(N/A)",
+                ha="center",
+                va="center",
+                fontsize=7.0,
+                fontweight="bold",
+                color=PALETTE["muted"],
+            )
+        ax.plot(
+            x_m[valid],
+            arr[valid],
+            marker="o",
+            lw=2.1,
+            ms=5.6,
+            color=PALETTE["cobalt"],
+            zorder=3,
+        )
         ax.scatter(
             [x_m[-1]],
             [arr[-1]],
-            s=82,
-            color=col,
-            edgecolor=PALETTE["ink"],
-            linewidth=0.9,
+            s=88,
+            color=PALETTE["emerald"],
+            edgecolor="#FFFFFF",
+            linewidth=1.1,
             zorder=5,
         )
         first_i = int(np.flatnonzero(valid)[0])
+        first_dy = 0.045 if idx == 2 else (-0.01 if idx < 3 else -0.09)
         ax.text(
             x_m[first_i] + (0.28 if idx < 3 else 0.05),
-            arr[first_i] + (-0.01 if idx < 3 else -0.09) * span,
+            arr[first_i] + first_dy * span,
             f"{arr[first_i]:.4f}",
             ha="left",
-            va="top",
+            va="bottom" if idx == 2 else "top",
             fontsize=6.9,
             color=PALETTE["muted"],
         )
         ax.text(
             x_m[-1],
-            arr[-1] + (0.075 if end_above else -0.095) * span,
+            arr[-1] + (0.08 if end_above else -0.10) * span,
             f"{arr[-1]:.4f}",
             ha="right",
             va="bottom" if end_above else "top",
-            fontsize=7.5,
+            fontsize=7.6,
             fontweight="bold",
-            color=col,
+            color=PALETTE["emerald"],
         )
         ax.set_xticks(x_m)
         ax.set_xticklabels(milestones, fontsize=6.6)
@@ -147,45 +162,24 @@ def build_f5_e2e_ood_and_musicality(
         1, 2, subplot_spec=outer[1], width_ratios=[1.12, 1.0], wspace=0.25
     )
 
-    # Panel (e): 4-row true-scale dumbbell mini-axes with STIX math arrows
+    # Panel (e): 4-row true-scale dumbbell mini-axes (unified Emerald gain vector)
     sub_e = gridspec.GridSpecFromSubplotSpec(4, 1, subplot_spec=bot[0], hspace=0.58)
     mus_specs = [
-        (
-            r"Hold Sustain (dB, $\uparrow$)",
-            -0.036,
-            0.242,
-            (-0.18, 0.44),
-            "+0.28 dB",
-            PALETTE["teal"],
-        ),
+        (r"Hold Sustain (dB, $\uparrow$)", -0.036, 0.242, (-0.18, 0.45), "+0.28 dB"),
         (
             r"Pitch-Repeat Jack Lift (pp, $\uparrow$)",
             1.56,
             4.70,
-            (0.0, 6.6),
+            (0.0, 6.7),
             "+3.14 pp",
-            PALETTE["cobalt"],
         ),
-        (
-            r"Wandering Taps (%, $\downarrow$)",
-            40.36,
-            37.60,
-            (34.6, 43.2),
-            "-2.76 pp",
-            PALETTE["plum"],
-        ),
-        (
-            r"Generic Staircases (%, $\downarrow$)",
-            10.60,
-            8.86,
-            (7.3, 12.1),
-            "-1.73 pp",
-            PALETTE["vermilion"],
-        ),
+        (r"Wandering Taps (%, $\downarrow$)", 40.36, 37.60, (34.4, 43.3), "−2.76 pp"),
+        (r"Generic Staircases (%, $\downarrow$)", 10.60, 8.86, (7.2, 12.2), "−1.73 pp"),
     ]
-    for mi, (mlbl, v0, v1, xlim, dtxt, mcol) in enumerate(mus_specs):
+    gain_col = PALETTE["emerald"]
+    for mi, (mlbl, v0, v1, xlim, dtxt) in enumerate(mus_specs):
         axm = fig.add_subplot(sub_e[mi])
-        axm.plot([v0, v1], [0, 0], color=mcol, lw=3.0, zorder=2)
+        axm.plot([v0, v1], [0, 0], color=gain_col, lw=3.0, zorder=2)
         axm.scatter(
             [v0],
             [0],
@@ -199,10 +193,10 @@ def build_f5_e2e_ood_and_musicality(
         axm.scatter(
             [v1],
             [0],
-            s=66,
-            facecolors=mcol,
+            s=68,
+            facecolors=gain_col,
             edgecolors="#FFFFFF",
-            linewidths=0.7,
+            linewidths=0.75,
             zorder=5,
             label="Best-of-8 (N=8)" if mi == 0 else None,
         )
@@ -210,15 +204,17 @@ def build_f5_e2e_ood_and_musicality(
             "",
             xy=(v1, 0),
             xytext=(v0, 0),
-            arrowprops={"arrowstyle": "-|>", "color": mcol, "lw": 1.4},
+            arrowprops={"arrowstyle": "-|>", "color": gain_col, "lw": 1.4},
             zorder=3,
         )
         span = xlim[1] - xlim[0]
         left_v, right_v = (v0, v1) if v0 < v1 else (v1, v0)
+        left_s = f"{left_v:+.2f}".replace("-", "−") if mi == 0 else f"{left_v:.2f}"
+        right_s = f"{right_v:+.2f}".replace("-", "−") if mi == 0 else f"{right_v:.2f}"
         axm.text(
             left_v - 0.025 * span,
             0.0,
-            f"{left_v:+.2f}" if mi == 0 else f"{left_v:.2f}",
+            left_s,
             ha="right",
             va="center",
             fontsize=7.3,
@@ -228,7 +224,7 @@ def build_f5_e2e_ood_and_musicality(
         axm.text(
             right_v + 0.025 * span,
             0.0,
-            f"{right_v:+.2f}" if mi == 0 else f"{right_v:.2f}",
+            right_s,
             ha="left",
             va="center",
             fontsize=7.3,
@@ -243,11 +239,11 @@ def build_f5_e2e_ood_and_musicality(
             va="center",
             fontsize=7.5,
             fontweight="bold",
-            color=mcol,
+            color=gain_col,
             bbox={
-                "boxstyle": "round,pad=0.16",
-                "facecolor": "#FFFFFF",
-                "edgecolor": mcol,
+                "boxstyle": "round,pad=0.17",
+                "facecolor": PALETTE["emerald_soft"],
+                "edgecolor": gain_col,
                 "linewidth": 0.65,
             },
         )
@@ -263,7 +259,7 @@ def build_f5_e2e_ood_and_musicality(
         if mi == 0:
             axm.legend(
                 loc="lower right",
-                bbox_to_anchor=(1.0, 1.04),
+                bbox_to_anchor=(1.0, 1.01),
                 ncol=2,
                 fontsize=7.2,
                 frameon=False,
@@ -271,18 +267,18 @@ def build_f5_e2e_ood_and_musicality(
 
     fig.text(
         0.06,
-        0.515,
+        0.530,
         "(e)  Stage-B Best-of-8 Closes 4/4 Reference-Free Musicality Gaps",
         ha="left",
         va="top",
-        fontsize=9.5,
+        fontsize=9.6,
         fontweight="bold",
         color=PALETTE["ink"],
     )
     fig.text(
         0.06,
-        0.483,
-        "5-suite mean (N=1 -> N=8, 0 violations); all 4 dimensions improve on 5/5 suites",
+        0.500,
+        "5-suite mean (N=1 → N=8, 0 violations); all 4 dimensions improve on 5/5 suites",
         ha="left",
         va="top",
         fontsize=7.7,
@@ -296,10 +292,10 @@ def build_f5_e2e_ood_and_musicality(
     ax_f.axvspan(
         0.0,
         2.25,
-        ymin=0.555,
+        ymin=0.56,
         ymax=1.0,
-        color=PALETTE["teal_soft"],
-        alpha=0.55,
+        color=PALETTE["emerald_soft"],
+        alpha=0.70,
         zorder=0,
     )
 
@@ -321,9 +317,9 @@ def build_f5_e2e_ood_and_musicality(
     ax_f.scatter(
         [0.107],
         [0.232],
-        s=155,
+        s=165,
         marker="*",
-        color=PALETTE["teal"],
+        color=PALETTE["emerald"],
         edgecolor=PALETTE["ink"],
         lw=0.7,
         zorder=6,
@@ -336,7 +332,7 @@ def build_f5_e2e_ood_and_musicality(
         lw=1.4,
         ls=":",
         ms=6.0,
-        color=PALETTE["coral"],
+        color=PALETTE["crimson"],
         zorder=4,
         label="Stage-C SFT / ReST (N=1)",
     )
@@ -357,17 +353,17 @@ def build_f5_e2e_ood_and_musicality(
         xytext=(0.55, 0.195),
         fontsize=7.3,
         fontweight="bold",
-        color=PALETTE["teal"],
-        arrowprops={"arrowstyle": "->", "color": PALETTE["teal"], "lw": 1.0},
+        color=PALETTE["emerald"],
+        arrowprops={"arrowstyle": "->", "color": PALETTE["emerald"], "lw": 1.0},
     )
     ax_f.annotate(
-        "SFT double-sharpening\ncollapses 4-gram diversity\n(-1.87 pp)",
+        "SFT double-sharpening\ncollapses 4-gram diversity\n(−1.87 pp)",
         xy=(-1.867, 0.096),
-        xytext=(-2.02, -0.12),
+        xytext=(-2.04, -0.12),
         fontsize=7.2,
         fontweight="bold",
-        color=PALETTE["coral"],
-        arrowprops={"arrowstyle": "->", "color": PALETTE["coral"], "lw": 1.0},
+        color=PALETTE["crimson"],
+        arrowprops={"arrowstyle": "->", "color": PALETTE["crimson"], "lw": 1.0},
     )
     ax_f.annotate(
         "Pure KL-DPO cures diversity\n(+1.77 pp) but trades KindAcc",
@@ -388,17 +384,17 @@ def build_f5_e2e_ood_and_musicality(
 
     fig.text(
         0.585,
-        0.515,
+        0.530,
         "(f)  Stage-C Self-Distillation Pareto Frontier",
         ha="left",
         va="top",
-        fontsize=9.5,
+        fontsize=9.6,
         fontweight="bold",
         color=PALETTE["ink"],
     )
     fig.text(
         0.585,
-        0.483,
+        0.500,
         "ID Canary (N=1): why Best-of-8 is promoted while Fast stays N=1",
         ha="left",
         va="top",
@@ -407,15 +403,22 @@ def build_f5_e2e_ood_and_musicality(
     )
 
     fig.subplots_adjust(left=0.06, right=0.985, top=0.92, bottom=0.07)
-    return pfs.save_fig(fig, out_dir, "F5_e2e_ood_and_musicality")
+    return fig
 
 
-def build_f6_bayes_anatomy(
+def build_f5_e2e_ood_and_musicality(
     out_dir: pathlib.Path,
 ) -> tuple[pathlib.Path, pathlib.Path]:
-    """Build F6: Clean two-tier Stage-1 Empirical Bayes ceiling & error anatomy."""
-    fig = plt.figure(figsize=(10.6, 4.9))
-    gs = gridspec.GridSpec(2, 1, height_ratios=[2.15, 1.05], hspace=0.22)
+    """Build and save F5: 4-suite E2E progression, musicality closure, & DPO Pareto."""
+    return pfs.save_fig(
+        render_f5_e2e_ood_and_musicality(), out_dir, "F5_e2e_ood_and_musicality"
+    )
+
+
+def render_f6_bayes_anatomy() -> plt.Figure:
+    """Render F6: Clean two-tier Stage-1 Empirical Bayes ceiling & error anatomy."""
+    fig = plt.figure(figsize=(10.6, 5.05))
+    gs = gridspec.GridSpec(2, 1, height_ratios=[2.10, 1.12], hspace=0.26)
     ax_top = fig.add_subplot(gs[0])
     ax_bot = fig.add_subplot(gs[1], sharex=ax_top)
 
@@ -440,9 +443,9 @@ def build_f6_bayes_anatomy(
         x + w / 2,
         f1_bayes,
         width=w,
-        color=PALETTE["border"],
+        color=PALETTE["grid"],
         edgecolor=PALETTE["slate"],
-        linewidth=0.8,
+        linewidth=0.85,
         label="Empirical Bayes F1 Ceiling (50-bin cal.)",
         zorder=3,
     )
@@ -471,21 +474,21 @@ def build_f6_bayes_anatomy(
             ax_top.annotate(
                 f"Meets Bayes ceiling ({gap_pp:+.2f} pp)",
                 xy=(x[idx], max(vo, vb) + 0.015),
-                xytext=(1.70, 0.907),
+                xytext=(1.22, 0.903),
                 ha="center",
                 fontsize=7.8,
                 fontweight="bold",
-                color=PALETTE["teal"],
-                arrowprops={"arrowstyle": "->", "color": PALETTE["teal"], "lw": 1.1},
+                color=PALETTE["emerald"],
+                arrowprops={"arrowstyle": "->", "color": PALETTE["emerald"], "lw": 1.1},
                 bbox={
                     "boxstyle": "round,pad=0.22",
-                    "facecolor": PALETTE["teal_soft"],
-                    "edgecolor": PALETTE["teal"],
+                    "facecolor": PALETTE["emerald_soft"],
+                    "edgecolor": PALETTE["emerald"],
                     "linewidth": 0.75,
                 },
             )
 
-    ax_top.set_ylim(0.785, 0.928)
+    ax_top.set_ylim(0.785, 0.946)
     ax_top.set_ylabel("AllPAD 48-Slot F1")
     pfs.style_axes(ax_top, grid_axis="y", bottom_spine=False)
     plt.setp(ax_top.get_xticklabels(), visible=False)
@@ -505,14 +508,16 @@ def build_f6_bayes_anatomy(
     fig.text(
         0.08,
         0.905,
-        "Top: Observed F1 vs. calibrated Bayes ceiling  |  Bottom: Same-bar multi-modal swaps & 8/8 model unanimity",
+        "Top: Observed F1 vs. calibrated Bayes ceiling  ·  Bottom: Same-bar multi-modal swaps & 8/8 model unanimity",
         ha="left",
         va="top",
         fontsize=8.0,
         color=PALETTE["muted"],
     )
 
-    bar_c = [PALETTE["amber"] if i in (1, 2) else PALETTE["mid_gray"] for i in range(5)]
+    bar_c = [
+        PALETTE["indigo"] if i in (1, 2) else PALETTE["mid_gray"] for i in range(5)
+    ]
     ax_bot.bar(
         x,
         same_bar,
@@ -534,7 +539,7 @@ def build_f6_bayes_anatomy(
     for idx, (sb, un) in enumerate(zip(same_bar, unan8, strict=True)):
         ax_bot.text(
             x[idx],
-            sb - 3.5,
+            sb - 4.0,
             f"{sb:.1f}%",
             ha="center",
             va="top",
@@ -545,11 +550,11 @@ def build_f6_bayes_anatomy(
         )
         ax_bot.text(
             x[idx],
-            un + 3.2,
+            un + 3.5,
             f"{un:.0f}%",
             ha="center",
             va="bottom",
-            fontsize=7.3,
+            fontsize=7.4,
             fontweight="bold",
             color=PALETTE["ink"],
             zorder=5,
@@ -557,28 +562,37 @@ def build_f6_bayes_anatomy(
 
     ax_bot.set_xticks(x)
     ax_bot.set_xticklabels(diffs, fontsize=8.6, fontweight="bold")
-    ax_bot.set_ylim(0, 79)
+    ax_bot.set_ylim(0, 86)
     ax_bot.set_ylabel("Error Share (%)")
     pfs.style_axes(ax_bot, grid_axis="y")
     swap_handle = mpatches.Patch(
-        facecolor=PALETTE["amber"],
+        facecolor=PALETTE["indigo"],
         alpha=0.88,
-        label="Same-bar swaps (amber = Easy/Med peak)",
+        label="Same-bar multi-modal swaps (Easy/Med peak)",
     )
     ax_bot.legend(
         handles=[swap_handle, line_un],
         loc="lower right",
-        bbox_to_anchor=(1.0, 1.02),
+        bbox_to_anchor=(1.0, 1.03),
         ncol=2,
         fontsize=7.5,
         frameon=False,
     )
 
     fig.subplots_adjust(left=0.08, right=0.985, top=0.84, bottom=0.10)
-    return pfs.save_fig(fig, out_dir, "F6_bayes_anatomy")
+    return fig
+
+
+def build_f6_bayes_anatomy(
+    out_dir: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build and save F6: Stage-1 Empirical Bayes ceiling & error anatomy."""
+    return pfs.save_fig(render_f6_bayes_anatomy(), out_dir, "F6_bayes_anatomy")
 
 
 __all__ = [
     "build_f5_e2e_ood_and_musicality",
     "build_f6_bayes_anatomy",
+    "render_f5_e2e_ood_and_musicality",
+    "render_f6_bayes_anatomy",
 ]

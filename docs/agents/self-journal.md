@@ -45,6 +45,12 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-13](journal/2026-12-27/JRN-20261227-13.md) | 2026-12-27 23:59:00 | steering | Overhaul all 7 publication figures (F1–F7) with print palette restraint, inline schematics, and unmocked 7-figure Agg bbox/glyph guards |
+| [JRN-20261227-12](journal/2026-12-27/JRN-20261227-12.md) | 2026-12-27 23:39:00 | steering | Sync README, PIPELINE_ARCHITECTURE, web walkthrough, and paper F2_pipeline with mechanical cross-repo CI parity guards |
+| [JRN-20261227-11](journal/2026-12-27/JRN-20261227-11.md) | 2026-12-27 22:26:00 | steering | Make new-machine Drive workspace & preset bootstrap autonomous and torch-free in AGENTS.md and colab-gpu-stepcovnet |
+| [JRN-20261227-10](journal/2026-12-27/JRN-20261227-10.md) | 2026-12-27 21:20:00 | steering | Surface Champion-to-Fast distillation lineage visually & accurately in architecture SVG footer with config-backed KD guards |
+| [JRN-20261227-09](journal/2026-12-27/JRN-20261227-09.md) | 2026-12-27 21:04:00 | steering | Make architecture SVG self-contained with 3-role distinction, enlarged schematics, live-accurate Stage 2A priors, and zero-math preset counts |
+| [JRN-20261227-08](journal/2026-12-27/JRN-20261227-08.md) | 2026-12-27 20:21:00 | steering | Enforce restrained monochrome palette, structural-only scope, README-scale legibility, and plain difficulty copy on architecture SVGs |
 | [JRN-20261227-07](journal/2026-12-27/JRN-20261227-07.md) | 2026-12-27 23:22:00 | steering | Ban opposing absolute canvas overlays, enforce 4-viewport pairwise non-overlap across modals/views, and eliminate Tooltip click-focus flicker |
 | [JRN-20261227-06](journal/2026-12-27/JRN-20261227-06.md) | 2026-12-27 21:21:00 | steering | Unify Desktop Studio generation progress, Best/Ready parity, option lockout, Console Logs drawer, Edit Chart Info modal, unified chart dock, and Beat This! VRAM Unload |
 | [JRN-20261227-05](journal/2026-12-27/JRN-20261227-05.md) | 2026-12-27 15:52:00 | steering | Fix Desktop Studio walkthrough state awareness, Models false affordances, plain-English copy, header version/update check, and web-ui-design preview gate |
@@ -59,10 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261225-09](journal/2026-12-25/JRN-20261225-09.md) | 2026-12-25 22:33:42 | bugfix | Fix Stage-1 opening-beat downbeat drops, <65ms triplet-vs-8th collisions / 16th-stream holes, Stage-2 legal-mask fast jump-overlap avoidance, and Best-of-N perf budget scaling |
 | [JRN-20261225-08](journal/2026-12-25/JRN-20261225-08.md) | 2026-12-25 19:00:00 | bugfix | Fix Stage-2 hold-jack / drum-repeat / 3-panel-hand bugs and Stage-B Best-of-8 jack-spam selection exposed by Cinderella Romance |
 | [JRN-20261225-07](journal/2026-12-25/JRN-20261225-07.md) | 2026-12-25 11:39:00 | steering | Close three clean-checkout CI parity gaps (gitignored web/worker/lib, undeclared simfile import, and gitignored ui_dist doc check) |
-| [JRN-20261225-06](journal/2026-12-25/JRN-20261225-06.md) | 2026-12-25 10:45:59 | steering | Overhaul StepCOVNet paper, 7-figure suite, web sync, and codify glob-scoped paper-writing rule + mechanical hygiene guard |
-| [JRN-20261225-05](journal/2026-12-25/JRN-20261225-05.md) | 2026-12-25 03:02:00 | steering | Prune hand-rolled workflow shell-lexer bloat into strict single-command allowlist and codify structural guardrail policy |
-| [JRN-20261225-04](journal/2026-12-25/JRN-20261225-04.md) | 2026-12-25 02:10:00 | steering | Close GitHub Dependabot and CodeQL Actions parity gap with mechanical workflow/npm security gates, pre-push enforcement, and git-and-ci rule ratchet |
-| [JRN-20261225-03](journal/2026-12-25/JRN-20261225-03.md) | 2026-12-25 09:15:00 | steering | Hoist generation bucket-aligned chunking, persistent XDG feature caches, batched Stage-2A, and high-util throughput guard |
-| [JRN-20261225-02](journal/2026-12-25/JRN-20261225-02.md) | 2026-12-25 01:51:00 | steering | Live GPU duty-cycle guard, E2E GPU-flatline elimination, and bounded realistic-scope blind-audit cap |
-| [JRN-20261225-01](journal/2026-12-25/JRN-20261225-01.md) | 2026-12-25 00:45:35 | skill-gap | Enforce full-pack multi-difficulty musical feel audits (pack_feel_audit.py), promote 2026.12.24-s2a-stems48-drumsim, and close blind-pro audit gaps |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

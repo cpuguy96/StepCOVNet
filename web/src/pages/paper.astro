@@ -14,8 +14,8 @@ const bibtex = `@misc{stepcovnet2026,
 const figures = [
   {
     src: "/paper/F1_domain_primer.png",
-    width: 3764,
-    height: 1312,
+    width: 3881,
+    height: 1485,
     shortLabel: "Task Primer",
     title: "Task & Dance-Pad Primer",
     caption:
@@ -24,8 +24,8 @@ const figures = [
   },
   {
     src: "/paper/F2_pipeline.png",
-    width: 3036,
-    height: 1249,
+    width: 3505,
+    height: 2183,
     shortLabel: "System Pipeline",
     title: "End-to-End System Pipeline",
     caption:
@@ -34,8 +34,8 @@ const figures = [
   },
   {
     src: "/paper/F3_grounding_2x2.png",
-    width: 3603,
-    height: 1317,
+    width: 3611,
+    height: 1339,
     shortLabel: "Listening",
     title: "Listening to the Music",
     caption:
@@ -44,18 +44,18 @@ const figures = [
   },
   {
     src: "/paper/F4_scaling_and_raw_audio.png",
-    width: 3654,
-    height: 1395,
+    width: 3670,
+    height: 1448,
     shortLabel: "Beat Sync",
     title: "Corpus Scaling & Automatic Beat Sync",
     caption:
-      "Sync-normalized multi-genre scaling paired with transient snapping matches and slightly surpasses hand-timed beat grids from raw audio.",
+      "Sync-normalized multi-pack and dance-pad scaling paired with transient snapping matches and slightly surpasses hand-timed beat grids from raw audio.",
     alt: "Training data scaling and automatic raw-audio beat tracking results",
   },
   {
     src: "/paper/F5_e2e_ood_and_musicality.png",
-    width: 4016,
-    height: 2017,
+    width: 4093,
+    height: 2058,
     shortLabel: "Unseen & Feel",
     title: "Unseen Song Packs & Musicality Verification",
     caption:
@@ -64,22 +64,22 @@ const figures = [
   },
   {
     src: "/paper/F6_bayes_anatomy.png",
-    width: 3090,
-    height: 1378,
+    width: 3104,
+    height: 1418,
     shortLabel: "Error Anatomy",
-    title: "Empirical Bayes Ceiling & Beat-Error Anatomy",
+    title: "Empirical Bayes Ceiling & Error Anatomy",
     caption:
-      "Intermediate-density placement reaches its calibrated empirical Bayes ceiling, while remaining raw-audio timing errors concentrate on tempo-drifting live tracks.",
-    alt: "Empirical Bayes ceiling analysis and raw-audio beat-tracking error breakdown",
+      "Intermediate-density placement reaches its calibrated empirical Bayes ceiling, while nearly half of Easy and Medium errors are valid same-bar stylistic swaps and ~60% of errors are unanimous across all 8 models.",
+    alt: "Empirical Bayes ceiling analysis and same-bar multi-modal error breakdown",
   },
   {
     src: "/paper/F7_qualitative_charts.png",
-    width: 3714,
-    height: 2237,
+    width: 3742,
+    height: 2144,
     shortLabel: "Real Charts",
     title: "Generated Chart Excerpts",
     caption:
-      "Waveform-aligned dance charts showing difficulty scaling on a live studio sample and exact human syncopation matching on a held-out drum-and-bass chorus.",
+      "Waveform-aligned dance charts showing monotonic difficulty scaling on a live studio sample and exact 24/24 syncopation matching on a held-out 174 BPM excerpt.",
     alt: "Qualitative waveform-aligned StepCOVNet generated chart excerpts",
   },
 ];
@@ -871,7 +871,7 @@ const navSections = [
             : "rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full";
         }
         imgEl.className = isDark
-          ? "max-h-[70vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
+          ? "max-h-[64vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
           : "max-h-[62vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150";
         imgEl.src = item.src;
         imgEl.alt = item.alt;

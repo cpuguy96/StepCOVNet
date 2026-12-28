@@ -1,8 +1,9 @@
 """Shared editorial scientific styling and geometry helpers for StepCOVNet figures.
 
-Implements a cohesive light-print palette (warm slate ink, deep cobalt primary,
-semantic teal/coral/amber/plum accents) and crisp vector typography designed
-for single-column technical-report layouts.
+Implements a restrained light-print palette anchored on crisp white surfaces,
+warm slate typography, and three functional hue roles (Cyan-Teal perception/bus,
+Cobalt-Indigo choreography/primary series, Emerald verified output/gains),
+reserving Crimson strictly for failures, penalties, and 4th-beat rhythm arrows.
 """
 
 from __future__ import annotations
@@ -18,8 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import font_manager
 
-# Editorial Scientific palette (DeepMind / Anthropic / Nature inspired,
-# colorblind-conscious, crisp on both screen and print)
+# Restrained Editorial Scientific palette (light-print, colorblind-conscious)
 PALETTE: dict[str, str] = {
     "ink": "#0F172A",
     "slate": "#334155",
@@ -28,15 +28,29 @@ PALETTE: dict[str, str] = {
     "grid": "#E2E8F0",
     "surface": "#F8FAFC",
     "surface_alt": "#F1F5F9",
-    "cobalt": "#1D4ED8",
-    "cobalt_soft": "#EFF6FF",
-    "indigo": "#3730A3",
+    # Role 1: Perception & Shared Bus (Deep Cyan / Teal)
+    "cyan": "#0369A1",
+    "cyan_soft": "#F0F9FF",
+    "cyan_border": "#BAE6FD",
     "sky": "#0284C7",
     "sky_soft": "#F0F9FF",
     "teal": "#0F766E",
     "teal_soft": "#F0FDFA",
+    # Role 2: Choreography & Primary Series (Deep Cobalt / Indigo)
+    "cobalt": "#1D4ED8",
+    "cobalt_soft": "#EFF6FF",
+    "indigo": "#4338CA",
+    "indigo_soft": "#EEF2FF",
+    "indigo_border": "#C7D2FE",
+    # Role 3: Verified Output, Gains & Champion (Deep Emerald)
+    "emerald": "#047857",
+    "emerald_soft": "#ECFDF5",
+    "emerald_border": "#A7F3D0",
+    # Strict semantic red: failures, penalties & 4th-beat rhythm arrows
+    "crimson": "#E11D48",
     "coral": "#DC2626",
     "coral_soft": "#FEF2F2",
+    # Secondary accent tokens retained strictly for 4-panel lanes & specific cues
     "vermilion": "#D95F02",
     "amber": "#B45309",
     "amber_soft": "#FFFBEB",
@@ -55,16 +69,16 @@ PANEL_COLORS: dict[int, str] = {
 
 
 def _pick_sans_font() -> list[str]:
-    """Return preferred humanist sans-serif font stack available on this host."""
+    """Return preferred sans-serif font stack with full Unicode math/arrow coverage."""
     available = {f.name for f in font_manager.fontManager.ttflist}
     preferred = [
         "Inter",
-        "Fira Sans",
         "IBM Plex Sans",
-        "Source Sans 3",
-        "Ubuntu",
-        "Liberation Sans",
         "DejaVu Sans",
+        "Fira Sans",
+        "Source Sans 3",
+        "Liberation Sans",
+        "Ubuntu",
     ]
     chosen = [name for name in preferred if name in available]
     return chosen or ["DejaVu Sans"]
@@ -129,6 +143,36 @@ def style_axes(
         ax.grid(False)
 
 
+def draw_rounded_box(
+    ax: plt.Axes,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    *,
+    facecolor: str = "#FFFFFF",
+    edgecolor: str = PALETTE["border"],
+    linewidth: float = 0.9,
+    rounding: float = 0.012,
+    linestyle: str = "-",
+    zorder: float = 2,
+) -> mpatches.FancyBboxPatch:
+    """Add a crisp rounded rectangle with zero padding drift."""
+    patch = mpatches.FancyBboxPatch(
+        (x, y),
+        w,
+        h,
+        boxstyle=f"round,pad=0.0,rounding_size={rounding}",
+        facecolor=facecolor,
+        edgecolor=edgecolor,
+        linewidth=linewidth,
+        linestyle=linestyle,
+        zorder=zorder,
+    )
+    ax.add_patch(patch)
+    return patch
+
+
 def draw_arrow_glyph(
     ax: plt.Axes,
     cx: float,
@@ -142,21 +186,7 @@ def draw_arrow_glyph(
     zorder: int = 6,
     aspect: float = 1.0,
 ) -> None:
-    """Draw a crisp geometric 4-panel DDR arrow polygon (0=L, 1=D, 2=U, 3=R).
-
-    Args:
-        ax: Target Matplotlib axes.
-        cx: Center x coordinate in data coordinates.
-        cy: Center y coordinate in data coordinates.
-        direction: Panel index ``0`` (Left), ``1`` (Down), ``2`` (Up), ``3`` (Right).
-        size: Half-extent of the arrow in y-data units.
-        facecolor: Fill color (defaults to ``PANEL_COLORS[direction]``).
-        edgecolor: Stroke color for crisp separation.
-        linewidth: Outline width.
-        zorder: Matplotlib drawing order.
-        aspect: Horizontal-to-vertical scale multiplier ``dx / dy`` for non-square axes.
-    """
-    # Base shape points right (+x) centered at (0, 0)
+    """Draw a crisp geometric 4-panel DDR arrow polygon (0=L, 1=D, 2=U, 3=R)."""
     base = np.array(
         [
             [0.95, 0.0],
@@ -207,6 +237,7 @@ __all__ = [
     "PANEL_COLORS",
     "apply_pub_style",
     "draw_arrow_glyph",
+    "draw_rounded_box",
     "save_fig",
     "style_axes",
 ]

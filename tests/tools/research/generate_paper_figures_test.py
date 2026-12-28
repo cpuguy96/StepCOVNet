@@ -75,3 +75,24 @@ def test_draw_step_lane_renders_holds_and_jumps_independently_of_live_sample() -
         assert len(hold_boxes) >= 1
     finally:
         paper_figures_qualitative.plt.close(fig)
+
+
+def test_f7_renders_hold_annotation_branch_from_real_sm_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Verify F7 dynamic hold-span annotation branch by parsing a real temp .sm file."""
+    hold_sm = tmp_path / "hold_sample.sm"
+    blank_bar = "0000\n0000\n0000\n0000\n,\n"
+    hold_bar = "1001\n0000\n0000\n0000\n0000\n0000\n0200\n0000\n,\n0000\n0301\n0000\n0000\n0000\n0000\n0000\n0000\n;\n"
+    hold_sm.write_text(
+        "#TITLE:HoldSample;\n#BPMS:0.000=155.000;\n"
+        "#NOTES:\n     dance-single:\n     :\n     Challenge:\n     10:\n     0,0,0,0,0:\n"
+        + (blank_bar * 14)
+        + hold_bar,
+        encoding="utf-8",
+    )
+    pdf_p, png_p = paper_figures_qualitative.build_f7_qualitative_charts(
+        tmp_path,
+        sm_path=hold_sm,
+    )
+    assert pdf_p.is_file() and png_p.is_file()

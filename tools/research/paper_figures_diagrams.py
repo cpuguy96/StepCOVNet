@@ -1,4 +1,12 @@
-"""End-to-end system pipeline diagram figure (F2)."""
+"""End-to-end system pipeline diagram figure (F2).
+
+Editorial light-print two-tier architecture diagram with three functional hue
+roles (Cyan-Teal Tier-1 perception & bus, Indigo Tier-2 choreography flow,
+Emerald Stage-B verified output & Champion bridge; Crimson strictly on 4th-beat
+dance arrows), zero-crossing 2×2 Tier-2 routing, outer raw-audio bypass, inline
+vector schematics in every stage card, and explicit Champion → Distilled → Fast
+preset lineage.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +19,13 @@ matplotlib.use("Agg")
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 
+from tools.research import paper_figures_diagrams_schematics as pfds
 from tools.research import paper_figures_style as pfs
 
 PALETTE = pfs.PALETTE
 
 
-def _draw_card(
+def _draw_stage_card(
     ax: plt.Axes,
     x: float,
     y: float,
@@ -25,40 +34,38 @@ def _draw_card(
     *,
     step_num: str,
     title: str,
-    lines: list[str],
     accent: str,
-    fill: str,
-    badge: str = "",
-) -> None:
-    """Draw a modern editorial card with thin left accent bar and crisp hierarchy."""
-    card = mpatches.FancyBboxPatch(
-        (x, y),
+    badge: str,
+) -> tuple[float, float, float, float]:
+    """Draw a neutral white stage card with semantic left bar and header; return body bbox."""
+    pfs.draw_rounded_box(
+        ax,
+        x,
+        y,
         w,
         h,
-        boxstyle="round,pad=0.004,rounding_size=0.015",
-        facecolor=fill,
+        facecolor="#FFFFFF",
         edgecolor=PALETTE["border"],
         linewidth=0.95,
+        rounding=0.012,
         zorder=2,
     )
-    ax.add_patch(card)
-
-    bar = mpatches.FancyBboxPatch(
-        (x, y + 0.004),
-        0.008,
-        h - 0.008,
-        boxstyle="round,pad=0.0,rounding_size=0.004",
+    pfs.draw_rounded_box(
+        ax,
+        x,
+        y + 0.005,
+        0.0055,
+        h - 0.010,
         facecolor=accent,
         edgecolor="none",
+        rounding=0.003,
         zorder=3,
     )
-    ax.add_patch(bar)
-
-    tx = x + 0.017
+    tx, hy = x + 0.012, y + h - 0.015
     ax.text(
         tx,
-        y + h - 0.030,
-        f"{step_num}  {title}",
+        hy,
+        f"{step_num} {title}",
         ha="left",
         va="top",
         fontsize=8.3,
@@ -66,314 +73,482 @@ def _draw_card(
         color=PALETTE["ink"],
         zorder=4,
     )
-    if badge:
-        ax.text(
-            x + w - 0.011,
-            y + h - 0.030,
-            badge,
-            ha="right",
-            va="top",
-            fontsize=6.5,
-            fontweight="bold",
-            color=accent,
-            bbox={
-                "boxstyle": "round,pad=0.19",
-                "facecolor": "#FFFFFF",
-                "edgecolor": accent,
-                "linewidth": 0.65,
-            },
-            zorder=4,
-        )
-
-    body_top = y + h - 0.092
-    line_step = (h - 0.118) / max(len(lines), 1)
-    for idx, line in enumerate(lines):
-        ax.text(
-            tx,
-            body_top - idx * line_step,
-            line,
-            ha="left",
-            va="top",
-            fontsize=7.15,
-            color=PALETTE["slate"],
-            zorder=4,
-        )
+    ax.text(
+        x + w - 0.010,
+        hy,
+        badge,
+        ha="right",
+        va="top",
+        fontsize=6.5,
+        fontweight="bold",
+        color=accent,
+        bbox={
+            "boxstyle": "round,pad=0.18",
+            "facecolor": PALETTE["surface"],
+            "edgecolor": accent,
+            "linewidth": 0.65,
+        },
+        zorder=4,
+    )
+    ax.plot(
+        [x + 0.012, x + w - 0.010],
+        [y + h - 0.043, y + h - 0.043],
+        color=PALETTE["grid"],
+        lw=0.7,
+        zorder=3,
+    )
+    return (x + 0.012, y + 0.010, w - 0.022, h - 0.060)
 
 
-def _draw_connector(
+def _draw_arrow(
     ax: plt.Axes,
     x0: float,
     y0: float,
     x1: float,
     y1: float,
     *,
-    color: str = PALETTE["slate"],
-    rad: float = 0.0,
+    color: str,
+    lw: float = 1.45,
+    ls: str = "-",
 ) -> None:
-    """Draw a clean vector connector arrow between blocks."""
-    arrow = mpatches.FancyArrowPatch(
-        (x0, y0),
-        (x1, y1),
-        connectionstyle=f"arc3,rad={rad}",
-        arrowstyle="-|>,head_length=5.2,head_width=3.0",
-        linewidth=1.35,
-        color=color,
-        zorder=5,
+    """Draw a clean straight vector connector arrow."""
+    ax.add_patch(
+        mpatches.FancyArrowPatch(
+            (x0, y0),
+            (x1, y1),
+            arrowstyle="-|>,head_length=5.0,head_width=2.8",
+            linewidth=lw,
+            linestyle=ls,
+            color=color,
+            zorder=6,
+        )
     )
-    ax.add_patch(arrow)
 
 
-def build_f2_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
-    """Build F2: End-to-end StepCOVNet raw-audio architecture (Dec 25 champion)."""
-    fig, ax = plt.subplots(figsize=(12.8, 5.15))
+def _draw_edge_pill(
+    ax: plt.Axes,
+    x: float,
+    y: float,
+    text: str,
+    *,
+    color: str,
+    fontsize: float = 6.5,
+    rotation: float = 0.0,
+) -> None:
+    """Draw a crisp white-backed data-contract pill on a connector edge."""
+    ax.text(
+        x,
+        y,
+        text,
+        ha="center",
+        va="center",
+        rotation=rotation,
+        fontsize=fontsize,
+        fontweight="bold",
+        color=color,
+        linespacing=1.08,
+        bbox={
+            "boxstyle": "round,pad=0.20",
+            "facecolor": "#FFFFFF",
+            "edgecolor": color,
+            "linewidth": 0.65,
+        },
+        zorder=8,
+    )
+
+
+def _draw_preset_lineage_footer(ax: plt.Axes) -> None:
+    """Render the bottom Champion → Distilled (Stage 1 & 2B) → Fast lineage strip."""
+    y_foot, h_foot = 0.014, 0.080
+    pfs.draw_rounded_box(
+        ax,
+        0.030,
+        y_foot,
+        0.415,
+        h_foot,
+        facecolor=PALETTE["emerald_soft"],
+        edgecolor=PALETTE["emerald_border"],
+        linewidth=0.95,
+        rounding=0.012,
+        zorder=2,
+    )
+    ax.text(
+        0.044,
+        y_foot + h_foot - 0.014,
+        "CHAMPION PRESET  ·  18 choreography models",
+        ha="left",
+        va="top",
+        fontsize=7.6,
+        fontweight="bold",
+        color=PALETTE["emerald"],
+        zorder=4,
+    )
+    ax.text(
+        0.044,
+        y_foot + 0.015,
+        "8 Stage 1 + 1 Stage 2A + 8 Stage 2B + GRU MetaStacker  ·  Best-of-8  ·  14.1 s/song",
+        ha="left",
+        va="bottom",
+        fontsize=6.6,
+        color=PALETTE["slate"],
+        zorder=4,
+    )
+
+    pfs.draw_rounded_box(
+        ax,
+        0.560,
+        y_foot,
+        0.382,
+        h_foot,
+        facecolor=PALETTE["cyan_soft"],
+        edgecolor=PALETTE["cyan_border"],
+        linewidth=0.95,
+        rounding=0.012,
+        zorder=2,
+    )
+    ax.text(
+        0.574,
+        y_foot + h_foot - 0.014,
+        "FAST PRESET  ·  3 choreography models",
+        ha="left",
+        va="top",
+        fontsize=7.6,
+        fontweight="bold",
+        color=PALETTE["cyan"],
+        zorder=4,
+    )
+    ax.text(
+        0.574,
+        y_foot + 0.015,
+        "Shared KD Stage 1 & 2B + solo Stage 2A  ·  N = 1 single take  ·  ~2.0 s/song",
+        ha="left",
+        va="bottom",
+        fontsize=6.6,
+        color=PALETTE["slate"],
+        zorder=4,
+    )
+    _draw_arrow(
+        ax,
+        0.447,
+        y_foot + h_foot * 0.50,
+        0.558,
+        y_foot + h_foot * 0.50,
+        color=PALETTE["emerald"],
+        lw=1.6,
+    )
+    _draw_edge_pill(
+        ax,
+        0.502,
+        y_foot + h_foot * 0.50,
+        "Distilled\n(Stage 1 & 2B)",
+        color=PALETTE["emerald"],
+        fontsize=6.2,
+    )
+
+
+def render_f2_pipeline() -> plt.Figure:
+    """Render F2: End-to-end StepCOVNet raw-audio architecture (live champion + fast)."""
+    fig_w, fig_h = 11.6, 7.15
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.0)
     ax.axis("off")
-
-    top_lane = mpatches.FancyBboxPatch(
-        (0.008, 0.565),
-        0.984,
-        0.365,
-        boxstyle="round,pad=0.004,rounding_size=0.016",
-        facecolor="#F8FAFC",
-        edgecolor=PALETTE["grid"],
-        linewidth=0.85,
-        zorder=0,
-    )
-    bot_lane = mpatches.FancyBboxPatch(
-        (0.008, 0.020),
-        0.984,
-        0.485,
-        boxstyle="round,pad=0.004,rounding_size=0.016",
-        facecolor="#F8FAFC",
-        edgecolor=PALETTE["grid"],
-        linewidth=0.85,
-        zorder=0,
-    )
-    ax.add_patch(top_lane)
-    ax.add_patch(bot_lane)
+    x_aspect = fig_h / fig_w
 
     ax.text(
         0.012,
-        0.972,
+        0.980,
         "StepCOVNet End-to-End Raw-Audio Choreography Pipeline",
         ha="left",
         va="center",
-        fontsize=11.0,
+        fontsize=11.6,
         fontweight="bold",
         color=PALETTE["ink"],
     )
     ax.text(
         0.988,
-        0.972,
-        "Zero manual beat grids  |  Single acoustic pass  |  5 monotonic difficulties",
+        0.980,
+        "Zero manual beat grids  ·  Single acoustic pass  ·  5 monotonic difficulties",
         ha="right",
         va="center",
-        fontsize=8.1,
+        fontsize=8.0,
         color=PALETTE["muted"],
     )
 
-    ax.text(
-        0.022,
-        0.905,
-        "PERCEPTION & BEAT SYNCHRONIZATION (RUN ONCE PER SONG)",
-        ha="left",
-        va="center",
-        fontsize=7.1,
-        fontweight="bold",
-        color=PALETTE["muted"],
-    )
-    ax.text(
-        0.022,
-        0.480,
-        "MULTI-STAGE CHOREOGRAPHY, VERIFICATION & EXPORT (SHARED ACROSS ALL 5 DIFFICULTIES)",
-        ha="left",
-        va="center",
-        fontsize=7.1,
-        fontweight="bold",
-        color=PALETTE["muted"],
-    )
-
-    # Top lane cards
-    y_t, h_t = 0.588, 0.290
-    _draw_card(
+    # Tier 1 lane
+    pfs.draw_rounded_box(
         ax,
-        0.020,
+        0.030,
+        0.700,
+        0.912,
+        0.246,
+        facecolor=PALETTE["surface"],
+        edgecolor=PALETTE["cyan_border"],
+        linewidth=0.95,
+        rounding=0.015,
+        zorder=0,
+    )
+    ax.text(
+        0.044,
+        0.929,
+        "TIER 1 · PERCEPTION & BEAT SYNCHRONIZATION (RUN ONCE PER SONG)",
+        ha="left",
+        va="center",
+        fontsize=7.3,
+        fontweight="bold",
+        color=PALETTE["cyan"],
+    )
+    y_t, h_t = 0.714, 0.198
+    b1 = _draw_stage_card(
+        ax,
+        0.044,
         y_t,
-        0.195,
+        0.228,
         h_t,
         step_num="1",
         title="Raw Audio Input",
-        lines=[
-            "MP3 / OGG / WAV waveform",
-            "Zero human .sm beat grid",
-            "Target difficulty densities",
-            "Zero genre or vocal knobs",
-        ],
-        accent=PALETTE["slate"],
-        fill="#FFFFFF",
+        badge="No .sm grid",
+        accent=PALETTE["cyan"],
     )
-    _draw_card(
+    b2 = _draw_stage_card(
         ax,
-        0.255,
+        0.332,
         y_t,
-        0.325,
+        0.284,
         h_t,
         step_num="2",
         title="Beat This! + Lattice Sync",
         badge="Beat F1 92.5%",
-        lines=[
-            "Pure-PyTorch Beat This! neural tracker",
-            "Octave-folded global/piecewise lattice + int-BPM",
-            "Per-section acoustic attack snap & Beat-0 guard",
-            "Downbeat bar-phase alignment (4/4 anchor)",
-        ],
-        accent=PALETTE["cobalt"],
-        fill=PALETTE["cobalt_soft"],
+        accent=PALETTE["cyan"],
     )
-    _draw_card(
+    b3 = _draw_stage_card(
         ax,
-        0.625,
+        0.676,
         y_t,
-        0.355,
+        0.254,
         h_t,
         step_num="3",
-        title="Beat-Aligned Feature Stack",
+        title="Feature Stack",
         badge="48 frames/beat",
-        lines=[
-            "Tri-SSL: OMAR-RQ + MuQ + multi-layer MERT",
-            "44.1 kHz spectral transients + 3-band drum stems",
-            "Single-pass HT Demucs 4-stem source separation",
-            "Zero-copy feature reuse across all 5 difficulties",
-        ],
-        accent=PALETTE["teal"],
-        fill=PALETTE["teal_soft"],
+        accent=PALETTE["cyan"],
+    )
+    pfds.draw_tier1_schematics(ax, b1, b2, b3)
+
+    ym_t = y_t + h_t * 0.50
+    _draw_arrow(ax, 0.273, ym_t, 0.330, ym_t, color=PALETTE["cyan"])
+    _draw_edge_pill(
+        ax, 0.301, ym_t + 0.026, "Audio", color=PALETTE["cyan"], fontsize=6.2
+    )
+    _draw_arrow(ax, 0.617, ym_t, 0.674, ym_t, color=PALETTE["cyan"])
+    _draw_edge_pill(
+        ax, 0.645, ym_t + 0.026, "Audio +\nBeats", color=PALETTE["cyan"], fontsize=6.0
     )
 
-    # Bottom lane cards (4 crisp cards, zero badge/title collisions!)
-    y_b, h_b = 0.042, 0.340
-    _draw_card(
+    # Tier 2 lane (zero-crossing 2×2; bus routed below Tier-2 header)
+    pfs.draw_rounded_box(
         ax,
-        0.020,
-        y_b,
-        0.224,
-        h_b,
-        step_num="4",
-        title="Stage 1: Placement",
-        badge="8 models",
-        lines=[
-            "3 families: UNet-DeltaNet,",
-            "Axial2D & Conformer",
-            "Density-conditioned 48 slots",
-            "Sustain-body HoldAct head",
-            "Swung-slot & intro rescues",
-        ],
-        accent=PALETTE["vermilion"],
-        fill="#FFF7ED",
+        0.030,
+        0.114,
+        0.912,
+        0.556,
+        facecolor=PALETTE["surface"],
+        edgecolor=PALETTE["indigo_border"],
+        linewidth=0.95,
+        rounding=0.015,
+        zorder=0,
     )
-    _draw_card(
+    ax.text(
+        0.044,
+        0.653,
+        "TIER 2 · CHOREOGRAPHY, VERIFICATION & EXPORT (RUNS PER DIFFICULTY · BEGINNER–CHALLENGE)",
+        ha="left",
+        va="center",
+        fontsize=7.2,
+        fontweight="bold",
+        color=PALETTE["indigo"],
+    )
+
+    h_row, y_top_row, y_bot_row = 0.192, 0.390, 0.128
+    w_left, w_right, x_left, x_right = 0.410, 0.410, 0.044, 0.520
+    b4 = _draw_stage_card(
         ax,
-        0.270,
-        y_b,
-        0.214,
-        h_b,
+        x_left,
+        y_top_row,
+        w_left,
+        h_row,
+        step_num="4",
+        title="Stage 1: Place",
+        badge="8 models",
+        accent=PALETTE["indigo"],
+    )
+    b5 = _draw_stage_card(
+        ax,
+        x_right,
+        y_top_row,
+        w_right,
+        h_row,
         step_num="5",
         title="Stage 2A: Plan",
-        badge="Bi-Conformer",
-        lines=[
-            "Full-song bidirectional",
-            "RoPE Conformer + Viterbi",
-            "MuQ + 44.1 kHz stems",
-            "Legal hold-span decoding",
-            "Jump-only log-odds fusion",
-        ],
-        accent=PALETTE["amber"],
-        fill=PALETTE["amber_soft"],
+        badge="Bi-Conformer · 8.3M",
+        accent=PALETTE["indigo"],
     )
-    _draw_card(
+    b6 = _draw_stage_card(
         ax,
-        0.510,
-        y_b,
-        0.244,
-        h_b,
+        x_left,
+        y_bot_row,
+        w_left,
+        h_row,
         step_num="6",
         title="Stage 2B: Select",
         badge="Klein-4 (8m)",
-        lines=[
-            "4 V4-equivariant families:",
-            "DeltaNet, GLA, ITGPT, DDCL",
-            "Causal Motif v2 + drum sim",
-            "Kind-cal. GRU MetaStacker",
-            "Hard mask + jack/rate guards",
-        ],
-        accent=PALETTE["plum"],
-        fill=PALETTE["plum_soft"],
+        accent=PALETTE["indigo"],
     )
-    _draw_card(
+    b7 = _draw_stage_card(
         ax,
-        0.780,
-        y_b,
-        0.200,
-        h_b,
+        x_right,
+        y_bot_row,
+        w_right,
+        h_row,
         step_num="7",
-        title="Stage B: Rerank",
+        title="Stage B: Rerank & Export",
         badge="Best-of-8",
-        lines=[
-            "Batched N=8 candidates",
-            "Ref-free musicality verifier",
-            "0 violations, 0 collisions",
-            "11/11 guardrails PASS",
-            "Playable StepMania .sm",
-        ],
-        accent=PALETTE["navy"],
-        fill="#FFFFFF",
+        accent=PALETTE["emerald"],
     )
+    pfds.draw_tier2_schematics(ax, b4, b5, b6, b7, x_aspect)
 
-    # Top horizontal connectors
-    _draw_connector(ax, 0.217, y_t + h_t / 2, 0.252, y_t + h_t / 2)
-    _draw_connector(ax, 0.583, y_t + h_t / 2, 0.622, y_t + h_t / 2)
-
-    # Clean internal teal distribution bus BELOW the bottom lane title (y=0.432)
-    # Feed comes cleanly down at x=0.802 (to the right of the lane title!)
-    y_bus = 0.432
+    # Shared Cyan feature bus (drops cleanly at x=0.803 right of Tier-2 header)
+    y_bus, x_c3 = 0.618, 0.803
+    x_c4, x_c5, x_gutter_l = x_left + w_left * 0.50, x_right + w_right * 0.50, 0.015
     ax.plot(
-        [0.802, 0.802], [y_t - 0.004, y_bus], color=PALETTE["teal"], lw=1.45, zorder=4
+        [x_c3, x_c3], [y_t - 0.002, y_bus], color=PALETTE["cyan"], lw=1.55, zorder=5
     )
-    ax.plot([0.132, 0.802], [y_bus, y_bus], color=PALETTE["teal"], lw=1.45, zorder=4)
-    for x_drop in (0.132, 0.377, 0.632):
-        _draw_connector(
-            ax,
-            x_drop,
-            y_bus,
-            x_drop,
-            y_b + h_b + 0.005,
-            color=PALETTE["teal"],
-        )
-    ax.text(
-        0.468,
+    ax.plot(
+        [x_gutter_l, x_c3], [y_bus, y_bus], color=PALETTE["cyan"], lw=1.55, zorder=5
+    )
+    _draw_arrow(ax, x_c4, y_bus, x_c4, y_top_row + h_row + 0.002, color=PALETTE["cyan"])
+    _draw_arrow(ax, x_c5, y_bus, x_c5, y_top_row + h_row + 0.002, color=PALETTE["cyan"])
+    y_bot_mid = y_bot_row + h_row * 0.50
+    ax.plot(
+        [x_gutter_l, x_gutter_l],
+        [y_bus, y_bot_mid],
+        color=PALETTE["cyan"],
+        lw=1.55,
+        zorder=5,
+    )
+    _draw_arrow(
+        ax, x_gutter_l, y_bot_mid, x_left - 0.002, y_bot_mid, color=PALETTE["cyan"]
+    )
+    _draw_edge_pill(
+        ax,
+        0.486,
         y_bus,
-        "Shared Beat-Aligned Audio Features (Tri-SSL + 44.1 kHz Stems + Motif Bank)",
-        ha="center",
-        va="center",
-        fontsize=7.1,
-        fontweight="bold",
-        color=PALETTE["teal"],
-        bbox={
-            "boxstyle": "round,pad=0.20",
-            "facecolor": "#FFFFFF",
-            "edgecolor": PALETTE["teal"],
-            "linewidth": 0.7,
-        },
-        zorder=7,
+        "Shared 48-Frame/Beat Audio Features (Tri-SSL · 44.1 kHz Transients · Demucs Stems)",
+        color=PALETTE["cyan"],
+        fontsize=6.6,
     )
 
-    # Bottom horizontal choreography chain
-    y_chain = y_b + h_b * 0.48
-    _draw_connector(ax, 0.246, y_chain, 0.267, y_chain, color=PALETTE["vermilion"])
-    _draw_connector(ax, 0.486, y_chain, 0.507, y_chain, color=PALETTE["amber"])
-    _draw_connector(ax, 0.756, y_chain, 0.777, y_chain, color=PALETTE["plum"])
+    # Tier-2 choreography connectors (zero crossings)
+    y_top_mid = y_top_row + h_row * 0.50
+    _draw_arrow(
+        ax,
+        x_left + w_left + 0.002,
+        y_top_mid,
+        x_right - 0.002,
+        y_top_mid,
+        color=PALETTE["indigo"],
+    )
+    _draw_edge_pill(
+        ax,
+        0.487,
+        y_top_mid + 0.028,
+        "Step Times\n+ Sustain",
+        color=PALETTE["indigo"],
+        fontsize=6.0,
+    )
 
+    y_z = 0.355
+    ax.plot(
+        [x_c5, x_c5],
+        [y_top_row - 0.002, y_z],
+        color=PALETTE["indigo"],
+        lw=1.45,
+        zorder=5,
+    )
+    ax.plot([x_c5, x_c4], [y_z, y_z], color=PALETTE["indigo"], lw=1.45, zorder=5)
+    _draw_arrow(ax, x_c4, y_z, x_c4, y_bot_row + h_row + 0.002, color=PALETTE["indigo"])
+    _draw_edge_pill(
+        ax,
+        0.487,
+        y_z,
+        "Soft Note-Kind Priors (Tap · Jump · Hold)",
+        color=PALETTE["indigo"],
+        fontsize=6.5,
+    )
+
+    _draw_arrow(
+        ax,
+        x_left + w_left + 0.002,
+        y_bot_mid,
+        x_right - 0.002,
+        y_bot_mid,
+        color=PALETTE["emerald"],
+    )
+    _draw_edge_pill(
+        ax,
+        0.487,
+        y_bot_mid + 0.028,
+        "N Candidate\nCharts",
+        color=PALETTE["emerald"],
+        fontsize=6.0,
+    )
+
+    # Outer-right dashed bypass (Tier-1 Audio · Beats · Art → Card 7)
+    x_gutter_r = 0.968
+    ax.plot(
+        [0.942, x_gutter_r],
+        [ym_t, ym_t],
+        color=PALETTE["cyan"],
+        lw=1.35,
+        ls="--",
+        zorder=5,
+    )
+    ax.plot(
+        [x_gutter_r, x_gutter_r],
+        [ym_t, y_bot_mid],
+        color=PALETTE["cyan"],
+        lw=1.35,
+        ls="--",
+        zorder=5,
+    )
+    _draw_arrow(
+        ax,
+        x_gutter_r,
+        y_bot_mid,
+        x_right + w_right + 0.002,
+        y_bot_mid,
+        color=PALETTE["cyan"],
+        lw=1.35,
+        ls="--",
+    )
+    _draw_edge_pill(
+        ax,
+        x_gutter_r,
+        0.525,
+        "Audio · Beats · Art",
+        color=PALETTE["cyan"],
+        fontsize=6.2,
+        rotation=90.0,
+    )
+
+    _draw_preset_lineage_footer(ax)
+    fig.subplots_adjust(left=0.005, right=0.995, top=0.995, bottom=0.005)
+    return fig
+
+
+def build_f2_pipeline(out_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """Build and save F2: End-to-end StepCOVNet raw-audio architecture."""
+    fig = render_f2_pipeline()
     return pfs.save_fig(fig, out_dir, "F2_pipeline")
 
 
-__all__ = ["build_f2_pipeline"]
+__all__ = ["build_f2_pipeline", "render_f2_pipeline"]
