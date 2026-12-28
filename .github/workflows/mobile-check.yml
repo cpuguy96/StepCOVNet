@@ -1,0 +1,100 @@
+name: Mobile Checks
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - "mobile/**"
+      - "web/src/components/chart/**"
+      - "web/public/samples/**"
+      - "resources/icon.png"
+      - ".github/workflows/mobile-check.yml"
+  pull_request:
+    branches: [ master ]
+    paths:
+      - "mobile/**"
+      - "web/src/components/chart/**"
+      - "web/public/samples/**"
+      - "resources/icon.png"
+      - ".github/workflows/mobile-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mobile-build-and-test:
+    name: Web/Capacitor checks & Android debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: "mobile/.node-version"
+          cache: "npm"
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Audit web npm dependencies (moderate+)
+        run: npm --prefix web audit --audit-level=moderate
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Audit mobile npm dependencies (moderate+)
+        run: npm --prefix mobile audit --audit-level=moderate
+
+      - name: Sync shared assets & typecheck mobile app
+        run: npm --prefix mobile run check
+
+      - name: Run mobile unit tests
+        run: npm --prefix mobile test
+
+      - name: Build mobile web bundle
+        env:
+          VITE_API_BASE_URL: "https://stepcov.net"
+        run: npm --prefix mobile run build
+
+      - name: Sync Capacitor Android project
+        run: npm --prefix mobile run cap:sync
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build Android debug APK
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload private debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error

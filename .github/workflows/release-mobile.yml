@@ -1,0 +1,314 @@
+name: Release Mobile App
+
+on:
+  push:
+    tags:
+      - "mobile-v*"
+  workflow_dispatch:
+    inputs:
+      build_release_aab:
+        description: "Build signed Play Store release .aab (never includes dev secret)"
+        required: false
+        type: boolean
+        default: true
+      build_debug_apk:
+        description: "Build private debug APK artifact (optional MOBILE_DEV_SECRET for maintainer sideloading)"
+        required: false
+        type: boolean
+        default: true
+      version_name:
+        description: "Optional versionName override (e.g. 1.0.1)"
+        required: false
+        type: string
+        default: ""
+      version_code:
+        description: "Optional positive integer versionCode override (e.g. 2)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Isolated job: debug secrets can NEVER bleed into the Play Store release .aab build.
+  build-debug-apk:
+    name: Build private debug APK (artifact only)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.build_debug_apk) ||
+      startsWith(github.ref, 'refs/tags/mobile-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: "mobile/.node-version"
+          cache: "npm"
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Audit web npm dependencies (moderate+)
+        run: npm --prefix web audit --audit-level=moderate
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Audit mobile npm dependencies (moderate+)
+        run: npm --prefix mobile audit --audit-level=moderate
+
+      - name: Run mobile checks and unit tests
+        run: |
+          set -euo pipefail
+          npm --prefix mobile run check
+          npm --prefix mobile test
+
+      - name: Build mobile web bundle (debug)
+        env:
+          VITE_API_BASE_URL: "https://stepcov.net"
+          # Only injected into this private debug APK artifact job; NEVER set on build-release-aab.
+          VITE_MOBILE_DEV_SECRET: ${{ secrets.MOBILE_DEV_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${VITE_MOBILE_DEV_SECRET:-}" ]]; then
+            echo "Private MOBILE_DEV_SECRET configured for debug APK artifact."
+          else
+            echo "MOBILE_DEV_SECRET not set; building debug APK without dev secret."
+          fi
+          npm --prefix mobile run build
+
+      - name: Sync Capacitor Android project
+        run: npm --prefix mobile run cap:sync
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Assemble Android debug APK
+        working-directory: mobile/android
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          GITHUB_REF_STR: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          gradle_args=(assembleDebug --no-daemon)
+
+          ver_name="${INPUT_VERSION_NAME:-}"
+          if [[ -z "$ver_name" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
+            ver_name="${GITHUB_REF_STR#refs/tags/mobile-v}"
+          fi
+          if [[ -n "$ver_name" ]]; then
+            if [[ ! "$ver_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+              echo "::error::Invalid version_name: ${ver_name}" >&2
+              exit 1
+            fi
+            gradle_args+=("-PversionName=${ver_name}")
+          fi
+
+          if [[ -n "${INPUT_VERSION_CODE:-}" ]]; then
+            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid version_code (must be positive integer): ${INPUT_VERSION_CODE}" >&2
+              exit 1
+            fi
+            gradle_args+=("-PversionCode=${INPUT_VERSION_CODE}")
+          fi
+
+          chmod +x gradlew
+          ./gradlew "${gradle_args[@]}"
+
+      # NEVER publish debug APKs to public GitHub Releases.
+      - name: Upload private debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-debug-apk-private
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+  # Isolated job: VITE_RELEASE_BUILD=true dead-code-eliminates any dev secret path,
+  # and MOBILE_DEV_SECRET is intentionally absent from this job's environment.
+  build-release-aab:
+    name: Build signed Play Store release .aab
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.build_release_aab) ||
+      startsWith(github.ref, 'refs/tags/mobile-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: "mobile/.node-version"
+          cache: "npm"
+          cache-dependency-path: |
+            web/package-lock.json
+            mobile/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Audit web npm dependencies (moderate+)
+        run: npm --prefix web audit --audit-level=moderate
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Audit mobile npm dependencies (moderate+)
+        run: npm --prefix mobile audit --audit-level=moderate
+
+      - name: Run mobile checks and unit tests
+        run: |
+          set -euo pipefail
+          npm --prefix mobile run check
+          npm --prefix mobile test
+
+      - name: Build mobile web bundle (release)
+        env:
+          VITE_RELEASE_BUILD: "true"
+          VITE_API_BASE_URL: "https://stepcov.net"
+        run: npm --prefix mobile run build
+
+      - name: Sync Capacitor Android project
+        run: npm --prefix mobile run cap:sync
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Decode Android upload keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "::error::Missing required GitHub secret: ${var}. See docs/MOBILE_RELEASE_GUIDE.md." >&2
+              exit 1
+            fi
+          done
+          keystore_path="${RUNNER_TEMP}/android-upload.jks"
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path")
+          test -s "$keystore_path"
+
+      - name: Build signed Android App Bundle (.aab)
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-upload.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          GITHUB_REF_STR: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          gradle_args=(bundleRelease --no-daemon)
+
+          ver_name="${INPUT_VERSION_NAME:-}"
+          if [[ -z "$ver_name" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
+            ver_name="${GITHUB_REF_STR#refs/tags/mobile-v}"
+          fi
+          if [[ -n "$ver_name" ]]; then
+            if [[ ! "$ver_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+              echo "::error::Invalid version_name: ${ver_name}" >&2
+              exit 1
+            fi
+            gradle_args+=("-PversionName=${ver_name}")
+          fi
+
+          if [[ -n "${INPUT_VERSION_CODE:-}" ]]; then
+            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid version_code (must be positive integer): ${INPUT_VERSION_CODE}" >&2
+              exit 1
+            fi
+            gradle_args+=("-PversionCode=${INPUT_VERSION_CODE}")
+          fi
+
+          chmod +x gradlew
+          ./gradlew "${gradle_args[@]}"
+
+      - name: Verify signed release .aab output
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          aabs=(mobile/android/app/build/outputs/bundle/release/*.aab)
+          if [[ ${#aabs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly 1 release .aab, found ${#aabs[@]}" >&2
+            exit 1
+          fi
+          aab="${aabs[0]}"
+          test -s "$aab"
+          ls -lh "$aab"
+          sha256sum "$aab"
+
+      - name: Clean up decoded Android upload keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/android-upload.jks"
+
+      - name: Upload signed release .aab artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-release-aab
+          path: mobile/android/app/build/outputs/bundle/release/*.aab
+          retention-days: 30
+          if-no-files-found: error
+
+      # Optional automated upload to Google Play Console Internal Testing track.
+      # To enable: create a Play Console service account JSON, store it as the
+      # PLAY_SERVICE_ACCOUNT_JSON repository secret, and uncomment this step.
+      #
+      # - name: Upload .aab to Google Play Internal Testing
+      #   if: env.HAS_PLAY_SA == 'true'
+      #   env:
+      #     HAS_PLAY_SA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+      #   uses: r0adkll/upload-google-play@v1
+      #   with:
+      #     serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      #     packageName: net.stepcov.app
+      #     releaseFiles: mobile/android/app/build/outputs/bundle/release/*.aab
+      #     track: internal
+      #     status: completed
