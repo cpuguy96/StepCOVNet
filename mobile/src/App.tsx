@@ -17,7 +17,7 @@ import type {
 } from "./types/song";
 import { pickAndValidateAudio, type PickedAudioFile } from "./services/audioPick";
 import { createMobileJob } from "./services/cloudApi";
-import { exportSongAsSmZip } from "./services/exportSm";
+import { exportSongAsSmZip, isShareCanceledError } from "./services/exportSm";
 import { libraryStore, loadStarterLibrarySongs } from "./services/libraryStore";
 import {
   pendingJobStore,
@@ -183,20 +183,22 @@ export default function App() {
     setGenError(null);
     setGenPhase("uploading");
     setGenStatusHint("Verifying and uploading your audio...");
+    const stagingKey = `staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let localAudioPath: string | null = null;
     try {
+      const audioBytes = new Uint8Array(await selectedAudio.blob.arrayBuffer());
+      localAudioPath = await libraryStore.savePendingAudio(
+        stagingKey,
+        audioBytes,
+        selectedAudio.ext,
+      );
+
       const { job_id: jobId } = await createMobileJob({
         audioBlob: selectedAudio.blob,
         filename: selectedAudio.filename,
         title: selectedAudio.title,
         mimeType: selectedAudio.mimeType,
       });
-
-      const audioBytes = new Uint8Array(await selectedAudio.blob.arrayBuffer());
-      const localAudioPath = await libraryStore.savePendingAudio(
-        jobId,
-        audioBytes,
-        selectedAudio.ext,
-      );
 
       const record: PendingJobRecord = {
         jobId,
@@ -212,6 +214,9 @@ export default function App() {
 
       await runResume(record);
     } catch (err) {
+      if (localAudioPath) {
+        await libraryStore.deletePendingAudio(localAudioPath).catch(() => undefined);
+      }
       setGenError(
         err instanceof Error ? err.message : "Could not start chart generation.",
       );
@@ -232,9 +237,13 @@ export default function App() {
       setExportingSongId(song.id);
       try {
         const zipName = await exportSongAsSmZip(song);
-        showToast(`Exported ${zipName}`);
+        if (zipName) {
+          showToast(`Exported ${zipName}`);
+        }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Export failed.");
+        if (!isShareCanceledError(err)) {
+          showToast(err instanceof Error ? err.message : "Export failed.");
+        }
       } finally {
         setExportingSongId(null);
       }

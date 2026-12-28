@@ -18,6 +18,7 @@ const SAMPLE_SONGS: LibrarySong[] = [
     audioUrl: "./samples/cyberpunk-moonlight.mp3",
     audioFilename: "cyberpunk-moonlight.mp3",
     bannerUrl: "./samples/cyberpunk-moonlight-banner.png",
+    backgroundUrl: "./samples/cyberpunk-moonlight-bg.png",
     difficulties: [
       { difficulty: "Easy", meter: 4 },
       { difficulty: "Hard", meter: 9 },
@@ -33,6 +34,9 @@ const SAMPLE_SONGS: LibrarySong[] = [
     isStarter: false,
     audioUrl: "file:///song.mp3",
     audioFilename: "song.mp3",
+    jacketUrl: "file:///songs/user-1/jacket.jpg",
+    backgroundUrl: "file:///songs/user-1/background.png",
+    bannerUrl: "file:///songs/user-1/banner.png",
     difficulties: [{ difficulty: "Medium", meter: 6 }],
     smText: "",
   },
@@ -81,6 +85,11 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("S 96%");
     expect(html).toContain("Delete My Saved Track");
     expect(html).not.toContain("Delete Cyberpunk Moonlight");
+    // Square thumbnails prefer jacketUrl > backgroundUrl > bannerUrl (never clip banner text)
+    expect(html).toContain('src="./samples/cyberpunk-moonlight-bg.png"');
+    expect(html).not.toContain('src="./samples/cyberpunk-moonlight-banner.png"');
+    expect(html).toContain('src="file:///songs/user-1/jacket.jpg"');
+    expect(html).not.toContain('src="file:///songs/user-1/banner.png"');
   });
 
   it("renders GenerateScreen with pending-job resume banner and quota/privacy copy", () => {

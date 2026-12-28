@@ -16,7 +16,23 @@ async function fetchAssetBytes(url: string | undefined): Promise<Uint8Array | nu
   }
 }
 
-export async function exportSongAsSmZip(song: LibrarySong): Promise<string> {
+export function isShareCanceledError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { name?: unknown; message?: unknown };
+  const name = typeof rec.name === "string" ? rec.name.toLowerCase() : "";
+  const message = typeof rec.message === "string" ? rec.message.toLowerCase() : "";
+  return (
+    name === "aborterror" ||
+    message.includes("share canceled") ||
+    message.includes("share cancelled") ||
+    message.includes("user canceled") ||
+    message.includes("user cancelled") ||
+    message === "canceled" ||
+    message === "cancelled"
+  );
+}
+
+export async function exportSongAsSmZip(song: LibrarySong): Promise<string | null> {
   let audioData: Uint8Array | null = null;
   let bannerData: Uint8Array | null = null;
   let backgroundData: Uint8Array | null = null;
@@ -59,12 +75,19 @@ export async function exportSongAsSmZip(song: LibrarySong): Promise<string> {
       directory: Directory.Cache,
       recursive: true,
     });
-    await Share.share({
-      title: song.title,
-      text: `StepMania chart exported from StepCOVNet: ${song.title}`,
-      url: written.uri,
-      dialogTitle: "Export .sm ZIP",
-    });
+    try {
+      await Share.share({
+        title: song.title,
+        text: `StepMania chart exported from StepCOVNet: ${song.title}`,
+        url: written.uri,
+        dialogTitle: "Export .sm ZIP",
+      });
+    } catch (err) {
+      if (isShareCanceledError(err)) {
+        return null;
+      }
+      throw err;
+    }
     return zipFilename;
   }
 

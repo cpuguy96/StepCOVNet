@@ -25,9 +25,35 @@ export interface SongFileStorageAdapter {
   writeText(relPath: string, text: string): Promise<string>;
   readText(relPath: string): Promise<string | null>;
   getPlayableUrl(relPath: string, mimeType?: string): Promise<string>;
+  moveFile(fromRelPath: string, toRelPath: string): Promise<string>;
+  fileExists(relPath: string): Promise<boolean>;
   deleteDir(relDir: string): Promise<void>;
   deleteFile(relPath: string): Promise<void>;
   clearCache(): Promise<void>;
+}
+
+const ALLOWED_JACKET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+
+export function resolveJacketExt(jacketFilename?: string): string {
+  if (!jacketFilename) return ".png";
+  const trimmed = jacketFilename.trim().toLowerCase();
+  const match = trimmed.match(/(\.[a-z0-9]{2,5})$/);
+  if (match && ALLOWED_JACKET_EXTS.has(match[1])) {
+    return match[1];
+  }
+  return ".png";
+}
+
+export function mimeTypeForImageExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    default:
+      return "image/png";
+  }
 }
 
 /**
@@ -226,6 +252,63 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
       return `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
     },
 
+    async moveFile(fromRelPath, toRelPath) {
+      if (Capacitor.isNativePlatform()) {
+        const slashIdx = toRelPath.lastIndexOf("/");
+        if (slashIdx > 0) {
+          const parentDir = toRelPath.slice(0, slashIdx);
+          try {
+            await Filesystem.mkdir({
+              path: parentDir,
+              directory: Directory.Data,
+              recursive: true,
+            });
+          } catch {
+            // Directory may already exist
+          }
+        }
+        await Filesystem.rename({
+          from: fromRelPath,
+          to: toRelPath,
+          directory: Directory.Data,
+          toDirectory: Directory.Data,
+        });
+        const { uri } = await Filesystem.getUri({
+          path: toRelPath,
+          directory: Directory.Data,
+        });
+        return uri;
+      }
+      const bytes = await this.readBinary(fromRelPath);
+      if (!bytes) {
+        throw new Error(`Source file not found: ${fromRelPath}`);
+      }
+      const uri = await this.writeBinary(toRelPath, bytes);
+      await this.deleteFile(fromRelPath);
+      return uri;
+    },
+
+    async fileExists(relPath) {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          await Filesystem.stat({
+            path: relPath,
+            directory: Directory.Data,
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      if (memoryFiles.has(relPath)) return true;
+      const fromDb = await idbGet(relPath);
+      if (fromDb) {
+        memoryFiles.set(relPath, fromDb);
+        return true;
+      }
+      return false;
+    },
+
     async deleteDir(relDir) {
       if (Capacitor.isNativePlatform()) {
         try {
@@ -370,7 +453,9 @@ export class LibraryStore {
     id?: string;
     title: string;
     smText: string;
-    audioBytes: Uint8Array;
+    audioBytes?: Uint8Array;
+    audioSourcePath?: string;
+    audioSizeBytes?: number;
     audioFilename: string;
     audioMimeType: string;
     bpm?: number;
@@ -389,17 +474,28 @@ export class LibraryStore {
 
     const parsedMeta = extractDifficultyBadges(input.smText);
     const cleanTitle = input.title.trim() || sanitizeSongName(input.audioFilename);
+    const targetAudioPath = `${dir}/audio.${audioExt}`;
 
-    await this.files.writeBinary(
-      `${dir}/audio.${audioExt}`,
-      input.audioBytes,
-      input.audioMimeType,
-    );
     await this.files.writeText(`${dir}/chart.sm`, input.smText);
+
+    let audioSizeBytes = input.audioSizeBytes ?? 0;
+    if (input.audioSourcePath) {
+      await this.files.moveFile(input.audioSourcePath, targetAudioPath);
+    } else if (input.audioBytes) {
+      await this.files.writeBinary(
+        targetAudioPath,
+        input.audioBytes,
+        input.audioMimeType,
+      );
+      audioSizeBytes = input.audioBytes.byteLength;
+    } else {
+      throw new Error("Missing audio data when saving generated song.");
+    }
 
     const hasBanner = Boolean(input.bannerData && input.bannerData.length > 0);
     const hasBackground = Boolean(input.backgroundData && input.backgroundData.length > 0);
     const hasJacket = Boolean(input.jacketData && input.jacketData.length > 0);
+    const jacketExt = resolveJacketExt(input.jacketFilename);
 
     if (hasBanner && input.bannerData) {
       await this.files.writeBinary(`${dir}/banner.png`, input.bannerData, "image/png");
@@ -408,7 +504,11 @@ export class LibraryStore {
       await this.files.writeBinary(`${dir}/background.png`, input.backgroundData, "image/png");
     }
     if (hasJacket && input.jacketData) {
-      await this.files.writeBinary(`${dir}/jacket.png`, input.jacketData, "image/png");
+      await this.files.writeBinary(
+        `${dir}/jacket${jacketExt}`,
+        input.jacketData,
+        mimeTypeForImageExt(jacketExt),
+      );
     }
 
     const meta: UserSongMeta = {
@@ -418,7 +518,7 @@ export class LibraryStore {
       durationSec: parsedMeta.durationSec,
       audioFilename: input.audioFilename,
       audioExt,
-      audioSizeBytes: input.audioBytes.byteLength,
+      audioSizeBytes,
       difficulties: parsedMeta.difficulties,
       hasBanner,
       hasBackground,
@@ -442,11 +542,16 @@ export class LibraryStore {
       `${dir}/audio.${meta.audioExt}`,
       `audio/${meta.audioExt === "mp3" ? "mpeg" : meta.audioExt}`,
     );
+    const jacketExt = resolveJacketExt(meta.jacketFilename);
+    const jacketUrl = meta.hasJacket
+      ? await this.files.getPlayableUrl(
+          `${dir}/jacket${jacketExt}`,
+          mimeTypeForImageExt(jacketExt),
+        )
+      : undefined;
     const bannerUrl = meta.hasBanner
       ? await this.files.getPlayableUrl(`${dir}/banner.png`, "image/png")
-      : meta.hasJacket
-        ? await this.files.getPlayableUrl(`${dir}/jacket.png`, "image/png")
-        : undefined;
+      : jacketUrl;
     const backgroundUrl = meta.hasBackground
       ? await this.files.getPlayableUrl(`${dir}/background.png`, "image/png")
       : undefined;
@@ -462,6 +567,7 @@ export class LibraryStore {
       audioFilename: meta.audioFilename,
       bannerUrl,
       backgroundUrl,
+      jacketUrl,
       difficulties: meta.difficulties,
       smText,
       audioSizeBytes: meta.audioSizeBytes,
@@ -483,11 +589,12 @@ export class LibraryStore {
       return { audioBytes: null, bannerBytes: null, backgroundBytes: null, jacketBytes: null };
     }
     const dir = songRelDir(meta.id);
+    const jacketExt = resolveJacketExt(meta.jacketFilename);
     const [audioBytes, bannerBytes, backgroundBytes, jacketBytes] = await Promise.all([
       this.files.readBinary(`${dir}/audio.${meta.audioExt}`),
       meta.hasBanner ? this.files.readBinary(`${dir}/banner.png`) : Promise.resolve(null),
       meta.hasBackground ? this.files.readBinary(`${dir}/background.png`) : Promise.resolve(null),
-      meta.hasJacket ? this.files.readBinary(`${dir}/jacket.png`) : Promise.resolve(null),
+      meta.hasJacket ? this.files.readBinary(`${dir}/jacket${jacketExt}`) : Promise.resolve(null),
     ]);
     return { audioBytes, bannerBytes, backgroundBytes, jacketBytes };
   }
@@ -557,6 +664,10 @@ export class LibraryStore {
     const relPath = `pending/${jobId}.${ext}`;
     await this.files.writeBinary(relPath, bytes);
     return relPath;
+  }
+
+  async hasPendingAudio(relPath: string): Promise<boolean> {
+    return this.files.fileExists(relPath);
   }
 
   async readPendingAudio(relPath: string): Promise<Uint8Array | null> {

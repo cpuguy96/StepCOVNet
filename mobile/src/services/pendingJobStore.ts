@@ -67,8 +67,8 @@ export async function finalizePendingJob(
   const store = deps.store ?? libraryStore;
   const pending = deps.pending ?? pendingJobStore;
 
-  const audioBytes = await store.readPendingAudio(record.localAudioPath);
-  if (!audioBytes || audioBytes.byteLength === 0) {
+  const exists = await store.hasPendingAudio(record.localAudioPath);
+  if (!exists) {
     await pending.clear();
     throw new Error("Local audio copy was removed before the chart finished saving.");
   }
@@ -79,7 +79,8 @@ export async function finalizePendingJob(
   const savedMeta = await store.saveGeneratedSong({
     title: poll.title || record.title,
     smText: poll.sm_text,
-    audioBytes,
+    audioSourcePath: record.localAudioPath,
+    audioSizeBytes: record.audioSizeBytes,
     audioFilename: record.audioFilename,
     audioMimeType: record.audioMimeType,
     bpm: poll.bpm,
@@ -91,7 +92,6 @@ export async function finalizePendingJob(
     jacketFilename: poll.jacket_filename || undefined,
   });
 
-  await store.deletePendingAudio(record.localAudioPath);
   await pending.clear();
   return savedMeta;
 }

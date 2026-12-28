@@ -22,6 +22,7 @@ export interface ChartHookBridgeProps {
   ) => void;
   initialPlayMode?: StudioPlayMode;
   onExitPlayAlong?: () => void;
+  onExportZip?: () => Promise<void> | void;
 }
 
 export type MobileChartPreviewerProps = Omit<

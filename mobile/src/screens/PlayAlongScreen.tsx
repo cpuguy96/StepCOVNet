@@ -8,6 +8,7 @@ import {
   BridgedChartPreviewer,
   type GameResultsSummary,
 } from "../types/chartBridge";
+import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
 import { triggerTapHaptic } from "../services/haptics";
 import type { LibrarySong } from "../types/song";
 
@@ -83,6 +84,19 @@ export function PlayAlongScreen({
     [onRecordResult, song.id],
   );
 
+  const handleExportZip = useCallback(async () => {
+    try {
+      const zipName = await exportSongAsSmZip(song);
+      if (zipName) {
+        onStatusToast(`Exported ${zipName}`);
+      }
+    } catch (err) {
+      if (!isShareCanceledError(err)) {
+        onStatusToast(err instanceof Error ? err.message : "Export failed.");
+      }
+    }
+  }, [onStatusToast, song]);
+
   return (
     <div className="fixed inset-0 z-50 bg-[#06080C] flex flex-col">
       <BridgedChartPreviewer
@@ -102,6 +116,7 @@ export function PlayAlongScreen({
         onTapHaptic={handleTapHaptic}
         onFinishResult={handleFinishResult}
         onExitPlayAlong={onExit}
+        onExportZip={handleExportZip}
         onStatusToast={onStatusToast}
         tracks={tracks}
         activeTrackId={song.id}

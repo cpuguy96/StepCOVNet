@@ -130,12 +130,30 @@ jobs:
             gradle_args+=("-PversionName=${ver_name}")
           fi
 
-          if [[ -n "${INPUT_VERSION_CODE:-}" ]]; then
-            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Invalid version_code (must be positive integer): ${INPUT_VERSION_CODE}" >&2
+          ver_code="${INPUT_VERSION_CODE:-}"
+          if [[ -z "$ver_code" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
+            tag_ver="${GITHUB_REF_STR#refs/tags/mobile-v}"
+            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[A-Za-z0-9.]+)?$ ]]; then
+              major=$((10#${BASH_REMATCH[1]}))
+              minor=$((10#${BASH_REMATCH[2]}))
+              patch=$((10#${BASH_REMATCH[3]}))
+              if (( minor >= 100 || patch >= 100 )); then
+                echo "::error::Cannot derive monotonic versionCode from ${tag_ver} (minor and patch must be < 100). Pass explicit version_code." >&2
+                exit 1
+              fi
+              ver_code=$(( major * 10000 + minor * 100 + patch ))
+            else
+              echo "::error::Cannot derive versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH." >&2
               exit 1
             fi
-            gradle_args+=("-PversionCode=${INPUT_VERSION_CODE}")
+          fi
+          if [[ -n "$ver_code" ]]; then
+            if [[ ! "$ver_code" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid version_code (must be positive integer): ${ver_code}" >&2
+              exit 1
+            fi
+            echo "Resolved versionCode=${ver_code}"
+            gradle_args+=("-PversionCode=${ver_code}")
           fi
 
           chmod +x gradlew
@@ -260,12 +278,30 @@ jobs:
             gradle_args+=("-PversionName=${ver_name}")
           fi
 
-          if [[ -n "${INPUT_VERSION_CODE:-}" ]]; then
-            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Invalid version_code (must be positive integer): ${INPUT_VERSION_CODE}" >&2
+          ver_code="${INPUT_VERSION_CODE:-}"
+          if [[ -z "$ver_code" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
+            tag_ver="${GITHUB_REF_STR#refs/tags/mobile-v}"
+            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[A-Za-z0-9.]+)?$ ]]; then
+              major=$((10#${BASH_REMATCH[1]}))
+              minor=$((10#${BASH_REMATCH[2]}))
+              patch=$((10#${BASH_REMATCH[3]}))
+              if (( minor >= 100 || patch >= 100 )); then
+                echo "::error::Cannot derive monotonic versionCode from ${tag_ver} (minor and patch must be < 100). Pass explicit version_code." >&2
+                exit 1
+              fi
+              ver_code=$(( major * 10000 + minor * 100 + patch ))
+            else
+              echo "::error::Cannot derive versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH." >&2
               exit 1
             fi
-            gradle_args+=("-PversionCode=${INPUT_VERSION_CODE}")
+          fi
+          if [[ -n "$ver_code" ]]; then
+            if [[ ! "$ver_code" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid version_code (must be positive integer): ${ver_code}" >&2
+              exit 1
+            fi
+            echo "Resolved versionCode=${ver_code}"
+            gradle_args+=("-PversionCode=${ver_code}")
           fi
 
           chmod +x gradlew
@@ -282,6 +318,12 @@ jobs:
           fi
           aab="${aabs[0]}"
           test -s "$aab"
+          verify_out="$(jarsigner -verify "$aab" 2>&1)"
+          printf '%s\n' "$verify_out"
+          if ! grep -q "jar verified\." <<< "$verify_out"; then
+            echo "::error::Release .aab signature verification failed (jar not verified)." >&2
+            exit 1
+          fi
           ls -lh "$aab"
           sha256sum "$aab"
 

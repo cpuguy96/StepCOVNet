@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { FilePicker } from "@capawesome/capacitor-file-picker";
-import { base64ToUint8Array } from "@chart/SmPackager";
 import {
+  MAX_AUDIO_BYTES,
   mimeTypeForAudioExt,
   titleFromFilename,
   validateAudioCandidate,
@@ -70,7 +70,7 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     const result = await FilePicker.pickFiles({
       types: ["audio/*"],
       limit: 1,
-      readData: true,
+      readData: false,
     });
     const picked = result.files[0];
     if (!picked) return null;
@@ -78,19 +78,21 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     filename = picked.name || "song.mp3";
     rawMime = picked.mimeType || "application/octet-stream";
 
-    if (picked.blob) {
-      blob = picked.blob;
-    } else if (picked.data) {
-      const bytes = base64ToUint8Array(picked.data);
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      blob = new Blob([copy], { type: rawMime });
-    } else if (picked.path) {
-      const resp = await fetch(Capacitor.convertFileSrc(picked.path));
+    if (typeof picked.size === "number" && picked.size > MAX_AUDIO_BYTES) {
+      throw new Error("Audio file exceeds the 25 MB upload limit.");
+    }
+
+    const fileUrl =
+      picked.webPath ??
+      (picked.path ? Capacitor.convertFileSrc(picked.path) : undefined);
+    if (fileUrl) {
+      const resp = await fetch(fileUrl);
       if (!resp.ok) {
         throw new Error("Could not read the selected audio file.");
       }
       blob = await resp.blob();
+    } else if (picked.blob) {
+      blob = picked.blob;
     } else {
       throw new Error("Selected audio file could not be read.");
     }

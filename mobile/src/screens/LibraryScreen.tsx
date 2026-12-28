@@ -53,6 +53,7 @@ export function LibraryScreen({
     const best = bestAcrossDifficulties(song, personalBests);
     const isExporting = exportingSongId === song.id;
     const isConfirmingDelete = confirmDeleteId === song.id;
+    const thumbUrl = song.jacketUrl ?? song.backgroundUrl ?? song.bannerUrl;
 
     return (
       <article
@@ -62,9 +63,9 @@ export function LibraryScreen({
         <div className="flex items-stretch gap-3 p-3">
           {/* Cover art thumbnail */}
           <div className="relative w-20 h-20 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.08] shrink-0">
-            {song.bannerUrl ? (
+            {thumbUrl ? (
               <img
-                src={song.bannerUrl}
+                src={thumbUrl}
                 alt=""
                 className="w-full h-full object-cover"
                 loading="lazy"

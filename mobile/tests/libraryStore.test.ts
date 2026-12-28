@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   LibraryStore,
   personalBestKey,
+  resolveJacketExt,
   shouldReplacePersonalBest,
   type SongFileStorageAdapter,
 } from "../src/services/libraryStore";
@@ -75,6 +76,18 @@ function createMemoryAdapters(): {
     },
     async getPlayableUrl(relPath) {
       return `https://localhost/_capacitor_file_/${relPath}`;
+    },
+    async moveFile(fromRelPath, toRelPath) {
+      const val = rawFiles.get(fromRelPath);
+      if (!(val instanceof Uint8Array)) {
+        throw new Error(`Missing source: ${fromRelPath}`);
+      }
+      rawFiles.set(toRelPath, val);
+      rawFiles.delete(fromRelPath);
+      return `mem://${toRelPath}`;
+    },
+    async fileExists(relPath) {
+      return rawFiles.has(relPath);
     },
     async deleteDir(relDir) {
       const prefix = `${relDir}/`;
@@ -176,5 +189,82 @@ describe("libraryStore", () => {
     });
     expect(tieBetterCombo.updated).toBe(true);
     expect(tieBetterCombo.best.bestMaxCombo).toBe(42);
+  });
+
+  it("derives sanitized jacket extensions from jacketFilename allowlist", async () => {
+    expect(resolveJacketExt("cover.JPG")).toBe(".jpg");
+    expect(resolveJacketExt("art.jpeg")).toBe(".jpeg");
+    expect(resolveJacketExt("thumb.webp")).toBe(".webp");
+    expect(resolveJacketExt("jacket.png")).toBe(".png");
+    expect(resolveJacketExt("bad.svg")).toBe(".png");
+    expect(resolveJacketExt("noext")).toBe(".png");
+    expect(resolveJacketExt("../weird.exe")).toBe(".png");
+    expect(resolveJacketExt(undefined)).toBe(".png");
+
+    const { prefs, files, rawFiles } = createMemoryAdapters();
+    const store = new LibraryStore(prefs, files);
+
+    const saved = await store.saveGeneratedSong({
+      id: "song-jpg",
+      title: "JPEG Cover",
+      smText: SAMPLE_SM,
+      audioBytes: new Uint8Array([1, 2, 3]),
+      audioFilename: "cover.mp3",
+      audioMimeType: "audio/mpeg",
+      jacketData: new Uint8Array([0xff, 0xd8, 0xff]),
+      jacketFilename: "Album_Cover.JPG",
+      createdAt: 2000,
+    });
+
+    expect(rawFiles.has("songs/song-jpg/jacket.jpg")).toBe(true);
+    expect(rawFiles.has("songs/song-jpg/jacket.png")).toBe(false);
+
+    const playable = await store.loadUserSongForPlay(saved);
+    expect(playable?.jacketUrl).toContain("songs/song-jpg/jacket.jpg");
+    const blobs = await store.loadUserSongExportBlobs("song-jpg");
+    expect(blobs.jacketBytes).toEqual(new Uint8Array([0xff, 0xd8, 0xff]));
+  });
+
+  it("moves staged audio via moveFile without reading or rewriting audio bytes", async () => {
+    const { prefs, files, rawFiles } = createMemoryAdapters();
+    const moveCalls: Array<[string, string]> = [];
+    const readBinaryCalls: string[] = [];
+    const writeBinaryCalls: string[] = [];
+    const trackedFiles: SongFileStorageAdapter = {
+      ...files,
+      async moveFile(fromRelPath, toRelPath) {
+        moveCalls.push([fromRelPath, toRelPath]);
+        return files.moveFile(fromRelPath, toRelPath);
+      },
+      async readBinary(relPath) {
+        readBinaryCalls.push(relPath);
+        return files.readBinary(relPath);
+      },
+      async writeBinary(relPath, bytes, mimeType) {
+        writeBinaryCalls.push(relPath);
+        return files.writeBinary(relPath, bytes, mimeType);
+      },
+    };
+    const store = new LibraryStore(prefs, trackedFiles);
+    await store.savePendingAudio("stage-1", new Uint8Array([9, 8, 7, 6, 5]), "m4a");
+    writeBinaryCalls.length = 0;
+
+    const saved = await store.saveGeneratedSong({
+      id: "song-moved",
+      title: "Moved Track",
+      smText: SAMPLE_SM,
+      audioSourcePath: "pending/stage-1.m4a",
+      audioSizeBytes: 5,
+      audioFilename: "moved.m4a",
+      audioMimeType: "audio/mp4",
+      createdAt: 3000,
+    });
+
+    expect(moveCalls).toEqual([["pending/stage-1.m4a", "songs/song-moved/audio.m4a"]]);
+    expect(readBinaryCalls).toEqual([]);
+    expect(writeBinaryCalls).toEqual([]);
+    expect(rawFiles.has("pending/stage-1.m4a")).toBe(false);
+    expect(rawFiles.has("songs/song-moved/audio.m4a")).toBe(true);
+    expect(saved.audioSizeBytes).toBe(5);
   });
 });

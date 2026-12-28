@@ -25,12 +25,16 @@ function makeMemoryEnv() {
     },
   };
 
+  const moveCalls: Array<[string, string]> = [];
+  const readBinaryCalls: string[] = [];
+
   const files: SongFileStorageAdapter = {
     async writeBinary(p, b) {
       fileMap.set(p, new Uint8Array(b));
       return p;
     },
     async readBinary(p) {
+      readBinaryCalls.push(p);
       const v = fileMap.get(p);
       return v instanceof Uint8Array ? v : null;
     },
@@ -44,6 +48,19 @@ function makeMemoryEnv() {
     },
     async getPlayableUrl(p) {
       return `file://${p}`;
+    },
+    async moveFile(fromPath, toPath) {
+      moveCalls.push([fromPath, toPath]);
+      const v = fileMap.get(fromPath);
+      if (!(v instanceof Uint8Array)) {
+        throw new Error(`Missing source: ${fromPath}`);
+      }
+      fileMap.set(toPath, v);
+      fileMap.delete(fromPath);
+      return toPath;
+    },
+    async fileExists(p) {
+      return fileMap.has(p);
     },
     async deleteDir(dir) {
       for (const k of Array.from(fileMap.keys())) {
@@ -60,6 +77,8 @@ function makeMemoryEnv() {
     prefs,
     files,
     fileMap,
+    moveCalls,
+    readBinaryCalls,
     library: new LibraryStore(prefs, files),
     pending: new PendingJobStore(prefs),
   };
@@ -105,6 +124,10 @@ describe("pendingJobStore", () => {
 
     expect(saved.title).toBe("Resume Track");
     expect(saved.bpm).toBe(150);
+    expect(env.readBinaryCalls).toEqual([]);
+    expect(env.moveCalls.length).toBe(1);
+    expect(env.moveCalls[0][0]).toBe(audioPath);
+    expect(env.moveCalls[0][1]).toMatch(/^songs\/song-.*\/audio\.mp3$/);
     expect(await env.pending.load()).toBeNull();
     expect(env.fileMap.has(audioPath)).toBe(false);
     expect((await env.library.listUserSongsMeta()).length).toBe(1);

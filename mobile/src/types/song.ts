@@ -55,6 +55,7 @@ export interface LibrarySong {
   audioFilename: string;
   bannerUrl?: string;
   backgroundUrl?: string;
+  jacketUrl?: string;
   difficulties: DifficultyBadge[];
   smText: string;
   audioSizeBytes?: number;

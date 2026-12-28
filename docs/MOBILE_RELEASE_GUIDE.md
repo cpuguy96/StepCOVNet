@@ -87,7 +87,8 @@ adb logcat -s Capacitor:D Chromium:I
 6. **Trigger a release build:**
    - Via GitHub Actions UI: run **Release Mobile App** (`workflow_dispatch`) with optional `version_name` / `version_code`.
    - Or push a tag: `git tag mobile-v1.0.0 && git push origin mobile-v1.0.0`.
-   - `build-release-aab` sets `VITE_RELEASE_BUILD="true"` and intentionally omits `MOBILE_DEV_SECRET`.
+   - When triggered by a `mobile-vMAJOR.MINOR.PATCH` tag with no explicit `version_code`, CI automatically derives a deterministic monotonic `versionCode` as `MAJOR * 10000 + MINOR * 100 + PATCH` (e.g., `mobile-v1.0.0` → `10000`, `mobile-v1.0.1` → `10001`, `mobile-v1.2.3` → `10203`). Minor and patch components must be `< 100` (otherwise pass an explicit `version_code` via `workflow_dispatch`).
+   - `build-release-aab` sets `VITE_RELEASE_BUILD="true"`, intentionally omits `MOBILE_DEV_SECRET`, and verifies the signed `.aab` signature via `jarsigner -verify` (requiring `"jar verified."`).
    - `build-debug-apk` uploads ONLY as a private 7-day workflow artifact — never to public GitHub Releases.
 
 ---
