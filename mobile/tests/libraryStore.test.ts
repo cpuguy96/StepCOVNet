@@ -312,4 +312,125 @@ describe("libraryStore", () => {
     expect(songs[0].jacketUrl).toBe("./samples/with-jacket-jacket.png");
     expect(songs[1].jacketUrl).toBeUndefined();
   });
+
+  it("applies custom title/subtitle/jacket during saveGeneratedSong and rewrites chart.sm", async () => {
+    const { prefs, files, rawFiles } = createMemoryAdapters();
+    const store = new LibraryStore(prefs, files);
+
+    const saved = await store.saveGeneratedSong({
+      id: "song-custom",
+      title: "Raw Filename",
+      customTitle: "My; Custom Title",
+      customSubtitle: "Bedroom Studio",
+      smText: SAMPLE_SM,
+      audioBytes: new Uint8Array([1, 2, 3]),
+      audioFilename: "raw.mp3",
+      audioMimeType: "audio/mpeg",
+      jacketData: new Uint8Array([1, 1, 1]),
+      jacketFilename: "auto.png",
+      customJacketBytes: new Uint8Array([9, 9, 9]),
+      customJacketFilename: "photo.webp",
+      createdAt: 4000,
+    });
+
+    expect(saved.title).toBe("My Custom Title");
+    expect(saved.artist).toBe("Bedroom Studio");
+    expect(saved.jacketFilename).toBe("photo.webp");
+    expect(rawFiles.has("songs/song-custom/jacket.webp")).toBe(true);
+    expect(rawFiles.has("songs/song-custom/jacket.png")).toBe(false);
+
+    const smText = String(rawFiles.get("songs/song-custom/chart.sm"));
+    expect(smText).toContain("#TITLE:My Custom Title;");
+    expect(smText).toContain("#ARTIST:Bedroom Studio;");
+
+    const playable = await store.loadUserSongForPlay(saved);
+    expect(playable?.subtitle).toBe("Bedroom Studio");
+  });
+
+  it("updates user song metadata, offset, and jacket while preserving audio and personal bests", async () => {
+    const { prefs, files, rawFiles } = createMemoryAdapters();
+    const store = new LibraryStore(prefs, files);
+
+    await store.saveGeneratedSong({
+      id: "song-edit",
+      title: "Before Edit",
+      smText: SAMPLE_SM,
+      audioBytes: new Uint8Array([5, 6, 7, 8]),
+      audioFilename: "edit.mp3",
+      audioMimeType: "audio/mpeg",
+      jacketData: new Uint8Array([1, 2, 3]),
+      jacketFilename: "jacket.png",
+      createdAt: 5000,
+    });
+
+    await store.recordPersonalBest({
+      songId: "song-edit",
+      difficulty: "Hard",
+      accuracyPct: 95.5,
+      grade: "S",
+      maxCombo: 100,
+    });
+
+    const updated = await store.updateUserSong("song-edit", {
+      title: "After Edit",
+      subtitle: "Indie Artist",
+      offsetSec: 0.035,
+      customJacketBytes: new Uint8Array([0xff, 0xd8, 0xff]),
+      customJacketFilename: "new-cover.jpg",
+    });
+
+    expect(updated?.title).toBe("After Edit");
+    expect(updated?.artist).toBe("Indie Artist");
+    expect(updated?.hasJacket).toBe(true);
+    expect(updated?.jacketFilename).toBe("new-cover.jpg");
+
+    // Old .png jacket deleted when extension changed to .jpg
+    expect(rawFiles.has("songs/song-edit/jacket.png")).toBe(false);
+    expect(rawFiles.has("songs/song-edit/jacket.jpg")).toBe(true);
+    // Audio preserved
+    expect(rawFiles.get("songs/song-edit/audio.mp3")).toEqual(new Uint8Array([5, 6, 7, 8]));
+    // chart.sm rewritten accurately
+    const updatedSm = String(rawFiles.get("songs/song-edit/chart.sm"));
+    expect(updatedSm).toContain("#TITLE:After Edit;");
+    expect(updatedSm).toContain("#ARTIST:Indie Artist;");
+    expect(updatedSm).toContain("#OFFSET:0.035;");
+    expect(updatedSm).toContain("#BPMS:0.000=128.000;");
+    // Personal bests preserved
+    expect((await store.getAllPersonalBests())[personalBestKey("song-edit", "Hard")]?.bestAccuracy).toBe(95.5);
+    // Returns null for unknown song
+    expect(await store.updateUserSong("missing-id", { title: "Nope" })).toBeNull();
+  });
+
+  it("clears personal bests for a single song without affecting other songs", async () => {
+    const { prefs, files } = createMemoryAdapters();
+    const store = new LibraryStore(prefs, files);
+
+    await store.recordPersonalBest({
+      songId: "song-a",
+      difficulty: "Easy",
+      accuracyPct: 90,
+      grade: "A",
+      maxCombo: 20,
+    });
+    await store.recordPersonalBest({
+      songId: "song-a",
+      difficulty: "Hard",
+      accuracyPct: 96,
+      grade: "S",
+      maxCombo: 50,
+    });
+    await store.recordPersonalBest({
+      songId: "song-b",
+      difficulty: "Hard",
+      accuracyPct: 99,
+      grade: "S",
+      maxCombo: 70,
+    });
+
+    await store.clearPersonalBestsForSong("song-a");
+    const remaining = await store.getAllPersonalBests();
+    expect(remaining[personalBestKey("song-a", "Easy")]).toBeUndefined();
+    expect(remaining[personalBestKey("song-a", "Hard")]).toBeUndefined();
+    expect(remaining[personalBestKey("song-b", "Hard")]?.bestAccuracy).toBe(99);
+  });
 });

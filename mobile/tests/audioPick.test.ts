@@ -18,7 +18,7 @@ vi.mock("@capawesome/capacitor-file-picker", () => ({
   },
 }));
 
-import { pickAndValidateAudio } from "../src/services/audioPick";
+import { MAX_COVER_BYTES, pickAndValidateAudio, pickCoverImage } from "../src/services/audioPick";
 
 const MP3_ID3_HEADER = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
 
@@ -133,5 +133,60 @@ describe("audioPick", () => {
   it("returns null when the user cancels picking", async () => {
     mockPickFiles.mockResolvedValue({ files: [] });
     expect(await pickAndValidateAudio()).toBeNull();
+  });
+
+  it("pickCoverImage enforces <= 5 MB before fetch and rejects unsupported extensions", async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    mockPickFiles.mockResolvedValue({
+      files: [
+        {
+          name: "huge.png",
+          mimeType: "image/png",
+          size: MAX_COVER_BYTES + 1,
+          webPath: "https://localhost/webpath/huge.png",
+        },
+      ],
+    });
+    await expect(pickCoverImage()).rejects.toThrow("5 MB");
+    expect(mockPickFiles).toHaveBeenCalledWith({
+      types: ["image/*"],
+      limit: 1,
+      readData: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    mockPickFiles.mockResolvedValue({
+      files: [
+        {
+          name: "vector.svg",
+          mimeType: "image/svg+xml",
+          size: 512,
+          webPath: "https://localhost/webpath/vector.svg",
+        },
+      ],
+    });
+    await expect(pickCoverImage()).rejects.toThrow("PNG, JPG, JPEG, or WebP");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const validFetch = vi.fn(async () => new Response(pngBytes, { status: 200 }));
+    globalThis.fetch = validFetch as unknown as typeof fetch;
+    mockPickFiles.mockResolvedValue({
+      files: [
+        {
+          name: "cover.webp",
+          mimeType: "image/webp",
+          size: pngBytes.byteLength,
+          webPath: "https://localhost/webpath/cover.webp",
+        },
+      ],
+    });
+    const picked = await pickCoverImage();
+    expect(validFetch).toHaveBeenCalledWith("https://localhost/webpath/cover.webp");
+    expect(picked?.filename).toBe("cover.webp");
+    expect(picked?.mimeType).toBe("image/webp");
+    expect(picked?.bytes).toEqual(pngBytes);
   });
 });

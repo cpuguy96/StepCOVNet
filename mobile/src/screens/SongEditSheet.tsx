@@ -1,0 +1,486 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatSec, formatSignedOffsetMs } from "@chart/chartConstants";
+import {
+  CloseIcon,
+  ImageIcon,
+  RotateCcwIcon,
+  ShareIcon,
+  TrashIcon,
+} from "../components/Icons";
+import { pickCoverImage, type PickedCoverImage } from "../services/audioPick";
+import { personalBestKey } from "../services/libraryStore";
+import { parseSmOffsetSec, parseSmTag } from "../services/smEdit";
+import type { LibrarySong, PersonalBest } from "../types/song";
+
+export interface SongEditPatch {
+  title: string;
+  subtitle: string;
+  offsetSec: number;
+  customJacketBytes?: Uint8Array;
+  customJacketFilename?: string;
+}
+
+export interface SongEditSheetProps {
+  song: LibrarySong;
+  personalBests: Record<string, PersonalBest>;
+  exporting?: boolean;
+  saving?: boolean;
+  onClose: () => void;
+  onSave?: (song: LibrarySong, patch: SongEditPatch) => Promise<void> | void;
+  onExportSong: (song: LibrarySong) => void;
+  onResetScores: (song: LibrarySong) => Promise<void> | void;
+  onDeleteSong?: (song: LibrarySong) => Promise<void> | void;
+}
+
+const MIN_DELTA_MS = -200;
+const MAX_DELTA_MS = 200;
+
+function clampDeltaMs(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(MIN_DELTA_MS, Math.min(MAX_DELTA_MS, Math.round(value)));
+}
+
+function revokeBlobUrl(url: string | undefined): void {
+  if (
+    url &&
+    url.startsWith("blob:") &&
+    typeof URL !== "undefined" &&
+    URL.revokeObjectURL
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export function SongEditSheet({
+  song,
+  personalBests,
+  exporting = false,
+  saving = false,
+  onClose,
+  onSave,
+  onExportSong,
+  onResetScores,
+  onDeleteSong,
+}: SongEditSheetProps) {
+  const initialArtist = useMemo(() => {
+    const tag = song.smText ? parseSmTag(song.smText, "ARTIST") : "";
+    if (tag) return tag;
+    return song.subtitle === "Saved offline" ? "" : song.subtitle;
+  }, [song.smText, song.subtitle]);
+
+  const baseOffsetMs = useMemo(() => {
+    if (!song.smText) return 0;
+    return Math.round(parseSmOffsetSec(song.smText) * 1000);
+  }, [song.smText]);
+
+  const hasScores = useMemo(
+    () =>
+      song.difficulties.some((d) =>
+        Boolean(personalBests[personalBestKey(song.id, d.difficulty)]),
+      ),
+    [personalBests, song.difficulties, song.id],
+  );
+
+  const [title, setTitle] = useState<string>(song.title);
+  const [artist, setArtist] = useState<string>(initialArtist);
+  const [offsetDeltaMs, setOffsetDeltaMs] = useState<number>(0);
+  const [pickedCover, setPickedCover] = useState<PickedCoverImage | null>(null);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState<boolean>(false);
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [pickingCover, setPickingCover] = useState<boolean>(false);
+  const coverUrlRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const prev = coverUrlRef.current;
+    coverUrlRef.current = pickedCover?.previewUrl;
+    if (prev && prev !== pickedCover?.previewUrl) {
+      revokeBlobUrl(prev);
+    }
+  }, [pickedCover]);
+
+  useEffect(() => {
+    return () => {
+      revokeBlobUrl(coverUrlRef.current);
+      coverUrlRef.current = undefined;
+    };
+  }, []);
+
+  const currentArtUrl =
+    pickedCover?.previewUrl ||
+    song.jacketUrl ||
+    song.backgroundUrl ||
+    song.bannerUrl;
+  const isStarterBgThumb = Boolean(
+    !pickedCover?.previewUrl &&
+      !song.jacketUrl &&
+      currentArtUrl &&
+      currentArtUrl.includes("-bg.png"),
+  );
+
+  const effectiveOffsetMs = baseOffsetMs + offsetDeltaMs;
+  const canSave = !saving && title.trim().length > 0;
+
+  const handlePickCover = async () => {
+    setCoverError(null);
+    setPickingCover(true);
+    try {
+      const picked = await pickCoverImage();
+      if (picked) {
+        setPickedCover(picked);
+      }
+    } catch (err) {
+      setCoverError(
+        err instanceof Error ? err.message : "Could not read selected image.",
+      );
+    } finally {
+      setPickingCover(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSave || !onSave) return;
+    void onSave(song, {
+      title: title.trim(),
+      subtitle: artist.trim(),
+      offsetSec: effectiveOffsetMs / 1000,
+      customJacketBytes: pickedCover?.bytes,
+      customJacketFilename: pickedCover?.filename,
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={song.isStarter ? `${song.title} info` : `Edit ${song.title}`}
+      className="absolute inset-0 z-50 flex flex-col justify-end"
+    >
+      {/* Frosted tap-to-close backdrop */}
+      <button
+        type="button"
+        aria-label="Close song sheet"
+        onClick={onClose}
+        className="sc-sheet-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm cursor-pointer"
+      />
+
+      {/* Slide-up panel */}
+      <div className="sc-sheet-panel relative z-10 w-full max-h-[88%] rounded-t-3xl bg-[#0B0F18] border-t border-white/[0.12] shadow-2xl flex flex-col overflow-hidden pb-safe-nav">
+        <div
+          aria-hidden="true"
+          className="mx-auto mt-2.5 mb-1 h-1 w-10 rounded-full bg-white/[0.18] shrink-0"
+        />
+
+        {/* Sheet header */}
+        <div className="px-4 py-2.5 flex items-center justify-between gap-3 border-b border-white/[0.08] shrink-0">
+          <h2 className="text-[17px] font-semibold tracking-tight text-[#F8FAFC]">
+            {song.isStarter ? "Song Info" : "Edit Song"}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+          >
+            <CloseIcon />
+          </button>
+        </div>
+
+        {/* Scrollable content */}
+        <div className="flex-1 min-h-0 sc-scroll px-4 py-4 space-y-5">
+          {song.isStarter ? (
+            <>
+              {/* Starter track clean summary card (zero fake/disabled inputs) */}
+              <div className="flex items-center gap-3.5 rounded-2xl bg-[#101624] border border-white/[0.08] p-3.5">
+                <div className="w-[72px] h-[72px] rounded-xl overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0">
+                  {currentArtUrl ? (
+                    <img
+                      src={currentArtUrl}
+                      alt=""
+                      className={`w-full h-full object-cover ${
+                        isStarterBgThumb ? "scale-[1.28]" : "scale-100"
+                      }`}
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-lg sc-mono">
+                      {Math.round(song.bpm)}
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[16px] font-semibold text-[#F8FAFC] leading-snug truncate">
+                    {song.title}
+                  </div>
+                  <div className="text-[13px] text-[#94A3B8] sc-mono tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span>{Math.round(song.bpm)} BPM</span>
+                    {song.durationSec > 0 && <span>{formatSec(song.durationSec)}</span>}
+                    {song.subtitle && (
+                      <span className="font-sans text-[#94A3B8]">{song.subtitle}</span>
+                    )}
+                  </div>
+                  <div className="text-[12px] text-[#64748B]">
+                    Included starter track
+                  </div>
+                </div>
+              </div>
+
+              {song.license && (
+                <div className="rounded-2xl bg-[#101624]/70 border border-white/[0.07] p-3.5 space-y-1">
+                  <div className="text-[12px] font-medium text-[#CBD5E1]">
+                    Attribution
+                  </div>
+                  <p className="text-[12px] text-[#94A3B8] leading-relaxed">
+                    {song.license}
+                  </p>
+                </div>
+              )}
+            </>
+          ) : (
+            <form id="sc-song-edit-form" onSubmit={handleSubmit} className="space-y-4">
+              {/* Cover art row */}
+              <div className="flex items-center gap-3.5">
+                <div className="w-[72px] h-[72px] rounded-xl overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0">
+                  {currentArtUrl ? (
+                    <img
+                      src={currentArtUrl}
+                      alt=""
+                      className="w-full h-full object-cover scale-100"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-lg sc-mono">
+                      {Math.round(song.bpm)}
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={pickingCover || saving}
+                    onClick={() => void handlePickCover()}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#F8FAFC] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <ImageIcon />
+                    <span>{pickingCover ? "Opening..." : "Change Cover"}</span>
+                  </button>
+                  <div className="text-[12px] text-[#94A3B8] truncate">
+                    {pickedCover
+                      ? `Selected: ${pickedCover.filename}`
+                      : "PNG, JPG, or WebP up to 5 MB"}
+                  </div>
+                </div>
+              </div>
+
+              {coverError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 px-3 py-2 text-[13px] text-[#FECDD3]"
+                >
+                  {coverError}
+                </div>
+              )}
+
+              {/* Title input (16px avoids iOS/Android WebView auto-zoom) */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sc-edit-title"
+                  className="block text-[13px] font-medium text-[#CBD5E1]"
+                >
+                  Song Title
+                </label>
+                <input
+                  id="sc-edit-title"
+                  type="text"
+                  value={title}
+                  maxLength={80}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Enter song title"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                />
+              </div>
+
+              {/* Artist / Subtitle input */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sc-edit-artist"
+                  className="block text-[13px] font-medium text-[#CBD5E1]"
+                >
+                  Artist or Subtitle
+                </label>
+                <input
+                  id="sc-edit-artist"
+                  type="text"
+                  value={artist}
+                  maxLength={80}
+                  onChange={(e) => setArtist(e.target.value)}
+                  placeholder="Optional artist or genre"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                />
+              </div>
+
+              {/* Per-song sync offset (#OFFSET) fine-tuner */}
+              <div className="rounded-2xl bg-[#101624] border border-white/[0.08] p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[14px] font-medium text-[#F8FAFC]">
+                      Song Sync Offset
+                    </div>
+                    <p className="text-[12px] text-[#94A3B8] mt-0.5">
+                      Saved inside this song&apos;s chart file for encoder delay.
+                    </p>
+                  </div>
+                  <span
+                    aria-live="polite"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[13px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
+                  >
+                    {formatSignedOffsetMs(effectiveOffsetMs)}
+                  </span>
+                </div>
+
+                <input
+                  type="range"
+                  min={MIN_DELTA_MS}
+                  max={MAX_DELTA_MS}
+                  step={5}
+                  value={offsetDeltaMs}
+                  aria-label="Adjust song sync offset in milliseconds"
+                  onChange={(e) => setOffsetDeltaMs(clampDeltaMs(Number(e.target.value)))}
+                  className="w-full"
+                />
+
+                <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums text-[#64748B]">
+                  <span>{MIN_DELTA_MS} ms</span>
+                  <span>
+                    {offsetDeltaMs === 0
+                      ? "No change"
+                      : `Shift ${formatSignedOffsetMs(offsetDeltaMs)}`}
+                  </span>
+                  <span>+{MAX_DELTA_MS} ms</span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={offsetDeltaMs <= MIN_DELTA_MS}
+                    onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                  >
+                    -5 ms
+                  </button>
+                  <button
+                    type="button"
+                    disabled={offsetDeltaMs === 0}
+                    onClick={() => setOffsetDeltaMs(0)}
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    disabled={offsetDeltaMs >= MAX_DELTA_MS}
+                    onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                  >
+                    +5 ms
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={!canSave}
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold cursor-pointer"
+              >
+                {saving ? "Saving..." : "Save Changes"}
+              </button>
+            </form>
+          )}
+
+          {/* Secondary actions */}
+          <div className="rounded-2xl bg-[#101624] border border-white/[0.08] divide-y divide-white/[0.07] overflow-hidden">
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => onExportSong(song)}
+              className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50"
+            >
+              <ShareIcon />
+              <span>{exporting ? "Exporting..." : "Export .sm ZIP"}</span>
+            </button>
+
+            {hasScores &&
+              (confirmReset ? (
+                <div className="px-4 py-2 flex items-center gap-2">
+                  <span className="flex-1 text-[13px] text-[#CBD5E1]">
+                    Reset best scores for this song?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmReset(false);
+                      void onResetScores(song);
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] text-[13px] font-semibold text-white cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer"
+                >
+                  <RotateCcwIcon />
+                  <span>Reset Best Scores</span>
+                </button>
+              ))}
+
+            {!song.isStarter &&
+              onDeleteSong &&
+              (confirmDelete ? (
+                <div className="px-4 py-2 flex items-center gap-2">
+                  <span className="flex-1 text-[13px] text-[#FF5C77] font-medium">
+                    Delete saved song?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      void onDeleteSong(song);
+                    }}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#FF3B5C] text-[13px] font-semibold text-white cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#FF5C77] active:bg-white/[0.04] cursor-pointer"
+                >
+                  <TrashIcon />
+                  <span>Delete Song</span>
+                </button>
+              ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

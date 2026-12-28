@@ -75,10 +75,10 @@ export function PlayResultsView({
     >
       {/* Header */}
       <header className="px-4 pt-safe-top pb-2 text-center shrink-0">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[11px] font-bold uppercase tracking-wider text-[#CBD5E1] sc-mono">
-          <span>{autoplay ? "AUTOPLAY" : `${difficulty.toUpperCase()} · ${meter}`}</span>
+        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[12px] font-medium text-[#CBD5E1] sc-mono tabular-nums">
+          <span>{autoplay ? "Autoplay" : `${difficulty} Lv ${meter}`}</span>
         </div>
-        <h1 className="text-[19px] font-bold text-[#F8FAFC] truncate mt-1.5">
+        <h1 className="text-[19px] font-semibold text-[#F8FAFC] truncate mt-1.5">
           {songTitle}
         </h1>
       </header>

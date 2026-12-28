@@ -14,6 +14,7 @@ import {
   createDefaultPreferencesAdapter,
   type PreferencesAdapter,
 } from "./settingsStore";
+import { parseSmTag, sanitizeSmTagValue, updateSmMetadata } from "./smEdit";
 
 const SONGS_INDEX_KEY = "sc_mobile_songs_v1";
 const PERSONAL_BESTS_KEY = "sc_mobile_best_scores_v1";
@@ -463,6 +464,10 @@ export class LibraryStore {
     backgroundData?: Uint8Array | null;
     jacketData?: Uint8Array | null;
     jacketFilename?: string;
+    customTitle?: string;
+    customSubtitle?: string;
+    customJacketBytes?: Uint8Array;
+    customJacketFilename?: string;
     createdAt?: number;
   }): Promise<UserSongMeta> {
     const id =
@@ -472,11 +477,28 @@ export class LibraryStore {
     const extMatch = input.audioFilename.match(/\.([a-zA-Z0-9]{2,5})$/);
     const audioExt = extMatch ? extMatch[1].toLowerCase() : "mp3";
 
-    const parsedMeta = extractDifficultyBadges(input.smText);
-    const cleanTitle = input.title.trim() || sanitizeSongName(input.audioFilename);
+    const rawTitle =
+      input.customTitle?.trim() ||
+      input.title.trim() ||
+      sanitizeSongName(input.audioFilename);
+    const cleanTitle = sanitizeSmTagValue(rawTitle) || sanitizeSongName(input.audioFilename);
+    const cleanArtist =
+      input.customSubtitle !== undefined
+        ? sanitizeSmTagValue(input.customSubtitle)
+        : undefined;
+    const effectiveArtist =
+      cleanArtist !== undefined ? cleanArtist : parseSmTag(input.smText, "ARTIST");
+
+    const smPatch: { title: string; artist?: string } = { title: cleanTitle };
+    if (cleanArtist !== undefined) {
+      smPatch.artist = cleanArtist;
+    }
+    const updatedSmText = updateSmMetadata(input.smText, smPatch);
+
+    const parsedMeta = extractDifficultyBadges(updatedSmText);
     const targetAudioPath = `${dir}/audio.${audioExt}`;
 
-    await this.files.writeText(`${dir}/chart.sm`, input.smText);
+    await this.files.writeText(`${dir}/chart.sm`, updatedSmText);
 
     let audioSizeBytes = input.audioSizeBytes ?? 0;
     if (input.audioSourcePath) {
@@ -494,8 +516,17 @@ export class LibraryStore {
 
     const hasBanner = Boolean(input.bannerData && input.bannerData.length > 0);
     const hasBackground = Boolean(input.backgroundData && input.backgroundData.length > 0);
-    const hasJacket = Boolean(input.jacketData && input.jacketData.length > 0);
-    const jacketExt = resolveJacketExt(input.jacketFilename);
+    const useCustomJacket = Boolean(
+      input.customJacketBytes && input.customJacketBytes.length > 0,
+    );
+    const chosenJacketBytes = useCustomJacket
+      ? input.customJacketBytes
+      : input.jacketData;
+    const chosenJacketFilename = useCustomJacket
+      ? input.customJacketFilename
+      : input.jacketFilename;
+    const hasJacket = Boolean(chosenJacketBytes && chosenJacketBytes.length > 0);
+    const jacketExt = resolveJacketExt(chosenJacketFilename);
 
     if (hasBanner && input.bannerData) {
       await this.files.writeBinary(`${dir}/banner.png`, input.bannerData, "image/png");
@@ -503,10 +534,10 @@ export class LibraryStore {
     if (hasBackground && input.backgroundData) {
       await this.files.writeBinary(`${dir}/background.png`, input.backgroundData, "image/png");
     }
-    if (hasJacket && input.jacketData) {
+    if (hasJacket && chosenJacketBytes) {
       await this.files.writeBinary(
         `${dir}/jacket${jacketExt}`,
-        input.jacketData,
+        chosenJacketBytes,
         mimeTypeForImageExt(jacketExt),
       );
     }
@@ -514,6 +545,7 @@ export class LibraryStore {
     const meta: UserSongMeta = {
       id,
       title: cleanTitle,
+      ...(effectiveArtist ? { artist: effectiveArtist } : {}),
       bpm: input.bpm && Number.isFinite(input.bpm) ? input.bpm : parsedMeta.bpm,
       durationSec: parsedMeta.durationSec,
       audioFilename: input.audioFilename,
@@ -523,7 +555,7 @@ export class LibraryStore {
       hasBanner,
       hasBackground,
       hasJacket,
-      jacketFilename: input.jacketFilename,
+      jacketFilename: chosenJacketFilename,
       createdAt: input.createdAt ?? Date.now(),
     };
 
@@ -531,6 +563,80 @@ export class LibraryStore {
     const filtered = existing.filter((s) => s.id !== id);
     await this.saveUserSongsMeta([meta, ...filtered]);
     return meta;
+  }
+
+  async updateUserSong(
+    songId: string,
+    patch: {
+      title?: string;
+      subtitle?: string;
+      offsetSec?: number;
+      customJacketBytes?: Uint8Array;
+      customJacketFilename?: string;
+    },
+  ): Promise<UserSongMeta | null> {
+    const list = await this.listUserSongsMeta();
+    const idx = list.findIndex((s) => s.id === songId);
+    if (idx === -1) return null;
+
+    const current = list[idx];
+    const dir = songRelDir(songId);
+    const existingSm = await this.files.readText(`${dir}/chart.sm`);
+
+    const nextTitle =
+      patch.title !== undefined
+        ? sanitizeSmTagValue(patch.title) || current.title
+        : current.title;
+    const nextArtist =
+      patch.subtitle !== undefined
+        ? sanitizeSmTagValue(patch.subtitle)
+        : current.artist;
+
+    if (existingSm !== null) {
+      const updatedSm = updateSmMetadata(existingSm, {
+        ...(patch.title !== undefined ? { title: nextTitle } : {}),
+        ...(patch.subtitle !== undefined ? { artist: nextArtist ?? "" } : {}),
+        ...(patch.offsetSec !== undefined ? { offsetSec: patch.offsetSec } : {}),
+      });
+      if (updatedSm !== existingSm) {
+        await this.files.writeText(`${dir}/chart.sm`, updatedSm);
+      }
+    }
+
+    let hasJacket = current.hasJacket;
+    let jacketFilename = current.jacketFilename;
+
+    if (patch.customJacketBytes && patch.customJacketBytes.byteLength > 0) {
+      const oldExt = resolveJacketExt(current.jacketFilename);
+      const nextExt = resolveJacketExt(patch.customJacketFilename);
+      if (current.hasJacket && oldExt !== nextExt) {
+        await this.files.deleteFile(`${dir}/jacket${oldExt}`);
+      }
+      await this.files.writeBinary(
+        `${dir}/jacket${nextExt}`,
+        patch.customJacketBytes,
+        mimeTypeForImageExt(nextExt),
+      );
+      hasJacket = true;
+      jacketFilename = patch.customJacketFilename || `jacket${nextExt}`;
+    }
+
+    const updatedMeta: UserSongMeta = {
+      ...current,
+      title: nextTitle,
+      hasJacket,
+      jacketFilename,
+    };
+    if (nextArtist) {
+      updatedMeta.artist = nextArtist;
+    } else {
+      delete updatedMeta.artist;
+    }
+
+    const nextList = [...list];
+    nextList[idx] = updatedMeta;
+    await this.saveUserSongsMeta(nextList);
+    return updatedMeta;
   }
 
   async loadUserSongForPlay(meta: UserSongMeta): Promise<LibrarySong | null> {
@@ -559,7 +665,7 @@ export class LibraryStore {
     return {
       id: meta.id,
       title: meta.title,
-      subtitle: "Saved offline",
+      subtitle: meta.artist?.trim() || "Saved offline",
       bpm: meta.bpm,
       durationSec: meta.durationSec,
       isStarter: false,
@@ -599,12 +705,7 @@ export class LibraryStore {
     return { audioBytes, bannerBytes, backgroundBytes, jacketBytes };
   }
 
-  async deleteUserSong(songId: string): Promise<void> {
-    const list = await this.listUserSongsMeta();
-    const next = list.filter((s) => s.id !== songId);
-    await this.saveUserSongsMeta(next);
-    await this.files.deleteDir(songRelDir(songId));
-
+  async clearPersonalBestsForSong(songId: string): Promise<void> {
     const bests = await this.getAllPersonalBests();
     let changed = false;
     const prefix = `${songId}::`;
@@ -617,6 +718,14 @@ export class LibraryStore {
     if (changed) {
       await this.prefs.set(PERSONAL_BESTS_KEY, JSON.stringify(bests));
     }
+  }
+
+  async deleteUserSong(songId: string): Promise<void> {
+    const list = await this.listUserSongsMeta();
+    const next = list.filter((s) => s.id !== songId);
+    await this.saveUserSongsMeta(next);
+    await this.files.deleteDir(songRelDir(songId));
+    await this.clearPersonalBestsForSong(songId);
   }
 
   async getAllPersonalBests(): Promise<Record<string, PersonalBest>> {

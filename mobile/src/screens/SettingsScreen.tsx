@@ -34,20 +34,20 @@ export function SettingsScreen({
   onClearCache,
 }: SettingsScreenProps) {
   return (
-    <div className="px-4 pt-safe-top pb-6 max-w-lg mx-auto space-y-5">
+    <div className="px-4 pt-safe-top pb-6 max-w-lg mx-auto space-y-4">
       <header className="pt-1">
-        <h1 className="text-[20px] font-bold tracking-tight text-[#F8FAFC] leading-tight">
+        <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Settings
         </h1>
-        <p className="text-[13px] text-[#94A3B8] mt-0.5">
-          Gameplay preferences, timing calibration, and offline storage.
+        <p className="text-[13px] text-[#94A3B8] mt-1">
+          Gameplay defaults, timing calibration, and offline storage.
         </p>
       </header>
 
       {/* Gameplay Preferences */}
       <section
         aria-label="Gameplay settings"
-        className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-4"
+        className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4"
       >
         <div>
           <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
@@ -58,7 +58,7 @@ export function SettingsScreen({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#070A10] border border-white/[0.08]">
           {(["down", "up"] as const).map((dir) => {
             const active = settings.scrollDirection === dir;
             return (
@@ -67,10 +67,10 @@ export function SettingsScreen({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onChangeScrollDirection(dir)}
-                className={`min-h-[48px] rounded-xl border text-[14px] font-semibold transition cursor-pointer ${
+                className={`min-h-[44px] rounded-lg text-[14px] font-semibold border transition cursor-pointer ${
                   active
-                    ? "bg-[#2563EB]/25 border-[#38BDF8] text-[#F8FAFC]"
-                    : "bg-[#131927] border-white/[0.12] text-[#94A3B8]"
+                    ? "bg-[#1C263B] border-[#38BDF8]/55 text-[#F8FAFC]"
+                    : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
                 }`}
               >
                 {dir === "down" ? "Downscroll" : "Upscroll"}
@@ -79,16 +79,16 @@ export function SettingsScreen({
           })}
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.07]">
           <div>
-            <div className="text-[14px] font-semibold text-[#E2E8F0]">
+            <div className="text-[14px] font-medium text-[#E2E8F0]">
               Default Scroll Speed
             </div>
-            <div className="text-[12px] text-[#94A3B8]">
-              0.5x – 3.0x in 0.25x steps
+            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums">
+              0.5x to 3.0x in 0.25x steps
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               aria-label="Decrease default scroll speed"
@@ -96,13 +96,13 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed - SCROLL_SPEED_STEP)
               }
-              className="w-12 h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-bold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+              className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
             >
               -
             </button>
             <span
               aria-live="polite"
-              className="w-16 text-center text-[15px] font-bold sc-mono tabular-nums text-[#38BDF8]"
+              className="w-16 text-center text-[15px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
             >
               {formatSpeed(settings.scrollSpeed)}
             </span>
@@ -113,16 +113,45 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed + SCROLL_SPEED_STEP)
               }
-              className="w-12 h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-bold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+              className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
             >
               +
             </button>
           </div>
         </div>
+
+        <div className="flex items-center justify-between gap-4 pt-3 border-t border-white/[0.07]">
+          <div>
+            <div className="text-[14px] font-medium text-[#E2E8F0]">
+              Pad Haptics
+            </div>
+            <p className="text-[12px] text-[#94A3B8] mt-0.5">
+              Light tap vibration while playing arrows.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.hapticsEnabled}
+            aria-label="Toggle pad haptics"
+            onClick={() => onToggleHaptics(!settings.hapticsEnabled)}
+            className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+          >
+            <span
+              className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
+                settings.hapticsEnabled
+                  ? "bg-[#2563EB] border-[#38BDF8]/60 justify-end"
+                  : "bg-[#131927] border-white/[0.16] justify-start"
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-[#F8FAFC] shadow" />
+            </span>
+          </button>
+        </div>
       </section>
 
       {/* Audio / Visual Latency Offset */}
-      <section className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-4">
+      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
@@ -134,7 +163,7 @@ export function SettingsScreen({
           </div>
           <span
             aria-live="polite"
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[14px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
           >
             {formatSignedOffsetMs(settings.audioOffsetMs)}
           </span>
@@ -151,7 +180,7 @@ export function SettingsScreen({
           className="w-full"
         />
 
-        <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums text-[#94A3B8]">
+        <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums text-[#64748B]">
           <span>{MIN_AUDIO_OFFSET_MS} ms</span>
           <span>0 ms</span>
           <span>+{MAX_AUDIO_OFFSET_MS} ms</span>
@@ -162,7 +191,7 @@ export function SettingsScreen({
             type="button"
             disabled={settings.audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
             onClick={() => onChangeOffset(settings.audioOffsetMs - 5)}
-            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
           >
             -5 ms
           </button>
@@ -178,45 +207,15 @@ export function SettingsScreen({
             type="button"
             disabled={settings.audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
             onClick={() => onChangeOffset(settings.audioOffsetMs + 5)}
-            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
           >
             +5 ms
           </button>
         </div>
       </section>
 
-      {/* Haptics */}
-      <section className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 flex items-center justify-between gap-4">
-        <div>
-          <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
-            Pad Haptics
-          </h2>
-          <p className="text-[13px] text-[#94A3B8] mt-0.5">
-            Light tap vibration while playing arrows.
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={settings.hapticsEnabled}
-          aria-label="Toggle pad haptics"
-          onClick={() => onToggleHaptics(!settings.hapticsEnabled)}
-          className={`relative w-14 min-h-[44px] inline-flex items-center shrink-0 cursor-pointer`}
-        >
-          <span
-            className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
-              settings.hapticsEnabled
-                ? "bg-[#2563EB] border-[#38BDF8]/60 justify-end"
-                : "bg-[#131927] border-white/[0.16] justify-start"
-            }`}
-          >
-            <span className="w-5 h-5 rounded-full bg-[#F8FAFC] shadow" />
-          </span>
-        </button>
-      </section>
-
       {/* Offline Storage */}
-      <section className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-3">
+      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
@@ -241,7 +240,7 @@ export function SettingsScreen({
       </section>
 
       {/* Free Quota & Privacy */}
-      <section className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-3 text-[13px] text-[#94A3B8]">
+      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-3 text-[13px] text-[#94A3B8]">
         <div>
           <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
             Daily Free Quota
@@ -251,7 +250,7 @@ export function SettingsScreen({
           </p>
         </div>
 
-        <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-3">
+        <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-3">
           <a
             href="https://stepcov.net/privacy"
             target="_blank"
@@ -260,7 +259,7 @@ export function SettingsScreen({
           >
             Privacy Policy
           </a>
-          <span className="text-[12px] sc-mono text-[#94A3B8]">
+          <span className="text-[12px] sc-mono text-[#64748B]">
             StepCOVNet Mobile
           </span>
         </div>

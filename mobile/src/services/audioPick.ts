@@ -97,7 +97,7 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
       throw new Error("Selected audio file could not be read.");
     }
   } else {
-    const file = await pickFileInBrowser();
+    const file = await pickFileInBrowser(".mp3,.m4a,.wav,.flac,.ogg,audio/*");
     if (!file) return null;
     filename = file.name;
     rawMime = file.type || "application/octet-stream";
@@ -141,11 +141,61 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
   };
 }
 
-function pickFileInBrowser(): Promise<File | null> {
+export const MAX_COVER_BYTES = 5 * 1024 * 1024;
+export const ALLOWED_COVER_EXTS = [".png", ".jpg", ".jpeg", ".webp"] as const;
+
+export interface PickedCoverImage {
+  bytes: Uint8Array;
+  filename: string;
+  mimeType: string;
+  previewUrl: string;
+}
+
+function coverExtFromFilename(filename: string): string | null {
+  const match = filename.trim().toLowerCase().match(/(\.[a-z0-9]{2,5})$/);
+  if (!match) return null;
+  return (ALLOWED_COVER_EXTS as readonly string[]).includes(match[1])
+    ? match[1]
+    : null;
+}
+
+function coverMimeFromExt(ext: string): string {
+  switch (ext) {
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    default:
+      return "image/png";
+  }
+}
+
+export function validateCoverImageCandidate(input: {
+  filename: string;
+  sizeBytes: number;
+}): { ok: true; ext: string; mimeType: string } | { ok: false; error: string } {
+  const ext = coverExtFromFilename(input.filename);
+  if (!ext) {
+    return {
+      ok: false,
+      error: "Please choose a PNG, JPG, JPEG, or WebP cover image.",
+    };
+  }
+  if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) {
+    return { ok: false, error: "Selected image file is empty." };
+  }
+  if (input.sizeBytes > MAX_COVER_BYTES) {
+    return { ok: false, error: "Cover image exceeds the 5 MB limit." };
+  }
+  return { ok: true, ext, mimeType: coverMimeFromExt(ext) };
+}
+
+function pickFileInBrowser(accept: string): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".mp3,.m4a,.wav,.flac,.ogg,audio/*";
+    input.accept = accept;
     let settled = false;
     const finish = (file: File | null) => {
       if (settled) return;
@@ -158,4 +208,90 @@ function pickFileInBrowser(): Promise<File | null> {
     input.addEventListener("cancel", () => finish(null), { once: true });
     input.click();
   });
+}
+
+function createCoverPreviewUrl(bytes: Uint8Array, mimeType: string): string {
+  if (typeof URL !== "undefined" && typeof Blob !== "undefined" && URL.createObjectURL) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return URL.createObjectURL(new Blob([copy], { type: mimeType }));
+  }
+  return "";
+}
+
+/**
+ * Picks a custom jacket/cover image (<= 5 MB, PNG/JPG/JPEG/WebP) using Android SAF
+ * with readData: false (enforcing the 5 MB cap before fetching), or a browser fallback.
+ */
+export async function pickCoverImage(): Promise<PickedCoverImage | null> {
+  let blob: Blob;
+  let filename: string;
+  let rawMime: string;
+
+  if (Capacitor.isNativePlatform()) {
+    const result = await FilePicker.pickFiles({
+      types: ["image/*"],
+      limit: 1,
+      readData: false,
+    });
+    const picked = result.files[0];
+    if (!picked) return null;
+
+    filename = picked.name || "cover.png";
+    rawMime = picked.mimeType || "";
+
+    if (typeof picked.size === "number" && picked.size > MAX_COVER_BYTES) {
+      throw new Error("Cover image exceeds the 5 MB limit.");
+    }
+
+    const extCheck = coverExtFromFilename(filename);
+    if (!extCheck) {
+      throw new Error("Please choose a PNG, JPG, JPEG, or WebP cover image.");
+    }
+
+    const fileUrl =
+      picked.webPath ??
+      (picked.path ? Capacitor.convertFileSrc(picked.path) : undefined);
+    if (fileUrl) {
+      const resp = await fetch(fileUrl);
+      if (!resp.ok) {
+        throw new Error("Could not read the selected image file.");
+      }
+      blob = await resp.blob();
+    } else if (picked.blob) {
+      blob = picked.blob;
+    } else {
+      throw new Error("Selected image file could not be read.");
+    }
+  } else {
+    const file = await pickFileInBrowser("image/*");
+    if (!file) return null;
+    filename = file.name;
+    rawMime = file.type || "";
+    blob = file;
+  }
+
+  const check = validateCoverImageCandidate({
+    filename,
+    sizeBytes: blob.size,
+  });
+  if (!check.ok) {
+    throw new Error(check.error);
+  }
+
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (bytes.byteLength > MAX_COVER_BYTES) {
+    throw new Error("Cover image exceeds the 5 MB limit.");
+  }
+  const mimeType =
+    rawMime && rawMime.startsWith("image/") && rawMime !== "image/svg+xml"
+      ? rawMime
+      : check.mimeType;
+
+  return {
+    bytes,
+    filename,
+    mimeType,
+    previewUrl: createCoverPreviewUrl(bytes, mimeType),
+  };
 }

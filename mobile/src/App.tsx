@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
-import {
-  type FinishResultMeta,
-} from "@chart/chartConstants";
+import { type FinishResultMeta } from "@chart/chartConstants";
 import type { GameSummary } from "@chart/GameEngine";
 import { BottomNav } from "./components/BottomNav";
 import { GenerateScreen, type GeneratePhase } from "./screens/GenerateScreen";
 import { LibraryScreen } from "./screens/LibraryScreen";
 import { PlayAlongScreen } from "./screens/PlayAlongScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
+import { SongEditSheet, type SongEditPatch } from "./screens/SongEditSheet";
 import { SongPrepSheet } from "./screens/SongPrepSheet";
 import type {
   AppSettings,
@@ -20,13 +19,18 @@ import type {
   ScrollDirection,
   TabId,
 } from "./types/song";
-import { pickAndValidateAudio, type PickedAudioFile } from "./services/audioPick";
+import {
+  pickAndValidateAudio,
+  type PickedAudioFile,
+  type PickedCoverImage,
+} from "./services/audioPick";
 import { createMobileJob } from "./services/cloudApi";
 import { exportSongAsSmZip, isShareCanceledError } from "./services/exportSm";
 import {
   libraryStore,
   loadStarterLibrarySongs,
   personalBestKey,
+  resolveJacketExt,
 } from "./services/libraryStore";
 import {
   pendingJobStore,
@@ -41,6 +45,17 @@ interface ActivePlaySession {
   launchId: number;
 }
 
+function revokeCoverPreview(url: string | undefined): void {
+  if (
+    url &&
+    url.startsWith("blob:") &&
+    typeof URL !== "undefined" &&
+    URL.revokeObjectURL
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export default function App() {
   const isNative = Capacitor.isNativePlatform();
   const [activeTab, setActiveTab] = useState<TabId>("library");
@@ -50,6 +65,8 @@ export default function App() {
   const [storageBytes, setStorageBytes] = useState<number>(0);
   const [loadingLibrary, setLoadingLibrary] = useState<boolean>(true);
   const [prepSong, setPrepSong] = useState<LibrarySong | null>(null);
+  const [editSong, setEditSong] = useState<LibrarySong | null>(null);
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [activePlay, setActivePlay] = useState<ActivePlaySession | null>(null);
   const [exportingSongId, setExportingSongId] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState<boolean>(false);
@@ -57,6 +74,9 @@ export default function App() {
   // Generation state
   const [genPhase, setGenPhase] = useState<GeneratePhase>("idle");
   const [selectedAudio, setSelectedAudio] = useState<PickedAudioFile | null>(null);
+  const [customTitle, setCustomTitle] = useState<string>("");
+  const [customArtist, setCustomArtist] = useState<string>("");
+  const [customCover, setCustomCover] = useState<PickedCoverImage | null>(null);
   const [genElapsedSec, setGenElapsedSec] = useState<number>(0);
   const [genStatusHint, setGenStatusHint] = useState<string>(
     "Usually 15-30s (up to ~1 min if waking up the cloud GPU).",
@@ -70,6 +90,15 @@ export default function App() {
   const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioUnlockTokenRef = useRef<number>(0);
   const launchCounterRef = useRef<number>(0);
+  const customCoverUrlRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const prev = customCoverUrlRef.current;
+    customCoverUrlRef.current = customCover?.previewUrl;
+    if (prev && prev !== customCover?.previewUrl) {
+      revokeCoverPreview(prev);
+    }
+  }, [customCover]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -82,7 +111,7 @@ export default function App() {
     }, 3200);
   }, []);
 
-  const refreshLibrary = useCallback(async () => {
+  const refreshLibrary = useCallback(async (): Promise<LibrarySong[]> => {
     try {
       const [starters, userMetas, bests, bytes] = await Promise.all([
         loadStarterLibrarySongs().catch(() => [] as LibrarySong[]),
@@ -93,9 +122,11 @@ export default function App() {
       const loadedUserSongs = (
         await Promise.all(userMetas.map((m) => libraryStore.loadUserSongForPlay(m)))
       ).filter((s): s is LibrarySong => s !== null);
-      setSongs([...loadedUserSongs, ...starters]);
+      const nextSongs = [...loadedUserSongs, ...starters];
+      setSongs(nextSongs);
       setPersonalBests(bests);
       setStorageBytes(bytes);
+      return nextSongs;
     } finally {
       setLoadingLibrary(false);
     }
@@ -110,6 +141,8 @@ export default function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      revokeCoverPreview(customCoverUrlRef.current);
+      customCoverUrlRef.current = undefined;
       if (sharedAudioRef.current) {
         sharedAudioRef.current.pause();
         sharedAudioRef.current.src = "";
@@ -133,7 +166,7 @@ export default function App() {
       const sec = Math.max(0, Math.floor((Date.now() - started) / 1000));
       setGenElapsedSec(sec);
       if (sec >= 25) {
-        setGenStatusHint("Finishing 4-panel chart generation on cloud GPU...");
+        setGenStatusHint("Finishing 4-panel chart generation on cloud GPU.");
       }
     }, 1000);
     return () => {
@@ -150,17 +183,21 @@ export default function App() {
       resumingRef.current = true;
       setGenPhase("generating");
       setGenError(null);
-      setGenStatusHint("Checking your chart job status...");
+      setGenStatusHint("Checking your chart job status.");
       try {
         const savedMeta = await resumePendingJob(record);
         setPendingJob(null);
         setSelectedAudio(null);
+        setCustomTitle("");
+        setCustomArtist("");
+        setCustomCover(null);
         await refreshLibrary();
         const playable = await libraryStore.loadUserSongForPlay(savedMeta);
         showToast(`Saved "${savedMeta.title}" offline.`);
         setActiveTab("library");
         if (playable) {
           setActivePlay(null);
+          setEditSong(null);
           setPrepSong(playable);
         }
       } catch (err) {
@@ -196,6 +233,9 @@ export default function App() {
       const picked = await pickAndValidateAudio();
       if (picked) {
         setSelectedAudio(picked);
+        setCustomTitle(picked.title);
+        setCustomArtist("");
+        setCustomCover(null);
       }
     } catch (err) {
       setGenError(err instanceof Error ? err.message : "Could not read audio file.");
@@ -206,11 +246,14 @@ export default function App() {
 
   const handleStartGenerate = useCallback(async () => {
     if (!selectedAudio || resumingRef.current) return;
+    const effectiveTitle = customTitle.trim() || selectedAudio.title;
+    const effectiveArtist = customArtist.trim();
     setGenError(null);
     setGenPhase("uploading");
-    setGenStatusHint("Verifying and uploading your audio...");
+    setGenStatusHint("Verifying and uploading your audio.");
     const stagingKey = `staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let localAudioPath: string | null = null;
+    let customJacketPath: string | null = null;
     try {
       const audioBytes = new Uint8Array(await selectedAudio.blob.arrayBuffer());
       localAudioPath = await libraryStore.savePendingAudio(
@@ -219,10 +262,19 @@ export default function App() {
         selectedAudio.ext,
       );
 
+      if (customCover && customCover.bytes.byteLength > 0) {
+        const jacketExt = resolveJacketExt(customCover.filename).replace(/^\./, "");
+        customJacketPath = await libraryStore.savePendingAudio(
+          `${stagingKey}-jacket`,
+          customCover.bytes,
+          jacketExt,
+        );
+      }
+
       const { job_id: jobId } = await createMobileJob({
         audioBlob: selectedAudio.blob,
         filename: selectedAudio.filename,
-        title: selectedAudio.title,
+        title: effectiveTitle,
         mimeType: selectedAudio.mimeType,
       });
 
@@ -232,7 +284,11 @@ export default function App() {
         audioFilename: selectedAudio.filename,
         audioMimeType: selectedAudio.mimeType,
         audioSizeBytes: selectedAudio.sizeBytes,
-        title: selectedAudio.title,
+        title: effectiveTitle,
+        ...(effectiveArtist ? { artist: effectiveArtist } : {}),
+        ...(customJacketPath && customCover
+          ? { customJacketPath, customJacketFilename: customCover.filename }
+          : {}),
         createdAt: Date.now(),
       };
       await pendingJobStore.save(record);
@@ -243,16 +299,24 @@ export default function App() {
       if (localAudioPath) {
         await libraryStore.deletePendingAudio(localAudioPath).catch(() => undefined);
       }
+      if (customJacketPath) {
+        await libraryStore.deletePendingAudio(customJacketPath).catch(() => undefined);
+      }
       setGenError(
         err instanceof Error ? err.message : "Could not start chart generation.",
       );
       setGenPhase("idle");
     }
-  }, [runResume, selectedAudio]);
+  }, [customArtist, customCover, customTitle, runResume, selectedAudio]);
 
   const handleDiscardPending = useCallback(async () => {
     if (!pendingJob) return;
     await libraryStore.deletePendingAudio(pendingJob.localAudioPath);
+    if (pendingJob.customJacketPath) {
+      await libraryStore
+        .deletePendingAudio(pendingJob.customJacketPath)
+        .catch(() => undefined);
+    }
     await pendingJobStore.clear();
     setPendingJob(null);
     setGenError(null);
@@ -277,11 +341,50 @@ export default function App() {
     [showToast],
   );
 
+  const handleSaveSongEdit = useCallback(
+    async (song: LibrarySong, patch: SongEditPatch) => {
+      setSavingEdit(true);
+      try {
+        const updated = await libraryStore.updateUserSong(song.id, patch);
+        if (!updated) {
+          showToast("Could not find song to update.");
+          return;
+        }
+        const refreshedSongs = await refreshLibrary();
+        const refreshedMatch =
+          refreshedSongs.find((s) => s.id === song.id) ?? null;
+        if (prepSong?.id === song.id && refreshedMatch) {
+          setPrepSong(refreshedMatch);
+        }
+        setEditSong(null);
+        showToast(`Updated "${updated.title}".`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not save changes.");
+      } finally {
+        setSavingEdit(false);
+      }
+    },
+    [prepSong?.id, refreshLibrary, showToast],
+  );
+
+  const handleResetScores = useCallback(
+    async (song: LibrarySong) => {
+      await libraryStore.clearPersonalBestsForSong(song.id);
+      const nextBests = await libraryStore.getAllPersonalBests();
+      setPersonalBests(nextBests);
+      showToast(`Reset scores for "${song.title}".`);
+    },
+    [showToast],
+  );
+
   const handleDeleteSong = useCallback(
     async (song: LibrarySong) => {
       await libraryStore.deleteUserSong(song.id);
       if (prepSong?.id === song.id) {
         setPrepSong(null);
+      }
+      if (editSong?.id === song.id) {
+        setEditSong(null);
       }
       if (activePlay?.song.id === song.id) {
         setActivePlay(null);
@@ -289,7 +392,7 @@ export default function App() {
       await refreshLibrary();
       showToast(`Deleted "${song.title}".`);
     },
-    [activePlay?.song.id, prepSong?.id, refreshLibrary, showToast],
+    [activePlay?.song.id, editSong?.id, prepSong?.id, refreshLibrary, showToast],
   );
 
   const handleChangeOffset = useCallback(async (nextOffsetMs: number) => {
@@ -337,7 +440,7 @@ export default function App() {
 
   const handleLaunchPlay = useCallback(
     (song: LibrarySong, config: PlayLaunchConfig) => {
-      // Prime & unlock HTMLAudioElement synchronously inside the PLAY tap gesture
+      // Prime & unlock HTMLAudioElement synchronously inside the Play tap gesture
       if (typeof Audio !== "undefined") {
         const audio = sharedAudioRef.current ?? new Audio();
         sharedAudioRef.current = audio;
@@ -384,6 +487,7 @@ export default function App() {
       }
       launchCounterRef.current += 1;
       setPrepSong(null);
+      setEditSong(null);
       setActivePlay({
         song,
         config,
@@ -433,10 +537,8 @@ export default function App() {
             songs={songs}
             personalBests={personalBests}
             loading={loadingLibrary}
-            exportingSongId={exportingSongId}
             onPlaySong={setPrepSong}
-            onExportSong={(s) => void handleExportSong(s)}
-            onDeleteSong={(s) => void handleDeleteSong(s)}
+            onEditSong={setEditSong}
             onGoToGenerate={() => setActiveTab("generate")}
           />
         )}
@@ -444,14 +546,23 @@ export default function App() {
           <GenerateScreen
             phase={genPhase}
             selectedAudio={selectedAudio}
+            customTitle={customTitle}
+            customArtist={customArtist}
+            customCover={customCover}
             elapsedSec={genElapsedSec}
             statusHint={genStatusHint}
             errorMsg={genError}
             pendingJob={pendingJob}
+            onChangeTitle={setCustomTitle}
+            onChangeArtist={setCustomArtist}
+            onChangeCover={setCustomCover}
             onPickAudio={() => void handlePickAudio()}
             onStartGenerate={() => void handleStartGenerate()}
             onClearSelected={() => {
               setSelectedAudio(null);
+              setCustomTitle("");
+              setCustomArtist("");
+              setCustomCover(null);
               setGenError(null);
             }}
             onResumePending={() => {
@@ -487,10 +598,28 @@ export default function App() {
           personalBests={personalBests}
           defaultScrollSpeed={settings.scrollSpeed}
           defaultScrollDirection={settings.scrollDirection}
+          exporting={exportingSongId === prepSong.id}
           onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
           onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+          onEditSong={setEditSong}
+          onExportSong={(s) => void handleExportSong(s)}
           onBack={() => setPrepSong(null)}
           onPlay={handleLaunchPlay}
+        />
+      )}
+
+      {editSong && !activePlay && (
+        <SongEditSheet
+          key={editSong.id}
+          song={editSong}
+          personalBests={personalBests}
+          exporting={exportingSongId === editSong.id}
+          saving={savingEdit}
+          onClose={() => setEditSong(null)}
+          onSave={handleSaveSongEdit}
+          onExportSong={(s) => void handleExportSong(s)}
+          onResetScores={handleResetScores}
+          onDeleteSong={handleDeleteSong}
         />
       )}
 

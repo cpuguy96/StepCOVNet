@@ -32,6 +32,7 @@ export interface PersonalBest {
 export interface UserSongMeta {
   id: string;
   title: string;
+  artist?: string;
   bpm: number;
   durationSec: number;
   audioFilename: string;
@@ -73,6 +74,9 @@ export interface PendingJobRecord {
   audioMimeType: string;
   audioSizeBytes: number;
   title: string;
+  artist?: string;
+  customJacketPath?: string;
+  customJacketFilename?: string;
   createdAt: number;
 }
 

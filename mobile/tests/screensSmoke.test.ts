@@ -12,11 +12,12 @@ import {
 } from "../src/screens/PlayAlongScreen";
 import { PlayResultsView } from "../src/screens/PlayResultsView";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
+import { SongEditSheet } from "../src/screens/SongEditSheet";
 import { SongPrepSheet } from "../src/screens/SongPrepSheet";
 import type { LibrarySong } from "../src/types/song";
 
 const MINI_SM = `#TITLE:Test Beat;
-#OFFSET:0.000;
+#OFFSET:0.025;
 #BPMS:0.000=120.000;
 #NOTES:
      dance-single:
@@ -68,6 +69,7 @@ const SAMPLE_SONGS: LibrarySong[] = [
       { difficulty: "Hard", meter: 9 },
     ],
     smText: MINI_SM,
+    license: "CC BY 4.0 Sample Attribution",
   },
   {
     id: "user-1",
@@ -96,13 +98,13 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain("Library");
-    expect(html).toContain("Generate");
+    expect(html).toContain("Add Song");
     expect(html).toContain("Settings");
     expect(html).toContain('aria-current="page"');
     expect(html).toContain("Generation in progress");
   });
 
-  it("renders LibraryScreen with starter zoom crop, saved songs, and personal best", () => {
+  it("renders LibraryScreen with filter pills, tap-anywhere rows, jacket priority, and personal best", () => {
     const html = renderToStaticMarkup(
       createElement(LibraryScreen, {
         songs: SAMPLE_SONGS,
@@ -115,20 +117,21 @@ describe("mobile screen smoke renders", () => {
           },
         },
         loading: false,
-        exportingSongId: null,
         onPlaySong: () => {},
-        onExportSong: () => {},
-        onDeleteSong: () => {},
+        onEditSong: () => {},
         onGoToGenerate: () => {},
       }),
     );
-    expect(html).toContain("Saved Songs");
+    expect(html).toContain("My Songs");
+    expect(html).toContain("Starters");
     expect(html).toContain("Starter Tracks");
     expect(html).toContain("My Saved Track");
     expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("Lv 4-9");
     expect(html).toContain("S 96%");
-    expect(html).toContain("Delete My Saved Track");
-    expect(html).not.toContain("Delete Cyberpunk Moonlight");
+    expect(html).toContain("Open Cyberpunk Moonlight");
+    expect(html).toContain("Play Cyberpunk Moonlight");
+    expect(html).toContain("More options for My Saved Track");
     // Square thumbnails prefer jacketUrl > backgroundUrl > bannerUrl and crop *-bg.png footer sliver
     expect(html).toContain('src="./samples/cyberpunk-moonlight-bg.png"');
     expect(html).toContain("scale-[1.28]");
@@ -137,12 +140,27 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain('src="file:///songs/user-1/banner.png"');
   });
 
-  it("renders SongPrepSheet with difficulties, note counts, personal bests, options, and PLAY", () => {
+  it("renders add-your-own-song prompt when there are zero saved user songs", () => {
+    const html = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [SAMPLE_SONGS[0]],
+        personalBests: {},
+        loading: false,
+        onPlaySong: () => {},
+        onEditSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    expect(html).toContain("Add your own song");
+    expect(html).toContain("My Songs");
+  });
+
+  it("renders SongPrepSheet with hero jacket, difficulties, note counts, personal bests, options, and Play", () => {
     const html = renderToStaticMarkup(
       createElement(SongPrepSheet, {
-        song: SAMPLE_SONGS[0],
+        song: SAMPLE_SONGS[1],
         personalBests: {
-          "starter-1::Hard": {
+          "user-1::Hard": {
             bestAccuracy: 99.1,
             bestGrade: "S",
             bestMaxCombo: 210,
@@ -151,11 +169,13 @@ describe("mobile screen smoke renders", () => {
         },
         defaultScrollSpeed: 1.25,
         defaultScrollDirection: "down",
+        onEditSong: () => {},
         onBack: () => {},
         onPlay: () => {},
       }),
     );
-    expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("My Saved Track");
+    expect(html).toContain("Edit My Saved Track");
     expect(html).toContain("Easy");
     expect(html).toContain("Lv 3");
     expect(html).toContain("4 notes");
@@ -163,17 +183,69 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Hard");
     expect(html).toContain("Lv 8");
     expect(html).toContain("6 notes");
-    expect(html).toContain("S · 99.1%");
     expect(html).toContain("Downscroll");
     expect(html).toContain("Upscroll");
     expect(html).toContain("1.25x");
     expect(html).toContain("Autoplay (Watch)");
-    expect(html).toContain("PLAY");
+    expect(html).toContain(">Play<");
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("fixed inset-0");
+    expect(html).not.toContain("uppercase");
   });
 
-  it("renders PlayAlongScreen with minimal immersive HUD and zero web toolbars", () => {
+  it("renders SongEditSheet for user song with cover picker, 16px inputs, offset tuner, and actions", () => {
+    const html = renderToStaticMarkup(
+      createElement(SongEditSheet, {
+        song: SAMPLE_SONGS[1],
+        personalBests: {
+          "user-1::Medium": {
+            bestAccuracy: 90,
+            bestGrade: "A",
+            bestMaxCombo: 40,
+            updatedAt: 1,
+          },
+        },
+        onClose: () => {},
+        onSave: () => {},
+        onExportSong: () => {},
+        onResetScores: () => {},
+        onDeleteSong: () => {},
+      }),
+    );
+    expect(html).toContain("Edit Song");
+    expect(html).toContain("Change Cover");
+    expect(html).toContain("text-[16px]");
+    expect(html).toContain("Song Title");
+    expect(html).toContain("Artist or Subtitle");
+    expect(html).toContain("Song Sync Offset");
+    expect(html).toContain("+25 ms");
+    expect(html).toContain("Save Changes");
+    expect(html).toContain("Export .sm ZIP");
+    expect(html).toContain("Reset Best Scores");
+    expect(html).toContain("Delete Song");
+  });
+
+  it("renders SongEditSheet for starter track with zero fake/disabled inputs and clean attribution", () => {
+    const html = renderToStaticMarkup(
+      createElement(SongEditSheet, {
+        song: SAMPLE_SONGS[0],
+        personalBests: {},
+        onClose: () => {},
+        onExportSong: () => {},
+        onResetScores: () => {},
+      }),
+    );
+    expect(html).toContain("Song Info");
+    expect(html).toContain("CC BY 4.0 Sample Attribution");
+    expect(html).toContain("Export .sm ZIP");
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("Change Cover");
+    expect(html).not.toContain("Save Changes");
+    expect(html).not.toContain("Delete Song");
+    expect(html).not.toContain("Reset Best Scores");
+  });
+
+  it("renders PlayAlongScreen with minimal immersive HUD and title-case countdown", () => {
     const html = renderToStaticMarkup(
       createElement(PlayAlongScreen, {
         song: SAMPLE_SONGS[0],
@@ -190,15 +262,17 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain('aria-label="Pause game"');
-    expect(html).toContain("HARD · 8");
+    expect(html).toContain("Hard Lv 8");
     expect(html).toContain("Cyberpunk Moonlight");
     expect(html).toContain("leading-snug");
-    expect(html).toContain("GET READY");
+    expect(html).toContain("Get ready");
+    expect(html).toContain("sc-countdown-pop");
     expect(html).toContain(">3<");
     expect(html).toContain("100.0%");
+    expect(html).toContain("Ready");
     expect(html).toContain('role="progressbar"');
     expect(html).toContain("absolute inset-0");
-    // Ensure zero web previewer chrome leaked in
+    expect(html).not.toContain("GET READY");
     expect(html).not.toContain("fixed inset-0");
     expect(html).not.toContain("<select");
     expect(html).not.toContain("Start Play Along");
@@ -230,10 +304,8 @@ describe("mobile screen smoke renders", () => {
         songs: [starterWithJacket],
         personalBests: {},
         loading: false,
-        exportingSongId: null,
         onPlaySong: () => {},
-        onExportSong: () => {},
-        onDeleteSong: () => {},
+        onEditSong: () => {},
         onGoToGenerate: () => {},
       }),
     );
@@ -322,11 +394,82 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("Calibration");
   });
 
+  it("renders GenerateScreen pre-generate studio with audio preview, title/artist inputs, and cover picker", () => {
+    const html = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "idle",
+        selectedAudio: {
+          filename: "my-song.mp3",
+          title: "my song",
+          mimeType: "audio/mpeg",
+          ext: "mp3",
+          sizeBytes: 2_500_000,
+          durationSec: 95,
+          blob: new Blob(["abc"], { type: "audio/mpeg" }),
+        },
+        customTitle: "My Song",
+        customArtist: "Studio Artist",
+        customCover: null,
+        elapsedSec: 0,
+        statusHint: "Ready",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(html).toContain("Play audio preview");
+    expect(html).toContain("Preview audio position");
+    expect(html).toContain("my-song.mp3");
+    expect(html).toContain("Song Title");
+    expect(html).toContain("Artist (optional)");
+    expect(html).toContain("Auto-generated 512×512 jacket");
+    expect(html).toContain("Generate Chart");
+  });
+
+  it("renders GenerateScreen 4-stage pipeline with a single continuous progressbar", () => {
+    const html = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "generating",
+        selectedAudio: null,
+        customTitle: "Midnight Run",
+        customArtist: "",
+        customCover: null,
+        elapsedSec: 12,
+        statusHint: "Working on charts.",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(html).toContain("Uploading audio");
+    expect(html).toContain("Beat &amp; stem analysis");
+    expect(html).toContain("Generating 5 charts &amp; jacket");
+    expect(html).toContain("Saving offline");
+    expect(html.match(/role="progressbar"/g)?.length).toBe(1);
+  });
+
   it("renders GenerateScreen with pending-job resume banner and quota/privacy copy", () => {
     const html = renderToStaticMarkup(
       createElement(GenerateScreen, {
         phase: "idle",
         selectedAudio: null,
+        customTitle: "",
+        customArtist: "",
+        customCover: null,
         elapsedSec: 0,
         statusHint: "Ready",
         errorMsg: null,
@@ -339,6 +482,9 @@ describe("mobile screen smoke renders", () => {
           title: "Pending Track",
           createdAt: 1,
         },
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
         onPickAudio: () => {},
         onStartGenerate: () => {},
         onClearSelected: () => {},

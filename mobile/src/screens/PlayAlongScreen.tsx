@@ -234,7 +234,7 @@ export function PlayAlongScreen({
       void KeepAwake.allowSleep().catch(() => undefined);
       void ScreenOrientation.unlock().catch(() => undefined);
     };
-  }, [startLeadInSec]);
+  }, []);
 
   const isLaneHeldByAnyInput = useCallback((col: LaneIndex): boolean => {
     for (const lane of touchLanesRef.current.values()) {
@@ -245,7 +245,7 @@ export function PlayAlongScreen({
       if (lane === col) return true;
     }
     return false;
-  }, [startLeadInSec]);
+  }, []);
 
   const releaseAllInputs = useCallback(() => {
     touchLanesRef.current.clear();
@@ -255,7 +255,7 @@ export function PlayAlongScreen({
     for (let c = 0; c < 4; c++) {
       releaseLane(gameStateRef.current, c as LaneIndex);
     }
-  }, [startLeadInSec]);
+  }, []);
 
   const triggerLaneDown = useCallback((col: LaneIndex) => {
     pressedVisualRef.current[col] = true;
@@ -862,8 +862,8 @@ export function PlayAlongScreen({
   };
 
   const diffBadge = autoplay
-    ? `AUTOPLAY`
-    : `${activeDifficulty.toUpperCase()} · ${activeMeter}`;
+    ? "Autoplay"
+    : `${activeDifficulty} Lv ${activeMeter}`;
 
   return (
     <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col overflow-hidden select-none">
@@ -895,7 +895,7 @@ export function PlayAlongScreen({
           </button>
 
           <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
-            <span className="px-2 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.1] text-[10px] font-bold tracking-wider text-[#7DD3FC] sc-mono leading-none">
+            <span className="px-2 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.1] text-[11px] font-medium text-[#7DD3FC] sc-mono tabular-nums leading-none">
               {diffBadge}
             </span>
             <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-snug">
@@ -904,11 +904,11 @@ export function PlayAlongScreen({
           </div>
 
           <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
-            <div className="text-[16px] font-extrabold text-[#F8FAFC] leading-none">
-              {autoplay ? "AUTO" : `${hudAccuracy.toFixed(1)}%`}
+            <div className="text-[16px] font-bold text-[#F8FAFC] leading-none">
+              {autoplay ? "Auto" : `${hudAccuracy.toFixed(1)}%`}
             </div>
-            <div className="text-[10px] font-semibold text-[#94A3B8] mt-1 leading-none">
-              {autoplay ? `${activeDifficulty.toUpperCase()} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "READY"}
+            <div className="text-[11px] font-medium text-[#94A3B8] mt-1 leading-none">
+              {autoplay ? `${activeDifficulty} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "Ready"}
             </div>
           </div>
         </div>
@@ -932,10 +932,13 @@ export function PlayAlongScreen({
             aria-live="assertive"
             className="absolute inset-0 flex flex-col items-center justify-center bg-[#06080C]/35 pointer-events-none"
           >
-            <span className="text-[12px] font-bold uppercase tracking-[0.22em] text-[#7DD3FC] sc-mono drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
-              {phase === "leadin" ? "GET READY" : "RESUMING"}
+            <span className="text-[14px] font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
+              {phase === "leadin" ? "Get ready" : "Resuming"}
             </span>
-            <div className="mt-1 text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
+            <div
+              key={countdownNum}
+              className="sc-countdown-pop mt-1 text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.75)]"
+            >
               {countdownNum}
             </div>
           </div>
@@ -951,10 +954,10 @@ export function PlayAlongScreen({
         >
           <div className="rounded-3xl bg-[#0C1019]/95 border border-white/[0.12] p-5 space-y-4 shadow-2xl">
             <div className="text-center">
-              <div className="text-[11px] font-bold uppercase tracking-widest text-[#38BDF8] sc-mono">
+              <div className="text-[13px] font-semibold text-[#38BDF8]">
                 Paused
               </div>
-              <h2 className="text-[20px] font-bold text-[#F8FAFC] truncate mt-1">
+              <h2 className="text-[20px] font-semibold text-[#F8FAFC] truncate mt-1">
                 {song.title}
               </h2>
             </div>

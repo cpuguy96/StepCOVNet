@@ -9,7 +9,7 @@ export interface BottomNavProps {
 
 const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
   { id: "library", label: "Library" },
-  { id: "generate", label: "Generate" },
+  { id: "generate", label: "Add Song" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -21,9 +21,9 @@ export function BottomNav({
   return (
     <nav
       aria-label="Primary navigation"
-      className="shrink-0 bg-[#090C14]/95 border-t border-white/[0.09] backdrop-blur-md pb-safe-nav"
+      className="shrink-0 bg-[#080C14]/90 border-t border-white/[0.08] backdrop-blur-xl pb-safe-nav"
     >
-      <div className="grid grid-cols-3 max-w-lg mx-auto px-2 pt-1.5">
+      <div className="grid grid-cols-3 gap-1 max-w-lg mx-auto px-3 pt-2">
         {TABS.map((tab) => {
           const active = tab.id === activeTab;
           return (
@@ -32,24 +32,28 @@ export function BottomNav({
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => onSelectTab(tab.id)}
-              className={`relative min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-1 text-[12px] font-medium transition cursor-pointer ${
+              className={`relative min-h-[48px] rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[12px] font-medium transition cursor-pointer ${
                 active
-                  ? "text-[#38BDF8] bg-[#38BDF8]/10"
-                  : "text-[#94A3B8] active:bg-white/[0.05]"
+                  ? "text-[#F8FAFC] bg-[#38BDF8]/[0.14] shadow-[inset_0_1px_0_rgba(125,211,252,0.18)]"
+                  : "text-[#94A3B8] hover:text-[#CBD5E1] active:bg-white/[0.05]"
               }`}
             >
-              <span className="relative">
+              <span
+                className={`relative flex items-center justify-center ${
+                  active ? "text-[#38BDF8]" : "text-current"
+                }`}
+              >
                 {tab.id === "library" && <LibraryIcon active={active} />}
                 {tab.id === "generate" && <GenerateIcon active={active} />}
                 {tab.id === "settings" && <SettingsIcon active={active} />}
                 {tab.id === "generate" && hasPendingJob && (
                   <span
                     aria-label="Generation in progress"
-                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#38BDF8]"
+                    className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-[#38BDF8] ring-2 ring-[#080C14]"
                   />
                 )}
               </span>
-              <span>{tab.label}</span>
+              <span className="leading-tight">{tab.label}</span>
             </button>
           );
         })}

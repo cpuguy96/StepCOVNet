@@ -31,7 +31,7 @@ export class PendingJobStore {
       if (!parsed.jobId || !parsed.localAudioPath || !parsed.audioFilename) {
         return null;
       }
-      return {
+      const rec: PendingJobRecord = {
         jobId: parsed.jobId,
         localAudioPath: parsed.localAudioPath,
         audioFilename: parsed.audioFilename,
@@ -42,6 +42,19 @@ export class PendingJobStore {
         createdAt:
           typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
       };
+      if (typeof parsed.artist === "string" && parsed.artist.trim()) {
+        rec.artist = parsed.artist;
+      }
+      if (typeof parsed.customJacketPath === "string" && parsed.customJacketPath) {
+        rec.customJacketPath = parsed.customJacketPath;
+      }
+      if (
+        typeof parsed.customJacketFilename === "string" &&
+        parsed.customJacketFilename
+      ) {
+        rec.customJacketFilename = parsed.customJacketFilename;
+      }
+      return rec;
     } catch {
       return null;
     }
@@ -76,8 +89,14 @@ export async function finalizePendingJob(
     throw new Error("Finished job did not include chart data.");
   }
 
+  const customJacketBytes = record.customJacketPath
+    ? await store.readPendingAudio(record.customJacketPath)
+    : null;
+
   const savedMeta = await store.saveGeneratedSong({
-    title: poll.title || record.title,
+    title: record.title || poll.title || record.audioFilename,
+    customTitle: record.title,
+    customSubtitle: record.artist,
     smText: poll.sm_text,
     audioSourcePath: record.localAudioPath,
     audioSizeBytes: record.audioSizeBytes,
@@ -90,7 +109,13 @@ export async function finalizePendingJob(
       : null,
     jacketData: poll.jacket_b64 ? base64ToUint8Array(poll.jacket_b64) : null,
     jacketFilename: poll.jacket_filename || undefined,
+    customJacketBytes: customJacketBytes ?? undefined,
+    customJacketFilename: record.customJacketFilename,
   });
+
+  if (record.customJacketPath) {
+    await store.deletePendingAudio(record.customJacketPath).catch(() => undefined);
+  }
 
   await pending.clear();
   return savedMeta;
@@ -135,6 +160,9 @@ export async function resumePendingJob(
   } catch (err) {
     if (isTerminalPendingJobError(err)) {
       await store.deletePendingAudio(record.localAudioPath);
+      if (record.customJacketPath) {
+        await store.deletePendingAudio(record.customJacketPath).catch(() => undefined);
+      }
       await pending.clear();
     }
     throw err;
