@@ -691,7 +691,7 @@ export default function DesktopApp() {
             {(
               [
                 { id: "studio", label: "Studio" },
-                { id: "queue", label: "Queue", badge: queueCount },
+                { id: "queue", label: "Batch", badge: queueCount },
                 { id: "models", label: "Models" },
               ] as const
             ).map((tab) => {

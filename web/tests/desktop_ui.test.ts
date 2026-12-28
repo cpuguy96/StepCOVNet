@@ -568,6 +568,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
+    expect(modelsHtml).toContain("free GPU and RAM memory without deleting any files");
     expect(modelsHtml).toContain("Included with Studio Best");
     expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Studio Best</);
     expect(modelsHtml).toContain(">Remove<");
@@ -625,10 +626,20 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsExternalHtml).not.toContain(">Remove Models<");
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
 
-    // StudioView renders a clean Generate button (no Ctrl+Enter badge), keeps Output
-    // tucked under Advanced (1-to-1 with the walkthrough), and swaps the empty Drop audio
-    // zone for the visual chart preview during Walkthrough Step 4.
+    // StudioView renders a clean Generate button (no Ctrl+Enter badge), keeps Quality
+    // details in hover tooltips without a redundant paragraph, keeps Output tucked under
+    // Advanced (1-to-1 with the walkthrough), and swaps the empty Drop audio zone for
+    // the visual chart preview during Walkthrough Step 4.
     expect(studioHtml).not.toContain("Ctrl+Enter");
+    expect(studioHtml).toContain(
+      'title="Fast: Lighter preset for fast generation and smaller downloads."',
+    );
+    expect(studioHtml).toContain(
+      'title="Best: Multi-model ensemble for highest chart polish (larger download, slower). (Downloads automatically on first run.)"',
+    );
+    expect(studioHtml).not.toContain(
+      "<p class=\"text-[11px] leading-snug text-[#94A3B8]",
+    );
     expect(studioHtml).not.toContain("Preview only");
     expect(studioHtml).not.toContain("Auto-save");
     expect(studioHtml).toContain("Drop audio");

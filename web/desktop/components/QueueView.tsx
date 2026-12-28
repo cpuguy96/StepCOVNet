@@ -101,7 +101,7 @@ export function QueueView({
               value={outputDir}
               onChange={(e) => onOutputDirChange(e.target.value)}
               placeholder="Choose folder…"
-              aria-label="Queue output folder"
+              aria-label="Batch output folder"
               title={outputDir || undefined}
               className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs sc-mono focus:border-[#38BDF8] focus:outline-none ${
                 outputMissing

@@ -214,9 +214,6 @@ export function StudioView({
     prefs.settings.onset_model_path,
     prefs.settings.arrow_model_path,
   ]);
-  const activeQuality =
-    qualityOptions.find((opt) => opt.id === prefs.settings.preset) ??
-    qualityOptions[0];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -410,9 +407,6 @@ export function StudioView({
               );
             })}
           </div>
-          <p className="text-[11px] leading-snug text-[#94A3B8]">
-            {activeQuality.detail}
-          </p>
         </section>
         </div>
 

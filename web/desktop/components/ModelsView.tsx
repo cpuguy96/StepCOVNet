@@ -148,7 +148,10 @@ export function ModelsView({
                   </button>
                 ))}
               {(hw?.cuda_available || hw?.mps_available || settings.force_cpu) && (
-                <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
+                <label
+                  title="Run chart generation on CPU instead of GPU"
+                  className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none"
+                >
                   <input
                     type="checkbox"
                     checked={settings.force_cpu}
@@ -158,18 +161,28 @@ export function ModelsView({
                   <span>Force CPU</span>
                 </label>
               )}
-              <button
-                type="button"
-                disabled={busy || !session?.warm_preset}
-                onClick={onUnload}
-                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 inline-flex items-center justify-center"
+              <span
+                className="inline-flex"
+                title={
+                  session?.warm_preset
+                    ? "Free GPU and system memory by unloading active models (keeps all downloaded files on disk)"
+                    : "No models are loaded in memory right now. Once you generate a song, click Unload to free GPU and RAM memory without deleting any files."
+                }
               >
-                Unload
-              </button>
+                <button
+                  type="button"
+                  disabled={busy || !session?.warm_preset}
+                  onClick={onUnload}
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
+                >
+                  Unload
+                </button>
+              </span>
               <button
                 type="button"
                 disabled={busy}
                 onClick={onImportFolder}
+                title="Copy existing StepCOVNet model files from a local folder into this app"
                 className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
               >
                 Import Folder
