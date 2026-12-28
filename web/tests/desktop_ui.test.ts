@@ -1214,4 +1214,58 @@ describe("Waveform peaks and USB dance pad mapping", () => {
 
     expect(mapGamepadButtonsToLanes([], [-1, 1])).toEqual([true, true, false, false]);
   });
+
+  it("omits duplicate format line when track artist is empty and styles Track Change as a button", () => {
+    const html = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: {
+          audio_path: "/tmp/Zombie Maker.ogg",
+          filename: "Zombie Maker.ogg",
+          title: "Zombie Maker",
+          artist: "",
+          subtitle: "",
+          genre: "",
+          duration_sec: 194,
+          sample_rate: 44100,
+          channels: 2,
+          format: "ogg",
+          audio_media_id: "m1",
+          audio_url: "/api/media/a1",
+          cover_media_id: "",
+          cover_url: "",
+        },
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    const asideHtml = html.slice(0, html.indexOf("</aside>"));
+    expect((asideHtml.match(/\bOGG\b/g) ?? []).length).toBe(1);
+    expect(asideHtml).toContain("OGG · 3:14");
+    expect(asideHtml).toMatch(
+      /<button[^>]*border border-white\/\[0\.12\] bg-\[#131927\][^>]*>Change<\/button>/,
+    );
+  });
 });

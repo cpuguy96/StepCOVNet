@@ -229,13 +229,13 @@ export function StudioView({
         >
         {/* 1. Track */}
         <section data-walkthrough-target="track" className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Track</span>
             {track && (
               <button
                 type="button"
                 onClick={onPickTrack}
-                className="text-xs text-[#7DD3FC] hover:text-white cursor-pointer transition"
+                className="h-6 px-2 rounded-md border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-[11px] font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
               >
                 Change
               </button>
@@ -262,9 +262,11 @@ export function StudioView({
                 <div className="text-sm font-semibold text-[#F8FAFC] truncate">
                   {track.title || track.filename}
                 </div>
-                <div className="text-xs text-[#94A3B8] truncate">
-                  {track.artist || track.format.toUpperCase()}
-                </div>
+                {track.artist?.trim() && (
+                  <div className="text-xs text-[#94A3B8] truncate">
+                    {track.artist}
+                  </div>
+                )}
                 <div className="text-xs sc-mono text-[#64748B] tabular-nums">
                   {track.format.toUpperCase()} · {formatDurationSec(track.duration_sec)}
                 </div>
@@ -289,7 +291,7 @@ export function StudioView({
         {/* 2 & 3. Difficulties + Quality */}
         <div data-walkthrough-target="options" className="space-y-4">
         <section className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
             {!allDiffsSelected && (
               <button
@@ -297,7 +299,7 @@ export function StudioView({
                 onClick={() =>
                   onUpdateSettings({ difficulties: [...ALL_DIFFICULTIES] })
                 }
-                className="text-xs text-[#7DD3FC] hover:text-white cursor-pointer transition"
+                className="h-6 px-2 rounded-md border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-[11px] font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
               >
                 All
               </button>
@@ -331,13 +333,13 @@ export function StudioView({
 
         {/* 3. Quality */}
         <section className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Quality</span>
             {!activePresetReady && (
               <button
                 type="button"
                 onClick={() => onNavigate("models")}
-                className="text-xs text-[#FBBF24] hover:text-[#FDE68A] font-medium cursor-pointer"
+                className="h-6 px-2 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-[11px] font-medium text-[#FBBF24] inline-flex items-center justify-center cursor-pointer transition"
               >
                 Models
               </button>
@@ -723,7 +725,7 @@ export function StudioView({
                 <h1 className="text-2xl font-semibold text-[#F8FAFC] truncate tracking-tight">
                   {track.title || track.filename}
                 </h1>
-                {track.artist && (
+                {track.artist?.trim() && (
                   <div className="text-sm text-[#94A3B8] truncate">{track.artist}</div>
                 )}
                 <div className="flex flex-wrap items-center gap-2 text-xs sc-mono text-[#94A3B8]">

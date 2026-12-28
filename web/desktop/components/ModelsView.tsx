@@ -73,7 +73,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onImportFolder}
-                  className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                  className="h-6 px-2 rounded-md border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-[11px] font-medium text-[#CBD5E1] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                 >
                   Import offline folder
                 </button>
