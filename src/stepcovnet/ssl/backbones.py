@@ -10,7 +10,7 @@ import typing
 import librosa
 import numpy as np
 
-from stepcovnet.core import mel_onset
+from stepcovnet.core import disk_cache, mel_onset
 from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.ssl import mert as ssl_mert
 
@@ -454,6 +454,15 @@ def load_or_extract_2d_cached(
     if cache_path is not None:
         with contextlib.suppress(OSError):
             ssl_cache.save_mert_features_atomic(features, cache_path, allow_3d=False)
+            disk_cache.enforce_disk_cache_budget(
+                cache_path.parent,
+                max_bytes=disk_cache.resolve_cache_max_bytes(
+                    disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR,
+                    disk_cache.DEFAULT_BEAT_MERT_CACHE_MAX_GIB,
+                ),
+                suffixes=(".npy",),
+                protected_filenames=(cache_path,),
+            )
     return features
 
 

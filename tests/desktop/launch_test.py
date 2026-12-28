@@ -165,6 +165,8 @@ class PortableEnvironmentAndManifestTest(unittest.TestCase):
                 )
                 self.assertEqual(applied["HF_HOME"], "/existing/hf")
                 self.assertEqual(applied["HF_HUB_DISABLE_SYMLINKS_WARNING"], "1")
+                self.assertEqual(applied["STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB"], "1.0")
+                self.assertEqual(applied["STEPCOVNET_AUX_CACHE_MAX_GIB"], "1.0")
                 self.assertTrue((root / "cache").is_dir())
                 self.assertTrue((root / "models").is_dir())
 
@@ -173,6 +175,9 @@ class PortableEnvironmentAndManifestTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     overwritten["HF_HOME"], str((root / "cache" / "hf_cache").resolve())
+                )
+                self.assertEqual(
+                    overwritten["STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB"], "1.0"
                 )
 
     def test_configure_portable_environment_fallback_presets_dir(self) -> None:

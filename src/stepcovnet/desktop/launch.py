@@ -17,7 +17,7 @@ from typing import Any
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.core import pretrained
+from stepcovnet.core import disk_cache, pretrained
 from stepcovnet.generator import preset_downloads, preset_loading, preset_sync, presets
 
 BUNDLE_MANIFEST_REL: pathlib.PurePosixPath = pathlib.PurePosixPath(
@@ -141,6 +141,8 @@ def configure_portable_environment(
         "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
         "TORCH_HOME": str(cache_dir / "torch_cache"),
         "STEPCOVNET_MERT_CACHE_DIR": str(cache_dir / "mert_cache"),
+        disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR: "1.0",
+        disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: "1.0",
     }
     applied: dict[str, str] = {}
     for key, val in desired.items():
