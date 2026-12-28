@@ -41,6 +41,7 @@ import {
 } from "../desktop/components/WalkthroughOverlay";
 import { QueueView } from "../desktop/components/QueueView";
 import { StudioView } from "../desktop/components/StudioView";
+import { computeTooltipPlacement } from "../desktop/components/Tooltip";
 import {
   WAVEFORM_BAR_COUNT,
   buildSyntheticPeaks,
@@ -568,7 +569,8 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
-    expect(modelsHtml).toContain("free GPU and RAM memory without deleting any files");
+    expect(modelsHtml).toContain("free GPU and RAM without deleting files");
+    expect(modelsHtml).toContain("disabled:pointer-events-none");
     expect(modelsHtml).toContain("Included with Studio Best");
     expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Studio Best</);
     expect(modelsHtml).toContain(">Remove<");
@@ -627,20 +629,39 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
 
     // StudioView renders a clean Generate button (no Ctrl+Enter badge), keeps Quality
-    // details in hover tooltips without a redundant paragraph, keeps Output tucked under
-    // Advanced (1-to-1 with the walkthrough), and swaps the empty Drop audio zone for
-    // the visual chart preview during Walkthrough Step 4.
+    // details in custom dark-glass Tooltip popovers (no redundant paragraph or raw title),
+    // keeps Output tucked under Advanced (1-to-1 with the walkthrough), and swaps the
+    // empty Drop audio zone for the visual chart preview during Walkthrough Step 4.
     expect(studioHtml).not.toContain("Ctrl+Enter");
     expect(studioHtml).toContain(
-      'title="Fast: Lighter preset for fast generation and smaller downloads."',
+      'data-tooltip="Lighter preset for fast generation and smaller downloads."',
     );
     expect(studioHtml).toContain(
-      'title="Best: Multi-model ensemble for highest chart polish (larger download, slower). (Downloads automatically on first run.)"',
+      'data-tooltip="Multi-model ensemble for highest chart polish (larger download, slower)."',
     );
     expect(studioHtml).not.toContain(
       "<p class=\"text-[11px] leading-snug text-[#94A3B8]",
     );
     expect(studioHtml).not.toContain("Preview only");
+
+    // Tooltip placement flips cleanly near top/right edges and clamps within viewport.
+    const topClip = computeTooltipPlacement(
+      { top: 12, left: 200, right: 260, bottom: 44, width: 60, height: 32 },
+      { width: 200, height: 48 },
+      { width: 1280, height: 800 },
+      "top",
+    );
+    expect(topClip.side).toBe("bottom");
+    expect(topClip.top).toBe(52);
+
+    const rightClip = computeTooltipPlacement(
+      { top: 300, left: 1200, right: 1268, bottom: 332, width: 68, height: 32 },
+      { width: 220, height: 48 },
+      { width: 1280, height: 800 },
+      "right",
+    );
+    expect(rightClip.side).toBe("left");
+    expect(rightClip.left).toBeLessThan(1200);
     expect(studioHtml).not.toContain("Auto-save");
     expect(studioHtml).toContain("Drop audio");
     expect(studioHtml).not.toContain('data-walkthrough-stage-preview="true"');

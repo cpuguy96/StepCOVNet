@@ -7,6 +7,7 @@ import {
   withTokenQuery,
 } from "../api";
 import type { ChartPayload, PolishPayload } from "../types";
+import { Tooltip } from "./Tooltip";
 
 export interface QuickPolishProps {
   chart: ChartPayload;
@@ -126,39 +127,40 @@ export function QuickPolish({
   return (
     <div className="flex-1 rounded-xl bg-[#0C1019] border border-white/[0.08] p-3 flex flex-col justify-between gap-3 min-w-0">
       <div className="flex items-center justify-between gap-2">
-        <span
-          className="text-xs font-medium text-[#94A3B8]"
-          title="Shift arrow timing earlier (+) or later (-) relative to the audio"
+        <Tooltip
+          side="top"
+          content="Shift arrow timing earlier (+) or later (-) relative to the audio."
         >
-          Sync
-        </span>
+          <span className="text-xs font-medium text-[#94A3B8]">Sync</span>
+        </Tooltip>
         <div className="inline-flex items-center rounded-lg border border-white/[0.1] bg-[#06080C] overflow-hidden">
-          <button
-            type="button"
-            disabled={busy}
-            aria-label="Nudge timing minus 5 ms"
-            title="Shift arrows 5 ms later (decrease #OFFSET by 5 ms)"
-            onClick={() => void onPolish({ offset_delta_ms: -5 }).catch(() => {})}
-            className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 cursor-pointer transition"
-          >
-            -5
-          </button>
-          <span
-            title="Chart timing offset (#OFFSET)"
-            className="px-2.5 py-1 text-xs sc-mono text-[#38BDF8] font-semibold border-x border-white/[0.08] min-w-[66px] text-center tabular-nums"
-          >
-            {formatOffsetMs(chart.offset_sec)}
-          </span>
-          <button
-            type="button"
-            disabled={busy}
-            aria-label="Nudge timing plus 5 ms"
-            title="Shift arrows 5 ms earlier (increase #OFFSET by 5 ms)"
-            onClick={() => void onPolish({ offset_delta_ms: 5 }).catch(() => {})}
-            className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 cursor-pointer transition"
-          >
-            +5
-          </button>
+          <Tooltip side="top" content="Shift arrows 5 ms later.">
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Nudge timing minus 5 ms"
+              onClick={() => void onPolish({ offset_delta_ms: -5 }).catch(() => {})}
+              className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition"
+            >
+              -5
+            </button>
+          </Tooltip>
+          <Tooltip side="top" content="Current timing offset.">
+            <span className="px-2.5 py-1 text-xs sc-mono text-[#38BDF8] font-semibold border-x border-white/[0.08] min-w-[66px] text-center tabular-nums">
+              {formatOffsetMs(chart.offset_sec)}
+            </span>
+          </Tooltip>
+          <Tooltip side="top" content="Shift arrows 5 ms earlier.">
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Nudge timing plus 5 ms"
+              onClick={() => void onPolish({ offset_delta_ms: 5 }).catch(() => {})}
+              className="px-2.5 py-1 text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition"
+            >
+              +5
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -246,15 +248,16 @@ export function QuickPolish({
                 {coverPath || chart.cover_url ? "Change" : "Choose"}
               </button>
               {coverPath && (
-                <button
-                  type="button"
-                  aria-label="Clear selected cover"
-                  title="Revert to current cover"
-                  onClick={handleClearCover}
-                  className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
-                >
-                  ×
-                </button>
+                <Tooltip side="top" content="Revert to current cover">
+                  <button
+                    type="button"
+                    aria-label="Clear selected cover"
+                    onClick={handleClearCover}
+                    className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                  >
+                    ×
+                  </button>
+                </Tooltip>
               )}
             </div>
           </div>
@@ -311,50 +314,75 @@ export function QuickPolish({
             </div>
           </div>
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-1.5">
-            <button
-              type="button"
-              title="Edit song title, artist, subtitle, and cover art"
-              onClick={() => setEditing(true)}
-              className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
+            <Tooltip
+              side="top"
+              className="flex min-w-0"
+              content="Edit song title, artist, subtitle, and cover art."
             >
-              Edit Info
-            </button>
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="w-full px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
+              >
+                Edit Info
+              </button>
+            </Tooltip>
             {isSaved ? (
-              <button
-                type="button"
-                title="Open the saved song folder in your file explorer"
-                onClick={onOpenFolder}
-                className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
+              <Tooltip
+                side="top"
+                className="flex min-w-0"
+                content="Open the saved song folder in your file explorer."
               >
-                Open Folder
-              </button>
+                <button
+                  type="button"
+                  onClick={onOpenFolder}
+                  className="w-full px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
+                >
+                  Open Folder
+                </button>
+              </Tooltip>
             ) : (
+              <Tooltip
+                side="top"
+                className="flex min-w-0"
+                content="Save playable song folder (.sm, audio, and artwork) to disk."
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onSaveChart}
+                  className="w-full btn-accent px-2 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  Save…
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip
+              side="top"
+              className="flex min-w-0"
+              content="Export a shareable .zip archive of this chart."
+            >
               <button
                 type="button"
-                disabled={busy}
-                title="Save playable song folder (.sm, audio, and artwork) to disk"
-                onClick={onSaveChart}
-                className="btn-accent px-2 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                onClick={onExportZip}
+                className="w-full px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
               >
-                Save…
+                .ZIP
               </button>
-            )}
-            <button
-              type="button"
-              title="Export a shareable .zip archive of this chart"
-              onClick={onExportZip}
-              className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] cursor-pointer whitespace-nowrap transition"
+            </Tooltip>
+            <Tooltip
+              side="top"
+              className="flex min-w-0"
+              content="Generate a fresh chart for this track."
             >
-              .ZIP
-            </button>
-            <button
-              type="button"
-              title="Generate a fresh chart for this track"
-              onClick={onRegenerate}
-              className="px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#7DD3FC] cursor-pointer whitespace-nowrap transition"
-            >
-              Regenerate
-            </button>
+              <button
+                type="button"
+                onClick={onRegenerate}
+                className="w-full px-2 py-2 rounded-lg border border-white/[0.1] bg-[#131927]/70 hover:border-[#38BDF8]/60 text-xs font-medium text-[#7DD3FC] cursor-pointer whitespace-nowrap transition"
+              >
+                Regenerate
+              </button>
+            </Tooltip>
           </div>
         </div>
       )}

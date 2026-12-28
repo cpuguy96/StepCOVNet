@@ -24,6 +24,7 @@ import { ALL_DIFFICULTIES } from "../types";
 import { useDancePadGamepad } from "./GamepadListener";
 import { GrooveRadar } from "./GrooveRadar";
 import { QuickPolish } from "./QuickPolish";
+import { Tooltip } from "./Tooltip";
 import { WalkthroughStagePreview } from "./WalkthroughStagePreview";
 import { WaveformPlayer } from "./WaveformPlayer";
 
@@ -349,61 +350,74 @@ export function StudioView({
                     ? (readyByPreset[opt.id] ?? false)
                     : null;
               return (
-                <button
+                <Tooltip
                   key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  title={`${opt.label}: ${opt.detail}${ready === false ? " (Downloads automatically on first run.)" : ""}`}
-                  onClick={() => onUpdateSettings({ preset: opt.id })}
-                  className={
-                    active
-                      ? "px-2.5 py-2 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition min-w-0"
-                      : "px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0"
+                  side="bottom"
+                  className="flex min-w-0"
+                  label={opt.label}
+                  badge={
+                    ready === true
+                      ? { text: "Ready offline", tone: "emerald" }
+                      : ready === false
+                        ? { text: "Auto-downloads", tone: "cyan" }
+                        : undefined
                   }
+                  content={opt.detail}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold text-[#F8FAFC] truncate">
-                      {opt.label}
-                    </span>
-                    {ready === true && (
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="#10B981"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="shrink-0"
-                        aria-hidden="true"
-                      >
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    )}
-                    {ready === false && (
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="#94A3B8"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="shrink-0"
-                        aria-hidden="true"
-                      >
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                        <polyline points="7 10 12 15 17 10" />
-                        <line x1="12" y1="15" x2="12" y2="3" />
-                      </svg>
-                    )}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#94A3B8] truncate">
-                    {opt.tag}
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdateSettings({ preset: opt.id })}
+                    className={
+                      active
+                        ? "w-full px-2.5 py-2 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition min-w-0"
+                        : "w-full px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0"
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                        {opt.label}
+                      </span>
+                      {ready === true && (
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#10B981"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="shrink-0"
+                          aria-hidden="true"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                      {ready === false && (
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#94A3B8"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="shrink-0"
+                          aria-hidden="true"
+                        >
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                          <polyline points="7 10 12 15 17 10" />
+                          <line x1="12" y1="15" x2="12" y2="3" />
+                        </svg>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#94A3B8] truncate">
+                      {opt.tag}
+                    </div>
+                  </button>
+                </Tooltip>
               );
             })}
           </div>
@@ -462,9 +476,15 @@ export function StudioView({
           {advancedOpen && (
             <div className="pt-2.5 space-y-3">
               <div className="space-y-1.5">
-                <label htmlFor="studio-output-dir" className="block text-xs text-[#CBD5E1]">
-                  Auto-save folder
-                </label>
+                <Tooltip
+                  side="right"
+                  className="inline-flex"
+                  content="Automatically save generated songs here instead of clicking Save after previewing."
+                >
+                  <label htmlFor="studio-output-dir" className="block text-xs text-[#CBD5E1]">
+                    Auto-save folder
+                  </label>
+                </Tooltip>
                 <div className="flex items-center gap-1.5">
                   <input
                     id="studio-output-dir"
@@ -473,10 +493,7 @@ export function StudioView({
                     onChange={(e) => onOutputDirChange(e.target.value)}
                     placeholder="Off (save manually)"
                     aria-label="Auto-save output folder"
-                    title={
-                      outputDir ||
-                      "Optional: automatically save generated charts here instead of clicking Save after previewing"
-                    }
+                    title={outputDir || undefined}
                     className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
                   />
                   {!outputMissing && (
@@ -499,23 +516,26 @@ export function StudioView({
                 </div>
               </div>
 
-              <label
-                title="Reuse your chosen auto-save folder on next launch"
-                className="flex items-center justify-between gap-3 cursor-pointer select-none"
+              <Tooltip
+                side="right"
+                className="block"
+                content="Keep this auto-save folder selected next time you open StepCOVNet."
               >
-                <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
-                <input
-                  type="checkbox"
-                  checked={prefs.remember_output_folder}
-                  onChange={(e) =>
-                    onUpdatePrefs({
-                      remember_output_folder: e.target.checked,
-                      ...(e.target.checked ? {} : { saved_output_dir: "" }),
-                    })
-                  }
-                  className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
-                />
-              </label>
+                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                  <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.remember_output_folder}
+                    onChange={(e) =>
+                      onUpdatePrefs({
+                        remember_output_folder: e.target.checked,
+                        ...(e.target.checked ? {} : { saved_output_dir: "" }),
+                      })
+                    }
+                    className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
+                  />
+                </label>
+              </Tooltip>
 
               <div className="flex items-center justify-between gap-3">
                 <label htmlFor="studio-bpm-override" className="text-xs text-[#CBD5E1]">

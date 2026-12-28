@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { AppUpdateInfo } from "../types";
+import { Tooltip } from "./Tooltip";
 
 export interface HelpMenuProps {
   open: boolean;
@@ -58,21 +59,22 @@ export function HelpMenu({
 
   return (
     <div ref={containerRef} className="relative shrink-0">
-      <button
-        type="button"
-        aria-label="Help and updates"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="Help & Updates"
-        onClick={onToggle}
-        className={`w-8 h-8 rounded-lg border text-xs sc-mono font-semibold inline-flex items-center justify-center cursor-pointer shrink-0 transition ${
-          open
-            ? "border-[#38BDF8]/70 bg-[#131927] text-white"
-            : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
-        }`}
-      >
-        ?
-      </button>
+      <Tooltip side="bottom" disabled={open} content="Help, Quick Tour & Updates">
+        <button
+          type="button"
+          aria-label="Help and updates"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={onToggle}
+          className={`w-8 h-8 rounded-lg border text-xs sc-mono font-semibold inline-flex items-center justify-center cursor-pointer shrink-0 transition ${
+            open
+              ? "border-[#38BDF8]/70 bg-[#131927] text-white"
+              : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
+          }`}
+        >
+          ?
+        </button>
+      </Tooltip>
 
       {open && (
         <div

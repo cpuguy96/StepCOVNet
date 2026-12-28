@@ -7,6 +7,7 @@ import type {
   ModelsOverview,
   QualityPreset,
 } from "../types";
+import { Tooltip } from "./Tooltip";
 
 export function formatLoadedPresetLabel(raw: string | null | undefined): string {
   if (!raw) return "";
@@ -148,45 +149,53 @@ export function ModelsView({
                   </button>
                 ))}
               {(hw?.cuda_available || hw?.mps_available || settings.force_cpu) && (
-                <label
-                  title="Run chart generation on CPU instead of GPU"
-                  className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none"
+                <Tooltip
+                  side="bottom"
+                  content="Run chart generation on your CPU instead of your GPU."
                 >
-                  <input
-                    type="checkbox"
-                    checked={settings.force_cpu}
-                    onChange={(e) => onToggleForceCpu(e.target.checked)}
-                    className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
-                  />
-                  <span>Force CPU</span>
-                </label>
+                  <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={settings.force_cpu}
+                      onChange={(e) => onToggleForceCpu(e.target.checked)}
+                      className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
+                    />
+                    <span>Force CPU</span>
+                  </label>
+                </Tooltip>
               )}
-              <span
-                className="inline-flex"
-                title={
+              <Tooltip
+                side="bottom"
+                label="Unload from memory"
+                content={
                   session?.warm_preset
-                    ? "Free GPU and system memory by unloading active models (keeps all downloaded files on disk)"
-                    : "No models are loaded in memory right now. Once you generate a song, click Unload to free GPU and RAM memory without deleting any files."
+                    ? "Frees GPU and RAM memory without deleting any downloaded models."
+                    : "No models are loaded right now. After generating a song, use Unload to free GPU and RAM without deleting files."
                 }
+                className={`inline-flex ${busy || !session?.warm_preset ? "cursor-not-allowed" : ""}`}
               >
                 <button
                   type="button"
                   disabled={busy || !session?.warm_preset}
                   onClick={onUnload}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
                 >
                   Unload
                 </button>
-              </span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onImportFolder}
-                title="Copy existing StepCOVNet model files from a local folder into this app"
-                className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+              </Tooltip>
+              <Tooltip
+                side="bottom"
+                content="Copy existing StepCOVNet model files from a local folder into this app."
               >
-                Import Folder
-              </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onImportFolder}
+                  className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center"
+                >
+                  Import Folder
+                </button>
+              </Tooltip>
             </div>
           </div>
 
@@ -330,38 +339,49 @@ export function ModelsView({
                       if (preset.ready) {
                         if (preset.shared_only) {
                           return (
-                            <p
-                              title="These files are also used by Studio Best. Remove Studio Best first to free them."
-                              className="py-1.5 text-center text-xs text-[#94A3B8]"
+                            <Tooltip
+                              side="top"
+                              className="block"
+                              content="Shared with Studio Best. Remove Studio Best first to free these files."
                             >
-                              Included with Studio Best
-                            </p>
+                              <p className="py-1.5 text-center text-xs text-[#94A3B8]">
+                                Included with Studio Best
+                              </p>
+                            </Tooltip>
                           );
                         }
                         if (!hasRemovableFiles) {
                           return (
-                            <p
-                              title="These models live in another folder outside StepCOVNet, so they won't be deleted from here."
-                              className="py-1.5 text-center text-xs text-[#94A3B8]"
+                            <Tooltip
+                              side="top"
+                              className="block"
+                              content="Stored in another folder outside StepCOVNet, so these files will not be deleted from here."
                             >
-                              Loaded outside app folder · manage on disk
-                            </p>
+                              <p className="py-1.5 text-center text-xs text-[#94A3B8]">
+                                Loaded outside app folder · manage on disk
+                              </p>
+                            </Tooltip>
                           );
                         }
                         return (
-                          <button
-                            type="button"
-                            disabled={busy || anyDownloading}
-                            title="Remove this preset's downloaded checkpoints to free disk space"
-                            onClick={() => {
-                              setConfirmRemoveAll(false);
-                              setConfirmClear(false);
-                              setConfirmRemovePreset(removablePreset);
-                            }}
-                            className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                          <Tooltip
+                            side="top"
+                            className="block"
+                            content="Delete this preset's downloaded files to free disk space."
                           >
-                            Remove
-                          </button>
+                            <button
+                              type="button"
+                              disabled={busy || anyDownloading}
+                              onClick={() => {
+                                setConfirmRemoveAll(false);
+                                setConfirmClear(false);
+                                setConfirmRemovePreset(removablePreset);
+                              }}
+                              className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                            >
+                              Remove
+                            </button>
+                          </Tooltip>
                         );
                       }
 
@@ -387,19 +407,23 @@ export function ModelsView({
                             {label}
                           </button>
                           {hasRemovableFiles && !anyDownloading && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              title="Remove partial files on disk for this preset"
-                              onClick={() => {
-                                setConfirmRemoveAll(false);
-                                setConfirmClear(false);
-                                setConfirmRemovePreset(removablePreset);
-                              }}
-                              className="px-3 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 transition shrink-0"
+                            <Tooltip
+                              side="top"
+                              content="Delete partial download files for this preset."
                             >
-                              Remove
-                            </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setConfirmRemoveAll(false);
+                                  setConfirmClear(false);
+                                  setConfirmRemovePreset(removablePreset);
+                                }}
+                                className="px-3 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+                              >
+                                Remove
+                              </button>
+                            </Tooltip>
                           )}
                         </div>
                       );
@@ -429,15 +453,16 @@ export function ModelsView({
                   Browse
                 </button>
                 {settings.onset_model_path && (
-                  <button
-                    type="button"
-                    aria-label="Clear custom onset model"
-                    title="Clear custom onset model"
-                    onClick={onClearCustomOnset}
-                    className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
-                  >
-                    ×
-                  </button>
+                  <Tooltip side="top" content="Clear custom onset model">
+                    <button
+                      type="button"
+                      aria-label="Clear custom onset model"
+                      onClick={onClearCustomOnset}
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                    >
+                      ×
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             </div>
@@ -455,15 +480,16 @@ export function ModelsView({
                   Browse
                 </button>
                 {settings.arrow_model_path && (
-                  <button
-                    type="button"
-                    aria-label="Clear custom arrow model"
-                    title="Clear custom arrow model"
-                    onClick={onClearCustomArrow}
-                    className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
-                  >
-                    ×
-                  </button>
+                  <Tooltip side="top" content="Clear custom arrow model">
+                    <button
+                      type="button"
+                      aria-label="Clear custom arrow model"
+                      onClick={onClearCustomArrow}
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                    >
+                      ×
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             </div>
@@ -480,20 +506,30 @@ export function ModelsView({
           return (
             <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
-                <div title="Installed StepCOVNet checkpoints and audio analysis models on disk (preserved when clearing cache)">
-                  <span className="text-[#94A3B8] mr-2">Models</span>
-                  <span className="text-[#F8FAFC] font-semibold">
-                    {!hasLocalModels && hasExternalReady
-                      ? "Outside app folder"
-                      : formatBytes(disk?.models_bytes ?? 0)}
-                  </span>
-                </div>
-                <div title="Temporary song feature caches, previews, covers, and installer wheel cache (safe to clear; preserves models)">
-                  <span className="text-[#94A3B8] mr-2">Cache</span>
-                  <span className="text-[#F8FAFC] font-semibold">
-                    {formatBytes(disk?.cache_bytes ?? 0)}
-                  </span>
-                </div>
+                <Tooltip
+                  side="top"
+                  content="Installed StepCOVNet models and audio encoders on disk (preserved when clearing cache)."
+                >
+                  <div>
+                    <span className="text-[#94A3B8] mr-2">Models</span>
+                    <span className="text-[#F8FAFC] font-semibold">
+                      {!hasLocalModels && hasExternalReady
+                        ? "Outside app folder"
+                        : formatBytes(disk?.models_bytes ?? 0)}
+                    </span>
+                  </div>
+                </Tooltip>
+                <Tooltip
+                  side="top"
+                  content="Temporary song feature caches, previews, covers, and installer wheel cache (safe to clear; preserves models)."
+                >
+                  <div>
+                    <span className="text-[#94A3B8] mr-2">Cache</span>
+                    <span className="text-[#F8FAFC] font-semibold">
+                      {formatBytes(disk?.cache_bytes ?? 0)}
+                    </span>
+                  </div>
+                </Tooltip>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -528,19 +564,23 @@ export function ModelsView({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={busy || anyDownloading}
-                          title="Remove all downloaded checkpoints and audio analysis models to free disk space"
-                          onClick={() => {
-                            setConfirmClear(false);
-                            setConfirmRemovePreset(null);
-                            setConfirmRemoveAll(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        <Tooltip
+                          side="top"
+                          content="Delete all downloaded models from this app folder to free disk space."
                         >
-                          Remove Models
-                        </button>
+                          <button
+                            type="button"
+                            disabled={busy || anyDownloading}
+                            onClick={() => {
+                              setConfirmClear(false);
+                              setConfirmRemovePreset(null);
+                              setConfirmRemoveAll(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                          >
+                            Remove Models
+                          </button>
+                        </Tooltip>
                       ))}
 
                     {hasLocalCache &&
@@ -566,18 +606,23 @@ export function ModelsView({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setConfirmRemoveAll(false);
-                            setConfirmRemovePreset(null);
-                            setConfirmClear(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                        <Tooltip
+                          side="top"
+                          content="Clear temporary song caches and previews without deleting downloaded models."
                         >
-                          Clear Cache
-                        </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirmRemoveAll(false);
+                              setConfirmRemovePreset(null);
+                              setConfirmClear(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                          >
+                            Clear Cache
+                          </button>
+                        </Tooltip>
                       ))}
                   </>
                 )}

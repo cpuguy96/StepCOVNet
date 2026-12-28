@@ -160,4 +160,17 @@ describe("Desktop Studio UI copy hygiene", () => {
       }
     }
   });
+
+  it("bans static native browser title tooltips in favor of the custom Tooltip component", () => {
+    // Allow dynamic truncation titles (e.g. title={outputDir || undefined}),
+    // but ban literal static title="..." strings on Desktop Studio JSX controls.
+    const staticTitleRe = /\btitle\s*=\s*"[^"]+"/;
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `Use <Tooltip> instead of native browser title="..." in ${relPath}`,
+      ).not.toMatch(staticTitleRe);
+    }
+  });
 });

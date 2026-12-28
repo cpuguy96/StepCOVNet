@@ -45,6 +45,7 @@ import { HelpMenu } from "./components/HelpMenu";
 import { ModelsView } from "./components/ModelsView";
 import { QueueView } from "./components/QueueView";
 import { StudioView } from "./components/StudioView";
+import { Tooltip } from "./components/Tooltip";
 import {
   WalkthroughOverlay,
   type WalkthroughStep,
@@ -723,33 +724,47 @@ export default function DesktopApp() {
 
         <div className="flex items-center gap-2 shrink-0 min-w-0">
           {updateInfo?.update_available && (
-            <button
-              type="button"
-              onClick={() => void handleOpenUpdate(updateInfo)}
-              title={
+            <Tooltip
+              side="bottom"
+              content={
                 updateInfo.channel === "msix"
-                  ? `StepCOVNet v${updateInfo.latest_version} is available in Microsoft Store`
-                  : `StepCOVNet v${updateInfo.latest_version} is available. Open download page.`
+                  ? `StepCOVNet v${updateInfo.latest_version} is available in Microsoft Store.`
+                  : `StepCOVNet v${updateInfo.latest_version} is available. Open the download page.`
               }
-              className="px-2.5 py-1 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 text-xs sc-mono font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
             >
+              <button
+                type="button"
+                onClick={() => void handleOpenUpdate(updateInfo)}
+                className="px-2.5 py-1 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 text-xs sc-mono font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Update v{updateInfo.latest_version}</span>
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip
+            side="bottom"
+            className="hidden md:inline-flex"
+            content={
+              session?.warm_preset
+                ? "Active compute device with models loaded in memory. Open Models to unload or switch CPU/GPU."
+                : "Active compute device (idle). Open Models to switch CPU/GPU."
+            }
+          >
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#06080C] border border-white/[0.08] text-xs sc-mono text-[#CBD5E1] max-w-[240px] truncate">
               <span
-                className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: session?.warm_preset ? "#10B981" : "#64748B",
+                }}
                 aria-hidden="true"
               />
-              <span>Update v{updateInfo.latest_version}</span>
-            </button>
-          )}
-          <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#06080C] border border-white/[0.08] text-xs sc-mono text-[#CBD5E1] max-w-[240px] truncate">
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{
-                backgroundColor: session?.warm_preset ? "#10B981" : "#64748B",
-              }}
-              aria-hidden="true"
-            />
-            <span className="truncate">{shortDevice}</span>
-          </div>
+              <span className="truncate">{shortDevice}</span>
+            </div>
+          </Tooltip>
 
           <HelpMenu
             open={helpMenuOpen}
