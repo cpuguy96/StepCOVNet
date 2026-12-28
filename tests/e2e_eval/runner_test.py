@@ -2088,7 +2088,47 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(len(kp_model._PLANNER_CACHE), 0)
                 self.assertEqual(mock_rel_cuda.call_count, 4)
 
-                # 2) Empty _PLANNER_CACHE + arrow already on CPU skips entry flush (only post-Phase1 flush).
+                # 2) Orphaned Stage-2 fused CUDA runner from a previous arm triggers eviction + flush
+                #    in both pipeline and sweep modes.
+                from stepcovnet.stage2.evaluation import (  # noqa: PLC0415
+                    static_runners,
+                )
+
+                mock_rel_cuda.reset_mock()
+                orphan_key = (32, 1536, (999_999,))
+                static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[orphan_key] = object()
+                try:
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=object(),
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                        run_name="orphan_fused_pipe",
+                    )
+                    self.assertNotIn(
+                        orphan_key, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE
+                    )
+                    self.assertEqual(mock_rel_cuda.call_count, 2)
+
+                    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[orphan_key] = object()
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=object(),
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                        run_name_prefix="orphan_fused_sweep",
+                    )
+                    self.assertNotIn(
+                        orphan_key, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE
+                    )
+                    self.assertEqual(mock_rel_cuda.call_count, 4)
+                finally:
+                    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(orphan_key, None)
+
+                # 3) Empty _PLANNER_CACHE + no fused runners + arrow already on CPU skips entry flush.
                 mock_rel_cuda.reset_mock()
                 runner.evaluate_e2e_pipeline(
                     [song],

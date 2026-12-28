@@ -1815,5 +1815,75 @@ def test_slot_probs_for_cli_scope_releases_cached_kind_planners_on_cuda() -> Non
             "rel_cuda",
             "arrow:cuda",
         ]
+
+        # 3) Orphaned fused CUDA runner with arrow already on CPU and empty planner cache
+        #    still triggers eviction and Phase-1 entry CUDA cache flush.
+        from stepcovnet.stage2.evaluation import static_runners  # noqa: PLC0415
+
+        orphan_key = (32, 1536, (888_888,))
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[orphan_key] = object()
+        try:
+            with (
+                mock.patch.object(
+                    eval_e2e_charts.beat_tracking,
+                    "estimate_beats",
+                    return_value=grid,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    stage1_inference,
+                    "predict_itgpt_pack_from_audio",
+                    return_value=({}, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_e2e_charts.stage_helpers,
+                    "set_arrow_model_device",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_e2e_charts.stage_helpers,
+                    "set_onset_model_device",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_e2e_charts.stage_helpers,
+                    "release_beat_this_cuda_cache",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_e2e_charts.stage_helpers,
+                    "release_hdemucs_cuda_cache",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    eval_e2e_charts.ssl_features,
+                    "release_cached_ssl_models",
+                    return_value=0,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    watchdog, "release_cuda_stage_cache", autospec=True
+                ) as mock_rel_orphan,
+                eval_e2e_charts._cli_slot_probs_scope(
+                    [song],
+                    need_slot_probs=True,
+                    modes=("e2e",),
+                    decoding=dec,
+                    onset_model=object(),
+                    arrow_model=object(),
+                    cache_dir=None,
+                    onset_fingerprint="fp",
+                    device=torch.device("cuda"),
+                    beat_hmm_params=None,
+                    restore_onset_device=False,
+                ),
+            ):
+                pass
+            assert orphan_key not in static_runners.FUSED_ENSEMBLE_RUNNER_CACHE
+            assert mock_rel_orphan.call_count == 2
+        finally:
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(orphan_key, None)
     finally:
         kp_model.release_cached_kind_planners()

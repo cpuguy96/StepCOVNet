@@ -1,4 +1,4 @@
-"""Stage-1 disallowed-slot rescue folding, mid-intro gap bridging, and beep rescue."""
+"""Stage-1 disallowed-slot rescue folding and mid-intro gap bridging."""
 
 from __future__ import annotations
 
@@ -10,11 +10,6 @@ import numpy as np
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 
 __all__ = [
-    "DEFAULT_BEEP_INTER_MAX_PROB",
-    "DEFAULT_BEEP_MIN_DB",
-    "DEFAULT_BEEP_MIN_PROB",
-    "DEFAULT_BEEP_PEAK_PROB",
-    "DEFAULT_BEEP_SILENCE_DB",
     "DEFAULT_FOLD_DIST_EPS",
     "DEFAULT_FOLD_MAX_DIST",
     "DEFAULT_FOLD_MIN_DISALLOWED_PROB",
@@ -40,7 +35,6 @@ __all__ = [
     "bridge_mid_intro_gaps",
     "count_active_intro_beats",
     "fold_disallowed_slot_probs",
-    "rescue_periodic_prestart_beeps",
     "threshold_floor_for_dtype",
 ]
 
@@ -69,18 +63,6 @@ DEFAULT_SIBLING_INTRO_MIN_DB: float = -8.0
 DEFAULT_SIBLING_INTRO_FLOOR_PROB: float = 0.40
 _GAP_BODY_LOOKAHEAD_BEATS: int = 4
 _GAP_MIN_STRICT_HITS: int = 2
-
-DEFAULT_BEEP_SILENCE_DB: float = -35.0
-DEFAULT_BEEP_MIN_DB: float = -10.0
-DEFAULT_BEEP_MIN_PROB: float = 0.20
-DEFAULT_BEEP_PEAK_PROB: float = 0.45
-DEFAULT_BEEP_INTER_MAX_PROB: float = 0.18
-_BEEP_SCAN_MAX_BEATS: int = 20
-_BEEP_RMS_MAX_BEATS: int = 24
-_BEEP_MIN_RUN_LEN: int = 3
-_BEEP_MAX_RUN_LEN_STEP1: int = 4
-_BEEP_MAX_RUN_LEN_STEP2: int = 6
-_BEEP_MIN_LEADING_SILENT: int = 2
 
 
 def threshold_floor_for_dtype(threshold: float, dtype: np.dtype) -> float:
@@ -496,106 +478,3 @@ def bridge_mid_intro_gaps(
         thr=thr,
         rescue_floor=rescue_floor,
     )
-
-
-def rescue_periodic_prestart_beeps(
-    decode_probs: np.ndarray,
-    raw_probs: np.ndarray,
-    grid: beat_grid_mod.BeatGrid,
-    *,
-    b0: int,
-    allowed_slots: collections.abc.Collection[int] | None,
-    rms_env: tuple[np.ndarray, np.ndarray, float] | None,
-    threshold: float = 0.5,
-) -> None:
-    """Rescue isolated periodic pre-start count-in beeps in digital silence.
-
-    Operates in-place on ``decode_probs``. Targets tracks that open with digital
-    silence (``>= 2`` of the first 4 beats ``< -35 dB``) followed by an isolated
-    periodic arithmetic run of ``>= 3`` loud on-beat beeps (``step in (2, 1)``,
-    ``raw_probs[b, 0] >= 0.20``, peak run prob ``>= 0.45``, beat peak
-    ``>= -10 dB``, with silent/quiet inter-beat spacing) strictly prior to the
-    first decoded musical note.
-    """
-    if rms_env is None or raw_probs.ndim != 2 or raw_probs.shape[0] == 0:
-        return
-    n_beats, n_slots = int(raw_probs.shape[0]), int(raw_probs.shape[1])
-    b0_i = max(0, int(b0))
-    if b0_i >= n_beats:
-        return
-    slot_mask = _allowed_slot_mask(n_slots, allowed_slots)
-    if not bool(slot_mask[0]):
-        return
-
-    thr = float(threshold)
-    first_b: int | None = None
-    for bi in range(b0_i, n_beats):
-        if bool(np.any(decode_probs[bi, slot_mask] >= thr)):
-            first_b = bi
-            break
-    if first_b is None or first_b <= b0_i + 4:
-        return
-
-    scan_rms_end = min(n_beats, b0_i + _BEEP_RMS_MAX_BEATS)
-    dbs = _beat_peak_rel_db(rms_env, grid, b0_i, scan_rms_end)
-    if (
-        dbs.size < 8
-        or int(np.sum(dbs[:4] < DEFAULT_BEEP_SILENCE_DB)) < _BEEP_MIN_LEADING_SILENT
-    ):
-        return
-
-    finite_raw = np.where(np.isfinite(raw_probs), raw_probs, 0.0)
-    cand_end = min(first_b, n_beats, b0_i + _BEEP_SCAN_MAX_BEATS)
-    cand_b = [
-        bi
-        for bi in range(b0_i, cand_end)
-        if float(finite_raw[bi, 0]) >= DEFAULT_BEEP_MIN_PROB
-        and float(dbs[bi - b0_i]) >= DEFAULT_BEEP_MIN_DB
-    ]
-    if len(cand_b) < _BEEP_MIN_RUN_LEN:
-        return
-
-    max_p = np.max(np.where(slot_mask[None, :], finite_raw, 0.0), axis=1)
-    cand_set = set(cand_b)
-    rescued: set[int] = set()
-    for step in (2, 1):
-        max_len = _BEEP_MAX_RUN_LEN_STEP2 if step == 2 else _BEEP_MAX_RUN_LEN_STEP1
-        for b_start in cand_b:
-            if (b_start - step) in cand_set:
-                continue
-            run = [b_start]
-            cur = b_start + step
-            while cur in cand_set:
-                run.append(cur)
-                cur += step
-            if not (_BEEP_MIN_RUN_LEN <= len(run) <= max_len):
-                continue
-            if max(float(finite_raw[bi, 0]) for bi in run) < DEFAULT_BEEP_PEAK_PROB:
-                continue
-            tail_next = run[-1] + 1
-            if (
-                tail_next >= first_b
-                or float(max_p[tail_next]) >= DEFAULT_BEEP_INTER_MAX_PROB
-            ):
-                continue
-            if step == 2:
-                isolated = all(
-                    float(max_p[br + 1]) < DEFAULT_BEEP_INTER_MAX_PROB
-                    for br in run[:-1]
-                )
-            else:
-                off0 = run[0] - b0_i
-                isolated = (
-                    off0 >= 2
-                    and float(dbs[off0 - 1]) < DEFAULT_BEEP_SILENCE_DB
-                    and float(dbs[off0 - 2]) < DEFAULT_BEEP_SILENCE_DB
-                )
-            if isolated:
-                rescued.update(run)
-
-    rescue_floor = _threshold_floor_for_dtype(thr, decode_probs.dtype)
-    for bi in rescued:
-        cur_val = float(decode_probs[bi, 0])
-        decode_probs[bi, 0] = (
-            max(cur_val, rescue_floor) if math.isfinite(cur_val) else rescue_floor
-        )

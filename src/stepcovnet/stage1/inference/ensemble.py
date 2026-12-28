@@ -11,6 +11,7 @@ import torch
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1 import evaluation as itgpt_eval
 from stepcovnet.stage1.inference import audio_cache, decoding, loaders
+from stepcovnet.stage1.models.families import axial2d
 
 __all__ = [
     "hold_end_pool_member_flags",
@@ -29,6 +30,10 @@ __all__ = [
 
 _CONSTRAINED_PACK_VRAM_BYTES = 10 * 1024**3
 _CONSTRAINED_PACK_BEAT_BUDGET = 1024
+# Axial2D runs 24x sub-beat local-window attention (T * 24 tokens), reserving
+# ~5.5 GiB on a single ~700-beat Tri-SSL song; cap tighter on <=10 GiB GPUs to
+# prevent WDDM VRAM paging stalls on multi-difficulty packs.
+_CONSTRAINED_AXIAL2D_PACK_BEAT_BUDGET = 384
 
 
 class _SingleEntryInputsCache(dict[tuple[Any, ...], Any]):
@@ -87,6 +92,7 @@ def _resolve_pack_inference_batch_size(
     target_len: int,
     device: torch.device,
     *,
+    member_model: Any | None = None,
     total_vram_bytes: int | None = None,
 ) -> int:
     """Cap Stage-1 pack batch size on <=10 GiB CUDA GPUs to avoid WDDM VRAM paging."""
@@ -101,10 +107,16 @@ def _resolve_pack_inference_batch_size(
             return n
     if vram_bytes > _CONSTRAINED_PACK_VRAM_BYTES:
         return n
+    unwrapped = getattr(member_model, "_orig_mod", member_model)
+    budget = (
+        _CONSTRAINED_AXIAL2D_PACK_BEAT_BUDGET
+        if isinstance(unwrapped, axial2d.Stage1Axial2DNet)
+        else _CONSTRAINED_PACK_BEAT_BUDGET
+    )
     beats = max(1, int(target_len))
-    if n * beats <= _CONSTRAINED_PACK_BEAT_BUDGET:
+    if n * beats <= budget:
         return n
-    return max(1, min(n, _CONSTRAINED_PACK_BEAT_BUDGET // beats))
+    return max(1, min(n, budget // beats))
 
 
 DEFAULT_S1_INTRO_BRIDGE_MAX_BEATS: int = 16
@@ -359,7 +371,10 @@ def predict_member_presets(
             "max_beats": phase_max_beats,
             "device": device,
             "batch_size": _resolve_pack_inference_batch_size(
-                len(charts), phase_batch_len, device
+                len(charts),
+                phase_batch_len,
+                device,
+                member_model=unwrapped_member,
             ),
             "include_hold_probs": want_hold,
             "out_aux": aux_out,

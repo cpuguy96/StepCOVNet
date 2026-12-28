@@ -208,6 +208,54 @@ class StaticRunnersTest(unittest.TestCase):
             self.assertEqual(evicted_low, 1)
             self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
             mock_reset.assert_called_once()
+
+            # Full flush (active_key=None) with empty loaded_models on constrained <=10.5 GB GPU
+            # resets Inductor when compiled memory remains allocated (>=0.4 GB) even with >=1.0 GB free.
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = _CompiledRunner()
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(1.2, 2.0, 4.5, 8.0),
+                    autospec=True,
+                ),
+                mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                mock.patch("torch.cuda.empty_cache", autospec=True),
+            ):
+                evicted_all = static_runners.evict_stale_fused_runners(
+                    None, [], device=torch.device("cuda"), evict_static=False
+                )
+            self.assertEqual(evicted_all, 1)
+            self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
+            mock_reset.assert_called_once()
+
+            # Negative guards: never trigger constrained_compiled_leak reset when
+            # loaded_models remain resident, GPU >10.5 GB, alloc <0.4 GB, or non-compiled runner.
+            for label, runner_obj, models_arg, snap_val in (
+                ("live_models", _CompiledRunner(), [(mdl, exp)], (1.2, 2.0, 4.5, 8.0)),
+                ("large_gpu", _CompiledRunner(), [], (1.2, 2.0, 18.0, 24.0)),
+                ("low_alloc", _CompiledRunner(), [], (0.2, 1.0, 6.0, 8.0)),
+                ("non_compiled", object(), [], (1.2, 2.0, 4.5, 8.0)),
+            ):
+                static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = runner_obj
+                with (
+                    mock.patch.object(
+                        static_runners,
+                        "cuda_vram_snapshot",
+                        return_value=snap_val,
+                        autospec=True,
+                    ),
+                    mock.patch("torch.compiler.reset", autospec=True) as mock_reset,
+                    mock.patch("torch.cuda.empty_cache", autospec=True),
+                ):
+                    evicted_guard = static_runners.evict_stale_fused_runners(
+                        None,
+                        models_arg,
+                        device=torch.device("cuda"),
+                        evict_static=False,
+                    )
+                self.assertEqual(evicted_guard, 1, msg=label)
+                mock_reset.assert_not_called()
         finally:
             static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 

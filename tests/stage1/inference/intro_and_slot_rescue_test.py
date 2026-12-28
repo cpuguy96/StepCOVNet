@@ -278,154 +278,15 @@ def test_bridge_mid_intro_gaps_bridges_audible_dropout_only() -> None:
     assert dp22[14, 0] == -1.0 and dp22[15, 0] == -1.0
 
 
-def test_rescue_periodic_prestart_beeps_two_faced_lovers_and_guards() -> None:
-    """Rescue isolated step=2 and step=1 pre-start beeps while rejecting continuous intros."""
-    grid = _make_grid(28)
-    # Guards: rms_env=None, slot 0 disallowed, no active beat, active beat <= b0+4, not silent
-    dp0 = np.zeros((28, 48), dtype=np.float64)
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp0, dp0, grid, b0=0, allowed_slots={0}, rms_env=None
-    )
-    rms_loud = _make_rms_env(grid, np.full((28,), -4.0))
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp0, dp0, grid, b0=0, allowed_slots={12}, rms_env=rms_loud
-    )
-    # No active note -> first_b is None
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp0, dp0, grid, b0=0, allowed_slots={0}, rms_env=rms_loud
-    )
-    # Active note at beat 2 (<= b0+4)
-    dp_early = np.zeros((28, 48), dtype=np.float64)
-    dp_early[2, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_early, dp_early, grid, b0=0, allowed_slots={0}, rms_env=rms_loud
-    )
-    # Active note at beat 18, but opening is NOT silent
-    dp_ns = np.zeros((28, 48), dtype=np.float64)
-    dp_ns[18, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_ns, dp_ns, grid, b0=0, allowed_slots={0}, rms_env=rms_loud
-    )
-
-    # Opening digital silence (beats 0..7 = -60 dB), music starts at beat 18
-    # Case A: Two-Faced Lovers pattern: step=2 beeps at beats 8, 10, 12 (peak 0.50, inter-beats < 0.18)
-    db_a = np.full((28,), -60.0)
-    db_a[[8, 10, 12]] = -4.0
-    db_a[18:] = -2.0
-    raw_a = np.zeros((28, 48), dtype=np.float64)
-    raw_a[8, 0] = 0.25
-    raw_a[10, 0] = 0.35
-    raw_a[12, 0] = 0.50
-    raw_a[18:, 0] = 0.90
-    dp_a = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_a[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_a, raw_a, grid, b0=0, allowed_slots={0}, rms_env=_make_rms_env(grid, db_a)
-    )
-    assert dp_a[8, 0] >= 0.50 and dp_a[10, 0] >= 0.50 and dp_a[12, 0] >= 0.50
-    assert dp_a[9, 0] < 0.0 and dp_a[11, 0] < 0.0
-
-    # Case B: < 3 candidates -> early return
-    raw_short = raw_a.copy()
-    raw_short[12, 0] = 0.05
-    dp_short = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_short[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_short,
-        raw_short,
-        grid,
-        b0=0,
-        allowed_slots={0},
-        rms_env=_make_rms_env(grid, db_a),
-    )
-    assert dp_short[8, 0] < 0.0
-
-    # Case C: Peak below 0.45 -> rejected
-    raw_weak = raw_a.copy()
-    raw_weak[12, 0] = 0.35
-    dp_weak = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_weak[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_weak,
-        raw_weak,
-        grid,
-        b0=0,
-        allowed_slots={0},
-        rms_env=_make_rms_env(grid, db_a),
-    )
-    assert dp_weak[8, 0] < 0.0
-
-    # Case D: step=1 isolated 3-beep count-in at beats 6, 7, 8 followed by quiet beat 9
-    db_s1 = np.full((28,), -60.0)
-    db_s1[[6, 7, 8]] = -3.0
-    db_s1[18:] = -2.0
-    raw_s1 = np.zeros((28, 48), dtype=np.float64)
-    raw_s1[6, 0] = 0.30
-    raw_s1[7, 0] = 0.40
-    raw_s1[8, 0] = 0.52
-    raw_s1[18:, 0] = 0.90
-    dp_s1 = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_s1[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_s1, raw_s1, grid, b0=0, allowed_slots={0}, rms_env=_make_rms_env(grid, db_s1)
-    )
-    assert dp_s1[6, 0] >= 0.50 and dp_s1[7, 0] >= 0.50 and dp_s1[8, 0] >= 0.50
-
-    # Case E: Continuous loud suppressed intro (beats 8..19) has NO quiet tail -> rejected!
-    db_cont = np.full((28,), -60.0)
-    db_cont[8:] = -2.0
-    raw_cont = np.zeros((28, 48), dtype=np.float64)
-    raw_cont[8:20, 0] = 0.58
-    raw_cont[20:, 0] = 0.90
-    dp_cont = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_cont[20:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_cont,
-        raw_cont,
-        grid,
-        b0=0,
-        allowed_slots={0},
-        rms_env=_make_rms_env(grid, db_cont),
-    )
-    assert dp_cont[8, 0] < 0.0
-
-    # Case F: Tail beat active (>= 0.18) immediately after 3-beep run -> rejected!
-    raw_tail = raw_a.copy()
-    raw_tail[13, 0] = 0.25
-    dp_tail = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_tail[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_tail,
-        raw_tail,
-        grid,
-        b0=0,
-        allowed_slots={0},
-        rms_env=_make_rms_env(grid, db_a),
-    )
-    assert dp_tail[8, 0] < 0.0
-
-    # Case G: Non-isolated step=2 (inter-beat 9 has max_p >= 0.18) -> rejected!
-    raw_ni = raw_a.copy()
-    raw_ni[9, 0] = 0.19
-    dp_ni = np.full((28, 48), -1.0, dtype=np.float64)
-    dp_ni[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_ni, raw_ni, grid, b0=0, allowed_slots={0}, rms_env=_make_rms_env(grid, db_a)
-    )
-    assert dp_ni[8, 0] < 0.0
-
-
-def test_decode_probs_with_fallback_integrates_fold_bridge_and_beep_rescue() -> None:
-    """End-to-end decode_probs_with_fallback exercises folding, gap bridge, and beep rescue."""
-    grid = _make_grid(28)
-    db = np.full((28,), -60.0)
-    db[[6, 8, 10]] = -3.0
-    db[16:] = -2.0
-    rms_env = _make_rms_env(grid, db)
-    probs = np.zeros((28, 48), dtype=np.float32)
-    probs[6, 0] = 0.28
-    probs[8, 0] = 0.34
-    probs[10, 0] = 0.52
+def test_decode_probs_with_fallback_integrates_fold_and_bridge() -> None:
+    """End-to-end decode_probs_with_fallback exercises folding and mid-intro gap bridge."""
+    grid = _make_grid(24)
+    rms_env = _make_rms_env(grid, np.full((24,), -3.0))
+    probs = np.zeros((24, 48), dtype=np.float32)
+    probs[1, 0] = 0.80
+    probs[2, 0] = 0.78
+    probs[3:8, 0] = 0.48
+    probs[8, 0] = 0.82
     probs[18, 0] = 0.90
     # Swung vocal note at beat 20: p[36]=0.26, p[39]=0.54
     probs[20, 36] = 0.26
@@ -443,12 +304,10 @@ def test_decode_probs_with_fallback_integrates_fold_bridge_and_beep_rescue() -> 
         s1_intro_threshold=0.65,
         rms_env=rms_env,
     )
-    # 3 rescued beeps (beats 6, 8, 10) + beat 18 + folded swung note at beat 20.75
+    # Beats 1..8 (bridged across 3..7) + beat 18 + folded swung note at beat 20.75
     expected = np.array(
         [
-            float(grid.beat_times[6]),
-            float(grid.beat_times[8]),
-            float(grid.beat_times[10]),
+            *[float(grid.beat_times[b]) for b in range(1, 9)],
             float(grid.beat_times[18]),
             float(grid.beat_times[20]) + 0.75 * 0.5,
         ],
@@ -457,7 +316,7 @@ def test_decode_probs_with_fallback_integrates_fold_bridge_and_beep_rescue() -> 
     np.testing.assert_allclose(times, expected, atol=1e-6)
 
     # Non-dyadic float32 threshold (0.505 rounds down to 0.504999995 in float32):
-    # nextafter floor ensures rescued beeps & bridged intro survive decode >= 0.505.
+    # nextafter floor ensures bridged intro beats survive decode >= 0.505.
     times_505 = decoding.decode_probs_with_fallback(
         probs,
         grid,
@@ -550,31 +409,15 @@ def test_audit_hardening_valley_boundary_nonfinite_disallowed_and_bounds() -> No
     intro_and_slot_rescue.bridge_mid_intro_gaps(
         dp_g, raw_g, grid, b0=30, b1=40, allowed_slots={0}, rms_env=rms_loud
     )
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_g, raw_g, grid, b0=30, allowed_slots={0}, rms_env=rms_loud
+    # Opening beat downbeat restore when earliest active slot is off-downbeat (first_s > 0)
+    raw_open = np.zeros((20, 48), dtype=np.float64)
+    raw_open[1, 0] = 0.55
+    raw_open[1, 24] = 0.80
+    dp_open = np.where(raw_open >= 0.65, raw_open, -1.0)
+    intro_and_slot_rescue.bridge_mid_intro_gaps(
+        dp_open, raw_open, grid, b0=0, b1=16, allowed_slots={0, 24}, rms_env=rms_loud
     )
-    # Negative b0 + NaN decode_probs value in rescued beep slot handled safely
-    grid_b = _make_grid(24)
-    db_b = np.full((24,), -60.0)
-    db_b[[6, 8, 10]] = -3.0
-    db_b[16:] = -2.0
-    raw_b = np.zeros((24, 48), dtype=np.float64)
-    raw_b[6, 0] = 0.30
-    raw_b[8, 0] = 0.35
-    raw_b[10, 0] = 0.52
-    raw_b[18:, 0] = 0.90
-    dp_b = np.full((24, 48), -1.0, dtype=np.float64)
-    dp_b[6, 0] = np.nan
-    dp_b[18:, 0] = 0.90
-    intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-        dp_b,
-        raw_b,
-        grid_b,
-        b0=-2,
-        allowed_slots={0},
-        rms_env=_make_rms_env(grid_b, db_b),
-    )
-    assert dp_b[6, 0] >= 0.50 and dp_b[8, 0] >= 0.50 and dp_b[10, 0] >= 0.50
+    assert dp_open[1, 0] >= 0.55
 
 
 def test_track_a_short_gap_leading_edge_and_sibling_intro_rescue() -> None:
@@ -585,6 +428,12 @@ def test_track_a_short_gap_leading_edge_and_sibling_intro_rescue() -> None:
     # 1. count_active_intro_beats: empty/invalid range, out-of-range times, dedup same beat
     assert (
         intro_and_slot_rescue.count_active_intro_beats(np.array([]), grid, b0=0, b1=16)
+        == 0
+    )
+    assert (
+        intro_and_slot_rescue.count_active_intro_beats(
+            np.array([0.5]), grid, b0=5, b1=2
+        )
         == 0
     )
     assert (

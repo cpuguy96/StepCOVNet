@@ -26,7 +26,7 @@ from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import member_cache as stage1_member_cache
-from stepcovnet.stage2 import kind_planner, weight_int8
+from stepcovnet.stage2 import weight_int8
 from stepcovnet.stage2.evaluation import sampling
 
 __all__ = [
@@ -781,10 +781,7 @@ def _cli_slot_probs_scope(
     phase1_cleaned = False
     try:
         if needs_s1_gpu:
-            offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            released_planners = kind_planner.release_cached_kind_planners()
-            if offloaded_s2 or released_planners > 0:
-                watchdog.release_cuda_stage_cache(device)
+            offloaded_s2 = stage_helpers.offload_stage2_for_phase1(arrow_model, device)
             moved_onset_to_cuda = True
             stage_helpers.set_onset_model_device(onset_model, device)
         slot_probs = _resolve_slot_probs_for_cli(

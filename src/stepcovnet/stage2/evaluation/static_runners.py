@@ -562,15 +562,24 @@ def evict_stale_fused_runners(
         gc.collect()
         if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
-        critically_low = not _has_vram_headroom(
-            device, min_free_gb=1.0, max_reserved_frac=0.85
-        )
-        if evicted_compiled and critically_low:
-            with contextlib.suppress(Exception):
-                torch.compiler.reset()
-            gc.collect()
-            if device.type == "cuda" and torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        if evicted_compiled:
+            snap = cuda_vram_snapshot(device)
+            critically_low = snap is not None and (
+                snap[2] < 1.0 or (snap[3] > 0.0 and (snap[1] / snap[3]) > 0.85)
+            )
+            constrained_compiled_leak = (
+                active_key is None
+                and not loaded_models
+                and snap is not None
+                and snap[3] <= 10.5
+                and snap[0] >= 0.4
+            )
+            if critically_low or constrained_compiled_leak:
+                with contextlib.suppress(Exception):
+                    torch.compiler.reset()
+                gc.collect()
+                if device.type == "cuda" and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
     return evicted_fused + evicted_static
 
 

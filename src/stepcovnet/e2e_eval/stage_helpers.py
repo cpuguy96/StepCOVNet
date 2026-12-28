@@ -20,6 +20,8 @@ from stepcovnet.stage1 import inference as onset_models
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import ensemble as stage1_ensemble
 from stepcovnet.stage1.inference import member_cache as stage1_member_cache
+from stepcovnet.stage2 import kind_planner
+from stepcovnet.stage2.evaluation import static_runners
 
 
 def resolve_grid_for_mode(
@@ -648,6 +650,18 @@ compute_bucket_step_totals = stage2_packing.compute_bucket_step_totals
 should_compile_step_inductor = stage2_packing.should_compile_step_inductor
 
 
+def offload_stage2_for_phase1(arrow_model: Any, target_device: Any) -> bool:
+    """Release kind planners, Stage-2 weights, and orphaned fused CUDA runners before Phase-1."""
+    released_planners = kind_planner.release_cached_kind_planners()
+    offloaded_stage2 = set_arrow_model_device(arrow_model, "cpu")
+    evicted_fused = static_runners.evict_stale_fused_runners(
+        None, (), device=target_device, evict_static=False
+    )
+    if released_planners > 0 or offloaded_stage2 or evicted_fused > 0:
+        watchdog_mod.release_cuda_stage_cache(target_device)
+    return offloaded_stage2
+
+
 def phase1_is_fully_cached(
     song_groups: collections.abc.Sequence[types.E2eSongGroup],
     *,
@@ -1044,6 +1058,7 @@ def resolve_phase1_for_songs(
 
 __all__ = [
     "group_phase2_superbatches",
+    "offload_stage2_for_phase1",
     "phase1_is_fully_cached",
     "release_beat_this_cuda_cache",
     "release_hdemucs_cuda_cache",

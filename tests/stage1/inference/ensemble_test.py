@@ -45,6 +45,41 @@ def test_shared_inputs_cache_and_vram_caps() -> None:
         ensemble.make_shared_inputs_cache(fake_cuda, total_vram_bytes=24 * 1024**3)
         == {}
     )
+    # Axial2D uses tighter beat budget (384 vs 1024) on <=10 GiB GPUs to avoid WDDM paging.
+    ax_stub = ensemble.axial2d.Stage1Axial2DNet.__new__(
+        ensemble.axial2d.Stage1Axial2DNet
+    )
+    ax_compiled = types.SimpleNamespace(_orig_mod=ax_stub)
+    assert (
+        ensemble._resolve_pack_inference_batch_size(
+            5, 400, fake_cuda, total_vram_bytes=8 * 1024**3
+        )
+        == 2
+    )
+    assert (
+        ensemble._resolve_pack_inference_batch_size(
+            5, 400, fake_cuda, member_model=ax_stub, total_vram_bytes=8 * 1024**3
+        )
+        == 1
+    )
+    assert (
+        ensemble._resolve_pack_inference_batch_size(
+            5, 384, fake_cuda, member_model=ax_compiled, total_vram_bytes=10 * 1024**3
+        )
+        == 1
+    )
+    assert (
+        ensemble._resolve_pack_inference_batch_size(
+            5, 160, fake_cuda, member_model=ax_compiled, total_vram_bytes=8 * 1024**3
+        )
+        == 2
+    )
+    assert (
+        ensemble._resolve_pack_inference_batch_size(
+            5, 400, fake_cuda, member_model=ax_stub, total_vram_bytes=24 * 1024**3
+        )
+        == 5
+    )
     # Exception path in torch.cuda.get_device_properties
     with mock.patch.object(
         torch.cuda,

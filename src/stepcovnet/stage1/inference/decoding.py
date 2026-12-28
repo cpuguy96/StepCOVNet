@@ -912,15 +912,6 @@ def decode_probs_with_fallback(
                 sibling_intro_active=sibling_intro_active,
                 leading_silent_beats=max(0, int(s1_intro_offset_beats)),
             )
-            intro_and_slot_rescue.rescue_periodic_prestart_beeps(
-                decode_probs,
-                raw_work,
-                grid,
-                b0=b0,
-                allowed_slots=allowed_slots,
-                rms_env=rms_env,
-                threshold=threshold,
-            )
     if s1_gap4_nms_prob_cap > 0.0 and work_probs.ndim == 2 and work_probs.size > 0:
         valid_mask = _build_valid_slot_mask(
             (int(work_probs.shape[0]), int(work_probs.shape[1])),

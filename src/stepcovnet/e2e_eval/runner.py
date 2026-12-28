@@ -223,10 +223,9 @@ def evaluate_e2e_pipeline(
     )
     try:
         if needs_phase1_gpu:
-            offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            released_planners = kind_planner.release_cached_kind_planners()
-            if offloaded_stage2 or released_planners > 0:
-                watchdog_mod.release_cuda_stage_cache(target_device)
+            offloaded_stage2 = stage_helpers.offload_stage2_for_phase1(
+                arrow_model, target_device
+            )
             moved_onset_to_cuda = True
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
@@ -559,10 +558,9 @@ def evaluate_e2e_decoding_sweep(
     )
     try:
         if needs_phase1_gpu:
-            offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
-            released_planners = kind_planner.release_cached_kind_planners()
-            if offloaded_stage2 or released_planners > 0:
-                watchdog_mod.release_cuda_stage_cache(target_device)
+            offloaded_stage2 = stage_helpers.offload_stage2_for_phase1(
+                arrow_model, target_device
+            )
             moved_onset_to_cuda = True
             stage_helpers.set_onset_model_device(onset_model, target_device)
         sweep_phase1_kw: dict[str, Any] = {}
