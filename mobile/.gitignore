@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Synced assets (copied by scripts/sync-mobile-assets.mjs)
+public/samples/
+public/icon.png
+
+# Local env & secrets
+.env
+.env.local
+.env.*.local
+*.jks
+*.keystore
+
+# Android build artifacts & generated Capacitor web bundle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/capacitor-cordova-android-plugins/
+android/.idea/
+*.iml
+
+# Misc
+.DS_Store
+Thumbs.db

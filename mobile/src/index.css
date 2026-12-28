@@ -1,0 +1,196 @@
+@import "tailwindcss";
+@source "../../web/src/components/chart";
+
+:root {
+  --sc-bg: #06080c;
+  --sc-surface: rgba(13, 17, 27, 0.88);
+  --sc-surface-solid: #0c1019;
+  --sc-surface-elev: #131927;
+  --sc-border: rgba(255, 255, 255, 0.09);
+  --sc-border-strong: rgba(255, 255, 255, 0.14);
+  --sc-text: #f8fafc;
+  --sc-muted: #94a3b8;
+  --sc-crimson: #ff3b5c;
+  --sc-blue: #3b82f6;
+  --sc-cyan: #38bdf8;
+  --sc-violet: #a855f7;
+  --sc-amber: #f59e0b;
+  --sc-emerald: #10b981;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  color-scheme: dark;
+  background-color: var(--sc-bg);
+  color: var(--sc-text);
+  font-family:
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+}
+
+body {
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sc-display {
+  font-family:
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}
+
+.sc-mono {
+  font-family:
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-stage-bg {
+  background-color: var(--sc-bg);
+  background-image: radial-gradient(
+    80% 340px at 50% -60px,
+    rgba(56, 189, 248, 0.07),
+    transparent
+  );
+}
+
+.sc-card {
+  background: var(--sc-surface);
+  border: 1px solid var(--sc-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+.sc-card-elev {
+  background-color: var(--sc-surface-elev);
+  border: 1px solid var(--sc-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.btn-accent {
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
+  border: 1px solid rgba(125, 211, 252, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 4px 14px -4px rgba(29, 78, 216, 0.48);
+  transition:
+    filter 140ms ease,
+    transform 100ms ease;
+}
+
+.btn-accent:active {
+  transform: scale(0.985);
+}
+
+.btn-accent:disabled {
+  opacity: 0.5;
+}
+
+/* Precision range sliders (matching StepCOVNet web & desktop) */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.14);
+  height: 4px;
+  border-radius: 9999px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #f8fafc;
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #f8fafc;
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
+}
+
+input[type="range"].sc-volume-range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+input[type="range"].sc-seek-range {
+  background: transparent;
+  height: 28px;
+  border-radius: 0;
+  touch-action: none;
+}
+
+input[type="range"].sc-seek-range::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 14px;
+}
+
+input[type="range"].sc-seek-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+}
+
+.sc-touch-pad {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sc-scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
+}
+
+.pb-safe-nav {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+:where(a, button, input, select):focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

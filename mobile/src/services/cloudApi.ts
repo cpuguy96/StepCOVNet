@@ -1,0 +1,318 @@
+import { requestPlayIntegrityToken } from "./playIntegrity";
+
+export interface ChallengeResponse {
+  nonce: string;
+  expires_in_sec: number;
+}
+
+export interface CreateJobResponse {
+  job_id: string;
+}
+
+export interface JobPollResponse {
+  status: "queued" | "running" | "completed" | "failed";
+  stage?: number;
+  error?: string;
+  sm_text?: string;
+  title?: string;
+  bpm?: number;
+  banner_b64?: string | null;
+  background_b64?: string | null;
+  jacket_b64?: string | null;
+  jacket_filename?: string | null;
+}
+
+export interface CloudApiError extends Error {
+  status?: number;
+  code?: "quota" | "offline" | "auth" | "server" | "timeout";
+}
+
+export interface CloudClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  requestIntegrityToken?: (nonce: string) => Promise<string>;
+  /** Explicit override for unit tests only. Never pass a secret in release code. */
+  devSecretOverride?: string;
+  isReleaseBuildOverride?: boolean;
+}
+
+export const DEFAULT_API_BASE_URL = "https://stepcov.net";
+export const MAX_POLL_ATTEMPTS = 90;
+export const POLL_INTERVAL_MS = 2000;
+export const MAX_TRANSIENT_POLL_ERRORS = 3;
+
+export function getApiBaseUrl(override?: string): string {
+  const raw =
+    override ??
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) ??
+    DEFAULT_API_BASE_URL;
+  return raw.replace(/\/+$/, "");
+}
+
+/**
+ * SECURITY GUARD:
+ * When VITE_RELEASE_BUILD === "true" (Play Store .aab builds), Vite statically
+ * replaces both env vars so this branch is dead-code-eliminated from the bundle.
+ */
+export function resolveDevSecret(
+  isReleaseBuildOverride?: boolean,
+  devSecretOverride?: string,
+): string | null {
+  const isRelease =
+    isReleaseBuildOverride ?? import.meta.env.VITE_RELEASE_BUILD === "true";
+  if (isRelease) {
+    return null;
+  }
+  const secret =
+    devSecretOverride ??
+    (import.meta.env.VITE_MOBILE_DEV_SECRET as string | undefined);
+  const trimmed = secret?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function makeApiError(
+  message: string,
+  status?: number,
+  code?: CloudApiError["code"],
+): CloudApiError {
+  const err = new Error(message) as CloudApiError;
+  err.status = status;
+  err.code = code;
+  return err;
+}
+
+async function readErrorBody(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as { error?: string; detail?: string };
+    return body.error || body.detail;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function fetchMobileChallenge(
+  options: CloudClientOptions = {},
+): Promise<ChallengeResponse> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const baseUrl = getApiBaseUrl(options.baseUrl);
+  let res: Response;
+  try {
+    res = await fetchFn(`${baseUrl}/api/mobile/challenge`, {
+      method: "GET",
+      headers: {
+        "X-Client-Platform": "android",
+      },
+    });
+  } catch {
+    throw makeApiError(
+      "You appear to be offline. Connect to the internet to generate a new chart.",
+      undefined,
+      "offline",
+    );
+  }
+  if (!res.ok) {
+    const msg = await readErrorBody(res);
+    throw makeApiError(
+      msg || `Could not start verification (${res.status}). Please retry.`,
+      res.status,
+      res.status === 429 ? "quota" : "server",
+    );
+  }
+  const data = (await res.json()) as Partial<ChallengeResponse>;
+  if (!data.nonce) {
+    throw makeApiError("Server did not return a verification nonce.", res.status, "server");
+  }
+  return {
+    nonce: data.nonce,
+    expires_in_sec: typeof data.expires_in_sec === "number" ? data.expires_in_sec : 120,
+  };
+}
+
+export async function createMobileJob(
+  input: {
+    audioBlob: Blob;
+    filename: string;
+    title: string;
+    mimeType: string;
+    signal?: AbortSignal;
+  },
+  options: CloudClientOptions = {},
+): Promise<CreateJobResponse> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const baseUrl = getApiBaseUrl(options.baseUrl);
+  const devSecret = resolveDevSecret(
+    options.isReleaseBuildOverride,
+    options.devSecretOverride,
+  );
+
+  const headers: Record<string, string> = {
+    "Content-Type": input.mimeType || "application/octet-stream",
+    "X-Audio-Filename": encodeURIComponent(input.filename),
+    "X-Song-Title": encodeURIComponent(input.title),
+    "X-Client-Platform": "android",
+  };
+
+  if (devSecret) {
+    headers["X-Mobile-Dev-Secret"] = devSecret;
+  } else {
+    const challenge = await fetchMobileChallenge(options);
+    const getToken = options.requestIntegrityToken ?? requestPlayIntegrityToken;
+    const integrityToken = await getToken(challenge.nonce);
+    headers["X-Mobile-Nonce"] = challenge.nonce;
+    headers["X-Play-Integrity-Token"] = integrityToken;
+  }
+
+  let res: Response;
+  try {
+    res = await fetchFn(`${baseUrl}/api/mobile/jobs`, {
+      method: "POST",
+      headers,
+      body: input.audioBlob,
+      signal: input.signal,
+    });
+  } catch (err) {
+    if (input.signal?.aborted) throw err;
+    throw makeApiError(
+      "Could not reach stepcov.net. Check your connection and try again.",
+      undefined,
+      "offline",
+    );
+  }
+
+  if (!res.ok) {
+    const apiMsg = await readErrorBody(res);
+    if (res.status === 429) {
+      throw makeApiError(
+        apiMsg ||
+          "Daily free quota reached. You can still play all your saved offline charts and starter tracks.",
+        429,
+        "quota",
+      );
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw makeApiError(
+        apiMsg || "App verification failed. Please update StepCOVNet and retry.",
+        res.status,
+        "auth",
+      );
+    }
+    if (res.status === 503 || res.status === 404) {
+      throw makeApiError(
+        apiMsg || "Cloud generator is temporarily unavailable. Try again shortly.",
+        res.status,
+        "server",
+      );
+    }
+    throw makeApiError(
+      apiMsg || `Upload failed (${res.status}). Please retry.`,
+      res.status,
+      "server",
+    );
+  }
+
+  const body = (await res.json()) as { job_id?: string };
+  if (!body.job_id) {
+    throw makeApiError("Server did not return a job ID.", res.status, "server");
+  }
+  return { job_id: body.job_id };
+}
+
+export async function getMobileJobStatus(
+  jobId: string,
+  options: CloudClientOptions = {},
+  signal?: AbortSignal,
+): Promise<JobPollResponse> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const baseUrl = getApiBaseUrl(options.baseUrl);
+  let res: Response;
+  try {
+    res = await fetchFn(
+      `${baseUrl}/api/mobile/jobs/${encodeURIComponent(jobId)}`,
+      {
+        method: "GET",
+        headers: { "X-Client-Platform": "android" },
+        signal,
+      },
+    );
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw makeApiError(
+      "Lost connection while checking chart status.",
+      undefined,
+      "offline",
+    );
+  }
+  if (!res.ok) {
+    const apiMsg = await readErrorBody(res);
+    throw makeApiError(
+      apiMsg || `Status check failed (${res.status}).`,
+      res.status,
+      res.status === 429 ? "quota" : "server",
+    );
+  }
+  return (await res.json()) as JobPollResponse;
+}
+
+export async function pollMobileJobUntilDone(
+  jobId: string,
+  options: CloudClientOptions & {
+    signal?: AbortSignal;
+    onProgress?: (info: { attempt: number; status: JobPollResponse["status"]; stage?: number }) => void;
+    pollIntervalMs?: number;
+    maxAttempts?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<JobPollResponse> {
+  const maxAttempts = options.maxAttempts ?? MAX_POLL_ATTEMPTS;
+  const intervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+  const sleep =
+    options.sleepFn ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  let transientErrors = 0;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (options.signal?.aborted) {
+      throw new Error("Cancelled");
+    }
+    if (attempt > 0) {
+      await sleep(intervalMs);
+      if (options.signal?.aborted) {
+        throw new Error("Cancelled");
+      }
+    }
+
+    let poll: JobPollResponse;
+    try {
+      poll = await getMobileJobStatus(jobId, options, options.signal);
+    } catch (err) {
+      if (options.signal?.aborted) throw err;
+      const apiErr = err as CloudApiError;
+      const isTransient = apiErr.code === "offline" || (apiErr.status !== undefined && apiErr.status >= 500);
+      if (isTransient && transientErrors < MAX_TRANSIENT_POLL_ERRORS - 1) {
+        transientErrors += 1;
+        continue;
+      }
+      throw err;
+    }
+
+    transientErrors = 0;
+    options.onProgress?.({ attempt, status: poll.status, stage: poll.stage });
+
+    if (poll.status === "failed") {
+      throw makeApiError(poll.error || "Chart generation failed.", undefined, "server");
+    }
+    if (poll.status === "completed") {
+      if (!poll.sm_text) {
+        throw makeApiError("Server returned an empty chart.", undefined, "server");
+      }
+      return poll;
+    }
+  }
+
+  throw makeApiError(
+    "Generation timed out after 3 minutes. Check your connection or try again.",
+    undefined,
+    "timeout",
+  );
+}
