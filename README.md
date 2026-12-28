@@ -138,31 +138,57 @@ Convert raw StepMania packs under `data/raw_data/` into JSON manifests (see [DAT
 
 ```bash
 pip install -e .
-python scripts/preprocess_dataset.py --input-dir data/raw_data --output-dir data/final_data --workers 8
-python scripts/build_training_index.py --output-dir data/final_data --overwrite
+
+python scripts/preprocess_dataset.py \
+  --input-dir data/raw_data \
+  --output-dir data/final_data \
+  --workers 8
+
+python scripts/build_training_index.py \
+  --output-dir data/final_data \
+  --overwrite
 ```
 
 ### 2. Extract Audio Features
 
 ```bash
-python scripts/extract_mert_features.py --training_index_path data/final_data/training_index.json --beside_audio --device cuda --skip_existing
-python scripts/extract_beat_this_features.py --training_index_path data/final_data/training_index.json --device cuda --skip_existing
-python scripts/extract_stems48_features.py --training_index_paths data/final_data/training_index.json --device cuda --skip_existing
+python scripts/extract_mert_features.py \
+  --training_index_path data/final_data/training_index.json \
+  --beside_audio --device cuda --skip_existing
+
+python scripts/extract_beat_this_features.py \
+  --training_index_path data/final_data/training_index.json \
+  --device cuda --skip_existing
+
+python scripts/extract_stems48_features.py \
+  --training_index_paths data/final_data/training_index.json \
+  --device cuda --skip_existing
 ```
 
 ### 3. Train & Evaluate Models
 
 ```bash
 # Stage 1: Step timing
-python scripts/train_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json
-python scripts/eval_itgpt_placement.py --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json --diagnose_grounding
+python scripts/train_itgpt_placement.py \
+  --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json
+
+python scripts/eval_itgpt_placement.py \
+  --config configs/baselines/itgpt_mert_placement_fraxtil_orig_128ep.json \
+  --diagnose_grounding
 
 # Stage 2: Arrow selection
-python scripts/train_selection.py --config configs/baselines/ddc_selection_256u_allpad_plateau80.json
-python scripts/eval_selection.py --checkpoint models/selection/.../best.pt --diagnose_grounding --diagnose_freerun
+python scripts/train_selection.py \
+  --config configs/baselines/ddc_selection_256u_allpad_plateau80.json
+
+python scripts/eval_selection.py \
+  --checkpoint models/selection/.../best.pt \
+  --diagnose_grounding --diagnose_freerun
 
 # End-to-end audio-to-chart benchmark
-python scripts/eval_e2e_charts.py --training_index_paths data/final_data/training_index.json --split val --output experiments/e2e/eval_check/eval_e2e.json
+python scripts/eval_e2e_charts.py \
+  --training_index_paths data/final_data/training_index.json \
+  --split val \
+  --output experiments/e2e/eval_check/eval_e2e.json
 ```
 
 Browse `configs/` for curated presets and `docs/research/` for experiment notes and benchmarks.
@@ -183,37 +209,37 @@ Pass `--tpu V5E1` with `--extra-args "--device tpu"` to target Colab TPUs.
 
 ```text
 StepCOVNet/
-├── AGENTS.md                   # Agent & docs entry point
-├── LICENSE                     # Apache 2.0 license
+├── AGENTS.md           # Agent & docs entry point
+├── LICENSE             # Apache 2.0 license
 ├── README.md
-├── pre_submit.py               # Local CI checks (ruff, pyright, pytest, notebooks)
-├── configs/                    # JSON experiment, eval, CI & generation presets (`champion`, `fast`)
-├── deploy/modal/               # Serverless Modal GPU backend for web chart generation
-├── docs/                       # Architecture docs, distribution guides & research notes
-├── notebooks/                  # Google Colab chart generator & pipeline demo notebooks
-├── paper/                      # Camera-ready LaTeX manuscript, figures & compiled `main.pdf`
-├── resources/                  # Brand marks, icons, demo GIF & architecture diagram
-├── scripts/                    # Thin CLI launchers (generate, preprocess, train, eval, colab)
-├── tools/                      # Dev & release utilities (`ci/`, `agent/`, `campaign/`, `research/`, installers)
-├── web/                        # Public Astro site (`web/src/`), chart player (`web/src/components/chart/`), Cloudflare Worker (`web/worker/`), Desktop Studio UI (`web/desktop/`)
+├── pre_submit.py       # Local CI checks (ruff, pyright, pytest, notebooks)
+├── configs/            # Experiment, eval, CI & generation presets
+├── deploy/modal/       # Serverless Modal GPU backend for web studio
+├── docs/               # Architecture, distribution & research docs
+├── notebooks/          # Google Colab generator & pipeline demo notebooks
+├── paper/              # LaTeX manuscript, figures & compiled `main.pdf`
+├── resources/          # Brand marks, icons, demo GIF & architecture SVG
+├── scripts/            # Thin CLI launchers (generate, train, eval, colab)
+├── tools/              # Dev/release utilities (`ci/`, `research/`, etc.)
+├── web/                # Astro site, chart player, Worker & Desktop UI
 ├── src/stepcovnet/
-│   ├── baselines/              # Frozen DDC & DDCL placement baselines
-│   ├── beat_tracking/          # BeatGrid, Beat This! & librosa backends, lattice & snapping
-│   ├── core/                   # Zero-internal-dep primitives, metrics, OOD firewall & audio cache
-│   ├── dataset_prep/           # Raw pack preprocessing, timing conversion & manifests
-│   ├── desktop/                # Desktop Studio pywebview backend & bundled `ui_dist/`
-│   ├── e2e_eval/               # End-to-end evaluation, `audits/`, `forensics/` & `sweeps/`
-│   ├── generator/              # End-to-end .sm / folder / .txt export, `pack_art/`, CLI & presets
-│   ├── musicality/             # Reference-free choreography & audio-coupled musicality metrics
-│   ├── nn/                     # Shared PyTorch building blocks (RMSNorm, Transformer, GLA, DeltaNet)
-│   ├── onset_events/           # Onset timing matching & F1 metrics
-│   ├── runtime/                # Shared CUDA / TPU / MPS / CPU & compile helpers
-│   ├── slot48/                 # Shared 48-slot beat-grid caching, feature extractors, pack audit & eval
-│   ├── ssl/                    # Self-supervised audio feature extraction & caching
-│   ├── stacking/               # Stage-2 ensembling & causal GRU meta-stacker
-│   ├── stage1/                 # Stage-1 step placement models & trainers
-│   └── stage2/                 # Stage-2 arrow selection models, `kind_planner/`, `rloo/`, decoding & playability
-└── tests/                      # Unit & integration tests mirroring `src/`, `tools/`, `deploy/` & `scripts/`
+│   ├── baselines/      # Frozen DDC & DDCL placement baselines
+│   ├── beat_tracking/  # BeatGrid, Beat This! & librosa tracking/snapping
+│   ├── core/           # Core primitives, metrics, OOD firewall & cache
+│   ├── dataset_prep/   # Raw pack preprocessing, timing & manifests
+│   ├── desktop/        # Desktop Studio pywebview backend & `ui_dist/`
+│   ├── e2e_eval/       # End-to-end evaluation, audits, forensics & sweeps
+│   ├── generator/      # .sm / folder / .txt export, `pack_art/` & CLI
+│   ├── musicality/     # Reference-free choreography & musicality metrics
+│   ├── nn/             # Shared PyTorch blocks (Transformer, GLA, DeltaNet)
+│   ├── onset_events/   # Onset timing matching & F1 metrics
+│   ├── runtime/        # Shared CUDA / TPU / MPS / CPU & compile helpers
+│   ├── slot48/         # 48-slot beat-grid caching, extractors & eval
+│   ├── ssl/            # Self-supervised audio feature extraction & cache
+│   ├── stacking/       # Stage-2 ensembling & causal GRU meta-stacker
+│   ├── stage1/         # Stage-1 step placement models & trainers
+│   └── stage2/         # Stage-2 arrow selection, `kind_planner/` & `rloo/`
+└── tests/              # Unit & integration tests mirroring the repo
 ```
 
 **Area READMEs:** [Package Architecture](src/stepcovnet/README.md) · [Web & Desktop UI](web/README.md) · [Paper](paper/README.md) · [Scripts](scripts/README.md) · [Configs](configs/README.md) · [Tools](tools/README.md) · [Tests](tests/README.md) · [Docs](docs/README.md) · [Research Log](docs/research/README.md) · [Notebooks](notebooks/README.md) · [Modal Backend](deploy/modal/README.md) · [Resources](resources/README.md)
@@ -225,9 +251,9 @@ StepCOVNet/
 Contributions are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for development setup, architecture DAG boundaries, code style, and testing guidelines. Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
 
 ```bash
-python pre_submit.py --fast                     # Quick static checks (ruff, pyright, mock hygiene)
-python pre_submit.py --skip-install --no-cov    # Full CI mirror before push
-python scripts/install_git_hooks.py             # Tracked pre-push CI parity hook
+python pre_submit.py --fast                   # Static checks (ruff, pyright)
+python pre_submit.py --skip-install --no-cov  # Full CI mirror before push
+python scripts/install_git_hooks.py           # Tracked pre-push CI parity hook
 ```
 
 ## Credits
