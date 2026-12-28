@@ -738,7 +738,9 @@ class MsStorePublishTest(unittest.TestCase):
                 ),
                 mock.patch("sys.stdout", stdout_live),
             ):
-                rc_live = ms_store_publish.main(["--msix", str(msix), "--no-wait"])
+                rc_live = ms_store_publish.main(
+                    ["--msix", str(msix), "--version", "2.1.1", "--no-wait"]
+                )
             self.assertEqual(rc_live, 0)
             self.assertIn(
                 "Submitted StepCOVNet-2.1.1-windows-x64.msix", stdout_live.getvalue()

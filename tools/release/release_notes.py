@@ -10,6 +10,8 @@ import pathlib
 import re
 import subprocess
 
+from tools.release import ms_store_payload
+
 _BYTES_PER_MIB: float = 1024.0 * 1024.0
 _GIT_TIMEOUT_SEC: float = 30.0
 _DEFAULT_MAX_FALLBACK_COMMITS: int = 20
@@ -354,6 +356,7 @@ def render_release_notes(
     commits: collections.abc.Sequence[CommitEntry],
     compare_base_sha: str | None,
     range_summary: str,
+    highlights: str = "",
     max_listed_commits: int = _DEFAULT_MAX_LISTED_COMMITS,
 ) -> str:
     """Render structured, human-readable GitHub Release Markdown notes.
@@ -402,10 +405,15 @@ def render_release_notes(
             f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** into **Applications**. "
             f"On **Linux**, make `StepCOVNet{suffix}-x86_64.AppImage` executable (`chmod +x`) and run it "
             "(self-contained offline CPU runtime; opt into NVIDIA GPU acceleration via `--gpu` or Models). "
-            "On Windows and macOS, first launch installs an isolated Python 3.13 + CPU runtime (optional NVIDIA GPU "
-            "acceleration can be enabled during setup or in Models); subsequent launches run 100% offline.",
+            "On Windows and macOS, first launch sets up an isolated Python 3.13 + CPU runtime once "
+            "(optional NVIDIA GPU acceleration can be enabled during setup or in Models); future app updates "
+            "apply in seconds without re-downloading PyTorch, and subsequent launches run 100% offline.",
         ]
     )
+
+    clean_highlights = str(highlights or "").strip()
+    if clean_highlights:
+        lines.extend(["", "### Highlights", "", clean_highlights])
 
     if assets:
         lines.extend(
@@ -525,6 +533,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max recent commits when no previous tag exists.",
     )
     parser.add_argument(
+        "--store-listing",
+        default=None,
+        help="Optional Store listing JSON file supplying curated '### Highlights' for stable releases.",
+    )
+    parser.add_argument(
         "--output",
         default=None,
         help="Write Markdown notes to this file instead of stdout.",
@@ -555,6 +568,13 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         if args.assets_dir
         else []
     )
+    highlights = ""
+    if args.store_listing and str(args.channel) == "stable":
+        listing_path = pathlib.Path(args.store_listing)
+        if listing_path.is_file():
+            highlights = ms_store_payload.load_store_listing(
+                listing_path, version=str(args.version)
+            ).release_notes
     notes = render_release_notes(
         channel=str(args.channel),
         version=str(args.version),
@@ -565,6 +585,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         commits=commits,
         compare_base_sha=compare_base,
         range_summary=range_summary,
+        highlights=highlights,
     )
     if args.output:
         out_path = pathlib.Path(args.output)

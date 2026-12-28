@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "default_locale": "en-us",
+  "locales": {
+    "en-us": {
+      "description": "Turn any song in your music library into a complete, playable 4-panel dance chart pack for StepMania, ITGmania, and Project OutFox.\n\nDrop in an MP3, WAV, OGG, FLAC, or M4A track and StepCOVNet Studio builds all five difficulties (Beginner, Easy, Medium, Hard, and Challenge), synced to the beat and designed for comfortable two-foot play without awkward twists or impossible patterns.\n\nWatch or Play Along right inside the studio with your keyboard or dance pad before exporting. Check the Groove Radar and step stats, fine-tune audio sync, customize your song title, artist, and Cover, Banner, or Background artwork, or drop multiple songs into Batch mode to build a full pack in one go.\n\nEverything runs locally on your PC with no accounts, cloud uploads, or telemetry. Pick Fast mode for quick drafts or Best mode for top chart quality, with optional NVIDIA GPU acceleration for faster generation.",
+      "features": [
+        "Generate complete 5-difficulty StepMania (.sm) chart packs (Beginner through Challenge) from MP3, WAV, OGG, FLAC, or M4A audio",
+        "Built-in Watch preview and interactive Play Along stage with keyboard and dance pad / gamepad support",
+        "Natural two-foot choreography with Groove Radar balance, step breakdown, and playability checks",
+        "Customize song title, artist, sync offset, and Cover, Banner, and Background artwork before exporting",
+        "Batch mode for generating multi-song packs at once, plus a Recent history to jump back into earlier charts",
+        "Choose Fast mode for quick previews or Best mode for maximum chart polish",
+        "Runs 100% locally on your PC with optional NVIDIA GPU acceleration, no account required, and zero telemetry"
+      ],
+      "release_notes": {
+        "2.2.0": "StepCOVNet Studio 2.2 brings a cleaner workspace, full artwork and metadata editing, and smoother chart playability:\n\n- Edit Chart Info modal: update song title, artist, audio sync offset, and Cover, Banner, and Background artwork in one place without shifting your workspace, with automatic artwork detection for existing StepMania folders.\n- Redesigned hardware controls: inspect live GPU and memory usage, switch between GPU and CPU, or unload models directly from the top bar, plus a new Console Logs viewer under the Help (?) menu.\n- Improved Batch and Recent workflows: click any completed song in Batch or Recent to open and play it right in Studio, keep unsaved previews in Recent without accidental overwrites, and pick a dedicated Batch output folder.\n- Smoother, cleaner interface: standardized tooltips, a larger Groove Radar and readable metrics on compact windows, automatic 1 GB cache management, and a guided walkthrough that stays out of your way once completed.\n- Better chart playability: refined two-foot step rules for more comfortable patterns across all five difficulties."
+      }
+    }
+  }
+}

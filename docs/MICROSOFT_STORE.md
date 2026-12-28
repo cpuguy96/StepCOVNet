@@ -8,6 +8,8 @@ When submitted to the Microsoft Store, Microsoft re-signs the MSIX package with 
 
 Because Windows installs MSIX packages under read-only `C:\Program Files\WindowsApps\...`, the MSIX-mode `StepCOVNet.exe` launcher keeps bundled files read-only inside the package directory (`$STEPCOVNET_BUNDLE_ROOT`) and stores the isolated Python `.venv`, cached weights, and user models under per-user `%LocalAppData%\StepCOVNet` (MSIX-virtualized AppData).
 
+When the Microsoft Store delivers an app update, Windows preserves `%LocalAppData%\StepCOVNet`. As long as the Python minor version and desktop requirements are unchanged, the launcher automatically keeps your existing CPU/GPU PyTorch runtime and downloaded models intact and applies only the updated local `stepcovnet` wheel in seconds without re-running first-time setup.
+
 ## Store Product Identity (Configured Defaults)
 
 The workflow and [`tools/release/windows_msix_manifest.py`](../tools/release/windows_msix_manifest.py) default to the reserved Microsoft Store identity for **StepCOVNet Studio** (overridable via GitHub Repository Variables):
@@ -40,18 +42,29 @@ Partner Center requires the **first** submission to be published manually in the
 Once the 3 secrets above are configured, shipping a new update to GitHub Releases **and** the Microsoft Store takes one version bump + tag push:
 
 ```bash
-# 1. Bump [project].version in pyproject.toml (e.g. 2.1.0 -> 2.1.1) and commit on master
+# 1. Bump [project].version in pyproject.toml (e.g. 2.2.0 -> 2.2.1), add curated
+#    player-facing notes under locales.en-us.release_notes in configs/release/ms_store_listing.json,
+#    and commit on master
 # 2. Push the matching vX.Y.Z tag:
-git tag v2.1.1
-git push origin v2.1.1
+git tag v2.2.1
+git push origin v2.2.1
 ```
 
 GitHub Actions (`Build Portable Desktop Bundles`) automatically:
 
-1. Verifies the `vX.Y.Z` tag matches `[project].version` in `pyproject.toml` (preventing duplicate Store package versions).
-2. Builds all desktop bundles (`StepCOVNet-Setup-windows-x64.exe`, `StepCOVNet-windows-x64.msix`, macOS `.dmg`, Linux `.AppImage`, and portable ZIPs) and updates the `stable` GitHub Release.
-3. Clones the last published Partner Center submission, swaps in the newly built `StepCOVNet-X.Y.Z-windows-x64.msix`, populates *What's new in this version* from the generated changelog, uploads the package ZIP to Azure Blob Storage, commits the submission, and polls until Partner Center enters `PreProcessing` / certification.
+1. Verifies the `vX.Y.Z` tag matches `[project].version` in `pyproject.toml` and validates `configs/release/ms_store_listing.json` (Store character caps and zero internal repo/CI/research leaks).
+2. Builds all desktop bundles (`StepCOVNet-Setup-windows-x64.exe`, `StepCOVNet-windows-x64.msix`, macOS `.dmg`, Linux `.AppImage`, and portable ZIPs) and updates the `stable` GitHub Release with curated Highlights.
+3. Clones the last published Partner Center submission, swaps in the newly built `StepCOVNet-X.Y.Z-windows-x64.msix`, syncs `description`, `features`, and curated *What's new in this version* copy from [`configs/release/ms_store_listing.json`](../configs/release/ms_store_listing.json), uploads the package ZIP to Azure Blob Storage, commits the submission, and polls until Partner Center enters `PreProcessing` / certification.
 4. Once Microsoft's automated certification completes, the Microsoft Store pushes the update automatically to all existing users (usually within hours).
+
+To refresh Store `description`, `features`, or *What's new* copy without shipping a new `.msix` binary, run a metadata-only submission once the previous submission is published:
+
+```bash
+python3 -m tools.release.ms_store_publish \
+  --metadata-only \
+  --listing-file configs/release/ms_store_listing.json \
+  --version 2.2.0
+```
 
 You can also trigger the same pipeline manually from **Actions → Build Portable Desktop Bundles → Run workflow** (`channel: stable`, `publish_store: true`). If `MS_STORE_*` secrets are not yet configured, the `publish-microsoft-store` job runs `--dry-run` validation only and skips the API call cleanly.
 

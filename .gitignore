@@ -180,6 +180,7 @@ configs/**
 !configs/eval/**
 !configs/extraction/**
 !configs/generation/**
+!configs/release/**
 !configs/stage1/**
 !configs/stage2/**
 !configs/dense/**

@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-02](journal/2026-12-28/JRN-20261228-02.md) | 2026-12-28 11:25:00 | ui-ux | Overhaul Microsoft Store public copy pipeline, add release copy hygiene guards, and ship fast in-place desktop updates |
 | [JRN-20261228-01](journal/2026-12-28/JRN-20261228-01.md) | 2026-12-28 09:45:00 | tooling | Close clean-checkout CI parity gap for gitignored web/public/paper assets and pre-push web triggers |
 | [JRN-20261227-13](journal/2026-12-27/JRN-20261227-13.md) | 2026-12-27 23:59:00 | steering | Overhaul all 7 publication figures (F1–F7) with print palette restraint, inline schematics, and unmocked 7-figure Agg bbox/glyph guards |
 | [JRN-20261227-12](journal/2026-12-27/JRN-20261227-12.md) | 2026-12-27 23:39:00 | steering | Sync README, PIPELINE_ARCHITECTURE, web walkthrough, and paper F2_pipeline with mechanical cross-repo CI parity guards |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261226-02](journal/2026-12-26/JRN-20261226-02.md) | 2026-12-26 07:13:35 | bugfix | Fix multi-suite Phase-2 -> Phase-1 CUDA OOM via Stage-2A planner release, pre-STFT SSL offload, and cuFFT/cuDNN CUDA->CPU OOM fallback |
 | [JRN-20261226-01](journal/2026-12-26/JRN-20261226-01.md) | 2026-12-26 15:37:30 | steering | Fix Windows MSIX WindowsApps uv.exe Access Denied in v2.1.1 and promote branded Microsoft Store download button rule |
 | [JRN-20261225-09](journal/2026-12-25/JRN-20261225-09.md) | 2026-12-25 22:33:42 | bugfix | Fix Stage-1 opening-beat downbeat drops, <65ms triplet-vs-8th collisions / 16th-stream holes, Stage-2 legal-mask fast jump-overlap avoidance, and Best-of-N perf budget scaling |
-| [JRN-20261225-08](journal/2026-12-25/JRN-20261225-08.md) | 2026-12-25 19:00:00 | bugfix | Fix Stage-2 hold-jack / drum-repeat / 3-panel-hand bugs and Stage-B Best-of-8 jack-spam selection exposed by Cinderella Romance |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

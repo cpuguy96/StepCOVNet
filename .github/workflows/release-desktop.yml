@@ -91,6 +91,10 @@ jobs:
           msix_ver = windows_msix_manifest.normalize_msix_version(sys.argv[1])
           print(f"Verified tag v{sys.argv[1]} -> MSIX version {msix_ver}")
           PY
+            python3 -m tools.release.ms_store_publish \
+              --validate-listing \
+              --listing-file configs/release/ms_store_listing.json \
+              --version "$pkg_ver"
             echo "channel=stable" >> "$GITHUB_OUTPUT"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             echo "publish_store=true" >> "$GITHUB_OUTPUT"
@@ -98,13 +102,18 @@ jobs:
           fi
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
             if [[ "$INPUT_CHANNEL" == "stable" && "${INPUT_PUBLISH_STORE:-true}" != "false" ]]; then
+              pkg_ver="$(python3 -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")"
+              python3 -m tools.release.ms_store_publish \
+                --validate-listing \
+                --listing-file configs/release/ms_store_listing.json \
+                --version "$pkg_ver"
               echo "publish_store=true" >> "$GITHUB_OUTPUT"
             else
               echo "publish_store=false" >> "$GITHUB_OUTPUT"
             fi
+            echo "channel=$INPUT_CHANNEL" >> "$GITHUB_OUTPUT"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -1136,6 +1145,7 @@ jobs:
             --target-branch "$TARGET_BRANCH" \
             --repo "$REPO" \
             --assets-dir release-assets \
+            --store-listing configs/release/ms_store_listing.json \
             --output release-notes.md
 
           cat release-notes.md
@@ -1261,6 +1271,7 @@ jobs:
           python3 -m tools.release.ms_store_publish \
             --msix "${msixs[0]}" \
             --product-id "$MS_STORE_PRODUCT_ID" \
+            --listing-file configs/release/ms_store_listing.json \
             --release-notes-file release-notes/release-notes.md \
             --dry-run
 
@@ -1282,4 +1293,5 @@ jobs:
           python3 -m tools.release.ms_store_publish \
             --msix "${msixs[0]}" \
             --product-id "$MS_STORE_PRODUCT_ID" \
+            --listing-file configs/release/ms_store_listing.json \
             --release-notes-file release-notes/release-notes.md

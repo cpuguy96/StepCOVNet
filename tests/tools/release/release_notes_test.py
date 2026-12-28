@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -336,6 +337,23 @@ class RenderAndCliTest(unittest.TestCase):
             assets_dir.mkdir()
             (assets_dir / "StepCOVNet-Setup-windows-x64.exe").write_bytes(b"MZ")
             out_md = tmp_p / "out" / "notes.md"
+            listing_json = tmp_p / "listing.json"
+            listing_json.write_text(
+                json.dumps(
+                    {
+                        "locales": {
+                            "en-us": {
+                                "description": "Clean description.",
+                                "features": ["Play Along stage"],
+                                "release_notes": {
+                                    "2.1.0": "Fresh desktop workspace with artwork editing."
+                                },
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             rc = release_notes.main(
                 [
@@ -349,6 +367,8 @@ class RenderAndCliTest(unittest.TestCase):
                     str(repo),
                     "--assets-dir",
                     str(assets_dir),
+                    "--store-listing",
+                    str(listing_json),
                     "--output",
                     str(out_md),
                 ]
@@ -356,8 +376,30 @@ class RenderAndCliTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             written = out_md.read_text(encoding="utf-8")
             self.assertIn("StepCOVNet Desktop `2.1.0`", written)
+            self.assertIn("### Highlights", written)
+            self.assertIn("Fresh desktop workspace with artwork editing.", written)
             self.assertIn(sha, written)
             self.assertIn("StepCOVNet-Setup-windows-x64.exe", written)
+
+            # Missing --store-listing file on stable gracefully omits Highlights.
+            stdout_missing = io.StringIO()
+            with contextlib.redirect_stdout(stdout_missing):
+                rc_miss = release_notes.main(
+                    [
+                        "--channel",
+                        "stable",
+                        "--version",
+                        "2.1.0",
+                        "--target-sha",
+                        sha,
+                        "--repo-root",
+                        str(repo),
+                        "--store-listing",
+                        str(tmp_p / "does_not_exist.json"),
+                    ]
+                )
+            self.assertEqual(rc_miss, 0)
+            self.assertNotIn("### Highlights", stdout_missing.getvalue())
 
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
