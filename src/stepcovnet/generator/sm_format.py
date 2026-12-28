@@ -964,11 +964,15 @@ def export_stepmania_song_folder(
         artist=effective_artist,
         existing_banner=existing_banner,
         existing_background=existing_bg,
+        existing_jacket=jacket_name,
         cover_bytes=None if sibling_jacket_won else output_data.cover_art_bytes,
         cover_path=jacket_path,
         bpm=effective_bpm,
         audio_path=dest_audio if dest_audio.is_file() else src_audio,
     )
+    if not jacket_name and art_result.jacket_filename:
+        jacket_name = art_result.jacket_filename
+        jacket_path = art_result.jacket_path
 
     sm_path = song_dir / f"{safe_name}.sm"
     sm_content = output_data.generate_sm_output(

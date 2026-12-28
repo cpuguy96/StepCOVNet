@@ -554,17 +554,25 @@ class SmFormatTest(unittest.TestCase):
             )
             self.assertIsNotNone(exp.banner_path)
             self.assertIsNotNone(exp.background_path)
+            self.assertIsNotNone(exp.jacket_path)
             assert exp.banner_path is not None
             assert exp.background_path is not None
+            assert exp.jacket_path is not None
             self.assertTrue(exp.banner_path.is_file())
             self.assertTrue(exp.background_path.is_file())
+            self.assertTrue(exp.jacket_path.is_file())
+            self.assertEqual(exp.jacket_path.name, "jacket.png")
             with Image.open(exp.banner_path) as bn_img:
                 self.assertEqual(bn_img.size, (418, 164))
             with Image.open(exp.background_path) as bg_img:
                 self.assertEqual(bg_img.size, (1280, 720))
+            with Image.open(exp.jacket_path) as jk_img:
+                self.assertEqual(jk_img.size, (512, 512))
+                self.assertEqual(jk_img.mode, "RGB")
             exported_sm = exp.sm_path.read_text(encoding="utf-8")
             self.assertIn("#BANNER:banner.png;", exported_sm)
             self.assertIn("#BACKGROUND:bg.png;", exported_sm)
+            self.assertIn("#JACKET:jacket.png;", exported_sm)
 
     def test_sibling_jacket_overrides_embedded_cover_in_auto_pack_art(self) -> None:
         import io

@@ -9,6 +9,7 @@
     "smUrl": "/samples/fight-for-future.sm",
     "bannerUrl": "/samples/fight-for-future-banner.png",
     "backgroundUrl": "/samples/fight-for-future-bg.png",
+    "jacketUrl": "/samples/fight-for-future-jacket.png",
     "license": "CC0-1.0 (nene via OpenGameArt)"
   },
   {
@@ -21,6 +22,7 @@
     "smUrl": "/samples/cyberpunk-moonlight.sm",
     "bannerUrl": "/samples/cyberpunk-moonlight-banner.png",
     "backgroundUrl": "/samples/cyberpunk-moonlight-bg.png",
+    "jacketUrl": "/samples/cyberpunk-moonlight-jacket.png",
     "license": "CC0-1.0 (Joth via OpenGameArt)"
   },
   {
@@ -33,6 +35,7 @@
     "smUrl": "/samples/aerobics-synthwave.sm",
     "bannerUrl": "/samples/aerobics-synthwave-banner.png",
     "backgroundUrl": "/samples/aerobics-synthwave-bg.png",
+    "jacketUrl": "/samples/aerobics-synthwave-jacket.png",
     "license": "CC0-1.0 (Pro Sensory / Alex McCulloch via OpenGameArt)"
   }
 ]

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import math
 import pathlib
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from stepcovnet.generator.pack_art import effects as fx
 from stepcovnet.generator.pack_art import motifs
@@ -20,11 +21,15 @@ from stepcovnet.generator.pack_art import text as txt
 
 BANNER_SIZE: tuple[int, int] = (418, 164)
 BACKGROUND_SIZE: tuple[int, int] = (1280, 720)
+JACKET_SIZE: tuple[int, int] = (512, 512)
 BANNER_FILENAME = "banner.png"
 BACKGROUND_FILENAME = "bg.png"
+JACKET_FILENAME = "jacket.png"
 
 _BANNER_SS = 2
 _BANNER_CANVAS = (BANNER_SIZE[0] * _BANNER_SS, BANNER_SIZE[1] * _BANNER_SS)
+_JACKET_SS = 2
+_JACKET_CANVAS = (JACKET_SIZE[0] * _JACKET_SS, JACKET_SIZE[1] * _JACKET_SS)
 _PNG_COMPRESS = 1
 
 _BN_COV_POS = (18 * _BANNER_SS, 22 * _BANNER_SS)
@@ -53,12 +58,16 @@ class PackArtResult:
         banner_path: Path to auto-rendered banner PNG, or ``None`` if existing.
         background_path: Path to auto-rendered background PNG, or ``None`` if
             existing.
+        jacket_filename: Effective ``#JACKET`` filename (existing or generated).
+        jacket_path: Path to auto-rendered jacket PNG, or ``None`` if existing.
     """
 
     banner_filename: str
     background_filename: str
     banner_path: pathlib.Path | None = None
     background_path: pathlib.Path | None = None
+    jacket_filename: str = ""
+    jacket_path: pathlib.Path | None = None
 
 
 def _load_cover_image(
@@ -412,6 +421,244 @@ def _prepare_inputs(
     )
 
 
+def _jacket_backdrop(
+    size: tuple[int, int], palette: fx.SongPalette, *, seed_text: str
+) -> Image.Image:
+    """Render a balanced zero-banding radial aurora backdrop for square jackets."""
+    w, h = size
+    lw, lh = max(64, w // 2), max(64, h // 2)
+    xs = np.linspace(0.0, 1.0, lw, dtype=np.float32)[None, :]
+    ys = np.linspace(0.0, 1.0, lh, dtype=np.float32)[:, None]
+    seed = fx.seed_int(seed_text)
+    flip = -1.0 if (seed & 1) else 1.0
+    base = np.asarray(palette.base_dark, dtype=np.float32)
+    pri = np.asarray(palette.primary, dtype=np.float32)
+    sec = np.asarray(palette.secondary, dtype=np.float32)
+    hl = np.asarray(palette.highlight, dtype=np.float32)
+    rgb = np.broadcast_to(base, (lh, lw, 3)).copy()
+    rgb += (pri * 0.08 + sec * 0.06) * (0.35 + 0.65 * ys)[:, :, None]
+    glows = (
+        ((0.50, 0.485), 0.34, 0.30, pri),
+        ((0.50 - 0.32 * flip, 0.22), 0.34, 0.30, sec),
+        ((0.50 + 0.32 * flip, 0.78), 0.32, 0.24, pri),
+        ((0.50, 0.485), 0.15, 0.11, hl),
+    )
+    for (cx, cy), sig, wt, col in glows:
+        d2 = (xs - cx) ** 2 + (ys - cy) ** 2
+        rgb += col * (wt * np.exp(-d2 / (2.0 * sig * sig))[:, :, None])
+    ang = math.radians(-28.0 * flip)
+    dx, dy = xs - 0.50, ys - 0.46
+    perp = -math.sin(ang) * dx + math.cos(ang) * dy
+    slash = np.exp(-0.5 * (perp / 0.13) ** 2) * np.exp(-0.5 * (dy / 0.65) ** 2)
+    rgb += hl * (0.10 * slash[:, :, None])
+    rad2 = np.clip(((xs - 0.5) * 2.0) ** 2 + ((ys - 0.5) * 2.0) ** 2, 0.0, 2.0) * 0.5
+    rgb *= (1.0 - 0.42 * rad2)[:, :, None]
+    hi = np.stack(
+        [
+            np.asarray(
+                Image.fromarray(rgb[:, :, c], mode="F").resize(
+                    size, Image.Resampling.BILINEAR
+                ),
+                dtype=np.float32,
+            )
+            for c in range(3)
+        ],
+        axis=2,
+    )
+    noise = (
+        np.random.default_rng(fx.seed_int(f"jgrain|{seed_text}"))
+        .normal(loc=0.0, scale=1.55, size=hi.shape)
+        .astype(np.float32)
+    )
+    return Image.fromarray(np.clip(hi + noise, 0.0, 255.0).astype(np.uint8), mode="RGB")
+
+
+def _draw_jacket_ring_wave(
+    size: tuple[int, int],
+    center: tuple[float, float],
+    inner_radius: float,
+    envelope: np.ndarray,
+    palette: fx.SongPalette,
+    *,
+    phase_rad: float,
+) -> Image.Image:
+    """Draw a bloomed circular audio waveform pulse around the jacket crest."""
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    cx, cy = center
+    nb = int(envelope.size)
+    # Mirror half-samples so the ring wraps seamlessly with zero seam jump.
+    half = envelope[::2]
+    ring_env = np.concatenate([half, half[::-1]])[:nb]
+    if ring_env.size < nb:
+        ring_env = np.resize(ring_env, nb)
+    max_len = inner_radius * 0.20
+    lw = max(3, int(round(size[0] * 0.0064)))
+    for idx in range(nb):
+        frac = idx / float(max(1, nb))
+        ang = phase_rad + frac * 2.0 * math.pi
+        amp = float(ring_env[idx])
+        r1 = inner_radius + max(5.0, amp * max_len)
+        ca, sa = math.cos(ang), math.sin(ang)
+        t = abs(math.sin(frac * math.pi))
+        col = fx.mix_rgb(palette.primary, palette.secondary, t)
+        col = fx.mix_rgb(col, palette.highlight, 0.32 * t)
+        alpha = max(70, min(255, int(round(115 + 135 * amp))))
+        draw.line(
+            [
+                (cx + ca * inner_radius, cy + sa * inner_radius),
+                (cx + ca * r1, cy + sa * r1),
+            ],
+            fill=(*col, alpha),
+            width=lw,
+        )
+    return fx.apply_bloom(layer, radius=float(size[0]) * 0.010, intensity=0.68)
+
+
+def _compose_jacket(
+    title: str,
+    *,
+    artist: str,
+    cover: Image.Image | None,
+    bpm: float | None,
+    envelope: np.ndarray,
+    palette: fx.SongPalette,
+) -> Image.Image:
+    """Compose a 2x-supersampled square ``jacket.png`` (``512x512``)."""
+    w, h = _JACKET_CANVAS
+    seed = f"{title}|{artist}"
+    if cover is not None:
+        fitted = np.asarray(fx.cover_fit(cover, _JACKET_CANVAS), dtype=np.float32)
+        xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+        ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+        rad2 = np.clip(xs * xs + ys * ys, 0.0, 2.0) * 0.5
+        vign = (1.0 - 0.24 * rad2)[:, :, None]
+        canvas = Image.fromarray(
+            np.clip(fitted * vign, 0.0, 255.0).astype(np.uint8), mode="RGB"
+        ).convert("RGBA")
+        rim = Image.new("RGBA", _JACKET_CANVAS, (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rectangle(
+            (1, 1, w - 2, h - 2), outline=(255, 255, 255, 48), width=4
+        )
+        canvas = Image.alpha_composite(canvas, rim)
+        return (
+            _finish_frame(
+                canvas, palette, glass_alpha=48, bottom_bar_h=8, bottom_bar_alpha=225
+            )
+            .convert("RGB")
+            .resize(JACKET_SIZE, Image.Resampling.LANCZOS)
+        )
+
+    seed_val = fx.seed_int(seed)
+    canvas = _jacket_backdrop(_JACKET_CANVAS, palette, seed_text=seed).convert("RGBA")
+    canvas = Image.alpha_composite(
+        canvas,
+        motifs.draw_stage_floor_rays(
+            _JACKET_CANVAS, palette, horizon_y_frac=0.60, alpha_scale=0.68
+        ),
+    )
+    geo = Image.new("RGBA", _JACKET_CANVAS, (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(geo)
+    cx, cy = w * 0.50, h * 0.485
+    for rf, col, alpha, lw in (
+        (0.415, palette.primary, 54, 2),
+        (0.365, palette.highlight, 38, 2),
+    ):
+        dr = w * rf
+        gdraw.polygon(
+            [(cx, cy - dr), (cx + dr, cy), (cx, cy + dr), (cx - dr, cy)],
+            outline=(*col, alpha),
+            width=lw,
+        )
+    # Subtle corner reticle accents for crisp arcade sleeve framing.
+    inset, tick = 44, 28
+    c_col = (*palette.highlight, 92)
+    for sx, dx in ((inset, tick), (w - inset, -tick)):
+        for sy, dy in ((inset, tick), (h - inset, -tick)):
+            gdraw.line([(sx, sy), (sx + dx, sy)], fill=c_col, width=3)
+            gdraw.line([(sx, sy), (sx, sy + dy)], fill=c_col, width=3)
+    canvas = Image.alpha_composite(canvas, geo)
+
+    phase = math.radians(float(seed_val % 360))
+    canvas = Image.alpha_composite(
+        canvas,
+        _draw_jacket_ring_wave(
+            _JACKET_CANVAS,
+            (cx, cy),
+            w * 0.268,
+            envelope,
+            palette,
+            phase_rad=phase,
+        ),
+    )
+    canvas = Image.alpha_composite(
+        canvas,
+        motifs.draw_four_arrow_crest(
+            _JACKET_CANVAS,
+            (cx, cy),
+            w * 0.222,
+            palette,
+            alpha_scale=1.0,
+            show_rings=True,
+        ),
+    )
+    canvas = Image.alpha_composite(
+        canvas,
+        motifs.draw_waveform_ribbon(
+            _JACKET_CANVAS,
+            envelope,
+            palette,
+            x0=w * 0.14,
+            x1=w * 0.86,
+            center_y=h * 0.892,
+            max_half_height=h * 0.036,
+            alpha_scale=0.86,
+        ),
+    )
+    if (
+        bpm is not None
+        and math.isfinite(bpm)
+        and txt.MIN_DISPLAY_BPM <= bpm <= txt.MAX_DISPLAY_BPM
+    ):
+        badge_text = f"{int(round(bpm))} BPM"
+        font = txt.load_font(28, weight="bold")
+        probe = ImageDraw.Draw(canvas)
+        tracking = 3.2
+        tw = sum(probe.textlength(ch, font=font) for ch in badge_text) + tracking * (
+            len(badge_text) - 1
+        )
+        bb = probe.textbbox((0, 0), badge_text, font=font)
+        th = bb[3] - bb[1]
+        px, py = 28.0, 14.0
+        bw, bh = tw + px * 2.0, th + py * 2.0
+        bx0, by0 = (w - bw) * 0.5, 42.0
+        badge = Image.new("RGBA", _JACKET_CANVAS, (0, 0, 0, 0))
+        bdraw = ImageDraw.Draw(badge)
+        bdraw.rounded_rectangle(
+            (bx0, by0, bx0 + bw, by0 + bh),
+            radius=bh * 0.5,
+            fill=(8, 12, 22, 185),
+            outline=(*palette.highlight, 140),
+            width=2,
+        )
+        txt.draw_tracked_text(
+            bdraw,
+            (bx0 + px, by0 + py - float(bb[1])),
+            badge_text,
+            font,
+            (*palette.highlight, 250),
+            tracking,
+        )
+        canvas = Image.alpha_composite(canvas, badge)
+    return (
+        _finish_frame(
+            canvas, palette, glass_alpha=48, bottom_bar_h=10, bottom_bar_alpha=240
+        )
+        .convert("RGB")
+        .resize(JACKET_SIZE, Image.Resampling.LANCZOS)
+    )
+
+
 def render_banner(
     title: str,
     *,
@@ -470,6 +717,34 @@ def render_background(
     )
 
 
+def render_jacket(
+    title: str,
+    *,
+    artist: str = "",
+    cover_bytes: bytes | None = None,
+    cover_path: pathlib.Path | None = None,
+    bpm: float | None = None,
+    audio_path: pathlib.Path | None = None,
+) -> Image.Image:
+    """Render a crisp 2x-supersampled square StepMania ``jacket.png`` (``512x512``).
+
+    Args:
+        title: Song title used for deterministic palette and motif seeding.
+        artist: Optional song artist name included in palette seeding.
+        cover_bytes: Optional raw cover art bytes from audio tags.
+        cover_path: Optional path to a jacket/cover image file.
+        bpm: Optional song tempo in BPM for a minimal top badge.
+        audio_path: Optional path to song audio for waveform extraction.
+
+    Returns:
+        RGB Pillow image of exact size ``JACKET_SIZE`` (``512x512``).
+    """
+    dt, da, cov, pal, env = _prepare_inputs(
+        title, artist, cover_bytes, cover_path, audio_path
+    )
+    return _compose_jacket(dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal)
+
+
 def ensure_pack_art(
     song_dir: pathlib.Path,
     *,
@@ -477,12 +752,13 @@ def ensure_pack_art(
     artist: str = "",
     existing_banner: str = "",
     existing_background: str = "",
+    existing_jacket: str = "",
     cover_bytes: bytes | None = None,
     cover_path: pathlib.Path | None = None,
     bpm: float | None = None,
     audio_path: pathlib.Path | None = None,
 ) -> PackArtResult:
-    """Auto-render missing StepMania banner and background PNGs into ``song_dir``.
+    """Auto-render missing StepMania banner, background, and jacket PNGs.
 
     Args:
         song_dir: Target StepMania song export folder.
@@ -490,23 +766,31 @@ def ensure_pack_art(
         artist: Optional artist name for subtitle typography.
         existing_banner: Existing ``#BANNER`` filename if already present.
         existing_background: Existing ``#BACKGROUND`` filename if already present.
+        existing_jacket: Existing ``#JACKET`` filename if already present.
         cover_bytes: Optional raw cover art bytes from audio metadata.
         cover_path: Optional path to a jacket/cover image on disk.
-        bpm: Optional song tempo in BPM for eyebrow metadata.
+        bpm: Optional song tempo in BPM for eyebrow/badge metadata.
         audio_path: Optional path to song audio for waveform extraction.
 
     Returns:
         :class:`PackArtResult` carrying effective filenames and generated paths.
     """
     song_dir.mkdir(parents=True, exist_ok=True)
-    bn_name, bg_name = existing_banner.strip(), existing_background.strip()
-    if bn_name and bg_name:
-        return PackArtResult(banner_filename=bn_name, background_filename=bg_name)
+    bn_name = existing_banner.strip()
+    bg_name = existing_background.strip()
+    jk_name = existing_jacket.strip()
+    if bn_name and bg_name and jk_name:
+        return PackArtResult(
+            banner_filename=bn_name,
+            background_filename=bg_name,
+            jacket_filename=jk_name,
+        )
     dt, da, cov, pal, env = _prepare_inputs(
         title, artist, cover_bytes, cover_path, audio_path
     )
     bn_path: pathlib.Path | None = None
     bg_path: pathlib.Path | None = None
+    jk_path: pathlib.Path | None = None
     if not bn_name:
         bn_path = song_dir / BANNER_FILENAME
         _compose_banner(
@@ -519,11 +803,19 @@ def ensure_pack_art(
             dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal
         ).save(bg_path, format="PNG", compress_level=_PNG_COMPRESS)
         bg_name = BACKGROUND_FILENAME
+    if not jk_name:
+        jk_path = song_dir / JACKET_FILENAME
+        _compose_jacket(
+            dt, artist=da, cover=cov, bpm=bpm, envelope=env, palette=pal
+        ).save(jk_path, format="PNG", compress_level=_PNG_COMPRESS)
+        jk_name = JACKET_FILENAME
     return PackArtResult(
         banner_filename=bn_name,
         background_filename=bg_name,
         banner_path=bn_path,
         background_path=bg_path,
+        jacket_filename=jk_name,
+        jacket_path=jk_path,
     )
 
 
@@ -532,8 +824,11 @@ __all__ = [
     "BACKGROUND_SIZE",
     "BANNER_FILENAME",
     "BANNER_SIZE",
+    "JACKET_FILENAME",
+    "JACKET_SIZE",
     "PackArtResult",
     "ensure_pack_art",
     "render_background",
     "render_banner",
+    "render_jacket",
 ]

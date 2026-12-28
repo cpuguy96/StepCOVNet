@@ -92,14 +92,20 @@ class PackArtTest(unittest.TestCase):
             )
             self.assertEqual(res_both.banner_filename, "banner.png")
             self.assertEqual(res_both.background_filename, "bg.png")
+            self.assertEqual(res_both.jacket_filename, "jacket.png")
             self.assertIsNotNone(res_both.banner_path)
             self.assertIsNotNone(res_both.background_path)
+            self.assertIsNotNone(res_both.jacket_path)
             assert res_both.banner_path is not None
             assert res_both.background_path is not None
+            assert res_both.jacket_path is not None
             with Image.open(res_both.banner_path) as bn_img:
                 self.assertEqual(bn_img.size, (418, 164))
             with Image.open(res_both.background_path) as bg_img:
                 self.assertEqual(bg_img.size, (1280, 720))
+            with Image.open(res_both.jacket_path) as jk_img:
+                self.assertEqual(jk_img.size, (512, 512))
+                self.assertEqual(jk_img.mode, "RGB")
 
             # Preserving existing slots skips regeneration.
             res_keep = pack_art.ensure_pack_art(
@@ -107,22 +113,42 @@ class PackArtTest(unittest.TestCase):
                 title="Auto Art",
                 existing_banner="custom_bn.png",
                 existing_background="custom_bg.png",
+                existing_jacket="custom_jk.png",
             )
             self.assertEqual(res_keep.banner_filename, "custom_bn.png")
             self.assertEqual(res_keep.background_filename, "custom_bg.png")
+            self.assertEqual(res_keep.jacket_filename, "custom_jk.png")
             self.assertIsNone(res_keep.banner_path)
             self.assertIsNone(res_keep.background_path)
+            self.assertIsNone(res_keep.jacket_path)
 
-            # Only generating missing banner when background already exists.
+            # Only generating missing banner when background and jacket already exist.
             res_bn_only = pack_art.ensure_pack_art(
                 song_dir,
                 title="Banner Only",
                 existing_background="custom_bg.png",
+                existing_jacket="custom_jk.png",
             )
             self.assertEqual(res_bn_only.banner_filename, "banner.png")
             self.assertEqual(res_bn_only.background_filename, "custom_bg.png")
+            self.assertEqual(res_bn_only.jacket_filename, "custom_jk.png")
             self.assertIsNotNone(res_bn_only.banner_path)
             self.assertIsNone(res_bn_only.background_path)
+            self.assertIsNone(res_bn_only.jacket_path)
+
+            # Only generating missing jacket when banner and background already exist.
+            res_jk_only = pack_art.ensure_pack_art(
+                song_dir,
+                title="Jacket Only",
+                existing_banner="custom_bn.png",
+                existing_background="custom_bg.png",
+            )
+            self.assertEqual(res_jk_only.banner_filename, "custom_bn.png")
+            self.assertEqual(res_jk_only.background_filename, "custom_bg.png")
+            self.assertEqual(res_jk_only.jacket_filename, "jacket.png")
+            self.assertIsNone(res_jk_only.banner_path)
+            self.assertIsNone(res_jk_only.background_path)
+            self.assertIsNotNone(res_jk_only.jacket_path)
 
     def test_font_fallback_when_no_system_fonts_found(self) -> None:
         orig_load_default = ImageFont.load_default
@@ -354,17 +380,19 @@ class PackArtTest(unittest.TestCase):
             ):
                 self.assertIsNotNone(art_txt.load_font(18, weight="bold"))
 
-            # Ensure pack art returns immediately if both slots already exist.
+            # Ensure pack art returns immediately if all slots already exist.
             res_skip = pack_art.ensure_pack_art(
                 root / "skip",
                 title="Skip",
                 existing_banner="b.png",
                 existing_background="g.png",
+                existing_jacket="j.png",
                 bpm=120.0,
                 audio_path=wav_path,
             )
             self.assertIsNone(res_skip.banner_path)
             self.assertIsNone(res_skip.background_path)
+            self.assertIsNone(res_skip.jacket_path)
 
             # P1: Float WAV containing NaN/Inf samples falls back cleanly (no crash).
             nan_path = root / "nan_inf.wav"
@@ -404,3 +432,52 @@ class PackArtTest(unittest.TestCase):
             ):
                 bn_bomb = pack_art.render_banner("Bomb", cover_bytes=b"fake")
                 self.assertEqual(bn_bomb.size, pack_art.BANNER_SIZE)
+
+    def test_render_jacket_synthesized_cover_distinct_and_edge_cases(self) -> None:
+        self.assertEqual(pack_art.JACKET_SIZE, (512, 512))
+        self.assertEqual(pack_art.JACKET_FILENAME, "jacket.png")
+
+        jk_a = pack_art.render_jacket("Fight for Better Future", bpm=155.0)
+        jk_b = pack_art.render_jacket("Cyberpunk Moonlight", bpm=216.0)
+        jk_blank = pack_art.render_jacket("", artist="", bpm=float("nan"))
+        self.assertEqual(jk_a.size, pack_art.JACKET_SIZE)
+        self.assertEqual(jk_a.mode, "RGB")
+        self.assertEqual(jk_b.size, pack_art.JACKET_SIZE)
+        self.assertEqual(jk_blank.size, pack_art.JACKET_SIZE)
+        # Distinct song titles produce distinct palettes/compositions.
+        self.assertNotEqual(jk_a.tobytes(), jk_b.tobytes())
+        # Deterministic for identical inputs.
+        jk_a2 = pack_art.render_jacket("Fight for Better Future", bpm=155.0)
+        self.assertEqual(jk_a.tobytes(), jk_a2.tobytes())
+        # Odd-length envelope guard inside circular waveform renderer.
+        odd_env = np.linspace(0.2, 0.9, 9, dtype=np.float32)
+        pal = fx.pick_palette("OddEnv|")
+        ring = pack_art.render._draw_jacket_ring_wave(
+            (256, 256), (128.0, 128.0), 64.0, odd_env, pal, phase_rad=0.0
+        )
+        self.assertEqual(ring.size, (256, 256))
+
+        # Invalid/out-of-range BPMs omit badge cleanly without error.
+        for bpm_val in (0.0, -42.0, 100000.0, float("inf"), None):
+            img = pack_art.render_jacket("No Badge", bpm=bpm_val)
+            self.assertEqual(img.size, pack_art.JACKET_SIZE)
+
+        # Cover-fitted square jacket preserves dominant cover color in center.
+        red_bytes = _make_cover_png_bytes(mode="RGB", size=(240, 180))
+        jk_cov = pack_art.render_jacket("Covered", cover_bytes=red_bytes)
+        self.assertEqual(jk_cov.size, pack_art.JACKET_SIZE)
+        center = jk_cov.getpixel((256, 256))
+        assert isinstance(center, tuple)
+        self.assertGreater(center[0], center[1] + 80)
+
+        # Real audio path drives waveform without error.
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = pathlib.Path(tmp) / "pulse.wav"
+            sr = 8000
+            t = np.linspace(0.0, 1.5, int(sr * 1.5), endpoint=False, dtype=np.float32)
+            sf.write(str(wav_path), 0.7 * np.sin(2.0 * math.pi * 330.0 * t), sr)
+            jk_audio = pack_art.render_jacket(
+                "Audio Jacket", artist="DJ", bpm=128.0, audio_path=wav_path
+            )
+            self.assertEqual(jk_audio.size, pack_art.JACKET_SIZE)
+            self.assertEqual(jk_audio.mode, "RGB")

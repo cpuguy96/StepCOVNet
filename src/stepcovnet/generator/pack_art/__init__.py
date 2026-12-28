@@ -8,10 +8,13 @@ from stepcovnet.generator.pack_art.render import (
     BACKGROUND_SIZE,
     BANNER_FILENAME,
     BANNER_SIZE,
+    JACKET_FILENAME,
+    JACKET_SIZE,
     PackArtResult,
     ensure_pack_art,
     render_background,
     render_banner,
+    render_jacket,
 )
 
 _wrap_text = render._wrap_text
@@ -21,6 +24,8 @@ __all__ = [
     "BACKGROUND_SIZE",
     "BANNER_FILENAME",
     "BANNER_SIZE",
+    "JACKET_FILENAME",
+    "JACKET_SIZE",
     "PackArtResult",
     "effects",
     "ensure_pack_art",
@@ -28,5 +33,6 @@ __all__ = [
     "render",
     "render_background",
     "render_banner",
+    "render_jacket",
     "text",
 ]
