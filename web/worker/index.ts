@@ -6,8 +6,18 @@ import {
   type JobsEnv,
 } from "./routes/jobs";
 import { handleSampleMedia } from "./routes/media";
+import {
+  handleMobileChallenge,
+  handleMobileJobCreate,
+  handleMobileJobPoll,
+  type MobileJobsEnv,
+} from "./routes/mobileJobs";
 
-export interface WorkerEnv extends DownloadEnv, JobsEnv, JobPollEnv {
+export interface WorkerEnv
+  extends DownloadEnv,
+    JobsEnv,
+    JobPollEnv,
+    MobileJobsEnv {
   ASSETS: Fetcher;
 }
 
@@ -78,6 +88,31 @@ async function routeApiRequest(
       return jsonError("Invalid job ID encoding.", 400, request.method);
     }
     return withSecurityHeaders(await handleJobPoll(request, env, id));
+  }
+
+  // Mobile app attestation challenge: /api/mobile/challenge
+  if (
+    pathname === "/api/mobile/challenge" ||
+    pathname === "/api/mobile/challenge/"
+  ) {
+    return withSecurityHeaders(await handleMobileChallenge(request, env));
+  }
+
+  // Mobile app job submission: /api/mobile/jobs
+  if (pathname === "/api/mobile/jobs" || pathname === "/api/mobile/jobs/") {
+    return withSecurityHeaders(await handleMobileJobCreate(request, env));
+  }
+
+  // Mobile app job status polling: /api/mobile/jobs/:id
+  const mobileJobMatch = pathname.match(/^\/api\/mobile\/jobs\/([^/]+)\/?$/);
+  if (mobileJobMatch) {
+    let id: string;
+    try {
+      id = decodeURIComponent(mobileJobMatch[1]);
+    } catch {
+      return jsonError("Invalid job ID encoding.", 400, request.method);
+    }
+    return withSecurityHeaders(await handleMobileJobPoll(request, env, id));
   }
 
   return jsonError("Not found.", 404, request.method);
