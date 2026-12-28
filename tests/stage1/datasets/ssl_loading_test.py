@@ -828,6 +828,25 @@ def test_load_split_charts_transient_stems_struct_and_mismatches() -> None:
             np.testing.assert_allclose(out88[0].transient_features[:, :, :48], 1.0)
             np.testing.assert_allclose(out88[0].transient_features[:, :, 48:84], 2.0)
             np.testing.assert_allclose(out88[0].transient_features[:, :, 84:88], 3.0)
+
+            # 48 + 36 + 4 + 4 = 92 combined 44.1 kHz transient + stems + accomp_hpss + superflux
+            np.save(tmp / "s.sf4.npy", np.full((4, 48, 4), 4.0, dtype=np.float16))
+            cfg92 = config.ItgptDatasetConfig(
+                training_index_path=str(tmp / "idx.json"),
+                data_root=str(tmp),
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                transient_cache_suffix=".tr48.npy",
+                stems_cache_suffix=".stems36.npy",
+                accomp_hpss_cache_suffix=".hpss4.npy",
+                superflux_cache_suffix=".sf4.npy",
+                lazy_mert_cache_size=0,
+            )
+            out92 = ssl_loading.load_split_charts(cfg92, "val")
+            assert out92[0].transient_features is not None
+            assert out92[0].transient_features.shape == (4, 48, 92)
+            assert out92[0].transient_features.dtype == np.float16
+            np.testing.assert_allclose(out92[0].transient_features[:, :, 88:92], 4.0)
             with pytest.raises(ValueError, match="accomp_hpss_cache_suffix"):
                 config.ItgptDatasetConfig(
                     training_index_path=str(tmp / "idx.json"),

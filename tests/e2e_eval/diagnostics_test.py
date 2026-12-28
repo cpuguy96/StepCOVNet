@@ -377,6 +377,31 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(captured["beat_transient_88"].shape, (16, 48, 88))
         self.assertTrue(np.all(captured["beat_transient_88"] == 0.0))
 
+        # Real transient_dim=92 model triggers silent_transient_92 (and 88/84/48).
+        m92 = types.SimpleNamespace(
+            n_frames_per_beat=48,
+            feature_dim=8,
+            secondary_feature_dim=0,
+            tertiary_feature_dim=0,
+            n_mert_layers=1,
+            preserve_primary_layers=False,
+            mert_cache_suffix=".omar_rq.npy",
+            use_transient_stream=True,
+            transient_stem=types.SimpleNamespace(transient_dim=92),
+        )
+        captured.clear()
+        with mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_onsets_for_mert",
+            side_effect=_fake_predict,
+            autospec=True,
+        ):
+            res92 = diagnostics.check_stage1_silence_fp(m92)
+        self.assertTrue(res92["passed"])
+        self.assertIn("beat_transient_92", captured)
+        self.assertEqual(captured["beat_transient_92"].shape, (16, 48, 92))
+        self.assertTrue(np.all(captured["beat_transient_92"] == 0.0))
+
         # Also cover plain non-preserve multi-layer member, distinct cache_key, and
         # two members sharing n_frames_per_beat with beat activations enabled.
         with (

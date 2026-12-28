@@ -46,6 +46,7 @@ def predict_itgpt_onsets_for_mert(
     beat_transient_48: np.ndarray | None = None,
     beat_transient_84: np.ndarray | None = None,
     beat_transient_88: np.ndarray | None = None,
+    beat_transient_92: np.ndarray | None = None,
     beat_act: np.ndarray | None = None,
     beat_act_by_n_frames: collections.abc.Mapping[int, np.ndarray] | None = None,
     beat_struct_bar: np.ndarray | None = None,
@@ -232,6 +233,10 @@ def predict_itgpt_onsets_for_mert(
         if beat_transient_88 is not None:
             beat_transient_88 = decoding.apply_beat_trim_or_pad(
                 beat_transient_88, trim_start=trim_start, left_pad=left_pad
+            )
+        if beat_transient_92 is not None:
+            beat_transient_92 = decoding.apply_beat_trim_or_pad(
+                beat_transient_92, trim_start=trim_start, left_pad=left_pad
             )
         if beat_stems48 is not None:
             beat_stems48 = decoding.apply_beat_trim_or_pad(
@@ -450,6 +455,7 @@ def predict_itgpt_onsets_for_mert(
                     beat_transient_48=beat_transient_48,
                     beat_transient_84=beat_transient_84,
                     beat_transient_88=beat_transient_88,
+                    beat_transient_92=beat_transient_92,
                     aligned_act_by_nf=aligned_act_by_nf,
                     fallback_beat_act=beat_act,
                 )
@@ -621,6 +627,7 @@ def predict_itgpt_onsets_for_mert(
             beat_transient_48=beat_transient_48,
             beat_transient_84=beat_transient_84,
             beat_transient_88=beat_transient_88,
+            beat_transient_92=beat_transient_92,
         )
         single_struct_bar = ensemble.resolve_member_struct_bar(
             itgpt_model, beat_struct_bar

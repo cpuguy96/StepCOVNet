@@ -16,7 +16,7 @@ from stepcovnet import beat_tracking, runtime
 from stepcovnet.core import peak_pick, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
-from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48
+from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48, superflux48
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import slots as ddcl_slots
 from stepcovnet.ssl import features as ssl_features
@@ -333,17 +333,20 @@ def evaluate_raw_audio_modes(
     use_spectral48_44k = stage1_inference.needs_spectral48_44k_transient(model)
     use_stems48_44k = stage1_inference.needs_stems48_44k_transient(model)
     use_accomp_hpss48 = stage1_inference.needs_accomp_hpss48_transient(model)
+    use_superflux48 = stage1_inference.needs_superflux48_transient(model)
     spectral48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     stems48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     spectral48_44k_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     stems48_44k_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     accomp_hpss48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    superflux48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     needs_post_ssl_gpu = (
         use_spectral48
         or use_stems48
         or use_spectral48_44k
         or use_stems48_44k
         or use_accomp_hpss48
+        or use_superflux48
     )
     for song in song_groups:
         mert_by_song[song.song_key] = stage1_inference.load_or_extract_mert_for_audio(
@@ -375,6 +378,12 @@ def evaluate_raw_audio_modes(
         if use_accomp_hpss48:
             accomp_hpss48_by_song[song.song_key] = (
                 accomp_hpss48.extract_accomp_hpss48_frame_features(
+                    song.audio_path, device=target_device
+                )
+            )
+        if use_superflux48:
+            superflux48_by_song[song.song_key] = (
+                superflux48.extract_superflux48_frame_features(
                     song.audio_path, device=target_device
                 )
             )
@@ -469,13 +478,21 @@ def evaluate_raw_audio_modes(
                 ).astype(np.float32)
                 beat_tr84 = np.concatenate([beat_tr48, beat_stems44], axis=-1)
                 extra_tr_kw["beat_transient_84"] = beat_tr84
+            beat_tr88: np.ndarray | None = None
             if use_accomp_hpss48 and beat_tr84 is not None:
                 hp_feats, hp_times = accomp_hpss48_by_song[song.song_key]
                 beat_hp = accomp_hpss48.align_accomp_hpss48_features_to_beats(
                     hp_feats, hp_times, grid.beat_times_with_end
                 ).astype(np.float32)
-                extra_tr_kw["beat_transient_88"] = np.concatenate(
-                    [beat_tr84, beat_hp], axis=-1
+                beat_tr88 = np.concatenate([beat_tr84, beat_hp], axis=-1)
+                extra_tr_kw["beat_transient_88"] = beat_tr88
+            if use_superflux48 and beat_tr88 is not None:
+                sf_feats, sf_times = superflux48_by_song[song.song_key]
+                beat_sf = superflux48.align_superflux48_features_to_beats(
+                    sf_feats, sf_times, grid.beat_times_with_end
+                ).astype(np.float32)
+                extra_tr_kw["beat_transient_92"] = np.concatenate(
+                    [beat_tr88, beat_sf], axis=-1
                 )
 
             song_c20 = peak_pick.OnsetMatchCounts(0, 0, 0)

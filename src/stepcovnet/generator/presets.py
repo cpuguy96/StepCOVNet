@@ -63,6 +63,7 @@ RUNTIME_PRESET_CAPABILITIES: frozenset[str] = frozenset(
         "stage1_48f",
         "stems48_44k",
         "accomp_hpss48",
+        "superflux48",
         "drum_local_sim",
         "stage2a",
         "best_of_n",
@@ -436,8 +437,10 @@ def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
         caps.add("stage1_48f")
     if any("44k" in p or "stems48" in p for p in (*s1_paths, kp_path)):
         caps.add("stems48_44k")
-    if any("hpss88" in p or "accomp_hpss" in p for p in s1_paths):
+    if any("hpss88" in p or "accomp_hpss" in p or "sf92" in p for p in s1_paths):
         caps.add("accomp_hpss48")
+    if any("sf92" in p or "superflux" in p for p in s1_paths):
+        caps.add("superflux48")
     if any("drum_local_sim" in p for p in s2_paths) or bool(
         preset.stage2.decoding.get("selection_drum_repeat_guard")
     ):

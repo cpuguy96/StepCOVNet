@@ -679,8 +679,11 @@ def resolve_member_transient(
     beat_transient_48: np.ndarray | None = None,
     beat_transient_84: np.ndarray | None = None,
     beat_transient_88: np.ndarray | None = None,
+    beat_transient_92: np.ndarray | None = None,
 ) -> np.ndarray | None:
-    """Select the matching 22.05 kHz (32/56) or 44.1 kHz (48/84/88) transient tensor."""
+    """Select the matching 22.05 kHz (32/56) or 44.1 kHz (48/84/88/92) transient tensor."""
+    if audio_cache.single_needs_superflux48_transient(member):
+        return beat_transient_92
     if audio_cache.single_needs_accomp_hpss48_transient(member):
         return beat_transient_88
     if audio_cache.single_needs_stems48_44k_transient(member):
@@ -706,6 +709,7 @@ def prepare_member_inputs(
     beat_transient_48: np.ndarray | None = None,
     beat_transient_84: np.ndarray | None = None,
     beat_transient_88: np.ndarray | None = None,
+    beat_transient_92: np.ndarray | None = None,
     aligned_act_by_nf: collections.abc.Mapping[int, np.ndarray],
     fallback_beat_act: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
@@ -728,6 +732,7 @@ def prepare_member_inputs(
         beat_transient_48=beat_transient_48,
         beat_transient_84=beat_transient_84,
         beat_transient_88=beat_transient_88,
+        beat_transient_92=beat_transient_92,
     )
     member_beat_act = (
         aligned_act_by_nf.get(member_nf, fallback_beat_act)

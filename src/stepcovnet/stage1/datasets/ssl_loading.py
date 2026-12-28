@@ -93,8 +93,9 @@ def _load_transient_or_spectral48_array(
             f"Transient/spectral sidecar file not found: {sidecar_path} "
             "(run scripts/extract_transient_features.py, "
             "scripts/extract_beat_sync_48slot_features.py, "
-            "scripts/extract_stems48_features.py, or "
-            "scripts/extract_accomp_hpss48_features.py first)"
+            "scripts/extract_stems48_features.py, "
+            "scripts/extract_accomp_hpss48_features.py, or "
+            "scripts/extract_superflux48_features.py first)"
         )
     arr = np.load(sidecar_path, allow_pickle=False)
     valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
@@ -441,6 +442,7 @@ def load_split_charts(
     has_transient = bool(dataset_config.transient_cache_suffix)
     has_stems = bool(dataset_config.stems_cache_suffix)
     has_accomp_hpss = bool(dataset_config.accomp_hpss_cache_suffix)
+    has_superflux = bool(dataset_config.superflux_cache_suffix)
     has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
     has_tertiary = bool(dataset_config.tertiary_mert_cache_suffix)
     has_struct_bar = bool(dataset_config.use_struct_bar)
@@ -448,6 +450,7 @@ def load_split_charts(
         not has_transient
         and not has_stems
         and not has_accomp_hpss
+        and not has_superflux
         and not has_secondary
         and not has_struct_bar
     ):
@@ -505,7 +508,7 @@ def load_split_charts(
                 )
             group_charts = charts[chart_idx : chart_idx + len(group)]
 
-            if has_transient or has_stems or has_accomp_hpss:
+            if has_transient or has_stems or has_accomp_hpss or has_superflux:
                 shared_tr = (
                     _load_transient_or_spectral48_array(
                         audio_key,
@@ -533,9 +536,23 @@ def load_split_charts(
                     if has_accomp_hpss
                     else None
                 )
+                shared_superflux = (
+                    _load_transient_or_spectral48_array(
+                        audio_key,
+                        dataset_config.superflux_cache_suffix,
+                        expected_dim=(4,),
+                    )
+                    if has_superflux
+                    else None
+                )
                 parts = [
                     p
-                    for p in (shared_tr, shared_stems, shared_accomp_hpss)
+                    for p in (
+                        shared_tr,
+                        shared_stems,
+                        shared_accomp_hpss,
+                        shared_superflux,
+                    )
                     if p is not None
                 ]
                 if len(parts) >= 2:

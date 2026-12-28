@@ -260,6 +260,11 @@ def check_stage1_silence_fp(
         if _bt_models.needs_accomp_hpss48_transient(onset_model)
         else None
     )
+    silent_transient_92 = (
+        np.zeros((n_beats, 48, 92), dtype=np.float32)
+        if _bt_models.needs_superflux48_transient(onset_model)
+        else None
+    )
     silent_beat_act_by_nf: dict[int, np.ndarray] | None = None
     if _bt_models.needs_beat_this_activations(onset_model):
         silent_beat_act_by_nf = {}
@@ -284,6 +289,8 @@ def check_stage1_silence_fp(
         extra_kw["beat_transient_84"] = silent_transient_84
     if silent_transient_88 is not None:
         extra_kw["beat_transient_88"] = silent_transient_88
+    if silent_transient_92 is not None:
+        extra_kw["beat_transient_92"] = silent_transient_92
     if silent_beat_act_by_nf is not None:
         extra_kw["beat_act_by_n_frames"] = silent_beat_act_by_nf
     if float(s1_density_clamp_band) > 0.0:

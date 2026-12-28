@@ -52,6 +52,7 @@ def _needs_post_ssl_gpu_extractors(
         or audio_cache.needs_spectral48_44k_transient(itgpt_model)
         or audio_cache.needs_stems48_44k_transient(itgpt_model)
         or audio_cache.needs_accomp_hpss48_transient(itgpt_model)
+        or audio_cache.needs_superflux48_transient(itgpt_model)
         or audio_cache.needs_struct_bar(itgpt_model)
         or audio_cache.needs_beat_this_activations(itgpt_model)
     )
@@ -189,6 +190,7 @@ def predict_itgpt_onsets_from_audio(
             (
                 audio_cache.needs_struct_bar(itgpt_model)
                 or audio_cache.needs_accomp_hpss48_transient(itgpt_model)
+                or audio_cache.needs_superflux48_transient(itgpt_model)
             )
             and audio_cache.get_active_phase1_audio_cache() is None
         )
@@ -266,6 +268,18 @@ def predict_itgpt_onsets_from_audio(
             if beat_transient_84 is not None and beat_accomp_hpss48 is not None
             else None
         )
+        beat_superflux48 = audio_cache.extract_optional_superflux48(
+            audio_path,
+            grid,
+            itgpt_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
+        )
+        beat_transient_92 = (
+            np.concatenate([beat_transient_88, beat_superflux48], axis=-1)
+            if beat_transient_88 is not None and beat_superflux48 is not None
+            else None
+        )
         beat_struct_bar = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_struct_bar",
@@ -309,6 +323,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["beat_transient_84"] = beat_transient_84
     if beat_transient_88 is not None:
         predict_fn_kw["beat_transient_88"] = beat_transient_88
+    if beat_transient_92 is not None:
+        predict_fn_kw["beat_transient_92"] = beat_transient_92
     if beat_struct_bar is not None:
         predict_fn_kw["beat_struct_bar"] = beat_struct_bar
     if beat_act_by_nf is not None:
@@ -482,15 +498,17 @@ def _extract_raw_pack_features(
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
+    np.ndarray | None,
     dict[int, np.ndarray] | None,
 ]:
-    """Extract beat-synced SSL, transient, stem, accomp_hpss, struct_bar, and Beat This! tensors."""
+    """Extract beat-synced SSL, transient, stem, accomp_hpss, superflux, struct_bar, and Beat This! tensors."""
     extract_cm = (
         audio_cache.song_phase1_cache_scope()
         if (
             (
                 audio_cache.needs_struct_bar(extract_model)
                 or audio_cache.needs_accomp_hpss48_transient(extract_model)
+                or audio_cache.needs_superflux48_transient(extract_model)
             )
             and audio_cache.get_active_phase1_audio_cache() is None
         )
@@ -554,6 +572,13 @@ def _extract_raw_pack_features(
             device=target_device,
             use_mert_cache=use_mert_cache,
         )
+        beat_superflux48 = audio_cache.extract_optional_superflux48(
+            audio_path,
+            grid,
+            extract_model,
+            device=target_device,
+            use_mert_cache=use_mert_cache,
+        )
         beat_struct_bar = runtime.facade.resolve_facade_hook(
             "stepcovnet.stage1.inference",
             "extract_optional_struct_bar",
@@ -585,6 +610,7 @@ def _extract_raw_pack_features(
         beat_transient_48,
         beat_stems48_44k,
         beat_accomp_hpss48,
+        beat_superflux48,
         beat_struct_bar,
         beat_act_by_nf,
     )
@@ -599,6 +625,7 @@ def _align_raw_pack_features(
     beat_transient_48: np.ndarray | None,
     beat_stems48_44k: np.ndarray | None,
     beat_accomp_hpss48: np.ndarray | None,
+    beat_superflux48: np.ndarray | None,
     beat_struct_bar: np.ndarray | None,
     beat_act_by_nf: dict[int, np.ndarray] | None,
     *,
@@ -608,6 +635,7 @@ def _align_raw_pack_features(
     np.ndarray,
     dict[int, np.ndarray],
     dict[tuple[str, int], np.ndarray],
+    np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
@@ -684,6 +712,18 @@ def _align_raw_pack_features(
         if adj_transient_84 is not None and adj_accomp_hpss48 is not None
         else None
     )
+    adj_superflux48 = (
+        decoding.apply_beat_trim_or_pad(
+            beat_superflux48, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_superflux48 is not None
+        else None
+    )
+    adj_transient_92 = (
+        np.concatenate([adj_transient_88, adj_superflux48], axis=-1)
+        if adj_transient_88 is not None and adj_superflux48 is not None
+        else None
+    )
     adj_struct_bar = (
         decoding.apply_beat_trim_or_pad(
             beat_struct_bar, trim_start=trim_start, left_pad=left_pad
@@ -712,6 +752,7 @@ def _align_raw_pack_features(
         adj_stems48_44k,
         adj_transient_84,
         adj_transient_88,
+        adj_transient_92,
         adj_struct_bar,
         aligned_act_by_nf,
     )
@@ -1083,6 +1124,7 @@ def predict_itgpt_pack_from_audio(
     adj_stems48_44k: np.ndarray | None = None
     adj_transient_84: np.ndarray | None = None
     adj_transient_88: np.ndarray | None = None
+    adj_transient_92: np.ndarray | None = None
     adj_struct_bar: np.ndarray | None = None
     aligned_act_by_nf: dict[int, np.ndarray] = {}
     if not skip_feature_extraction:
@@ -1095,6 +1137,7 @@ def predict_itgpt_pack_from_audio(
             beat_transient_48,
             beat_stems48_44k,
             beat_accomp_hpss48,
+            beat_superflux48,
             beat_struct_bar,
             beat_act_by_nf,
         ) = _extract_raw_pack_features(
@@ -1128,6 +1171,7 @@ def predict_itgpt_pack_from_audio(
                 beat_transient_48,
                 beat_stems48_44k,
                 beat_accomp_hpss48,
+                beat_superflux48,
                 beat_struct_bar,
                 beat_act_by_nf,
             ) = _extract_raw_pack_features(
@@ -1159,6 +1203,7 @@ def predict_itgpt_pack_from_audio(
             adj_stems48_44k,
             adj_transient_84,
             adj_transient_88,
+            adj_transient_92,
             adj_struct_bar,
             aligned_act_by_nf,
         ) = _align_raw_pack_features(
@@ -1170,6 +1215,7 @@ def predict_itgpt_pack_from_audio(
             beat_transient_48,
             beat_stems48_44k,
             beat_accomp_hpss48,
+            beat_superflux48,
             beat_struct_bar,
             beat_act_by_nf,
             trim_start=trim_start,
@@ -1496,6 +1542,7 @@ def predict_itgpt_pack_from_audio(
                         beat_transient_48=adj_transient_48,
                         beat_transient_84=adj_transient_84,
                         beat_transient_88=adj_transient_88,
+                        beat_transient_92=adj_transient_92,
                         aligned_act_by_nf=aligned_act_by_nf,
                     )
                 )
@@ -1763,6 +1810,7 @@ def predict_itgpt_pack_from_audio(
                 beat_transient_48=adj_transient_48,
                 beat_transient_84=adj_transient_84,
                 beat_transient_88=adj_transient_88,
+                beat_transient_92=adj_transient_92,
             )
             single_adj_sb = ensemble.resolve_member_struct_bar(
                 itgpt_model, adj_struct_bar

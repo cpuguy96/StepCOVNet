@@ -15,6 +15,7 @@ from stepcovnet.stage1 import config
 from stepcovnet.stage1.trainers import (
     augmentation,
     common,
+    drumless_aug,
     intro_aug,
     loss_step,
     model_builder,
@@ -212,6 +213,27 @@ def compute_batch_loss(
         if training and flags.audible_intro_neg_weight < 1.0
         else None
     )
+    drumless_beat_lw = (
+        drumless_aug.compute_drumless_beat_weights(
+            inputs,
+            mask,
+            weight=flags.drumless_beat_loss_weight,
+            max_drum_ratio=flags.drumless_max_drum_ratio,
+            rel_db=flags.drumless_rel_db,
+        )
+        if training and flags.drumless_beat_loss_weight > 1.0
+        else None
+    )
+    aux_beat_lw = intro_aug.combine_beat_loss_weights(intro_beat_lw, drumless_beat_lw)
+    if training and flags.stems_drum_dropout_prob > 0.0:
+        inputs = drumless_aug.apply_stems_drum_dropout_aug(
+            inputs,
+            mask,
+            prob=flags.stems_drum_dropout_prob,
+            training=True,
+        )
+        if not is_tpu and "transient" in inputs:
+            runtime.mark_dynamic_dims(inputs["transient"], (0, 1))
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
@@ -300,8 +322,8 @@ def compute_batch_loss(
                 aux2_d: dict[str, torch.Tensor] | None = aux2_map
             else:
                 aux1_d = aux2_d = None
-            eff_lw1 = intro_aug.combine_beat_loss_weights(beat_lw1, intro_beat_lw)
-            eff_lw2 = intro_aug.combine_beat_loss_weights(beat_lw2, intro_beat_lw)
+            eff_lw1 = intro_aug.combine_beat_loss_weights(beat_lw1, aux_beat_lw)
+            eff_lw2 = intro_aug.combine_beat_loss_weights(beat_lw2, aux_beat_lw)
             if not is_tpu:
                 for dyn_t in (logits1, logits2, eff_lw1, eff_lw2):
                     runtime.mark_dynamic_dims(dyn_t, (0, 1))
@@ -356,7 +378,7 @@ def compute_batch_loss(
             draft_probs_step, beat_lw_step = callables.self_cond_step_fn(
                 draft_logits_s, inputs
             )
-        eff_lw_step = intro_aug.combine_beat_loss_weights(beat_lw_step, intro_beat_lw)
+        eff_lw_step = intro_aug.combine_beat_loss_weights(beat_lw_step, aux_beat_lw)
         fused_fn = forward_and_loss_holder[0]
         if fused_fn is not None:
             try:

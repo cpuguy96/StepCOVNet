@@ -36,6 +36,7 @@ _SPECTRAL48_44K_DIMS: frozenset[int] = frozenset(
         spectral48.SPECTRAL48_44K_FEATURE_DIM,
         spectral48.SPECTRAL48_44K_FEATURE_DIM + 36,
         spectral48.SPECTRAL48_44K_FEATURE_DIM + 36 + 4,
+        spectral48.SPECTRAL48_44K_FEATURE_DIM + 36 + 4 + 4,
     }
 )
 

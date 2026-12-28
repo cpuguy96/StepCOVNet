@@ -470,14 +470,17 @@ def impulse_channels_for_stems48_dim(feature_dim: int) -> tuple[int, ...]:
 
 _ACCOMP_HPSS48_FEATURE_DIM = 4
 _ACCOMP_HPSS48_IMPULSE_INDICES: tuple[int, ...] = (0, 1, 2)
+_SUPERFLUX48_FEATURE_DIM = 4
+_SUPERFLUX48_IMPULSE_INDICES: tuple[int, ...] = (0, 1, 2, 3)
 
 
 def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
     """Return impulse channel indices for combined Stage-1 transient streams.
 
     Supports 22.05 kHz spectral48 (32), 44.1 kHz spectral48_44k (48), 22.05 kHz
-    spectral48+stems48 (56), 44.1 kHz spectral48_44k+stems48_44k (84), and
-    44.1 kHz spectral48_44k+stems48_44k+accomp_hpss48 (88).
+    spectral48+stems48 (56), 44.1 kHz spectral48_44k+stems48_44k (84),
+    44.1 kHz spectral48_44k+stems48_44k+accomp_hpss48 (88), and
+    44.1 kHz spectral48_44k+stems48_44k+accomp_hpss48+superflux48 (92).
     """
     dim = int(transient_dim)
     if dim == spectral48.SPECTRAL48_FEATURE_DIM:
@@ -493,7 +496,9 @@ def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
         )
         return sp + st
     dim_84 = spectral48.SPECTRAL48_44K_FEATURE_DIM + STEMS48_44K_FEATURE_DIM
-    if dim in (dim_84, dim_84 + _ACCOMP_HPSS48_FEATURE_DIM):
+    dim_88 = dim_84 + _ACCOMP_HPSS48_FEATURE_DIM
+    dim_92 = dim_88 + _SUPERFLUX48_FEATURE_DIM
+    if dim in (dim_84, dim_88, dim_92):
         sp = spectral48.SPECTRAL48_44K_IMPULSE_CHANNEL_INDICES
         st = tuple(
             spectral48.SPECTRAL48_44K_FEATURE_DIM + c
@@ -502,7 +507,10 @@ def impulse_channels_for_transient_dim(transient_dim: int) -> tuple[int, ...]:
         if dim == dim_84:
             return sp + st
         ah = tuple(dim_84 + c for c in _ACCOMP_HPSS48_IMPULSE_INDICES)
-        return sp + st + ah
+        if dim == dim_88:
+            return sp + st + ah
+        sf = tuple(dim_88 + c for c in _SUPERFLUX48_IMPULSE_INDICES)
+        return sp + st + ah + sf
     return ()
 
 

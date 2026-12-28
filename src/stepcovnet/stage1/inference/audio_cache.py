@@ -17,7 +17,7 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import audio_cache as core_audio_cache
 from stepcovnet.core import disk_cache, pretrained
-from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48
+from stepcovnet.slot48 import accomp_hpss48, spectral48, stems48, superflux48
 from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import structure as ddcl_structure
 from stepcovnet.ssl import cache as ssl_cache
@@ -35,6 +35,7 @@ __all__ = [
     "extract_optional_stems48",
     "extract_optional_stems48_44k",
     "extract_optional_struct_bar",
+    "extract_optional_superflux48",
     "get_active_phase1_audio_cache",
     "load_or_extract_mert_for_audio",
     "needs_accomp_hpss48_transient",
@@ -44,10 +45,12 @@ __all__ = [
     "needs_stems48_44k_transient",
     "needs_stems48_transient",
     "needs_struct_bar",
+    "needs_superflux48_transient",
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
     "resolve_beat_synced_accomp_hpss48",
     "resolve_beat_synced_stems48_44k",
+    "resolve_beat_synced_superflux48",
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
     "resolve_member_ssl_cache_key",
@@ -59,6 +62,7 @@ __all__ = [
     "single_needs_stems48_44k_transient",
     "single_needs_stems48_transient",
     "single_needs_struct_bar",
+    "single_needs_superflux48_transient",
     "song_phase1_cache_scope",
 ]
 
@@ -127,24 +131,31 @@ def single_needs_stems48_transient(model: Any) -> bool:
 
 
 def single_needs_spectral48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model uses 48/84/88-ch 44.1 kHz spectral48."""
+    """Return True if a single Stage-1 model uses 48/84/88/92-ch 44.1 kHz spectral48."""
     return bool(getattr(model, "use_transient_stream", False)) and getattr(
         getattr(model, "transient_stem", None), "transient_dim", 32
-    ) in (48, 84, 88)
+    ) in (48, 84, 88, 92)
 
 
 def single_needs_stems48_44k_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model requires 36-ch 44.1 kHz stems48 (dim=84/88)."""
+    """Return True if a single Stage-1 model requires 36-ch 44.1 kHz stems48 (dim=84/88/92)."""
     return bool(getattr(model, "use_transient_stream", False)) and getattr(
         getattr(model, "transient_stem", None), "transient_dim", 32
-    ) in (84, 88)
+    ) in (84, 88, 92)
 
 
 def single_needs_accomp_hpss48_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model requires 4-ch accomp_hpss48 (dim=88)."""
+    """Return True if a single Stage-1 model requires 4-ch accomp_hpss48 (dim=88/92)."""
+    return bool(getattr(model, "use_transient_stream", False)) and getattr(
+        getattr(model, "transient_stem", None), "transient_dim", 32
+    ) in (88, 92)
+
+
+def single_needs_superflux48_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model requires 4-ch superflux48 (dim=92)."""
     return (
         bool(getattr(model, "use_transient_stream", False))
-        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 88
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 92
     )
 
 
@@ -205,6 +216,18 @@ def needs_accomp_hpss48_transient(itgpt_model: Any) -> bool:
         members, (str, bytes, dict)
     ):
         return any(single_needs_accomp_hpss48_transient(m) for m in members)
+    return False
+
+
+def needs_superflux48_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs 4-ch superflux48."""
+    if single_needs_superflux48_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_superflux48_transient(m) for m in members)
     return False
 
 
@@ -712,6 +735,111 @@ def extract_optional_accomp_hpss48(
     if not needs_accomp_hpss48_transient(itgpt_model):
         return None
     return resolve_beat_synced_accomp_hpss48(
+        audio_path,
+        grid,
+        device=device,
+        use_mert_cache=use_mert_cache,
+        is_oracle_grid=is_oracle_grid,
+        cache_suffix=cache_suffix,
+        dtype=np.float32,
+    )
+
+
+def _load_or_extract_superflux48_frames(
+    audio_path: str,
+    *,
+    device: torch.device | str | None = None,
+    phase1_cache: dict[str, dict[str, Any]] | None = None,
+    member_cache_dir: pathlib.Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(feats, frame_times)`` reusing phase1 and scoped disk caches."""
+
+    def _extract() -> tuple[np.ndarray, np.ndarray]:
+        y, actual_sr = beat_grid_mod.load_mono_audio_cached(
+            audio_path, sr=superflux48.SUPERFLUX48_SR
+        )
+        return superflux48.extract_superflux48_frame_features(
+            audio_path,
+            sr=superflux48.SUPERFLUX48_SR,
+            y=y,
+            y_sr=int(actual_sr),
+            device=device,
+        )
+
+    return _load_or_extract_cached_frames(
+        audio_path,
+        cache_key="superflux48_frames",
+        subdir="superflux48_frames",
+        tag="22k_v1",
+        extract_fn=_extract,
+        phase1_cache=phase1_cache,
+        member_cache_dir=member_cache_dir,
+    )
+
+
+def resolve_beat_synced_superflux48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    cache_suffix: str = superflux48.SUPERFLUX48_CACHE_SUFFIX,
+    dtype: Any = np.float16,
+) -> np.ndarray:
+    """Resolve beat-synced 4-ch vibrato-immune ``superflux48`` aligned to ``grid``."""
+    audio_p = pathlib.Path(audio_path)
+    if _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
+    ):
+        sidecar_path = audio_p.with_suffix(cache_suffix)
+        if sidecar_path.is_file():
+            loaded = np.load(sidecar_path, allow_pickle=False)
+            if (
+                loaded.ndim == 3
+                and int(loaded.shape[0]) == int(grid.n_beats)
+                and int(loaded.shape[1]) == 48
+                and int(loaded.shape[2]) == superflux48.SUPERFLUX48_FEATURE_DIM
+            ):
+                return loaded.astype(dtype, copy=False)
+    fn = superflux48.compute_beat_synced_superflux48_features
+    if getattr(fn, "__module__", "") == superflux48.__name__ and audio_p.is_file():
+        phase1_cache = get_active_phase1_audio_cache()
+        member_cache_dir = _resolve_stems48_frames_cache_dir(
+            use_mert_cache=use_mert_cache
+        )
+        if phase1_cache is not None or member_cache_dir is not None:
+            feats, f_times = _load_or_extract_superflux48_frames(
+                audio_path,
+                device=device,
+                phase1_cache=phase1_cache,
+                member_cache_dir=member_cache_dir,
+            )
+            return superflux48.align_superflux48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(dtype, copy=False)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            device=device,
+        ).astype(dtype, copy=False)
+    return fn(audio_path, grid.beat_times_with_end).astype(dtype, copy=False)
+
+
+def extract_optional_superflux48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    cache_suffix: str = superflux48.SUPERFLUX48_CACHE_SUFFIX,
+) -> np.ndarray | None:
+    """Compute beat-synced 4-ch vibrato-immune ``superflux48`` features iff required."""
+    if not needs_superflux48_transient(itgpt_model):
+        return None
+    return resolve_beat_synced_superflux48(
         audio_path,
         grid,
         device=device,

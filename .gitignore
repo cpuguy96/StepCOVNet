@@ -220,6 +220,7 @@ scripts/*
 !scripts/extract_mert_features.py
 !scripts/extract_stems48_features.py
 !scripts/extract_accomp_hpss48_features.py
+!scripts/extract_superflux48_features.py
 !scripts/extract_transient_features.py
 !scripts/generate.py
 !scripts/generate_paper_figures.py

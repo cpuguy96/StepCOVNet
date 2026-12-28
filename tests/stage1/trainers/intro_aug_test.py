@@ -229,15 +229,16 @@ def test_compute_audible_intro_beat_weights_and_combine() -> None:
     assert torch.allclose(w[1, :16], torch.full((16,), 0.1))
     assert torch.allclose(w[1, 16:], torch.ones(80))
 
-    # 44.1 kHz spectral48 + stems48 + accomp_hpss48 (88 channels -> channel 44).
-    in_88, s88, m88, *_ = _make_batch(transient_dim=88)
-    in_88["transient"][0, 8:16, :, 44] = 0.6
-    w88 = intro_aug.compute_audible_intro_beat_weights(
-        in_88, s88, m88, neg_weight=0.15, max_beats=16
-    )
-    assert w88 is not None
-    assert torch.allclose(w88[0, :8], torch.ones(8))
-    assert torch.allclose(w88[0, 8:16], torch.full((8,), 0.15))
+    # 44.1 kHz spectral48 + stems48 + accomp_hpss48 (88/92 channels -> channel 44).
+    for tr_dim in (88, 92):
+        in_d, s_d, m_d, *_ = _make_batch(transient_dim=tr_dim)
+        in_d["transient"][0, 8:16, :, 44] = 0.6
+        w_d = intro_aug.compute_audible_intro_beat_weights(
+            in_d, s_d, m_d, neg_weight=0.15, max_beats=16
+        )
+        assert w_d is not None
+        assert torch.allclose(w_d[0, :8], torch.ones(8))
+        assert torch.allclose(w_d[0, 8:16], torch.full((8,), 0.15))
 
     # 22kHz spectral48 (32/56 channels -> channel 28).
     in_22k, s22, m22, *_ = _make_batch(transient_dim=56)

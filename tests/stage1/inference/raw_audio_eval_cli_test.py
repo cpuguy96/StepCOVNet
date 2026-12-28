@@ -522,6 +522,63 @@ def test_evaluate_raw_audio_modes_wires_transient_dim_88(tmp_path) -> None:
     np.testing.assert_allclose(captured["tr88"][:, :, 48:84], 2.0)
     np.testing.assert_allclose(captured["tr88"][:, :, 84:88], 3.0)
 
+    # Also verify transient_dim=92 wires superflux48 into beat_transient_92.
+    m92 = types.SimpleNamespace(
+        n_frames_per_beat=48,
+        max_beats=64,
+        use_transient_stream=True,
+        transient_stem=types.SimpleNamespace(transient_dim=92),
+    )
+    captured92: dict[str, np.ndarray] = {}
+
+    def _capture92(*_a, **kw):
+        captured92["tr92"] = kw["beat_transient_92"]
+        return np.array([0.0, 0.5], dtype=np.float64)
+
+    with (
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=np.ones((200, 4), dtype=np.float32),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.spectral48,
+            "extract_spectral48_44k_frame_features",
+            return_value=(np.full((120, 48), 1.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stems48,
+            "extract_stems48_44k_frame_features",
+            return_value=(np.full((120, 36), 2.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.accomp_hpss48,
+            "extract_accomp_hpss48_frame_features",
+            return_value=(np.full((120, 4), 3.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.superflux48,
+            "extract_superflux48_frame_features",
+            return_value=(np.full((120, 4), 4.0, dtype=np.float32), ft),
+            autospec=True,
+        ),
+        mock.patch.object(
+            raw_audio_eval_cli.stage1_inference,
+            "predict_itgpt_onsets_for_mert",
+            side_effect=_capture92,
+            autospec=True,
+        ),
+    ):
+        raw_audio_eval_cli.evaluate_raw_audio_modes(
+            [grp], m92, modes=("oracle",), device="cpu"
+        )
+    assert captured92["tr92"].shape == (4, 48, 92)
+    np.testing.assert_allclose(captured92["tr92"][:, :, 88:92], 4.0)
+
 
 def test_evaluate_raw_audio_modes_cuda_offloads_ssl_and_wires_stems48_56(
     tmp_path,

@@ -51,12 +51,12 @@ def test_predict_mert_ensemble_trim_pad_and_all_aux_heads() -> None:
             self.beat_transition_head = True
             self.beat_hmm_params = hmm_sample
 
-    m1, m2 = _M(84), _M(88)
+    m1, m2, m3 = _M(84), _M(88), _M(92)
     ens = loaders.OnsetEnsembleModelWrapper(
-        models=(m1, m2),
-        weights=(0.6, 0.4),
-        hold_weights=(0.5, 0.5),
-        jump_weights=(0.5, 0.5),
+        models=(m1, m2, m3),
+        weights=(0.4, 0.3, 0.3),
+        hold_weights=(0.4, 0.3, 0.3),
+        jump_weights=(0.4, 0.3, 0.3),
         beat_hmm_params=hmm_sample,
     )
     mert = np.ones((8, 24, 4), dtype=np.float32)
@@ -66,6 +66,9 @@ def test_predict_mert_ensemble_trim_pad_and_all_aux_heads() -> None:
     tr84 = np.ones((8, 48, 84), dtype=np.float32)
     tr88 = np.arange(8, dtype=np.float32)[:, None, None] * np.ones(
         (1, 48, 88), dtype=np.float32
+    )
+    tr92 = np.arange(8, dtype=np.float32)[:, None, None] * np.ones(
+        (1, 48, 92), dtype=np.float32
     )
     stems = np.ones((8, 48, 24), dtype=np.float32)
     act = np.ones((8, 24, 2), dtype=np.float32)
@@ -131,6 +134,7 @@ def test_predict_mert_ensemble_trim_pad_and_all_aux_heads() -> None:
             beat_transient_48=tr48,
             beat_transient_84=tr84,
             beat_transient_88=tr88,
+            beat_transient_92=tr92,
             beat_act=act,
             beat_act_by_n_frames={24: act},
             beat_struct_bar=sb,
@@ -153,6 +157,7 @@ def test_predict_mert_ensemble_trim_pad_and_all_aux_heads() -> None:
         assert out.size >= 0
         assert seen_tr_by_dim[84].shape == (7, 48, 84)
         np.testing.assert_allclose(seen_tr_by_dim[88], tr88[1:])
+        np.testing.assert_allclose(seen_tr_by_dim[92], tr92[1:])
         assert "hold_start_probs" in oh and "hold_end_probs" in ohe
         assert "jump_probs" in oj and "slot_probs" in oslot
 

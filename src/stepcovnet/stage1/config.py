@@ -74,6 +74,9 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         accomp_hpss_cache_suffix: Optional sibling filename suffix for cached
             beat-aligned 4-channel vocal-free accompaniment HPSS percussive
             sidecar arrays (e.g. ``.accomp_hpss48.npy``; empty string disables).
+        superflux_cache_suffix: Optional sibling filename suffix for cached
+            beat-aligned 4-channel vibrato-immune SuperFlux onset sidecar
+            arrays (e.g. ``.superflux48.npy``; empty string disables).
         use_struct_bar: If True, load precomputed ``(n_beats, 14)``
             whole-song structural conditioning sidecar arrays.
         struct_bar_cache_suffix: Sibling filename suffix for cached structural
@@ -107,6 +110,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     transient_cache_suffix: str = ""
     stems_cache_suffix: str = ""
     accomp_hpss_cache_suffix: str = ""
+    superflux_cache_suffix: str = ""
     use_struct_bar: bool = False
     struct_bar_cache_suffix: str = ddcl_constants.STRUCT_BAR_CACHE_SUFFIX
 
@@ -171,6 +175,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         if self.accomp_hpss_cache_suffix:
             _serde.require_npy_suffix(
                 "accomp_hpss_cache_suffix", self.accomp_hpss_cache_suffix
+            )
+        if self.superflux_cache_suffix:
+            _serde.require_npy_suffix(
+                "superflux_cache_suffix", self.superflux_cache_suffix
             )
         if self.struct_bar_cache_suffix:
             _serde.require_npy_suffix(
@@ -806,6 +814,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
     audible_intro_neg_weight: float = 1.0
     audible_intro_max_beats: int = 32
     audible_intro_rel_db: float = -18.0
+    drumless_beat_loss_weight: float = 1.0
+    drumless_max_drum_ratio: float = 0.15
+    drumless_rel_db: float = -18.0
+    stems_drum_dropout_prob: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -1048,6 +1060,40 @@ class ItgptRunConfig(_DataclassConfigMixin):
                 "audible_intro_rel_db must be finite and <= 0.0, got "
                 f"{self.audible_intro_rel_db!r}"
             )
+        if not math.isfinite(float(self.drumless_beat_loss_weight)):
+            raise ValueError(
+                "drumless_beat_loss_weight must be finite, got "
+                f"{self.drumless_beat_loss_weight!r}"
+            )
+        _serde.require_ge(
+            "drumless_beat_loss_weight", self.drumless_beat_loss_weight, 1.0
+        )
+        if not math.isfinite(float(self.drumless_max_drum_ratio)) or not (
+            0.0 < float(self.drumless_max_drum_ratio) <= 1.0
+        ):
+            raise ValueError(
+                "drumless_max_drum_ratio must be in (0.0, 1.0], got "
+                f"{self.drumless_max_drum_ratio!r}"
+            )
+        if not math.isfinite(float(self.drumless_rel_db)) or (
+            float(self.drumless_rel_db) > 0.0
+        ):
+            raise ValueError(
+                "drumless_rel_db must be finite and <= 0.0, got "
+                f"{self.drumless_rel_db!r}"
+            )
+        if not math.isfinite(float(self.stems_drum_dropout_prob)):
+            raise ValueError(
+                "stems_drum_dropout_prob must be finite, got "
+                f"{self.stems_drum_dropout_prob!r}"
+            )
+        _serde.require_in_range(
+            "stems_drum_dropout_prob",
+            self.stems_drum_dropout_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
 
 
 @dataclasses.dataclass

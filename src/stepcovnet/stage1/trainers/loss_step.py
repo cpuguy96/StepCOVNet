@@ -87,6 +87,10 @@ class LossFlags:
     audible_intro_neg_weight: float = 1.0
     audible_intro_max_beats: int = 32
     audible_intro_rel_db: float = -18.0
+    drumless_beat_loss_weight: float = 1.0
+    drumless_max_drum_ratio: float = 0.15
+    drumless_rel_db: float = -18.0
+    stems_drum_dropout_prob: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -289,6 +293,10 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         audible_intro_neg_weight=float(r_cfg.audible_intro_neg_weight),
         audible_intro_max_beats=int(r_cfg.audible_intro_max_beats),
         audible_intro_rel_db=float(r_cfg.audible_intro_rel_db),
+        drumless_beat_loss_weight=float(r_cfg.drumless_beat_loss_weight),
+        drumless_max_drum_ratio=float(r_cfg.drumless_max_drum_ratio),
+        drumless_rel_db=float(r_cfg.drumless_rel_db),
+        stems_drum_dropout_prob=float(r_cfg.stems_drum_dropout_prob),
     )
 
 

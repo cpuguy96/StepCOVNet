@@ -26,6 +26,7 @@ def song_phase1_cache_scope() -> collections.abc.Iterator[None]:
         "spectral48_frames": {},
         "stems48_frames": {},
         "accomp_hpss48_frames": {},
+        "superflux48_frames": {},
         "beat_this_act": {},
     }
     token = _ACTIVE_PHASE1_AUDIO_CACHE.set(cache_state)
