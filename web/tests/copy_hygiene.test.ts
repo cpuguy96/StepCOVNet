@@ -405,4 +405,19 @@ describe("Customer-facing website copy hygiene", () => {
       ).toBe(false);
     }
   });
+
+  it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
+    const figuresDir = path.resolve(WEB_SRC, "..", "..", "paper", "figures");
+    const publicPaperDir = path.resolve(WEB_SRC, "..", "public", "paper");
+    const pngs = fs
+      .readdirSync(figuresDir)
+      .filter((name) => /^F\d+_.*\.png$/.test(name))
+      .sort();
+    expect(pngs.length).toBeGreaterThanOrEqual(7);
+    for (const name of pngs) {
+      const syncedPath = path.join(publicPaperDir, name);
+      expect(fs.existsSync(syncedPath), `Missing synced PNG: ${syncedPath}`).toBe(true);
+      expect(fs.readFileSync(syncedPath).equals(fs.readFileSync(path.join(figuresDir, name)))).toBe(true);
+    }
+  });
 });
