@@ -53,7 +53,7 @@ git push origin v2.2.1
 GitHub Actions (`Build Portable Desktop Bundles`) automatically:
 
 1. Verifies the `vX.Y.Z` tag matches `[project].version` in `pyproject.toml` and validates `configs/release/ms_store_listing.json` (Store character caps and zero internal repo/CI/research leaks).
-2. Builds all desktop bundles (`StepCOVNet-Setup-windows-x64.exe`, `StepCOVNet-windows-x64.msix`, macOS `.dmg`, Linux `.AppImage`, and portable ZIPs) and updates the `stable` GitHub Release with curated Highlights.
+2. Builds all desktop bundles (`StepCOVNet-Setup-windows-x64.exe`, `StepCOVNet-windows-x64.msix`, macOS `.dmg`, Linux `.AppImage`, and portable ZIPs) and publishes a permanent versioned `vX.Y.Z` GitHub Release marked as `Latest` with curated Highlights.
 3. Clones the last published Partner Center submission, swaps in the newly built `StepCOVNet-X.Y.Z-windows-x64.msix`, syncs `description`, `features`, and curated *What's new in this version* copy from [`configs/release/ms_store_listing.json`](../configs/release/ms_store_listing.json), uploads the package ZIP to Azure Blob Storage, commits the submission, and polls until Partner Center enters `PreProcessing` / certification.
 4. Once Microsoft's automated certification completes, the Microsoft Store pushes the update automatically to all existing users (usually within hours).
 

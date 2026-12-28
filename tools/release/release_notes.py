@@ -18,6 +18,9 @@ _DEFAULT_MAX_FALLBACK_COMMITS: int = 20
 _DEFAULT_MAX_LISTED_COMMITS: int = 50
 _DEFAULT_REPO: str = "cpuguy96/StepCOVNet"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_STABLE_VERSION_TAG_RE = re.compile(
+    r"^v(?P<major>\d{1,3})\.(?P<minor>\d+)\.(?P<patch>\d+)$"
+)
 
 _CONVENTIONAL_RE = re.compile(
     r"^(?P<kind>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<desc>.+)$"
@@ -230,6 +233,43 @@ def parse_conventional_commit(subject: str) -> tuple[str, str, str]:
     return _KIND_TO_CATEGORY.get(kind, "other"), scope, desc
 
 
+def _find_previous_stable_tag(
+    repo_root: pathlib.Path,
+    resolved_target: str,
+) -> tuple[str, str] | None:
+    """Return ``(tag_name, commit_sha)`` for the newest prior ``vX.Y.Z`` ancestor tag."""
+    res = _run_git(
+        repo_root,
+        [
+            "for-each-ref",
+            "--format=%(refname:short)%09%(*objectname)%09%(objectname)",
+            "refs/tags",
+        ],
+    )
+    if res.returncode != 0:
+        return None
+    candidates: list[tuple[tuple[int, int, int], str, str]] = []
+    for line in res.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        tag_name, peeled_sha, obj_sha = (p.strip() for p in parts)
+        match = _STABLE_VERSION_TAG_RE.fullmatch(tag_name)
+        commit_sha = peeled_sha or obj_sha
+        if match is None or not commit_sha or commit_sha == resolved_target:
+            continue
+        semver = (
+            int(match.group("major")),
+            int(match.group("minor")),
+            int(match.group("patch")),
+        )
+        candidates.append((semver, tag_name, commit_sha))
+    for _semver, tag_name, commit_sha in sorted(candidates, reverse=True):
+        if _is_ancestor(repo_root, commit_sha, resolved_target):
+            return tag_name, commit_sha
+    return None
+
+
 def collect_commits_for_release(
     repo_root: pathlib.Path,
     *,
@@ -237,22 +277,10 @@ def collect_commits_for_release(
     target_sha: str,
     max_fallback_commits: int = _DEFAULT_MAX_FALLBACK_COMMITS,
 ) -> tuple[list[CommitEntry], str | None, str]:
-    """Collect commit entries and changelog range summary for a release channel.
-
-    Args:
-        repo_root: Git repository root directory.
-        channel: Release channel (``"stable"`` or ``"nightly"``).
-        target_sha: Commit SHA (or rev) being released.
-        max_fallback_commits: Maximum recent commits listed when no previous
-            release tag is available as an ancestor.
-
-    Returns:
-        Tuple ``(commits, compare_base_sha, range_summary)``.
-    """
+    """Collect commit entries and changelog range summary for a release channel."""
     resolved_target = _resolve_commit_sha(repo_root, target_sha)
     effective_target = resolved_target or target_sha
     short_target = effective_target[:7]
-    rel_tag = "nightly" if channel == "nightly" else "stable"
 
     if resolved_target is None:
         return (
@@ -261,38 +289,77 @@ def collect_commits_for_release(
             f"Recent changes included in `{short_target}`.",
         )
 
-    prev_sha = _resolve_commit_sha(repo_root, f"refs/tags/{rel_tag}")
-    if prev_sha is not None and prev_sha == resolved_target:
-        return (
-            [],
-            None,
-            f"Rebuilt release assets for `{short_target}` (no new commits since the previous `{rel_tag}` build).",
-        )
-
-    if prev_sha is not None and _is_ancestor(repo_root, prev_sha, resolved_target):
-        commits = _read_git_log(
-            repo_root, ["--end-of-options", f"{prev_sha}..{resolved_target}"]
-        )
-        return (
-            commits,
-            prev_sha,
-            f"Changes since previous `{rel_tag}` (`{prev_sha[:7]}`).",
-        )
-
     if channel == "nightly":
-        stable_sha = _resolve_commit_sha(repo_root, "refs/tags/stable")
-        if (
-            stable_sha is not None
-            and stable_sha != resolved_target
-            and _is_ancestor(repo_root, stable_sha, resolved_target)
-        ):
+        prev_sha = _resolve_commit_sha(repo_root, "refs/tags/nightly")
+        if prev_sha is not None and prev_sha == resolved_target:
+            return (
+                [],
+                None,
+                f"Rebuilt release assets for `{short_target}` (no new commits since the previous `nightly` build).",
+            )
+        if prev_sha is not None and _is_ancestor(repo_root, prev_sha, resolved_target):
+            commits = _read_git_log(
+                repo_root, ["--end-of-options", f"{prev_sha}..{resolved_target}"]
+            )
+            return (
+                commits,
+                prev_sha,
+                f"Changes since previous `nightly` (`{prev_sha[:7]}`).",
+            )
+        prev_stable = _find_previous_stable_tag(repo_root, resolved_target)
+        if prev_stable is not None:
+            stable_tag, stable_sha = prev_stable
             commits = _read_git_log(
                 repo_root, ["--end-of-options", f"{stable_sha}..{resolved_target}"]
             )
             return (
                 commits,
                 stable_sha,
-                f"Changes ahead of `stable` (`{stable_sha[:7]}`).",
+                f"Changes ahead of `{stable_tag}` (`{stable_sha[:7]}`).",
+            )
+        legacy_stable = _resolve_commit_sha(repo_root, "refs/tags/stable")
+        if (
+            legacy_stable is not None
+            and legacy_stable != resolved_target
+            and _is_ancestor(repo_root, legacy_stable, resolved_target)
+        ):
+            commits = _read_git_log(
+                repo_root, ["--end-of-options", f"{legacy_stable}..{resolved_target}"]
+            )
+            return (
+                commits,
+                legacy_stable,
+                f"Changes ahead of `stable` (`{legacy_stable[:7]}`).",
+            )
+    else:
+        prev_stable = _find_previous_stable_tag(repo_root, resolved_target)
+        if prev_stable is not None:
+            prev_tag, prev_sha = prev_stable
+            commits = _read_git_log(
+                repo_root, ["--end-of-options", f"{prev_sha}..{resolved_target}"]
+            )
+            return (
+                commits,
+                prev_sha,
+                f"Changes since `{prev_tag}` (`{prev_sha[:7]}`).",
+            )
+        legacy_stable = _resolve_commit_sha(repo_root, "refs/tags/stable")
+        if legacy_stable is not None and legacy_stable == resolved_target:
+            return (
+                [],
+                None,
+                f"Rebuilt release assets for `{short_target}` (no new commits since the previous `stable` build).",
+            )
+        if legacy_stable is not None and _is_ancestor(
+            repo_root, legacy_stable, resolved_target
+        ):
+            commits = _read_git_log(
+                repo_root, ["--end-of-options", f"{legacy_stable}..{resolved_target}"]
+            )
+            return (
+                commits,
+                legacy_stable,
+                f"Changes since previous `stable` (`{legacy_stable[:7]}`).",
             )
 
     commits = _read_git_log(
@@ -377,7 +444,12 @@ def render_release_notes(
         Formatted GitHub Flavored Markdown release notes string.
     """
     short_sha = target_sha[:7]
-    rel_tag = "nightly" if channel == "nightly" else "stable"
+    clean_ver = str(version).strip()
+    rel_tag = (
+        "nightly"
+        if channel == "nightly"
+        else (clean_ver if clean_ver.startswith("v") else f"v{clean_ver}")
+    )
     repo_url = f"https://github.com/{repo}"
     commit_link = f"[`{short_sha}`]({repo_url}/commit/{target_sha})"
 

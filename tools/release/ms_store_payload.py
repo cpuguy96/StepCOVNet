@@ -30,7 +30,7 @@ _SUMMARY_MARKER: str = "### Summary of Changes"
 _CHANGELOG_MARKER: str = "**Full Changelog:**"
 _BULLET_SCOPE_RE = re.compile(r"^-\s+(?P<scope>[A-Za-z0-9_.,/+-]+):\s+(?P<body>.+)$")
 _RANGE_SUMMARY_PREFIXES: tuple[str, ...] = (
-    "Changes since previous ",
+    "Changes since ",
     "Changes ahead of ",
     "Recent changes included in ",
     "Rebuilt release assets for ",
@@ -76,7 +76,7 @@ _INTERNAL_COMMIT_SCOPES: frozenset[str] = frozenset(
 
 _PUBLIC_COPY_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("commit SHA", re.compile(r"\([0-9a-f]{7,40}\)")),
-    ("changelog header", re.compile(r"(?i)\bchanges since previous\b")),
+    ("changelog header", re.compile(r"(?i)\bchanges since (?:previous|v\d)")),
     ("research/journal ID", re.compile(r"\b(?:EXP|NOTE|JRN)-\d{8}-\d+\b")),
     ("raw conventional scope", re.compile(r"(?m)^-\s+[a-z0-9_,-]+:\s+")),
     (

@@ -1156,7 +1156,7 @@ jobs:
             suffix="-nightly"
             channel_flags=(--prerelease --latest=false)
           else
-            rel_tag="stable"
+            rel_tag="v${version}"
             title="v${version}"
             suffix=""
             channel_flags=(--prerelease=false --latest)
@@ -1180,10 +1180,12 @@ jobs:
               "${channel_flags[@]}"
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "$rel_tag" "$TARGET_SHA"
-          git push -f origin "refs/tags/${rel_tag}"
+          if [[ "$CHANNEL" == "nightly" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "$rel_tag" "$TARGET_SHA"
+            git push -f origin "refs/tags/${rel_tag}"
+          fi
 
       - name: Upload generated release notes artifact
         if: needs.plan.outputs.channel == 'stable'

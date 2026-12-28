@@ -161,15 +161,15 @@ function buildVariantCandidates(
   variant: AssetVariant,
   channelParam: string | null,
 ): DownloadCandidate[] {
-  const base = `https://github.com/${repo}/releases/download`;
+  const releasesBase = `https://github.com/${repo}/releases`;
   const stable: DownloadCandidate = {
-    url: `${base}/stable/${variant.stableAsset}`,
+    url: `${releasesBase}/latest/download/${variant.stableAsset}`,
     filename: variant.stableAsset,
     channel: "stable",
     contentType: variant.contentType,
   };
   const nightly: DownloadCandidate = {
-    url: `${base}/nightly/${variant.nightlyAsset}`,
+    url: `${releasesBase}/download/nightly/${variant.nightlyAsset}`,
     filename: variant.nightlyAsset,
     channel: "nightly",
     contentType: variant.contentType,

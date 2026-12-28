@@ -105,7 +105,7 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertEqual([c.sha for c in commits_init], [c2, c1])
             self.assertIn(c2[:7], summary_init)
 
-            # Tag stable at c1 -> stable delta at c2 covers only c2.
+            # Legacy stable tag still works when no vX.Y.Z tags exist.
             _git(repo, "tag", "stable", c1)
             commits_delta, base_delta, summary_delta = (
                 release_notes.collect_commits_for_release(
@@ -116,7 +116,17 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertEqual([c.sha for c in commits_delta], [c2])
             self.assertIn("previous `stable`", summary_delta)
 
-            # Nightly with no nightly tag yet falls back to diff ahead of stable.
+            # Rebuilding legacy stable on same SHA reports rebuild cleanly.
+            commits_s_same, base_s_same, summary_s_same = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="stable", target_sha=c1
+                )
+            )
+            self.assertEqual(commits_s_same, [])
+            self.assertIsNone(base_s_same)
+            self.assertIn("no new commits", summary_s_same)
+
+            # Nightly with no nightly tag yet falls back to diff ahead of legacy stable.
             commits_n_vs_s, base_n_vs_s, summary_n_vs_s = (
                 release_notes.collect_commits_for_release(
                     repo, channel="nightly", target_sha=c2
@@ -126,29 +136,68 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             self.assertEqual([c.sha for c in commits_n_vs_s], [c2])
             self.assertIn("ahead of `stable`", summary_n_vs_s)
 
-            # Tag nightly at c2 -> re-running nightly on same SHA reports rebuild.
-            _git(repo, "tag", "nightly", c2)
+            # Versioned semver tags take precedence over legacy stable, skip current target tag,
+            # peel annotated tags, and ignore non-semver tags like date-stamped research tags.
+            _git(repo, "tag", "-a", "v2.2.0", "-m", "v2.2.0", c1)
+            _git(repo, "tag", "v2026.12.17-research", c1)
+            _git(repo, "tag", "-a", "v2.2.1", "-m", "v2.2.1", c2)
+            commits_ver, base_ver, summary_ver = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="stable", target_sha=c2
+                )
+            )
+            self.assertEqual(base_ver, c1)
+            self.assertEqual([c.sha for c in commits_ver], [c2])
+            self.assertIn("Changes since `v2.2.0`", summary_ver)
+
+            # Nightly with no nightly tag prefers latest ancestor vX.Y.Z tag over legacy stable.
+            c_n = _commit(repo, "n.txt", "n", "feat: post-2.2.1 nightly")
+            commits_n_vs_v, base_n_vs_v, summary_n_vs_v = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="nightly", target_sha=c_n
+                )
+            )
+            self.assertEqual(base_n_vs_v, c2)
+            self.assertEqual([c.sha for c in commits_n_vs_v], [c_n])
+            self.assertIn("ahead of `v2.2.1`", summary_n_vs_v)
+
+            # Non-ancestor higher semver tag on a side branch is skipped in favor of ancestor v2.2.0.
+            _git(repo, "checkout", "-b", "side", c1)
+            c_side = _commit(repo, "side.txt", "s", "feat: side branch")
+            _git(repo, "tag", "v9.9.9", c_side)
+            _git(repo, "checkout", "master")
+            commits_side_skip, base_side_skip, summary_side_skip = (
+                release_notes.collect_commits_for_release(
+                    repo, channel="stable", target_sha=c2
+                )
+            )
+            self.assertEqual(base_side_skip, c1)
+            self.assertEqual([c.sha for c in commits_side_skip], [c2])
+            self.assertIn("`v2.2.0`", summary_side_skip)
+
+            # Tag nightly at c_n -> re-running nightly on same SHA reports rebuild.
+            _git(repo, "tag", "nightly", c_n)
             commits_same, base_same, summary_same = (
                 release_notes.collect_commits_for_release(
-                    repo, channel="nightly", target_sha=c2
+                    repo, channel="nightly", target_sha=c_n
                 )
             )
             self.assertEqual(commits_same, [])
             self.assertIsNone(base_same)
             self.assertIn("no new commits", summary_same)
 
-            # New commit c3 -> nightly delta against previous nightly tag c2.
+            # New commit c3 -> nightly delta against previous nightly tag c_n.
             c3 = _commit(repo, "c.txt", "3", "ci(desktop): run nightly daily")
             commits_n_delta, base_n_delta, summary_n_delta = (
                 release_notes.collect_commits_for_release(
                     repo, channel="nightly", target_sha=c3
                 )
             )
-            self.assertEqual(base_n_delta, c2)
+            self.assertEqual(base_n_delta, c_n)
             self.assertEqual([c.sha for c in commits_n_delta], [c3])
             self.assertIn("previous `nightly`", summary_n_delta)
 
-            # Non-ancestor tag (e.g. force-reset/orphan branch) falls back cleanly.
+            # Non-ancestor tag (e.g. force-reset/orphan branch) falls back cleanly on both channels.
             _git(repo, "checkout", "--orphan", "other-root")
             _git(repo, "rm", "-rf", ".")
             c_orphan = _commit(repo, "o.txt", "x", "chore: orphan commit")
@@ -157,6 +206,11 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             )
             self.assertIsNone(base_orph)
             self.assertEqual([c.sha for c in commits_orph], [c_orphan])
+            commits_orph_s, base_orph_s, _ = release_notes.collect_commits_for_release(
+                repo, channel="stable", target_sha=c_orphan
+            )
+            self.assertIsNone(base_orph_s)
+            self.assertEqual([c.sha for c in commits_orph_s], [c_orphan])
 
             # Dash-prefixed option-like rev and non-git directory return empty cleanly.
             commits_dash, base_dash, _ = release_notes.collect_commits_for_release(
@@ -197,6 +251,26 @@ class CollectCommitsAndAssetsTest(unittest.TestCase):
             ):
                 self.assertEqual(
                     release_notes._read_git_log(pathlib.Path(tmp), ["HEAD"]), []
+                )
+                self.assertIsNone(
+                    release_notes._find_previous_stable_tag(
+                        pathlib.Path(tmp), "deadbeef"
+                    )
+                )
+
+            fake_refs_bad = subprocess.CompletedProcess(
+                args=["git"], returncode=0, stdout="malformed-line\n", stderr=""
+            )
+            with mock.patch.object(
+                release_notes.subprocess,
+                "run",
+                return_value=fake_refs_bad,
+                autospec=True,
+            ):
+                self.assertIsNone(
+                    release_notes._find_previous_stable_tag(
+                        pathlib.Path(tmp), "deadbeef"
+                    )
                 )
 
     def test_collect_release_assets_reads_installer_zips_and_validates_sha256(
@@ -294,7 +368,7 @@ class RenderAndCliTest(unittest.TestCase):
         self.assertIn("## StepCOVNet Desktop `2.1.0`", md_stable)
         self.assertIn("### Downloads", md_stable)
         self.assertIn(
-            "/releases/download/stable/StepCOVNet-Setup-windows-x64.exe", md_stable
+            "/releases/download/v2.1.0/StepCOVNet-Setup-windows-x64.exe", md_stable
         )
         self.assertIn("20.00 MiB", md_stable)
         self.assertIn("`aaaaaaaaaaaa…`", md_stable)
