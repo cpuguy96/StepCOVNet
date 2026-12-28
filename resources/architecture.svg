@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 876" width="1440" height="876" role="img" aria-labelledby="arch-title arch-desc">
-  <title id="arch-title">StepCOVNet End-to-End Architecture</title>
-  <desc id="arch-desc">Two-tier StepCOVNet raw-audio choreography pipeline. Tier 1 runs once per song: Raw Audio enters Beat This! with lattice regularization and attack snapping (92.5% Beat F1) and a 48-frame-per-beat multimodal feature stack (Tri-SSL OMAR-RQ, MuQ, MERT; 44.1 kHz transients; HT Demucs 4-stem and 3-band drum split). Shared features fan out zero-copy to Tier 2: Stage 1 3-family 8-model Placement with HoldAct, Stage 2A Bidirectional RoPE Conformer Note-Kind Planner with Viterbi decoding, Stage 2B 4-family Klein-4 Equivariant Selection with Causal Motif v2 and GRU MetaStacker, and Stage B Best-of-8 Musicality Verifier exporting playable StepMania packs with zero playability violations.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 776" width="1200" height="776" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">StepCOVNet System Architecture</title>
+  <desc id="arch-desc">Two-tier StepCOVNet raw-audio dance-pad choreography pipeline. Tier 1 runs once per song: Raw Audio enters Beat This! with lattice regularization and attack snapping, then a 48-frame-per-beat multimodal feature stack (Tri-SSL OMAR-RQ, MuQ, MERT; 44.1 kHz transient flux; HT Demucs 4-stem and 3-band drums; beat and downbeat grid). Shared beat-aligned features fan out zero-copy to Tier 2 across Beginner to Challenge: Stage 1 Placement (UNet-DeltaNet, Axial2D, Conformer with HoldAct), Stage 2A bidirectional RoPE Bi-Conformer Note-Kind Planner with Viterbi decoding, Stage 2B 4-family V4-equivariant Arrow Selection (ITGPT, DeltaNet, GLA, DDCL with GRU MetaStacker and Causal Motif retrieval), and Stage B Best-of-N musicality verifier exporting StepMania song packs.</desc>
   <defs>
     <style>
-      .sans { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .sans { font-family: 'Geist', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
       .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     </style>
     <linearGradient id="sp-red" x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse">
@@ -17,494 +17,294 @@
       <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
     <linearGradient id="card-bg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#111829"/>
-      <stop offset="100%" stop-color="#0D1320"/>
+      <stop offset="0%" stop-color="#111723"/>
+      <stop offset="100%" stop-color="#0C111B"/>
     </linearGradient>
     <linearGradient id="hold-body" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#34D399" stop-opacity="0.72"/>
-      <stop offset="100%" stop-color="#10B981" stop-opacity="0.18"/>
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0.16"/>
     </linearGradient>
-    <pattern id="micro-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-opacity="0.22" stroke-width="0.6"/>
-    </pattern>
     <marker id="arr-cyan" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#38BDF8"/></marker>
-    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#60A5FA"/></marker>
-    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#FBBF24"/></marker>
-    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#34D399"/></marker>
-    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.0" markerHeight="6.0" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#94A3B8"/></marker>
     <marker id="arr-cyan-sm" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#38BDF8"/></marker>
-    <marker id="arr-emerald-sm" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#34D399"/></marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.0" markerHeight="6.0" orient="auto-start-reverse"><path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="#94A3B8"/></marker>
   </defs>
-  <rect x="4" y="4" width="1432" height="868" rx="18" fill="#06080C" stroke="#1E293B" stroke-width="1.5"/>
-  <rect x="16" y="16" width="1408" height="844" rx="12" fill="url(#micro-grid)"/>
+  <rect x="4" y="4" width="1192" height="768" rx="18" fill="#06080C" stroke="#1E293B" stroke-width="1.5"/>
   <g id="header">
-<rect x="30.0" y="26.0" width="44.0" height="44.0" rx="10" fill="#0B111E" stroke="#25344D" stroke-width="1.2"/>
-<g transform="translate(34.50,30.50) scale(0.5469)">
+<rect x="24.0" y="22.0" width="44.0" height="44.0" rx="10" fill="#0B111C" stroke="#263245" stroke-width="1.2"/>
+<g transform="translate(28.50,26.50) scale(0.5469)">
   <path d="M 31.0 6.9 Q 32.0 5.8 33.0 6.9 L 42.9 16.4 Q 43.8 17.5 42.4 17.5 H 21.6 Q 20.2 17.5 21.1 16.4 Z" fill="url(#sp-red)"/>
   <path d="M 31.0 57.1 Q 32.0 58.2 33.0 57.1 L 42.9 47.6 Q 43.8 46.5 42.4 46.5 H 21.6 Q 20.2 46.5 21.1 47.6 Z" fill="url(#sp-red)"/>
   <path d="M 6.9 31.0 Q 5.8 32.0 6.9 33.0 L 16.4 42.9 Q 17.5 43.8 17.5 42.4 V 21.6 Q 17.5 20.2 16.4 21.1 Z" fill="url(#sp-blue)"/>
   <path d="M 57.1 31.0 Q 58.2 32.0 57.1 33.0 L 47.6 42.9 Q 46.5 43.8 46.5 42.4 V 21.6 Q 46.5 20.2 47.6 21.1 Z" fill="url(#sp-blue)"/>
   <path d="M 23.8 32 L 27.9 25.6 L 36.1 38.4 L 40.2 32" fill="none" stroke="#F8FAFC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
-<text x="88.0" y="47.0" text-anchor="start" class="sans" font-size="23" font-weight="800" fill="#F8FAFC" letter-spacing="-0.4">StepCOVNet</text>
-<text x="88.0" y="67.0" text-anchor="start" class="sans" font-size="12.5" font-weight="500" fill="#94A3B8">End-to-End Raw-Audio Dance-Pad Choreography Architecture</text>
-<rect x="920.0" y="25" width="154.0" height="46" rx="10" fill="#0B101C" stroke="#1E293B" stroke-width="1.1"/>
-<rect x="921.0" y="34" width="2.5" height="28" rx="1.25" fill="#38BDF8" opacity="0.9"/>
-<text x="935.0" y="46.0" text-anchor="start" class="mono" font-size="15.5" font-weight="700" fill="#38BDF8">92.5%</text>
-<text x="935.0" y="62.0" text-anchor="start" class="sans" font-size="10.5" font-weight="500" fill="#94A3B8">Beat Sync F1</text>
-<rect x="1084.0" y="25" width="154.0" height="46" rx="10" fill="#0B101C" stroke="#1E293B" stroke-width="1.1"/>
-<rect x="1085.0" y="34" width="2.5" height="28" rx="1.25" fill="#60A5FA" opacity="0.9"/>
-<text x="1099.0" y="46.0" text-anchor="start" class="mono" font-size="15.5" font-weight="700" fill="#F8FAFC">86.0%</text>
-<text x="1099.0" y="62.0" text-anchor="start" class="sans" font-size="10.5" font-weight="500" fill="#94A3B8">±20 ms Timing</text>
-<rect x="1248.0" y="25" width="162.0" height="46" rx="10" fill="#0B101C" stroke="#1E293B" stroke-width="1.1"/>
-<rect x="1249.0" y="34" width="2.5" height="28" rx="1.25" fill="#34D399" opacity="0.9"/>
-<text x="1263.0" y="46.0" text-anchor="start" class="mono" font-size="15.5" font-weight="700" fill="#34D399">0</text>
-<text x="1263.0" y="62.0" text-anchor="start" class="sans" font-size="10.5" font-weight="500" fill="#94A3B8">Playability Errors</text>
-  <line x1="28" y1="90" x2="1412" y2="90" stroke="#1E293B" stroke-width="1"/>
+<text x="82.0" y="43.0" text-anchor="start" class="sans" font-size="26.0" font-weight="800" fill="#F8FAFC" letter-spacing="-0.5">StepCOVNet</text>
+<text x="82.0" y="64.0" text-anchor="start" class="sans" font-size="14.5" font-weight="500" fill="#94A3B8">End-to-End Raw-Audio Dance-Pad Choreography</text>
+<text x="1176.0" y="48.0" text-anchor="end" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Raw Audio → StepMania Pack · Zero Manual BPM Grids</text>
+  <line x1="20" y1="82" x2="1180" y2="82" stroke="#1E293B" stroke-width="1"/>
   </g>
   <g id="lane-frames">
-  <rect x="28" y="112" width="1384" height="256" rx="14" fill="#090D15" stroke="#1A2334" stroke-width="1.2"/>
-<text x="48.0" y="134.0" text-anchor="start" class="mono" font-size="10.5" font-weight="700" fill="#38BDF8" letter-spacing="0.6">TIER 1 · SHARED ACOUSTIC PERCEPTION</text>
-<text x="1392.0" y="134.0" text-anchor="end" class="sans" font-size="11.0" font-weight="500" fill="#94A3B8">Runs once per song · Zero manual BPM grids · Zero-copy tensor reuse</text>
-  <rect x="28" y="390" width="1384" height="402" rx="14" fill="#090D15" stroke="#1A2334" stroke-width="1.2"/>
-<text x="48.0" y="414.0" text-anchor="start" class="mono" font-size="10.5" font-weight="700" fill="#60A5FA" letter-spacing="0.6">TIER 2 · MULTI-STAGE CHOREOGRAPHY, VERIFICATION &amp; EXPORT</text>
-<circle cx="1317.8" cy="410.5" r="3.5" fill="#A78BFA"/>
-<text x="1325.8" y="414.0" text-anchor="start" class="sans" font-size="10.6" font-weight="600" fill="#CBD5E1">Challenge</text>
-<circle cx="1263.6" cy="410.5" r="3.5" fill="#FF3B5C"/>
-<text x="1271.6" y="414.0" text-anchor="start" class="sans" font-size="10.6" font-weight="600" fill="#CBD5E1">Hard</text>
-<circle cx="1195.8" cy="410.5" r="3.5" fill="#FBBF24"/>
-<text x="1203.8" y="414.0" text-anchor="start" class="sans" font-size="10.6" font-weight="600" fill="#CBD5E1">Medium</text>
-<circle cx="1141.6" cy="410.5" r="3.5" fill="#34D399"/>
-<text x="1149.6" y="414.0" text-anchor="start" class="sans" font-size="10.6" font-weight="600" fill="#CBD5E1">Easy</text>
-<circle cx="1060.2" cy="410.5" r="3.5" fill="#38BDF8"/>
-<text x="1068.2" y="414.0" text-anchor="start" class="sans" font-size="10.6" font-weight="600" fill="#CBD5E1">Beginner</text>
-<text x="1040.2" y="414.0" text-anchor="end" class="sans" font-size="10.6" font-weight="500" fill="#64748B">Difficulties:</text>
+  <rect x="20" y="98" width="1160" height="250" rx="14" fill="#090D14" stroke="#1A2333" stroke-width="1.2"/>
+<text x="36.0" y="122.0" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#CBD5E1" letter-spacing="0.4">TIER 1 · SHARED PER-SONG PERCEPTION</text>
+<text x="1164.0" y="122.0" text-anchor="end" class="sans" font-size="13.5" font-weight="500" fill="#94A3B8">Runs once per song · Zero-copy reuse</text>
+  <rect x="20" y="368" width="1160" height="348" rx="14" fill="#090D14" stroke="#1A2333" stroke-width="1.2"/>
+<text x="36.0" y="393.0" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#CBD5E1" letter-spacing="0.4">TIER 2 · CHOREOGRAPHY, VERIFICATION &amp; EXPORT</text>
+<text x="1164.0" y="393.0" text-anchor="end" class="sans" font-size="13.5" font-weight="500" fill="#94A3B8">Beginner to Challenge · Single shared pass</text>
   </g>
   <g id="tier-1-cards">
 <g id="stage-01-raw-audio">
-<rect x="48.0" y="146.0" width="290.0" height="206.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="62.0" y="146.0" width="262.0" height="2.5" rx="1.25" fill="#38BDF8" opacity="0.92"/>
-<rect x="62.0" y="160.0" width="28" height="20" rx="5" fill="#082032" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="1"/>
-<text x="76.0" y="173.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#7DD3FC">01</text>
-<text x="99.0" y="174.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Raw Audio</text>
-<rect x="252.0" y="159.5" width="72.0" height="21.0" rx="10.5" fill="#082032" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="1"/><text x="288.0" y="173.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#7DD3FC">44.1 kHz</text>
-<text x="63.0" y="194.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Direct waveform, zero manual BPM</text>
-<rect x="62.0" y="206.0" width="262.0" height="80.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<text x="72.0" y="220.0" text-anchor="start" class="mono" font-size="8.2" font-weight="700" fill="#64748B">STEREO PCM</text>
-<text x="314.0" y="220.0" text-anchor="end" class="mono" font-size="8.2" font-weight="600" fill="#64748B">FULL BAND</text>
-<line x1="72.0" y1="253.0" x2="314.0" y2="253.0" stroke="#1E293B" stroke-width="1"/>
-<rect x="74.0" y="246.6" width="3.8" height="12.8" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="81.4" y="240.9" width="3.8" height="24.1" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="88.9" y="234.5" width="3.8" height="36.9" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="96.3" y="242.3" width="3.8" height="21.3" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="103.8" y="245.2" width="3.8" height="15.6" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="111.2" y="237.4" width="3.8" height="31.2" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="118.6" y="230.3" width="3.8" height="45.4" rx="1.9" fill="#38BDF8" opacity="0.95"/>
-<rect x="126.1" y="238.8" width="3.8" height="28.4" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="133.5" y="243.8" width="3.8" height="18.5" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="140.9" y="246.6" width="3.8" height="12.8" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="148.4" y="239.5" width="3.8" height="27.0" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="155.8" y="227.4" width="3.8" height="51.1" rx="1.9" fill="#38BDF8" opacity="0.95"/>
-<rect x="163.2" y="234.5" width="3.8" height="36.9" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="170.7" y="240.9" width="3.8" height="24.1" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="178.1" y="244.5" width="3.8" height="17.0" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="185.6" y="236.0" width="3.8" height="34.1" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="193.0" y="228.9" width="3.8" height="48.3" rx="1.9" fill="#38BDF8" opacity="0.95"/>
-<rect x="200.4" y="237.4" width="3.8" height="31.2" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="207.9" y="243.1" width="3.8" height="19.9" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="215.3" y="245.9" width="3.8" height="14.2" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="222.8" y="238.1" width="3.8" height="29.8" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="230.2" y="231.7" width="3.8" height="42.6" rx="1.9" fill="#38BDF8" opacity="0.95"/>
-<rect x="237.6" y="239.5" width="3.8" height="27.0" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="245.1" y="243.8" width="3.8" height="18.5" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="252.5" y="234.5" width="3.8" height="36.9" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="259.9" y="229.6" width="3.8" height="46.9" rx="1.9" fill="#38BDF8" opacity="0.95"/>
-<rect x="267.4" y="238.8" width="3.8" height="28.4" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="274.8" y="243.8" width="3.8" height="18.5" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="282.2" y="246.6" width="3.8" height="12.8" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="289.7" y="240.9" width="3.8" height="24.1" rx="1.9" fill="#94A3B8" opacity="0.78"/>
-<rect x="297.1" y="245.2" width="3.8" height="15.6" rx="1.9" fill="#64748B" opacity="0.78"/>
-<rect x="304.6" y="248.0" width="3.8" height="9.9" rx="1.9" fill="#64748B" opacity="0.78"/>
-<circle cx="120.5" cy="225.5" r="2.0" fill="#38BDF8"/>
-<circle cx="157.7" cy="225.5" r="2.0" fill="#38BDF8"/>
-<circle cx="194.9" cy="225.5" r="2.0" fill="#38BDF8"/>
-<circle cx="261.8" cy="225.5" r="2.0" fill="#38BDF8"/>
-<rect x="62.0" y="296.0" width="56.0" height="22.0" rx="6.0" fill="#0B1220" stroke="#25344D" stroke-opacity="0.85" stroke-width="1"/><text x="90.0" y="310.6" text-anchor="middle" class="mono" font-size="10.3" font-weight="600" fill="#BAE6FD">.mp3</text>
-<rect x="130.7" y="296.0" width="56.0" height="22.0" rx="6.0" fill="#0B1220" stroke="#25344D" stroke-opacity="0.85" stroke-width="1"/><text x="158.7" y="310.6" text-anchor="middle" class="mono" font-size="10.3" font-weight="600" fill="#BAE6FD">.ogg</text>
-<rect x="199.3" y="296.0" width="56.0" height="22.0" rx="6.0" fill="#0B1220" stroke="#25344D" stroke-opacity="0.85" stroke-width="1"/><text x="227.3" y="310.6" text-anchor="middle" class="mono" font-size="10.3" font-weight="600" fill="#BAE6FD">.flac</text>
-<rect x="268.0" y="296.0" width="56.0" height="22.0" rx="6.0" fill="#0B1220" stroke="#25344D" stroke-opacity="0.85" stroke-width="1"/><text x="296.0" y="310.6" text-anchor="middle" class="mono" font-size="10.3" font-weight="600" fill="#BAE6FD">.wav</text>
-<text x="63.0" y="336.0" text-anchor="start" class="sans" font-size="10.6" font-weight="500" fill="#94A3B8">Target density only · zero genre knobs</text>
+<rect x="36.0" y="134.0" width="266.0" height="200.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="50.0" y="148.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="67.0" y="164.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">01</text>
+<text x="94.0" y="165.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Raw Audio</text>
+<text x="50.0" y="191.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Zero manual BPM grids</text>
+<rect x="50.0" y="204.0" width="238.0" height="72.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<line x1="62.0" y1="240.0" x2="276.0" y2="240.0" stroke="#1E293B" stroke-width="1"/>
+<rect x="63.0" y="233.3" width="4.4" height="13.3" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="71.5" y="227.4" width="4.4" height="25.2" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="80.0" y="221.5" width="4.4" height="37.0" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="88.4" y="229.6" width="4.4" height="20.7" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="96.9" y="231.9" width="4.4" height="16.3" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="105.4" y="223.7" width="4.4" height="32.6" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="113.9" y="217.8" width="4.4" height="44.4" rx="2.2" fill="#38BDF8" opacity="0.95"/>
+<rect x="122.4" y="225.9" width="4.4" height="28.1" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="130.8" y="231.1" width="4.4" height="17.8" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="139.3" y="226.7" width="4.4" height="26.6" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="147.8" y="215.6" width="4.4" height="48.8" rx="2.2" fill="#38BDF8" opacity="0.95"/>
+<rect x="156.3" y="222.2" width="4.4" height="35.5" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="164.8" y="228.9" width="4.4" height="22.2" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="173.2" y="231.9" width="4.4" height="16.3" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="181.7" y="223.0" width="4.4" height="34.0" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="190.2" y="217.1" width="4.4" height="45.9" rx="2.2" fill="#38BDF8" opacity="0.95"/>
+<rect x="198.7" y="225.2" width="4.4" height="29.6" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="207.2" y="230.4" width="4.4" height="19.2" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="215.6" y="225.9" width="4.4" height="28.1" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="224.1" y="219.3" width="4.4" height="41.4" rx="2.2" fill="#38BDF8" opacity="0.95"/>
+<rect x="232.6" y="227.4" width="4.4" height="25.2" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="241.1" y="231.9" width="4.4" height="16.3" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="249.6" y="222.2" width="4.4" height="35.5" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="258.0" y="228.9" width="4.4" height="22.2" rx="2.2" fill="#64748B" opacity="0.75"/>
+<rect x="266.5" y="232.6" width="4.4" height="14.8" rx="2.2" fill="#64748B" opacity="0.75"/>
+<text x="50.0" y="300.0" text-anchor="start" class="mono" font-size="13.0" font-weight="600" fill="#CBD5E1">MP3 · OGG · FLAC · WAV</text>
+<text x="50.0" y="322.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Target density input only</text>
 </g>
 <g id="stage-02-beat-sync">
-<rect x="388.0" y="146.0" width="464.0" height="206.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="402.0" y="146.0" width="436.0" height="2.5" rx="1.25" fill="#60A5FA" opacity="0.92"/>
-<rect x="402.0" y="160.0" width="28" height="20" rx="5" fill="#0C1C3A" stroke="#60A5FA" stroke-opacity="0.58" stroke-width="1"/>
-<text x="416.0" y="173.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#93C5FD">02</text>
-<text x="439.0" y="174.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Beat This! + Lattice Sync</text>
-<rect x="730.0" y="159.5" width="108.0" height="21.0" rx="10.5" fill="#0C1C3A" stroke="#60A5FA" stroke-opacity="0.58" stroke-width="1"/><text x="784.0" y="173.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#93C5FD">92.5% Beat F1</text>
-<text x="403.0" y="194.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Neural beat tracker + 4-stage acoustic transient snapping</text>
-<rect x="402.0" y="206.0" width="436.0" height="84.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<text x="412.0" y="220.0" text-anchor="start" class="mono" font-size="8.2" font-weight="700" fill="#64748B">LATTICE REGULARIZATION</text>
-<rect x="692.0" y="210.5" width="138.0" height="16.0" rx="8.0" fill="#0D1629" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/><text x="761.0" y="221.4" text-anchor="middle" class="mono" font-size="8.3" font-weight="600" fill="#7DD3FC">Attack Snap (-13 ms)</text>
-<text x="412.0" y="243.0" text-anchor="start" class="mono" font-size="8.8" font-weight="700" fill="#64748B">RAW</text>
-<text x="412.0" y="271.0" text-anchor="start" class="mono" font-size="8.8" font-weight="700" fill="#38BDF8">SYNC</text>
-<line x1="456.0" y1="240.0" x2="820.0" y2="240.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="456.0" y1="268.0" x2="820.0" y2="268.0" stroke="#1E3A5F" stroke-width="1.3"/>
-<line x1="469.8" y1="233.0" x2="469.8" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="469.8" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 469.8 244.0 L 464.0 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="464.0" y1="257.0" x2="464.0" y2="273.0" stroke="#FF3B5C" stroke-width="2.2"/>
-<circle cx="464.0" cy="268.0" r="3.6" fill="#FF3B5C"/>
-<text x="464.0" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="700" fill="#FF3B5C">M1.1</text>
-<line x1="517.9" y1="233.0" x2="517.9" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="517.9" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 517.9 244.0 L 513.7 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="513.7" y1="260.0" x2="513.7" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="513.7" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="513.7" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.2</text>
-<line x1="569.8" y1="233.0" x2="569.8" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="569.8" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 569.8 244.0 L 563.4 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="563.4" y1="260.0" x2="563.4" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="563.4" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="563.4" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.3</text>
-<line x1="609.6" y1="233.0" x2="609.6" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="609.6" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 609.6 244.0 L 613.1 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="613.1" y1="260.0" x2="613.1" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="613.1" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="613.1" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.4</text>
-<line x1="668.1" y1="233.0" x2="668.1" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="668.1" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 668.1 244.0 L 662.9 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="662.9" y1="257.0" x2="662.9" y2="273.0" stroke="#FF3B5C" stroke-width="2.2"/>
-<circle cx="662.9" cy="268.0" r="3.6" fill="#FF3B5C"/>
-<text x="662.9" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="700" fill="#FF3B5C">M2.1</text>
-<line x1="717.2" y1="233.0" x2="717.2" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="717.2" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 717.2 244.0 L 712.6 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="712.6" y1="260.0" x2="712.6" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="712.6" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="712.6" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.2</text>
-<line x1="768.4" y1="233.0" x2="768.4" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="768.4" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 768.4 244.0 L 762.3 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="762.3" y1="260.0" x2="762.3" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="762.3" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="762.3" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.3</text>
-<line x1="815.9" y1="233.0" x2="815.9" y2="245.0" stroke="#64748B" stroke-width="1.5" stroke-dasharray="2 2"/>
-<circle cx="815.9" cy="240.0" r="2.5" fill="#94A3B8"/>
-<path d="M 815.9 244.0 L 812.0 257.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2"/>
-<line x1="812.0" y1="260.0" x2="812.0" y2="273.0" stroke="#38BDF8" stroke-width="1.6"/>
-<circle cx="812.0" cy="268.0" r="2.7" fill="#38BDF8"/>
-<text x="812.0" y="283.5" text-anchor="middle" class="mono" font-size="8.4" font-weight="500" fill="#94A3B8">.4</text>
-<circle cx="404.0" cy="308.5" r="2.2" fill="#60A5FA"/>
-<text x="412.0" y="312.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Pure-PyTorch Beat This! (50 Hz)</text>
-<circle cx="616.0" cy="308.5" r="2.2" fill="#60A5FA"/>
-<text x="624.0" y="312.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Octave-folded lattice + int-BPM</text>
-<circle cx="404.0" cy="329.5" r="2.2" fill="#60A5FA"/>
-<text x="412.0" y="333.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Per-section flux snap + Beat-0</text>
-<circle cx="616.0" cy="329.5" r="2.2" fill="#60A5FA"/>
-<text x="624.0" y="333.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Downbeat 4/4 bar-phase anchor</text>
+<rect x="342.0" y="134.0" width="404.0" height="200.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="356.0" y="148.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="373.0" y="164.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">02</text>
+<text x="400.0" y="165.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Beat &amp; Lattice Sync</text>
+<text x="356.0" y="191.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Neural tracker + acoustic attack snap</text>
+<rect x="356.0" y="204.0" width="376.0" height="72.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<text x="368.0" y="230.5" text-anchor="start" class="mono" font-size="12.5" font-weight="600" fill="#64748B">Raw</text>
+<text x="368.0" y="260.5" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">Sync</text>
+<line x1="422.0" y1="226.0" x2="714.0" y2="226.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="422.0" y1="256.0" x2="714.0" y2="256.0" stroke="#1E3A5F" stroke-width="1.3"/>
+<circle cx="435.5" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="435.5" y1="230.0" x2="430.0" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="430.0" y1="245.0" x2="430.0" y2="262.0" stroke="#F8FAFC" stroke-width="2.4"/>
+<circle cx="430.0" cy="256.0" r="3.8" fill="#F8FAFC"/>
+<circle cx="473.4" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="473.4" y1="230.0" x2="469.4" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="469.4" y1="248.5" x2="469.4" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="469.4" cy="256.0" r="3.0" fill="#38BDF8"/>
+<circle cx="514.9" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="514.9" y1="230.0" x2="508.9" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="508.9" y1="248.5" x2="508.9" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="508.9" cy="256.0" r="3.0" fill="#38BDF8"/>
+<circle cx="544.8" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="544.8" y1="230.0" x2="548.3" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="548.3" y1="248.5" x2="548.3" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="548.3" cy="256.0" r="3.0" fill="#38BDF8"/>
+<circle cx="592.7" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="592.7" y1="230.0" x2="587.7" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="587.7" y1="245.0" x2="587.7" y2="262.0" stroke="#F8FAFC" stroke-width="2.4"/>
+<circle cx="587.7" cy="256.0" r="3.8" fill="#F8FAFC"/>
+<circle cx="631.3" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="631.3" y1="230.0" x2="627.1" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="627.1" y1="248.5" x2="627.1" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="627.1" cy="256.0" r="3.0" fill="#38BDF8"/>
+<circle cx="672.4" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="672.4" y1="230.0" x2="666.6" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="666.6" y1="248.5" x2="666.6" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="666.6" cy="256.0" r="3.0" fill="#38BDF8"/>
+<circle cx="709.6" cy="226.0" r="3.0" fill="#64748B"/>
+<line x1="709.6" y1="230.0" x2="706.0" y2="246.0" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.1" stroke-dasharray="2.5 2"/>
+<line x1="706.0" y1="248.5" x2="706.0" y2="262.0" stroke="#38BDF8" stroke-width="1.7"/>
+<circle cx="706.0" cy="256.0" r="3.0" fill="#38BDF8"/>
+<text x="356.0" y="300.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Beat This! neural tracker + octave lattice</text>
+<text x="356.0" y="322.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Per-section attack snap &amp; 4/4 bar anchor</text>
 </g>
 <g id="stage-03-feature-stack">
-<rect x="902.0" y="146.0" width="490.0" height="206.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="916.0" y="146.0" width="462.0" height="2.5" rx="1.25" fill="#10B981" opacity="0.92"/>
-<rect x="916.0" y="160.0" width="28" height="20" rx="5" fill="#062820" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/>
-<text x="930.0" y="173.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#34D399">03</text>
-<text x="953.0" y="174.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Multimodal Feature Stack</text>
-<rect x="1262.0" y="159.5" width="116.0" height="21.0" rx="10.5" fill="#062820" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/><text x="1320.0" y="173.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#34D399">48 frames/beat</text>
-<text x="917.0" y="194.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Single-pass aligned audio tensors shared across all 5 difficulties</text>
-<rect x="916.0" y="206.0" width="462.0" height="110.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<line x1="1040.0" y1="212.0" x2="1040.0" y2="310.0" stroke="#1E293B" stroke-width="1.1"/>
-<line x1="1122.0" y1="212.0" x2="1122.0" y2="310.0" stroke="#1E293B" stroke-width="0.8" stroke-dasharray="2 2"/>
-<line x1="1204.0" y1="212.0" x2="1204.0" y2="310.0" stroke="#1E293B" stroke-width="1.1"/>
-<line x1="1286.0" y1="212.0" x2="1286.0" y2="310.0" stroke="#1E293B" stroke-width="0.8" stroke-dasharray="2 2"/>
-<line x1="1368.0" y1="212.0" x2="1368.0" y2="310.0" stroke="#1E293B" stroke-width="1.1"/>
-<rect x="924.0" y="216.5" width="7" height="16" rx="2" fill="#38BDF8" opacity="0.92"/>
-<text x="937.0" y="228.5" text-anchor="start" class="mono" font-size="9.8" font-weight="700" fill="#F8FAFC">Tri-SSL</text>
-<rect x="1040.0" y="215.5" width="328.0" height="18" rx="4" fill="#0A2236" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="0.9"/>
-<polyline points="1048.0,224.5 1055.3,227.3 1062.6,228.6 1069.9,227.8 1077.2,225.8 1084.5,224.3 1091.8,224.3 1099.1,225.3 1106.4,226.3 1113.7,225.8 1121.0,223.7 1128.3,221.1 1135.6,219.8 1142.9,220.6 1150.2,223.1 1157.5,225.8 1164.8,227.1 1172.1,226.6 1179.4,225.3 1186.7,224.5 1194.0,225.1" fill="none" stroke="#38BDF8" stroke-width="1.7" opacity="0.88"/>
-<rect x="1200.0" y="217.0" width="166" height="15" rx="3.5" fill="#070B14" fill-opacity="0.92" stroke="#1E293B" stroke-width="0.7"/>
-<text x="1358.0" y="227.8" text-anchor="end" class="sans" font-size="9.4" font-weight="600" fill="#CBD5E1">OMAR-RQ + MuQ + MERT</text>
-<rect x="924.0" y="241.5" width="7" height="16" rx="2" fill="#60A5FA" opacity="0.92"/>
-<text x="937.0" y="253.5" text-anchor="start" class="mono" font-size="9.8" font-weight="700" fill="#F8FAFC">44.1 kHz</text>
-<rect x="1040.0" y="240.5" width="328.0" height="18" rx="4" fill="#0D1E3B" stroke="#60A5FA" stroke-opacity="0.38" stroke-width="0.9"/>
-<line x1="1050.0" y1="255.5" x2="1050.0" y2="243.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1061.8" y1="255.5" x2="1061.8" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1073.7" y1="255.5" x2="1073.7" y2="247.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1085.5" y1="255.5" x2="1085.5" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1097.3" y1="255.5" x2="1097.3" y2="243.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1109.2" y1="255.5" x2="1109.2" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1121.0" y1="255.5" x2="1121.0" y2="247.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1132.8" y1="255.5" x2="1132.8" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1144.7" y1="255.5" x2="1144.7" y2="243.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1156.5" y1="255.5" x2="1156.5" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1168.3" y1="255.5" x2="1168.3" y2="247.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1180.2" y1="255.5" x2="1180.2" y2="251.0" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<line x1="1192.0" y1="255.5" x2="1192.0" y2="243.5" stroke="#60A5FA" stroke-width="2.0" opacity="0.82"/>
-<rect x="1200.0" y="242.0" width="166" height="15" rx="3.5" fill="#070B14" fill-opacity="0.92" stroke="#1E293B" stroke-width="0.7"/>
-<text x="1358.0" y="252.8" text-anchor="end" class="sans" font-size="9.4" font-weight="600" fill="#CBD5E1">48-ch Spectral Flux</text>
-<rect x="924.0" y="266.5" width="7" height="16" rx="2" fill="#FF3B5C" opacity="0.92"/>
-<text x="937.0" y="278.5" text-anchor="start" class="mono" font-size="9.8" font-weight="700" fill="#F8FAFC">HT Demucs</text>
-<rect x="1040.0" y="265.5" width="328.0" height="18" rx="4" fill="#2A0F1D" stroke="#FF3B5C" stroke-opacity="0.38" stroke-width="0.9"/>
-<rect x="1048.0" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FF3B5C" opacity="0.72"/>
-<rect x="1060.2" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1072.3" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FBBF24" opacity="0.72"/>
-<rect x="1084.5" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1096.7" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FF3B5C" opacity="0.72"/>
-<rect x="1108.8" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1121.0" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FBBF24" opacity="0.72"/>
-<rect x="1133.2" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1145.3" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FF3B5C" opacity="0.72"/>
-<rect x="1157.5" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1169.7" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#FBBF24" opacity="0.72"/>
-<rect x="1181.8" y="269.5" width="6.5" height="9.5" rx="1.5" fill="#38BDF8" opacity="0.72"/>
-<rect x="1200.0" y="267.0" width="166" height="15" rx="3.5" fill="#070B14" fill-opacity="0.92" stroke="#1E293B" stroke-width="0.7"/>
-<text x="1358.0" y="277.8" text-anchor="end" class="sans" font-size="9.4" font-weight="600" fill="#CBD5E1">4-Stem + 3-Band Drums</text>
-<rect x="924.0" y="291.5" width="7" height="16" rx="2" fill="#34D399" opacity="0.92"/>
-<text x="937.0" y="303.5" text-anchor="start" class="mono" font-size="9.8" font-weight="700" fill="#F8FAFC">Beat + Motif</text>
-<rect x="1040.0" y="290.5" width="328.0" height="18" rx="4" fill="#082820" stroke="#34D399" stroke-opacity="0.38" stroke-width="0.9"/>
-<circle cx="1054.0" cy="300.5" r="2.7" fill="#34D399" opacity="0.88"/>
-<circle cx="1086.5" cy="300.5" r="2.7" fill="#34D399" opacity="0.88"/>
-<circle cx="1119.0" cy="300.5" r="2.7" fill="#34D399" opacity="0.88"/>
-<circle cx="1151.5" cy="300.5" r="2.7" fill="#34D399" opacity="0.88"/>
-<circle cx="1184.0" cy="300.5" r="2.7" fill="#34D399" opacity="0.88"/>
-<path d="M 1054.0 300.0 Q 1086.5 291.0 1119.0 300.0" fill="none" stroke="#34D399" stroke-width="1.3" opacity="0.82"/>
-<path d="M 1119.0 300.0 Q 1151.5 291.0 1184.0 300.0" fill="none" stroke="#34D399" stroke-width="1.3" stroke-dasharray="2.5 2" opacity="0.65"/>
-<rect x="1200.0" y="292.0" width="166" height="15" rx="3.5" fill="#070B14" fill-opacity="0.92" stroke="#1E293B" stroke-width="0.7"/>
-<text x="1358.0" y="302.8" text-anchor="end" class="sans" font-size="9.4" font-weight="600" fill="#CBD5E1">50 Hz Activations + Bank</text>
-<text x="917.0" y="336.0" text-anchor="start" class="sans" font-size="10.6" font-weight="500" fill="#94A3B8">Cached by audio SHA-256 · Zero-copy slice across all stages</text>
+<rect x="786.0" y="134.0" width="378.0" height="200.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="800.0" y="148.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="817.0" y="164.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">03</text>
+<text x="844.0" y="165.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Feature Stack</text>
+<rect x="1058.0" y="148.0" width="92.0" height="24.0" rx="6.0" fill="#0D1829" stroke="#2C425E" stroke-opacity="0.9" stroke-width="1"/><text x="1104.0" y="164.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">48 / beat</text>
+<text x="800.0" y="191.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Beat-aligned multimodal tensor</text>
+<rect x="800.0" y="204.0" width="350.0" height="122.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<rect x="810.0" y="214.5" width="3.5" height="15" rx="1.75" fill="#38BDF8" opacity="0.95"/>
+<text x="822.0" y="226.8" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">Tri-SSL</text>
+<text x="912.0" y="226.8" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">OMAR-RQ · MuQ · MERT</text>
+<line x1="810.0" y1="236.5" x2="1140.0" y2="236.5" stroke="#141D2C" stroke-width="1"/>
+<rect x="810.0" y="242.0" width="3.5" height="15" rx="1.75" fill="#38BDF8" opacity="0.79"/>
+<text x="822.0" y="254.3" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">Spectral</text>
+<text x="912.0" y="254.3" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">44.1 kHz transient flux</text>
+<line x1="810.0" y1="264.0" x2="1140.0" y2="264.0" stroke="#141D2C" stroke-width="1"/>
+<rect x="810.0" y="269.5" width="3.5" height="15" rx="1.75" fill="#38BDF8" opacity="0.63"/>
+<text x="822.0" y="281.8" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">Stems</text>
+<text x="912.0" y="281.8" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">HT Demucs + 3-band drums</text>
+<line x1="810.0" y1="291.5" x2="1140.0" y2="291.5" stroke="#141D2C" stroke-width="1"/>
+<rect x="810.0" y="297.0" width="3.5" height="15" rx="1.75" fill="#38BDF8" opacity="0.47"/>
+<text x="822.0" y="309.3" text-anchor="start" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">Beats</text>
+<text x="912.0" y="309.3" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Beat &amp; downbeat grid</text>
 </g>
-<line x1="340" y1="249.0" x2="380" y2="249.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
-<text x="363.0" y="239.0" text-anchor="middle" class="mono" font-size="9.4" font-weight="700" fill="#94A3B8">PCM</text>
-<line x1="854" y1="249.0" x2="894" y2="249.0" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arr-blue)"/>
-<text x="877.0" y="239.0" text-anchor="middle" class="mono" font-size="9.4" font-weight="700" fill="#94A3B8">4/4 Grid</text>
+<line x1="305" y1="234.0" x2="333" y2="234.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
+<line x1="749" y1="234.0" x2="777" y2="234.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
   </g>
   <g id="tier-2-cards">
 <g id="stage-04-placement">
-<rect x="48.0" y="484.0" width="304.0" height="286.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="62.0" y="484.0" width="276.0" height="2.5" rx="1.25" fill="#38BDF8" opacity="0.92"/>
-<rect x="62.0" y="498.0" width="28" height="20" rx="5" fill="#082032" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="1"/>
-<text x="76.0" y="511.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#7DD3FC">S1</text>
-<text x="99.0" y="512.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Placement</text>
-<rect x="220.0" y="497.5" width="118.0" height="21.0" rx="10.5" fill="#082032" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="1"/><text x="279.0" y="511.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#7DD3FC">8 models · 3 fam</text>
-<text x="63.0" y="532.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">When do steps &amp; sustains occur?</text>
-<rect x="62.0" y="544.0" width="276.0" height="108.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<text x="72.0" y="559.0" text-anchor="start" class="mono" font-size="8.3" font-weight="700" fill="#64748B">48-SLOT ONSET + HOLDACT</text>
-<text x="328.0" y="559.0" text-anchor="end" class="mono" font-size="8.5" font-weight="700" fill="#FF3B5C">τ = 0.505</text>
-<line x1="72.0" y1="628.0" x2="328.0" y2="628.0" stroke="#1E293B" stroke-width="1"/>
-<path d="M 189.0 628.0 L 189.0 598.0 C 214.0 590.0, 267.0 590.0, 292.0 598.0 L 292.0 628.0 Z" fill="#10B981" fill-opacity="0.22" stroke="#34D399" stroke-width="1.2"/>
-<text x="240.5" y="613.0" text-anchor="middle" class="mono" font-size="8.2" font-weight="700" fill="#34D399">HoldAct</text>
-<line x1="72.0" y1="592.0" x2="328.0" y2="592.0" stroke="#FF3B5C" stroke-width="1.1" stroke-dasharray="4 3" opacity="0.85"/>
-<rect x="77.0" y="575.6" width="7.2" height="52.4" rx="2" fill="#38BDF8"/>
-<rect x="93.0" y="620.0" width="7.2" height="8.0" rx="2" fill="#1E2D45"/>
-<rect x="109.0" y="617.7" width="7.2" height="10.3" rx="2" fill="#1E2D45"/>
-<rect x="125.0" y="589.2" width="7.2" height="38.8" rx="2" fill="#38BDF8"/>
-<rect x="141.0" y="621.2" width="7.2" height="6.8" rx="2" fill="#1E2D45"/>
-<rect x="157.0" y="618.9" width="7.2" height="9.1" rx="2" fill="#1E2D45"/>
-<rect x="173.0" y="577.8" width="7.2" height="50.2" rx="2" fill="#38BDF8"/>
-<rect x="189.0" y="583.5" width="7.2" height="44.5" rx="2" fill="#34D399"/>
-<rect x="205.0" y="619.5" width="7.2" height="8.5" rx="2" fill="#1E2D45"/>
-<rect x="221.0" y="622.3" width="7.2" height="5.7" rx="2" fill="#1E2D45"/>
-<rect x="237.0" y="621.2" width="7.2" height="6.8" rx="2" fill="#1E2D45"/>
-<rect x="253.0" y="620.0" width="7.2" height="8.0" rx="2" fill="#1E2D45"/>
-<rect x="269.0" y="618.9" width="7.2" height="9.1" rx="2" fill="#1E2D45"/>
-<rect x="285.0" y="585.8" width="7.2" height="42.2" rx="2" fill="#34D399"/>
-<rect x="301.0" y="619.5" width="7.2" height="8.5" rx="2" fill="#1E2D45"/>
-<rect x="317.0" y="580.1" width="7.2" height="47.9" rx="2" fill="#38BDF8"/>
-<line x1="80.6" y1="628.0" x2="80.6" y2="631.5" stroke="#475569" stroke-width="1"/>
-<text x="80.6" y="644.0" text-anchor="middle" class="mono" font-size="8.4" font-weight="600" fill="#64748B">0</text>
-<line x1="144.6" y1="628.0" x2="144.6" y2="631.5" stroke="#475569" stroke-width="1"/>
-<text x="144.6" y="644.0" text-anchor="middle" class="mono" font-size="8.4" font-weight="600" fill="#64748B">12</text>
-<line x1="208.6" y1="628.0" x2="208.6" y2="631.5" stroke="#475569" stroke-width="1"/>
-<text x="208.6" y="644.0" text-anchor="middle" class="mono" font-size="8.4" font-weight="600" fill="#64748B">24</text>
-<line x1="272.6" y1="628.0" x2="272.6" y2="631.5" stroke="#475569" stroke-width="1"/>
-<text x="272.6" y="644.0" text-anchor="middle" class="mono" font-size="8.4" font-weight="600" fill="#64748B">36</text>
-<line x1="320.6" y1="628.0" x2="320.6" y2="631.5" stroke="#475569" stroke-width="1"/>
-<text x="320.6" y="644.0" text-anchor="middle" class="mono" font-size="8.4" font-weight="600" fill="#64748B">48</text>
-<rect x="62.0" y="664.0" width="108.0" height="22.0" rx="6.0" fill="#091829" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/><text x="116.0" y="678.4" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#BAE6FD">UNet-DeltaNet</text>
-<rect x="177.0" y="664.0" width="68.0" height="22.0" rx="6.0" fill="#091829" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/><text x="211.0" y="678.4" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#BAE6FD">Axial2D</text>
-<rect x="252.0" y="664.0" width="86.0" height="22.0" rx="6.0" fill="#091829" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/><text x="295.0" y="678.4" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#BAE6FD">Conformer</text>
-<circle cx="67.0" cy="703.5" r="2.2" fill="#38BDF8"/>
-<text x="76.0" y="707.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Density-conditioned 48 slots/beat</text>
-<circle cx="67.0" cy="724.5" r="2.2" fill="#38BDF8"/>
-<text x="76.0" y="728.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Dedicated HoldAct sustain head</text>
-<circle cx="67.0" cy="745.5" r="2.2" fill="#38BDF8"/>
-<text x="76.0" y="749.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Swung-slot, silence &amp; intro rescues</text>
+<rect x="36.0" y="454.0" width="256.0" height="248.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="50.0" y="468.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="67.0" y="484.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">S1</text>
+<text x="94.0" y="485.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Placement</text>
+<text x="50.0" y="511.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">When steps &amp; holds land</text>
+<rect x="50.0" y="524.0" width="228.0" height="92.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<text x="60.0" y="543.0" text-anchor="start" class="mono" font-size="12.5" font-weight="600" fill="#94A3B8">48-slot + HoldAct</text>
+<line x1="60.0" y1="604.0" x2="268.0" y2="604.0" stroke="#1E293B" stroke-width="1"/>
+<path d="M 161.0 604.0 L 161.0 570.0 C 181.0 562.0, 214.0 562.0, 234.0 570.0 L 234.0 604.0 Z" fill="#38BDF8" fill-opacity="0.18" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.2"/>
+<rect x="62.0" y="560.8" width="7.2" height="43.2" rx="2" fill="#38BDF8"/>
+<rect x="78.5" y="596.3" width="7.2" height="7.7" rx="2" fill="#233146"/>
+<rect x="95.0" y="594.4" width="7.2" height="9.6" rx="2" fill="#233146"/>
+<rect x="111.5" y="571.4" width="7.2" height="32.6" rx="2" fill="#38BDF8"/>
+<rect x="128.0" y="597.3" width="7.2" height="6.7" rx="2" fill="#233146"/>
+<rect x="144.5" y="562.7" width="7.2" height="41.3" rx="2" fill="#38BDF8"/>
+<rect x="161.0" y="566.6" width="7.2" height="37.4" rx="2" fill="#38BDF8"/>
+<rect x="177.5" y="596.3" width="7.2" height="7.7" rx="2" fill="#233146"/>
+<rect x="194.0" y="598.2" width="7.2" height="5.8" rx="2" fill="#233146"/>
+<rect x="210.5" y="597.3" width="7.2" height="6.7" rx="2" fill="#233146"/>
+<rect x="227.0" y="568.5" width="7.2" height="35.5" rx="2" fill="#38BDF8"/>
+<rect x="243.5" y="596.3" width="7.2" height="7.7" rx="2" fill="#233146"/>
+<rect x="260.0" y="563.7" width="7.2" height="40.3" rx="2" fill="#38BDF8"/>
+<text x="50.0" y="642.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">UNet-DeltaNet · Axial2D</text>
+<text x="50.0" y="666.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Conformer · HoldAct</text>
+<text x="50.0" y="690.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Density-conditioned</text>
 </g>
 <g id="stage-05-planner">
-<rect x="394.0" y="484.0" width="286.0" height="286.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="408.0" y="484.0" width="258.0" height="2.5" rx="1.25" fill="#F59E0B" opacity="0.92"/>
-<rect x="408.0" y="498.0" width="28" height="20" rx="5" fill="#261A06" stroke="#F59E0B" stroke-opacity="0.58" stroke-width="1"/>
-<text x="422.0" y="511.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#FBBF24">2A</text>
-<text x="445.0" y="512.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Kind Planner</text>
-<rect x="566.0" y="497.5" width="100.0" height="21.0" rx="10.5" fill="#261A06" stroke="#F59E0B" stroke-opacity="0.58" stroke-width="1"/><text x="616.0" y="511.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#FBBF24">Bi-Conformer</text>
-<text x="409.0" y="532.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Full-song bidirectional note-kind plan</text>
-<rect x="408.0" y="544.0" width="258.0" height="108.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<text x="418.0" y="559.0" text-anchor="start" class="mono" font-size="8.3" font-weight="700" fill="#64748B">BIDIRECTIONAL ROPE + VITERBI</text>
-<path d="M 446.0 581.0 Q 493.5 564.0 541.0 581.0" fill="none" stroke="#F59E0B" stroke-width="1.2" stroke-opacity="0.65"/>
-<path d="M 541.0 581.0 Q 588.5 564.0 636.0 581.0" fill="none" stroke="#F59E0B" stroke-width="1.2" stroke-opacity="0.65"/>
-<path d="M 493.5 581.0 Q 541.0 569.0 588.5 581.0" fill="none" stroke="#FBBF24" stroke-width="1.0" stroke-dasharray="2.5 2" stroke-opacity="0.55"/>
-<line x1="446.0" y1="590.0" x2="493.5" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="446.0" y1="590.0" x2="493.5" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="446.0" y1="622.0" x2="493.5" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="446.0" y1="622.0" x2="493.5" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="493.5" y1="590.0" x2="541.0" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="493.5" y1="590.0" x2="541.0" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="493.5" y1="622.0" x2="541.0" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="493.5" y1="622.0" x2="541.0" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="541.0" y1="590.0" x2="588.5" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="541.0" y1="590.0" x2="588.5" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="541.0" y1="622.0" x2="588.5" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="541.0" y1="622.0" x2="588.5" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="588.5" y1="590.0" x2="636.0" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="588.5" y1="590.0" x2="636.0" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="588.5" y1="622.0" x2="636.0" y2="590.0" stroke="#1E293B" stroke-width="1"/>
-<line x1="588.5" y1="622.0" x2="636.0" y2="622.0" stroke="#1E293B" stroke-width="1"/>
-<polyline points="446.0,590.0 493.5,590.0 541.0,622.0 588.5,622.0 636.0,590.0" fill="none" stroke="#FBBF24" stroke-width="2.4" stroke-linejoin="round"/>
-<circle cx="446.0" cy="622.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-<circle cx="446.0" cy="590.0" r="5.2" fill="#070A12" stroke="#38BDF8" stroke-width="2.2"/>
-<text x="446.0" y="644.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#38BDF8">Tap</text>
-<circle cx="493.5" cy="622.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-<circle cx="493.5" cy="590.0" r="5.2" fill="#070A12" stroke="#FF3B5C" stroke-width="2.2"/>
-<text x="493.5" y="644.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#FF3B5C">Jump</text>
-<circle cx="541.0" cy="590.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-<circle cx="541.0" cy="622.0" r="5.2" fill="#070A12" stroke="#34D399" stroke-width="2.2"/>
-<text x="541.0" y="644.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#34D399">H-Start</text>
-<circle cx="588.5" cy="590.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-<circle cx="588.5" cy="622.0" r="5.2" fill="#070A12" stroke="#34D399" stroke-width="2.2"/>
-<text x="588.5" y="644.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#34D399">H-End</text>
-<circle cx="636.0" cy="622.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
-<circle cx="636.0" cy="590.0" r="5.2" fill="#070A12" stroke="#38BDF8" stroke-width="2.2"/>
-<text x="636.0" y="644.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#38BDF8">Tap</text>
-<text x="418.0" y="593.0" text-anchor="start" class="mono" font-size="8.2" font-weight="700" fill="#64748B">F</text>
-<text x="418.0" y="625.0" text-anchor="start" class="mono" font-size="8.2" font-weight="700" fill="#34D399">H</text>
-<rect x="408.0" y="664.0" width="132.0" height="22.0" rx="6.0" fill="#211708" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="1"/><text x="474.0" y="678.4" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#FDE68A">8.2M RoPE-SDPA</text>
-<rect x="550.0" y="664.0" width="116.0" height="22.0" rx="6.0" fill="#211708" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="1"/><text x="608.0" y="678.4" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#FDE68A">O(N) Viterbi</text>
-<circle cx="413.0" cy="703.5" r="2.2" fill="#FBBF24"/>
-<text x="422.0" y="707.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Sees future sustain before hold starts</text>
-<circle cx="413.0" cy="724.5" r="2.2" fill="#FBBF24"/>
-<text x="422.0" y="728.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">MuQ + 44.1 kHz HT Demucs stem cues</text>
-<circle cx="413.0" cy="745.5" r="2.2" fill="#FBBF24"/>
-<text x="422.0" y="749.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Legal hold spans + jump log-odds</text>
+<rect x="320.0" y="454.0" width="252.0" height="248.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="334.0" y="468.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="351.0" y="484.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">2A</text>
+<text x="378.0" y="485.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Kind Plan</text>
+<text x="334.0" y="511.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Full-song note kinds</text>
+<rect x="334.0" y="524.0" width="224.0" height="92.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<path d="M 362.0 550.0 Q 418.0 532.0 474.0 550.0" fill="none" stroke="#38BDF8" stroke-opacity="0.48" stroke-width="1.2"/>
+<path d="M 418.0 550.0 Q 474.0 532.0 530.0 550.0" fill="none" stroke="#38BDF8" stroke-opacity="0.48" stroke-width="1.2"/>
+<line x1="362.0" y1="558.0" x2="418.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="362.0" y1="558.0" x2="418.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="362.0" y1="584.0" x2="418.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="362.0" y1="584.0" x2="418.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="418.0" y1="558.0" x2="474.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="418.0" y1="558.0" x2="474.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="418.0" y1="584.0" x2="474.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="418.0" y1="584.0" x2="474.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="474.0" y1="558.0" x2="530.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="474.0" y1="558.0" x2="530.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="474.0" y1="584.0" x2="530.0" y2="558.0" stroke="#1E293B" stroke-width="1"/>
+<line x1="474.0" y1="584.0" x2="530.0" y2="584.0" stroke="#1E293B" stroke-width="1"/>
+<polyline points="362.0,558.0 418.0,558.0 474.0,584.0 530.0,558.0" fill="none" stroke="#38BDF8" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="362.0" cy="584.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+<circle cx="362.0" cy="558.0" r="5.0" fill="#070A10" stroke="#38BDF8" stroke-width="2.2"/>
+<text x="362.0" y="607.0" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">Tap</text>
+<circle cx="418.0" cy="584.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+<circle cx="418.0" cy="558.0" r="5.0" fill="#070A10" stroke="#F8FAFC" stroke-width="2.2"/>
+<text x="418.0" y="607.0" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">Jump</text>
+<circle cx="474.0" cy="558.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+<circle cx="474.0" cy="584.0" r="5.0" fill="#070A10" stroke="#38BDF8" stroke-width="2.2"/>
+<text x="474.0" y="607.0" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">Hold</text>
+<circle cx="530.0" cy="584.0" r="3.2" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+<circle cx="530.0" cy="558.0" r="5.0" fill="#070A10" stroke="#38BDF8" stroke-width="2.2"/>
+<text x="530.0" y="607.0" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">Tap</text>
+<text x="334.0" y="642.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Bi-Conformer (RoPE)</text>
+<text x="334.0" y="666.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">O(N) Viterbi spans</text>
+<text x="334.0" y="690.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">MuQ + Demucs stems</text>
 </g>
 <g id="stage-06-selection">
-<rect x="722.0" y="484.0" width="324.0" height="286.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="736.0" y="484.0" width="296.0" height="2.5" rx="1.25" fill="#60A5FA" opacity="0.92"/>
-<rect x="736.0" y="498.0" width="28" height="20" rx="5" fill="#0C1C3A" stroke="#60A5FA" stroke-opacity="0.58" stroke-width="1"/>
-<text x="750.0" y="511.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#93C5FD">2B</text>
-<text x="773.0" y="512.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Arrow Selection</text>
-<rect x="932.0" y="497.5" width="100.0" height="21.0" rx="10.5" fill="#0C1C3A" stroke="#60A5FA" stroke-opacity="0.58" stroke-width="1"/><text x="982.0" y="511.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#93C5FD">Klein-4 · 8m</text>
-<text x="737.0" y="532.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Playable 4-panel footwork &amp; phrase motifs</text>
-<rect x="736.0" y="544.0" width="296.0" height="108.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<line x1="848.0" y1="554.0" x2="848.0" y2="642.0" stroke="#192336" stroke-width="1"/>
-<text x="792.0" y="559.0" text-anchor="middle" class="mono" font-size="8.3" font-weight="700" fill="#64748B">V4 SYMMETRY</text>
-<line x1="792.0" y1="571.0" x2="792.0" y2="631.0" stroke="#38BDF8" stroke-opacity="0.30" stroke-width="1" stroke-dasharray="2.5 2"/>
-<line x1="762.0" y1="601.0" x2="822.0" y2="601.0" stroke="#FF3B5C" stroke-opacity="0.30" stroke-width="1" stroke-dasharray="2.5 2"/>
-<g transform="translate(769.0,601.0) rotate(180) scale(1.120)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8"/></g>
-<g transform="translate(815.0,601.0) rotate(0) scale(1.120)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8"/></g>
-<g transform="translate(792.0,580.0) rotate(-90) scale(1.120)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C"/></g>
-<g transform="translate(792.0,622.0) rotate(90) scale(1.120)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C"/></g>
-<circle cx="792.0" cy="601.0" r="3" fill="#1E293B" stroke="#475569" stroke-width="1"/>
-<text x="792.0" y="644.0" text-anchor="middle" class="mono" font-size="7.9" font-weight="600" fill="#94A3B8">id · LR · DU · 180°</text>
-<text x="860.0" y="559.0" text-anchor="start" class="mono" font-size="8.3" font-weight="700" fill="#64748B">MOTIF v2 + HOLD STATE</text>
-<rect x="864.0" y="585.0" width="58" height="21" rx="5" fill="#0F1B33" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1"/>
-<text x="893.0" y="599.0" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#7DD3FC">t' &lt; t</text>
-<rect x="962.0" y="585.0" width="58" height="21" rx="5" fill="#132240" stroke="#60A5FA" stroke-width="1.2"/>
-<text x="991.0" y="599.0" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#F8FAFC">step t</text>
-<path d="M 893.0 583.0 C 912.0 563.0, 972.0 563.0, 989.0 582.0" fill="none" stroke="#38BDF8" stroke-width="1.5" marker-end="url(#arr-cyan-sm)"/>
-<text x="864.0" y="628.0" text-anchor="start" class="mono" font-size="8.8" font-weight="700" fill="#94A3B8">h(t-1)</text>
-<rect x="914.0" y="615.0" width="23" height="18" rx="4" fill="#1E293B" stroke="#2A3950" stroke-width="0.9"/>
-<text x="925.5" y="627.5" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#64748B">0</text>
-<rect x="941.0" y="615.0" width="23" height="18" rx="4" fill="#073024" stroke="#2A3950" stroke-width="0.9"/>
-<text x="952.5" y="627.5" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#34D399">+1</text>
-<rect x="968.0" y="615.0" width="23" height="18" rx="4" fill="#1E293B" stroke="#2A3950" stroke-width="0.9"/>
-<text x="979.5" y="627.5" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#64748B">0</text>
-<rect x="995.0" y="615.0" width="23" height="18" rx="4" fill="#1E293B" stroke="#2A3950" stroke-width="0.9"/>
-<text x="1006.5" y="627.5" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#64748B">0</text>
-<text x="864.0" y="645.0" text-anchor="start" class="mono" font-size="8.1" font-weight="600" fill="#64748B">256-class masked AR rollout</text>
-<rect x="736.0" y="664.0" width="54.0" height="22.0" rx="5.5" fill="#0C1730" stroke="#3B82F6" stroke-opacity="0.58" stroke-width="1"/><text x="763.0" y="678.3" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#BFDBFE">ITGPT</text>
-<rect x="795.0" y="664.0" width="70.0" height="22.0" rx="5.5" fill="#0C1730" stroke="#3B82F6" stroke-opacity="0.58" stroke-width="1"/><text x="830.0" y="678.3" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#BFDBFE">DeltaNet</text>
-<rect x="870.0" y="664.0" width="44.0" height="22.0" rx="5.5" fill="#0C1730" stroke="#3B82F6" stroke-opacity="0.58" stroke-width="1"/><text x="892.0" y="678.3" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#BFDBFE">GLA</text>
-<rect x="919.0" y="664.0" width="52.0" height="22.0" rx="5.5" fill="#0C1730" stroke="#3B82F6" stroke-opacity="0.58" stroke-width="1"/><text x="945.0" y="678.3" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#BFDBFE">DDCL</text>
-<rect x="976.0" y="664.0" width="56.0" height="22.0" rx="5.5" fill="#132240" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="1"/><text x="1004.0" y="678.3" text-anchor="middle" class="mono" font-size="9.3" font-weight="600" fill="#7DD3FC">+ GRU</text>
-<circle cx="741.0" cy="703.5" r="2.2" fill="#60A5FA"/>
-<text x="750.0" y="707.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">4 V4-equivariant backbones + GRU stacker</text>
-<circle cx="741.0" cy="724.5" r="2.2" fill="#60A5FA"/>
-<text x="750.0" y="728.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Causal Motif v2 + Drum-Stem similarity</text>
-<circle cx="741.0" cy="745.5" r="2.2" fill="#60A5FA"/>
-<text x="750.0" y="749.0" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#CBD5E1">Hard legality mask · MBR beam · Jack guard</text>
+<rect x="600.0" y="454.0" width="278.0" height="248.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="614.0" y="468.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="631.0" y="484.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">2B</text>
+<text x="658.0" y="485.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Arrow Select</text>
+<text x="614.0" y="511.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Playable 4-panel footwork</text>
+<rect x="614.0" y="524.0" width="250.0" height="92.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<line x1="718.0" y1="534.0" x2="718.0" y2="606.0" stroke="#1A2436" stroke-width="1"/>
+<line x1="666.0" y1="540.0" x2="666.0" y2="600.0" stroke="#334155" stroke-width="1" stroke-dasharray="2.5 2"/>
+<line x1="636.0" y1="570.0" x2="696.0" y2="570.0" stroke="#334155" stroke-width="1" stroke-dasharray="2.5 2"/>
+<g transform="translate(644.0,570.0) rotate(180) scale(1.100)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8"/></g>
+<g transform="translate(688.0,570.0) rotate(0) scale(1.100)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8"/></g>
+<g transform="translate(666.0,549.0) rotate(-90) scale(1.100)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C"/></g>
+<g transform="translate(666.0,591.0) rotate(90) scale(1.100)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C"/></g>
+<circle cx="666.0" cy="570.0" r="2.8" fill="#1E293B" stroke="#475569" stroke-width="1"/>
+<text x="730.0" y="544.0" text-anchor="start" class="mono" font-size="12.5" font-weight="600" fill="#94A3B8">Motif + Hold</text>
+<rect x="732.0" y="571.0" width="52" height="24" rx="5" fill="#101A2B" stroke="#2D3F5A" stroke-width="1"/>
+<text x="758.0" y="587.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">t'&lt;t</text>
+<rect x="804.0" y="571.0" width="46" height="24" rx="5" fill="#132238" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.2"/>
+<text x="827.0" y="587.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">t</text>
+<path d="M 758.0 569.0 C 772.0 549.0, 810.0 549.0, 825.0 567.0" fill="none" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arr-cyan-sm)"/>
+<text x="614.0" y="642.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">ITGPT · DeltaNet · GLA</text>
+<text x="614.0" y="666.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">DDCL + GRU MetaStacker</text>
+<text x="614.0" y="690.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">V4 symmetry · Legality mask</text>
 </g>
 <g id="stage-07-verify-export">
-<rect x="1088.0" y="484.0" width="304.0" height="286.0" rx="12" fill="url(#card-bg)" stroke="#243249" stroke-width="1.2"/>
-<rect x="1102.0" y="484.0" width="276.0" height="2.5" rx="1.25" fill="#10B981" opacity="0.92"/>
-<rect x="1102.0" y="498.0" width="28" height="20" rx="5" fill="#062820" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/>
-<text x="1116.0" y="511.5" text-anchor="middle" class="mono" font-size="10.2" font-weight="700" fill="#34D399">SB</text>
-<text x="1139.0" y="512.5" text-anchor="start" class="sans" font-size="14.2" font-weight="700" fill="#F8FAFC">Verify &amp; Pack</text>
-<rect x="1294.0" y="497.5" width="84.0" height="21.0" rx="10.5" fill="#062820" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/><text x="1336.0" y="511.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#34D399">Best-of-8</text>
-<text x="1103.0" y="532.5" text-anchor="start" class="sans" font-size="10.9" font-weight="500" fill="#94A3B8">Musicality verifier + playable .sm export</text>
-<rect x="1102.0" y="544.0" width="276.0" height="122.0" rx="8" fill="#070A12" stroke="#192336" stroke-width="1"/>
-<text x="1112.0" y="559.0" text-anchor="start" class="mono" font-size="8.3" font-weight="700" fill="#64748B">N=8 VERIFIER</text>
-<rect x="1112.0" y="568.0" width="58.8" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="579.4" width="76.4" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="590.8" width="41.2" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="602.2" width="94.1" height="7.0" rx="2.5" fill="#34D399"/>
-<text x="1211.1" y="608.4" text-anchor="start" class="mono" font-size="8.5" font-weight="700" fill="#34D399">#1</text>
-<rect x="1112.0" y="613.6" width="68.6" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="625.0" width="52.9" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="636.4" width="80.4" height="7.0" rx="2.5" fill="#25344B"/>
-<rect x="1112.0" y="647.8" width="45.1" height="7.0" rx="2.5" fill="#25344B"/>
-<line x1="1227.0" y1="605.7" x2="1246.0" y2="605.7" stroke="#34D399" stroke-width="1.6" marker-end="url(#arr-emerald-sm)"/>
-<rect x="1252.0" y="551.0" width="118.0" height="108.0" rx="6" fill="#0A0F1A" stroke="#223047" stroke-width="1"/>
-<line x1="1281.5" y1="555.0" x2="1281.5" y2="655.0" stroke="#192336" stroke-width="1"/>
-<line x1="1311.0" y1="555.0" x2="1311.0" y2="655.0" stroke="#192336" stroke-width="1"/>
-<line x1="1340.5" y1="555.0" x2="1340.5" y2="655.0" stroke="#192336" stroke-width="1"/>
-<line x1="1256.0" y1="589.0" x2="1366.0" y2="589.0" stroke="#152033" stroke-width="0.8"/>
-<line x1="1256.0" y1="617.0" x2="1366.0" y2="617.0" stroke="#152033" stroke-width="0.8"/>
-<line x1="1256.0" y1="645.0" x2="1366.0" y2="645.0" stroke="#152033" stroke-width="0.8"/>
-<line x1="1256.0" y1="569.0" x2="1366.0" y2="569.0" stroke="#2A3A54" stroke-width="1" stroke-dasharray="2.5 2"/>
-<g transform="translate(1266.8,569.0) rotate(180) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
-<g transform="translate(1296.2,569.0) rotate(90) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
-<g transform="translate(1325.8,569.0) rotate(-90) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
-<g transform="translate(1355.2,569.0) rotate(0) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
-<rect x="1320.8" y="601.0" width="10" height="44" rx="4" fill="url(#hold-body)" stroke="#34D399" stroke-opacity="0.6" stroke-width="0.9"/>
-<g transform="translate(1266.8,589.0) rotate(180) scale(0.920)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C" stroke="#070A12" stroke-width="0.8"/></g>
-<g transform="translate(1325.8,603.0) rotate(-90) scale(0.920)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#34D399" stroke="#070A12" stroke-width="0.8"/></g>
-<g transform="translate(1296.2,623.0) rotate(90) scale(0.920)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8" stroke="#070A12" stroke-width="0.8"/></g>
-<g transform="translate(1355.2,645.0) rotate(0) scale(0.920)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C" stroke="#070A12" stroke-width="0.8"/></g>
-<rect x="1102.0" y="678.0" width="94.0" height="22.0" rx="6.0" fill="#07261E" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/><text x="1149.0" y="692.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#34D399">0 Violations</text>
-<rect x="1199.0" y="678.0" width="94.0" height="22.0" rx="6.0" fill="#07261E" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/><text x="1246.0" y="692.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#34D399">0 Collisions</text>
-<rect x="1296.0" y="678.0" width="82.0" height="22.0" rx="6.0" fill="#07261E" stroke="#10B981" stroke-opacity="0.58" stroke-width="1"/><text x="1337.0" y="692.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#34D399">11/11 Pass</text>
-<rect x="1102.0" y="708.0" width="98.0" height="22.0" rx="6.0" fill="#0B1322" stroke="#2B3D57" stroke-opacity="0.85" stroke-width="1"/><text x="1151.0" y="722.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#CBD5E1">.sm (5 diffs)</text>
-<rect x="1203.0" y="708.0" width="92.0" height="22.0" rx="6.0" fill="#0B1322" stroke="#2B3D57" stroke-opacity="0.85" stroke-width="1"/><text x="1249.0" y="722.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#CBD5E1">Audio + BPM</text>
-<rect x="1298.0" y="708.0" width="80.0" height="22.0" rx="6.0" fill="#0B1322" stroke="#2B3D57" stroke-opacity="0.85" stroke-width="1"/><text x="1338.0" y="722.3" text-anchor="middle" class="mono" font-size="9.4" font-weight="600" fill="#CBD5E1">#JACKET</text>
-<text x="1103.0" y="750.0" text-anchor="start" class="sans" font-size="10.7" font-weight="500" fill="#94A3B8">Ready for StepMania 5, ITGmania &amp; OutFox</text>
+<rect x="906.0" y="454.0" width="258.0" height="248.0" rx="12" fill="url(#card-bg)" stroke="#263245" stroke-width="1.2"/>
+<rect x="920.0" y="468.0" width="34.0" height="24" rx="6" fill="#131C2B" stroke="#334155" stroke-width="1"/>
+<text x="937.0" y="484.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">SB</text>
+<text x="964.0" y="485.8" text-anchor="start" class="sans" font-size="17.5" font-weight="700" fill="#F8FAFC">Verify &amp; Pack</text>
+<text x="920.0" y="511.5" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">Rerank &amp; export charts</text>
+<rect x="920.0" y="524.0" width="230.0" height="92.0" rx="8" fill="#070A10" stroke="#1A2436" stroke-width="1"/>
+<text x="930.0" y="543.0" text-anchor="start" class="mono" font-size="12.5" font-weight="600" fill="#94A3B8">Best-of-N</text>
+<rect x="930.0" y="553.0" width="41.8" height="6.8" rx="2.5" fill="#263449"/>
+<rect x="930.0" y="564.2" width="54.7" height="6.8" rx="2.5" fill="#263449"/>
+<rect x="930.0" y="575.4" width="73.0" height="6.8" rx="2.5" fill="#38BDF8"/>
+<rect x="930.0" y="586.6" width="48.6" height="6.8" rx="2.5" fill="#263449"/>
+<rect x="930.0" y="597.8" width="36.5" height="6.8" rx="2.5" fill="#263449"/>
+<line x1="1011.0" y1="578.8" x2="1027.0" y2="578.8" stroke="#38BDF8" stroke-width="1.6" marker-end="url(#arr-cyan-sm)"/>
+<rect x="1034.0" y="530.0" width="108.0" height="80.0" rx="6" fill="#0A0F1A" stroke="#223045" stroke-width="1"/>
+<line x1="1061.0" y1="534.0" x2="1061.0" y2="606.0" stroke="#182233" stroke-width="1"/>
+<line x1="1088.0" y1="534.0" x2="1088.0" y2="606.0" stroke="#182233" stroke-width="1"/>
+<line x1="1115.0" y1="534.0" x2="1115.0" y2="606.0" stroke="#182233" stroke-width="1"/>
+<line x1="1038.0" y1="545.0" x2="1138.0" y2="545.0" stroke="#2A3A52" stroke-width="1" stroke-dasharray="2.5 2"/>
+<g transform="translate(1047.5,545.0) rotate(180) scale(0.780)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
+<g transform="translate(1074.5,545.0) rotate(90) scale(0.780)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
+<g transform="translate(1101.5,545.0) rotate(-90) scale(0.780)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
+<g transform="translate(1128.5,545.0) rotate(0) scale(0.780)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="none" stroke="#475569" stroke-width="1.4"/></g>
+<rect x="1097.0" y="568.0" width="9" height="32" rx="3.5" fill="url(#hold-body)" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="0.9"/>
+<g transform="translate(1047.5,560.0) rotate(180) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C" stroke="#070A10" stroke-width="0.8"/></g>
+<g transform="translate(1101.5,568.0) rotate(-90) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8" stroke="#070A10" stroke-width="0.8"/></g>
+<g transform="translate(1074.5,584.0) rotate(90) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#38BDF8" stroke="#070A10" stroke-width="0.8"/></g>
+<g transform="translate(1128.5,598.0) rotate(0) scale(0.850)"><path d="M 8 0 L 0 -7.5 L -2.4 -5.1 L 1.6 -2.0 L -7.5 -2.0 L -7.5 2.0 L 1.6 2.0 L -2.4 5.1 L 0 7.5 Z" fill="#FF3B5C" stroke="#070A10" stroke-width="0.8"/></g>
+<text x="920.0" y="642.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Musicality verifier</text>
+<text x="920.0" y="666.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">Conflict-free legality</text>
+<text x="920.0" y="690.0" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">.sm · Audio · Cover art</text>
 </g>
-<line x1="354.0" y1="598.0" x2="386.0" y2="598.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
-<text x="373.0" y="587.0" text-anchor="middle" class="mono" font-size="9.4" font-weight="700" fill="#38BDF8">Onsets</text>
-<line x1="682.0" y1="598.0" x2="714.0" y2="598.0" stroke="#FBBF24" stroke-width="2.2" marker-end="url(#arr-amber)"/>
-<text x="701.0" y="587.0" text-anchor="middle" class="mono" font-size="9.4" font-weight="700" fill="#FBBF24">Kinds</text>
-<line x1="1048.0" y1="598.0" x2="1080.0" y2="598.0" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arr-blue)"/>
-<text x="1067.0" y="587.0" text-anchor="middle" class="mono" font-size="9.4" font-weight="700" fill="#60A5FA">N=8</text>
+<line x1="295.0" y1="570.0" x2="311.0" y2="570.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
+<line x1="575.0" y1="570.0" x2="591.0" y2="570.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
+<line x1="881.0" y1="570.0" x2="897.0" y2="570.0" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
   </g>
   <g id="shared-feature-bus">
-<path d="M 942.0 352.0 L 942.0 446.0 L 208.0 446.0 Q 200.0 446.0 200.0 454.0 L 200.0 477.0" fill="none" stroke="#34D399" stroke-width="2.2" marker-end="url(#arr-emerald)"/>
-<circle cx="537.0" cy="446.0" r="3.4" fill="#34D399"/>
-<line x1="537.0" y1="446.0" x2="537.0" y2="477.0" stroke="#34D399" stroke-width="2.0" marker-end="url(#arr-emerald)"/>
-<circle cx="884.0" cy="446.0" r="3.4" fill="#34D399"/>
-<line x1="884.0" y1="446.0" x2="884.0" y2="477.0" stroke="#34D399" stroke-width="2.0" marker-end="url(#arr-emerald)"/>
-<path d="M 942.0 446.0 L 1232.0 446.0 Q 1240.0 446.0 1240.0 454.0 L 1240.0 477.0" fill="none" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="5 3.5" marker-end="url(#arr-slate)"/>
-<circle cx="942.0" cy="446.0" r="3.8" fill="#34D399"/>
-<rect x="248.0" y="433.0" width="588.0" height="26.0" rx="13.0" fill="#061918" stroke="#10B981" stroke-opacity="0.82" stroke-width="1"/><text x="542.0" y="449.5" text-anchor="middle" class="mono" font-size="10.1" font-weight="700" fill="#34D399">SHARED 48-SLOT MULTIMODAL BUS · Tri-SSL + 44.1 kHz Stems + Drum Split + Beat Grid</text>
-<rect x="1008.0" y="434.0" width="166.0" height="24.0" rx="12.0" fill="#0B111E" stroke="#64748B" stroke-opacity="0.8" stroke-width="1"/><text x="1091.0" y="449.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="600" fill="#CBD5E1">Audio + BPM + Art</text>
+<path d="M 814.0 334.0 L 814.0 422.0 L 172.0 422.0 Q 164.0 422.0 164.0 430.0 L 164.0 447.0" fill="none" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arr-cyan)"/>
+<circle cx="446.0" cy="422.0" r="3.4" fill="#38BDF8"/>
+<line x1="446.0" y1="422.0" x2="446.0" y2="447.0" stroke="#38BDF8" stroke-width="2.0" marker-end="url(#arr-cyan)"/>
+<circle cx="739.0" cy="422.0" r="3.4" fill="#38BDF8"/>
+<line x1="739.0" y1="422.0" x2="739.0" y2="447.0" stroke="#38BDF8" stroke-width="2.0" marker-end="url(#arr-cyan)"/>
+<path d="M 814.0 422.0 L 1027.0 422.0 Q 1035.0 422.0 1035.0 430.0 L 1035.0 447.0" fill="none" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="5 3.5" marker-end="url(#arr-slate)"/>
+<circle cx="814.0" cy="422.0" r="3.8" fill="#38BDF8"/>
+<rect x="280.5" y="408.0" width="342.0" height="28.0" rx="14.0" fill="#081422" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1"/><text x="451.5" y="426.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">Shared 48-Slot Beat-Aligned Features</text>
+<rect x="841.5" y="409.0" width="166.0" height="26.0" rx="13.0" fill="#0B111C" stroke="#475569" stroke-opacity="0.8" stroke-width="1"/><text x="924.5" y="426.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="600" fill="#CBD5E1">Audio · BPM · Art</text>
   </g>
   <g id="footer-presets">
-  <rect x="28" y="808" width="1384" height="44" rx="10" fill="#090D16" stroke="#1A2334" stroke-width="1"/>
-<rect x="42.0" y="819.0" width="86.0" height="22.0" rx="6.0" fill="#0A1E36" stroke="#38BDF8" stroke-opacity="0.62" stroke-width="1"/><text x="85.0" y="833.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#7DD3FC">CHAMPION</text>
-<text x="138.0" y="834.0" text-anchor="start" class="sans" font-size="11.1" font-weight="500" fill="#CBD5E1">8× Stage-1 + Stage-2A Bi-Conformer + 8× Klein-4 Stage-2B + GRU MetaStacker + Best-of-8 Verifier</text>
-  <line x1="900" y1="818" x2="900" y2="842" stroke="#1E293B" stroke-width="1"/>
-<rect x="918.0" y="819.0" width="54.0" height="22.0" rx="6.0" fill="#07261E" stroke="#10B981" stroke-opacity="0.62" stroke-width="1"/><text x="945.0" y="833.4" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#34D399">FAST</text>
-<text x="982.0" y="834.0" text-anchor="start" class="sans" font-size="11.1" font-weight="500" fill="#94A3B8">1× UNet-DeltaNet + Stage-2A + 1× K4-DeltaNet (N=1, ~1.1 s/song)</text>
+  <rect x="20" y="726" width="1160" height="38" rx="10" fill="#090D14" stroke="#1A2333" stroke-width="1"/>
+<rect x="32.0" y="733.0" width="94.0" height="24.0" rx="6.0" fill="#0D192B" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="1"/><text x="79.0" y="749.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#38BDF8">CHAMPION</text>
+<text x="138.0" y="749.8" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#CBD5E1">8× S1 + S2A + 8× S2B + GRU MetaStacker + Best-of-8</text>
+  <line x1="650" y1="734" x2="650" y2="756" stroke="#1E293B" stroke-width="1"/>
+<rect x="666.0" y="733.0" width="60.0" height="24.0" rx="6.0" fill="#131C2B" stroke="#475569" stroke-opacity="0.8" stroke-width="1"/><text x="696.0" y="749.2" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#F8FAFC">FAST</text>
+<text x="738.0" y="749.8" text-anchor="start" class="sans" font-size="14.0" font-weight="500" fill="#94A3B8">1× UNet-DeltaNet + S2A + 1× DeltaNet (single pass)</text>
   </g>
 </svg>
