@@ -28,6 +28,7 @@ import {
 } from "../desktop/api";
 import { mapGamepadButtonsToLanes } from "../desktop/components/GamepadListener";
 import {
+  GrooveRadar,
   buildRadarPolygonPoints,
   buildRadarVertex,
   clampRadarValue,
@@ -1177,6 +1178,62 @@ describe("GrooveRadar geometry", () => {
     const pts = polygon.split(" ");
     expect(pts).toHaveLength(5);
     expect(pts[0]).toBe("100,50");
+
+    const radarHtml = renderToStaticMarkup(
+      createElement(GrooveRadar, {
+        embedded: true,
+        playabilityErrors: 0,
+        difficulty: {
+          name: "Beginner",
+          meter: 2,
+          steps: 102,
+          taps: 99,
+          jumps: 3,
+          holds: 4,
+          rolls: 2,
+          peak_nps: 1.3,
+          validity_errors: 0,
+          radar: { stream: 0.12, voltage: 0.14, air: 0.05, freeze: 0, chaos: 0.02 },
+        },
+      }),
+    );
+    expect(radarHtml).toContain("Beginner · Level 2");
+    expect(radarHtml).toContain("0 playability errors");
+    expect(radarHtml).toContain("Voltage");
+    expect(radarHtml).toContain("Holds &amp; Rolls");
+    expect(radarHtml).toContain(">6<");
+    expect(radarHtml).toContain("Peak Speed");
+    expect(radarHtml).toContain("steps/s");
+    expect(radarHtml).toContain("4-second window");
+    expect(radarHtml).toContain("Chart validity check passed");
+    expect(radarHtml).toContain("grid-cols-2");
+    expect(radarHtml).not.toContain("grid-cols-4");
+
+    // Singular error state, omitted validity badge when undefined, and undefined difficulty fallback.
+    const radarErrHtml = renderToStaticMarkup(
+      createElement(GrooveRadar, {
+        difficulty: {
+          name: "Hard",
+          meter: 9,
+          steps: 400,
+          taps: 350,
+          jumps: 50,
+          holds: 10,
+          rolls: 3,
+          peak_nps: 8.5,
+          validity_errors: 1,
+          radar: { stream: 0.7, voltage: 0.8, air: 0.4, freeze: 0.2, chaos: 0.1 },
+        },
+      }),
+    );
+    expect(radarErrHtml).toContain("1 playability error");
+    expect(radarErrHtml).toContain("1 hold/tail validity issue detected");
+
+    const radarUnknownHtml = renderToStaticMarkup(
+      createElement(GrooveRadar, { difficulty: undefined }),
+    );
+    expect(radarUnknownHtml).toContain("Chart");
+    expect(radarUnknownHtml).not.toContain("playability error");
   });
 });
 

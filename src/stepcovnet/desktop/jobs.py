@@ -655,6 +655,9 @@ def execute_single_generation(
         "preset": preset_label,
         "created_at": datetime.datetime.now(tz=datetime.UTC).isoformat(),
         "difficulties": difficulties,
+        "playability_errors": sum(
+            int(d.get("validity_errors", 0)) for d in difficulties
+        ),
         "saved": is_saved,
     }
 

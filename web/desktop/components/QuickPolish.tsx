@@ -31,9 +31,9 @@ export function QuickPolish({
 
   return (
     <>
-      <div className="w-full md:w-[296px] shrink-0 flex flex-col justify-center gap-2 min-w-0">
+      <div className="w-full xl:w-[260px] shrink-0 flex flex-col sm:flex-row xl:flex-col justify-center gap-2 min-w-0">
         {/* Primary Export Row */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-1 xl:flex-none items-center gap-2 min-w-0">
           {isSaved ? (
             <Tooltip
               side="top"
@@ -118,7 +118,7 @@ export function QuickPolish({
         </div>
 
         {/* Secondary Customize & Re-run Row */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 flex-1 xl:flex-none gap-2 min-w-0">
           <Tooltip
             side="top"
             className="flex min-w-0"
@@ -128,7 +128,7 @@ export function QuickPolish({
               type="button"
               disabled={busy}
               onClick={() => setEditModalOpen(true)}
-              className="w-full h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-white text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition"
+              className="w-full h-9 xl:h-8 px-3 rounded-xl xl:rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-white text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition"
             >
               <svg
                 width="12"
@@ -161,7 +161,7 @@ export function QuickPolish({
             <button
               type="button"
               onClick={onRegenerate}
-              className="w-full h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/55 hover:text-[#7DD3FC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+              className="w-full h-9 xl:h-8 px-3 rounded-xl xl:rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/55 hover:text-[#7DD3FC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition"
             >
               <svg
                 width="12"

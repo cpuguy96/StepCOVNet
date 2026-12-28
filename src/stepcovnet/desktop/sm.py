@@ -252,6 +252,8 @@ def _parse_single_note_block(
     jumps = 0
     holds = 0
     rolls = 0
+    active_hold = [False, False, False, False]
+    validity_errors = 0
     for m_idx, measure in enumerate(note_data.split(",")):
         rows = [line.strip() for line in measure.splitlines() if line.strip()]
         if not rows:
@@ -272,6 +274,19 @@ def _parse_single_note_block(
                     taps += 1
             holds += sum(1 for ch in norm if ch == "2")
             rolls += sum(1 for ch in norm if ch == "4")
+            for col_idx, ch in enumerate(norm):
+                if ch in {"2", "4"}:
+                    if active_hold[col_idx]:
+                        validity_errors += 1
+                    active_hold[col_idx] = True
+                elif ch == "3":
+                    if active_hold[col_idx]:
+                        active_hold[col_idx] = False
+                    else:
+                        validity_errors += 1
+                elif ch == "1" and active_hold[col_idx]:
+                    validity_errors += 1
+    validity_errors += sum(1 for held in active_hold if held)
 
     beats = [b for b, _ in beat_arrows]
     times = _beats_to_seconds(beats, bpms, offset_sec)
@@ -298,6 +313,7 @@ def _parse_single_note_block(
         "holds": holds,
         "rolls": rolls,
         "peak_nps": round(_compute_peak_nps(step_times), 2),
+        "validity_errors": validity_errors,
         "radar": {
             "stream": round(radar.stream, 3),
             "voltage": round(radar.voltage, 3),
@@ -607,6 +623,9 @@ def apply_quick_polish(
     updated["sm_text"] = sm_text
     if "difficulties" not in updated or not updated["difficulties"]:
         updated["difficulties"] = summarize_sm_difficulties(sm_text)
+        updated["playability_errors"] = sum(
+            int(d.get("validity_errors", 0)) for d in updated["difficulties"]
+        )
     return updated
 
 

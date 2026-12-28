@@ -477,6 +477,35 @@ class DesktopSmHelpersTest(unittest.TestCase):
                     {"sm_path": str(tmp_p / "missing.sm")}, out_folder
                 )
 
+    def test_summarize_sm_difficulties_counts_real_hold_validity_errors(self) -> None:
+        clean_diffs = desktop_sm.summarize_sm_difficulties(_SAMPLE_SM)
+        self.assertTrue(clean_diffs)
+        self.assertTrue(all(d["validity_errors"] == 0 for d in clean_diffs))
+
+        # Exercise all four validity violations: nested hold (2->2), tap during hold
+        # (2->1), unmatched hold end (3 without active hold), and unterminated hold.
+        broken_sm = (
+            "#TITLE:Broken;\n"
+            "#BPMS:0.000=120.000;\n"
+            "#OFFSET:0.000;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Hard:\n"
+            "     8:\n"
+            "     0,0,0,0,0:\n"
+            "2003\n"
+            "2000\n"
+            "1000\n"
+            "0400\n"
+            ";\n"
+        )
+        broken_diffs = desktop_sm.summarize_sm_difficulties(broken_sm)
+        self.assertEqual(len(broken_diffs), 1)
+        # unmatched_3 (col3) + nested_hold (col0) + tap_during_hold (col0)
+        # + 2 unterminated holds (col0, col1) = 5 violations.
+        self.assertEqual(broken_diffs[0]["validity_errors"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -885,16 +885,16 @@ export function StudioView({
 
             <div
               data-chart-footer="true"
-              className="rounded-2xl bg-[#0C1019] border border-white/[0.08] p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center gap-4 md:gap-5"
+              className="rounded-2xl bg-[#0C1019] border border-white/[0.08] p-4 flex flex-col xl:flex-row xl:items-center gap-4 xl:gap-5"
             >
               <GrooveRadar
                 embedded
                 difficulty={selectedDifficultySummary}
-                playabilityErrors={activeChart.playability_errors ?? 0}
+                playabilityErrors={activeChart.playability_errors}
               />
               <div
                 aria-hidden="true"
-                className="h-px w-full md:h-20 md:w-px bg-white/[0.08] shrink-0"
+                className="h-px w-full xl:h-28 xl:w-px bg-white/[0.08] shrink-0"
               />
               <QuickPolish
                 chart={activeChart}

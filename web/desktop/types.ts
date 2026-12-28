@@ -98,6 +98,7 @@ export interface DifficultySummary {
   holds: number;
   rolls: number;
   peak_nps: number;
+  validity_errors?: number;
   radar: GrooveRadarData;
 }
 

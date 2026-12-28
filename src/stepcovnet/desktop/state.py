@@ -708,6 +708,15 @@ class DesktopState:
                         record["difficulties"] = desktop_sm.summarize_sm_difficulties(
                             sm_text
                         )
+                        record["playability_errors"] = sum(
+                            int(d.get("validity_errors", 0))
+                            for d in record["difficulties"]
+                        )
+                    elif "playability_errors" not in record:
+                        record["playability_errors"] = sum(
+                            int(d.get("validity_errors", 0))
+                            for d in desktop_sm.summarize_sm_difficulties(sm_text)
+                        )
                     record["genre"] = desktop_sm.read_sm_tag(sm_text, "GENRE")
                     record["credit"] = desktop_sm.read_sm_tag(sm_text, "CREDIT") or str(
                         record.get("credit") or "StepCOVNet"

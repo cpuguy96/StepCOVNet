@@ -1,12 +1,13 @@
 import type { DifficultyName } from "../../src/components/chart/SmParser";
 import type { DifficultySummary, GrooveRadarData } from "../types";
+import { Tooltip } from "./Tooltip";
 
 export const RADAR_AXES: ReadonlyArray<{
   key: keyof GrooveRadarData;
   label: string;
 }> = [
   { key: "stream", label: "Stream" },
-  { key: "voltage", label: "Volt" },
+  { key: "voltage", label: "Voltage" },
   { key: "air", label: "Air" },
   { key: "freeze", label: "Freeze" },
   { key: "chaos", label: "Chaos" },
@@ -59,7 +60,7 @@ export function buildRadarPolygonPoints(
 
 export interface GrooveRadarProps {
   difficulty: DifficultySummary | undefined;
-  playabilityErrors: number;
+  playabilityErrors?: number;
   embedded?: boolean;
 }
 
@@ -68,10 +69,11 @@ export function GrooveRadar({
   playabilityErrors,
   embedded = false,
 }: GrooveRadarProps) {
-  const cx = 100;
-  const cy = 94;
-  const radius = 56;
+  const cx = 118;
+  const cy = 100;
+  const radius = 60;
   const color = difficulty ? DIFF_ACCENT[difficulty.name] : "#38BDF8";
+  const errorCount = difficulty?.validity_errors ?? playabilityErrors;
   const radar: GrooveRadarData = difficulty?.radar ?? {
     stream: 0,
     voltage: 0,
@@ -92,111 +94,169 @@ export function GrooveRadar({
 
   const dataPoints = buildRadarPolygonPoints(radar, cx, cy, radius);
 
-  const stats: ReadonlyArray<{ label: string; value: string }> = [
-    { label: "Steps", value: String(difficulty?.steps ?? 0) },
-    { label: "Jumps", value: String(difficulty?.jumps ?? 0) },
+  const holdsCount = difficulty?.holds ?? 0;
+  const rollsCount = difficulty?.rolls ?? 0;
+
+  const stats: ReadonlyArray<{
+    label: string;
+    value: string;
+    unit?: string;
+    tooltip: string;
+  }> = [
     {
-      label: "Holds",
-      value: String((difficulty?.holds ?? 0) + (difficulty?.rolls ?? 0)),
+      label: "Steps",
+      value: String(difficulty?.steps ?? 0),
+      tooltip: "Total step rows in this difficulty (taps, jumps, holds, and rolls).",
     },
-    { label: "Peak", value: `${(difficulty?.peak_nps ?? 0).toFixed(1)}/s` },
+    {
+      label: "Jumps",
+      value: String(difficulty?.jumps ?? 0),
+      tooltip: "Simultaneous multi-arrow steps (jumps and hands).",
+    },
+    {
+      label: "Holds & Rolls",
+      value: String(holdsCount + rollsCount),
+      tooltip: `Sustained holds (${holdsCount}) and rapid-tap rolls (${rollsCount}).`,
+    },
+    {
+      label: "Peak Speed",
+      value: (difficulty?.peak_nps ?? 0).toFixed(1),
+      unit: "steps/s",
+      tooltip: "Fastest burst density in steps per second across any 4-second window.",
+    },
   ];
 
   return (
     <div
       className={
         embedded
-          ? "flex-1 min-w-0 flex items-center gap-4"
-          : "rounded-2xl bg-[#0C1019] border border-white/[0.08] p-4 flex items-center gap-4 min-w-0"
+          ? "flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5"
+          : "rounded-2xl bg-[#0C1019] border border-white/[0.08] p-4 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 min-w-0"
       }
     >
-      <svg
-        viewBox="0 0 200 184"
-        width="126"
-        height="116"
-        role="img"
-        aria-label={
-          difficulty ? `${difficulty.name} groove radar` : "Groove radar"
-        }
-        className="shrink-0"
+      <Tooltip
+        side="top"
+        label="Groove Radar"
+        content="Chart profile: Stream (density), Voltage (peak bursts), Air (jumps), Freeze (holds & rolls), and Chaos (off-beat rhythms)."
+        className="inline-flex self-center sm:self-auto shrink-0"
       >
-        <polygon
-          points={outerPoints}
-          fill="rgba(255,255,255,0.025)"
-          stroke="rgba(255,255,255,0.12)"
-          strokeWidth="1"
-        />
-        <polygon
-          points={midPoints}
-          fill="none"
-          stroke="rgba(255,255,255,0.07)"
-          strokeWidth="1"
-        />
-        {RADAR_AXES.map((axis, idx) => {
-          const outer = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius);
-          const lbl = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius + 20);
-          return (
-            <g key={axis.key}>
-              <line
-                x1={cx}
-                y1={cy}
-                x2={outer.x}
-                y2={outer.y}
-                stroke="rgba(255,255,255,0.08)"
-                strokeWidth="1"
-              />
-              <text
-                x={lbl.x}
-                y={lbl.y + 4}
-                textAnchor="middle"
-                fill="#94A3B8"
-                fontSize="12"
-                fontFamily="Geist, sans-serif"
-                fontWeight="500"
-              >
-                {axis.label}
-              </text>
-            </g>
-          );
-        })}
-        <polygon
-          points={dataPoints}
-          fill={`${color}30`}
-          stroke={color}
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
+        <svg
+          viewBox="0 0 236 196"
+          width="152"
+          height="128"
+          role="img"
+          aria-label={
+            difficulty ? `${difficulty.name} groove radar` : "Groove radar"
+          }
+          className="shrink-0"
+        >
+          <polygon
+            points={outerPoints}
+            fill="rgba(255,255,255,0.025)"
+            stroke="rgba(255,255,255,0.12)"
+            strokeWidth="1"
+          />
+          <polygon
+            points={midPoints}
+            fill="none"
+            stroke="rgba(255,255,255,0.07)"
+            strokeWidth="1"
+          />
+          {RADAR_AXES.map((axis, idx) => {
+            const outer = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius);
+            const lbl = buildRadarVertex(
+              idx,
+              RADAR_AXES.length,
+              cx,
+              cy,
+              radius + 24,
+            );
+            return (
+              <g key={axis.key}>
+                <line
+                  x1={cx}
+                  y1={cy}
+                  x2={outer.x}
+                  y2={outer.y}
+                  stroke="rgba(255,255,255,0.08)"
+                  strokeWidth="1"
+                />
+                <text
+                  x={lbl.x}
+                  y={lbl.y + 4}
+                  textAnchor="middle"
+                  fill="#94A3B8"
+                  fontSize="12.5"
+                  fontFamily="Geist, sans-serif"
+                  fontWeight="500"
+                >
+                  {axis.label}
+                </text>
+              </g>
+            );
+          })}
+          <polygon
+            points={dataPoints}
+            fill={`${color}30`}
+            stroke={color}
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </Tooltip>
 
       <div className="flex-1 min-w-0 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-semibold truncate" style={{ color }}>
-            {difficulty ? `${difficulty.name} ${difficulty.meter}` : "Chart"}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-base font-semibold tracking-tight" style={{ color }}>
+            {difficulty ? `${difficulty.name} · Level ${difficulty.meter}` : "Chart"}
           </span>
-          <span
-            className={
-              playabilityErrors === 0
-                ? "px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[11px] sc-mono text-[#34D399] font-medium shrink-0 tabular-nums"
-                : "px-2 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-[11px] sc-mono text-[#FF5C77] font-medium shrink-0 tabular-nums"
-            }
-          >
-            {playabilityErrors} {playabilityErrors === 1 ? "error" : "errors"}
-          </span>
+          {errorCount !== undefined && (
+            <Tooltip
+              side="top"
+              content={
+                errorCount === 0
+                  ? "Chart validity check passed: no overlapping holds, taps during holds, or unclosed hold tails."
+                  : `${errorCount} hold/tail validity ${errorCount === 1 ? "issue" : "issues"} detected (overlapping holds, taps during holds, or unclosed hold tails).`
+              }
+            >
+              <span
+                className={
+                  errorCount === 0
+                    ? "px-2.5 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-xs sc-mono text-[#34D399] font-medium shrink-0 tabular-nums whitespace-nowrap"
+                    : "px-2.5 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF5C77] font-medium shrink-0 tabular-nums whitespace-nowrap"
+                }
+              >
+                {errorCount}{" "}
+                {errorCount === 1 ? "playability error" : "playability errors"}
+              </span>
+            </Tooltip>
+          )}
         </div>
 
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           {stats.map((item) => (
-            <div
+            <Tooltip
               key={item.label}
-              className="rounded-lg bg-[#06080C]/80 border border-white/[0.06] px-2.5 py-1.5 min-w-0"
+              side="top"
+              content={item.tooltip}
+              className="block min-w-0"
             >
-              <div className="text-[11px] text-[#94A3B8] truncate">
-                {item.label}
+              <div className="rounded-xl bg-[#06080C]/85 border border-white/[0.07] hover:border-white/[0.14] px-3 py-2 min-w-0 transition">
+                <div className="text-xs text-[#94A3B8] leading-snug whitespace-nowrap">
+                  {item.label}
+                </div>
+                <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                  <span className="text-base sc-mono font-semibold text-[#F8FAFC] tabular-nums leading-tight">
+                    {item.value}
+                  </span>
+                  {item.unit && (
+                    <span className="text-xs sc-mono text-[#94A3B8] font-normal">
+                      {item.unit}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="text-xs sc-mono font-semibold text-[#F8FAFC] tabular-nums truncate">
-                {item.value}
-              </div>
-            </div>
+            </Tooltip>
           ))}
         </div>
       </div>
