@@ -376,12 +376,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                 if isinstance(block.mixer, layers.ChunkedGatedLinearAttention):
                     gla_chunk_ref = block.mixer.chunk_size
                     n_chunks = (seq_len + gla_chunk_ref - 1) // gla_chunk_ref
-                    shared_inter_tril = torch.tril(
-                        torch.ones(
-                            (n_chunks, n_chunks), device=h.device, dtype=torch.bool
-                        ),
-                        diagonal=-1,
-                    )
+                    shared_inter_tril = self._get_inter_tril(n_chunks, h.device)
                     break
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None

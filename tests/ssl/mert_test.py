@@ -139,9 +139,14 @@ class SslMertModuleTest(unittest.TestCase):
                 self.seen_mask = False
 
             def __call__(
-                self, input_values, attention_mask=None, output_hidden_states=True
+                self,
+                input_values,
+                attention_mask=None,
+                output_hidden_states=True,
+                return_dict=True,
             ):
                 assert output_hidden_states
+                assert return_dict
                 self.seen_mask = attention_mask is not None
                 t_steps = 4
                 states = tuple(

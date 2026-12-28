@@ -217,6 +217,28 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
             else None
         )
 
+    _inter_tril_cache: dict[tuple[int, torch.device], torch.Tensor]
+
+    def _get_inter_tril(self, n_chunks: int, device: torch.device) -> torch.Tensor:
+        """Return cached strict lower-triangular ``(n_chunks, n_chunks)`` bool mask."""
+        key = (int(n_chunks), device)
+        cache = getattr(self, "_inter_tril_cache", None)
+        if cache is None:
+            cache = {}
+            self._inter_tril_cache = cache
+        cached = cache.get(key)
+        if cached is None:
+            cached = torch.tril(
+                torch.ones(
+                    (int(n_chunks), int(n_chunks)), device=device, dtype=torch.bool
+                ),
+                diagonal=-1,
+            )
+            if len(cache) >= 8:
+                cache.clear()
+            cache[key] = cached
+        return cached
+
     @staticmethod
     def _slice_state_entry(entry: Any, active_b: int) -> Any:
         if entry is None:

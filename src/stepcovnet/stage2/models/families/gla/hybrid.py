@@ -253,10 +253,7 @@ class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
             if gla_chunks:
                 c = gla_chunks[0]
                 n_chunks = (seq_len + c - 1) // c
-                shared_inter_tril = torch.tril(
-                    torch.ones((n_chunks, n_chunks), device=h.device, dtype=torch.bool),
-                    diagonal=-1,
-                )
+                shared_inter_tril = self._get_inter_tril(n_chunks, h.device)
         for block in self.layers:
             if (
                 shared_inter_tril is not None

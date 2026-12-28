@@ -182,7 +182,11 @@ def mert_hidden_states_for_chunk(
     if attention_mask is not None:
         model_kwargs["attention_mask"] = attention_mask
     with torch.no_grad():
-        outputs = model(**model_kwargs, output_hidden_states=True)
+        outputs = model(
+            **model_kwargs,
+            output_hidden_states=True,
+            return_dict=True,
+        )
     hidden_states = outputs.hidden_states
     extracted: list[np.ndarray] = []
     for idx in selected:
