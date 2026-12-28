@@ -116,6 +116,45 @@ def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
     return conv(x)
 
 
+def pool_subbeat_conv1d(
+    h_sub: torch.Tensor,
+    conv: nn.Conv1d,
+    *,
+    m_sub: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Apply non-overlapping ``k=stride=n_frames`` ``Conv1d`` pool via matmul.
+
+    Mathematically identical to ``conv((h * m_sub).transpose(1, 2)).transpose(1, 2)``
+    while preserving ``state_dict`` keys and avoiding both NCHW transposes and
+    PyTorch's slow ``conv1D_NCHW_wgrad_general`` backward fallback.
+
+    Args:
+        h_sub: Sub-beat tensor ``(B, T, n_frames, D_in)`` or ``(B, T * n_frames, D_in)``.
+        conv: Non-overlapping ``nn.Conv1d`` with ``kernel_size == stride == (n_frames,)``.
+        m_sub: Optional mask broadcastable to ``h_sub``.
+
+    Returns:
+        Pooled beat tensor ``(B, T, D_out)``.
+    """
+    n_f = int(conv.kernel_size[0])
+    d_out = int(conv.out_channels)
+    d_in = int(conv.in_channels)
+    h_masked = h_sub * m_sub if m_sub is not None else h_sub
+    b = int(h_masked.shape[0])
+    t = int(h_masked.shape[1]) if h_masked.ndim == 4 else int(h_masked.shape[1]) // n_f
+    if int(conv.groups) == d_in and d_out == d_in:
+        pool_w = conv.weight.squeeze(1).transpose(0, 1).to(dtype=h_masked.dtype)
+        out = (h_masked.reshape(b, t, n_f, d_in) * pool_w).sum(dim=2)
+        if conv.bias is not None:
+            out = out + conv.bias.to(dtype=out.dtype)
+        return out
+    # conv.weight is (D_out, D_in, n_f); permute to (D_out, n_f, D_in) to match
+    # frame-major flattened input (B, T, n_f * D_in).
+    pool_w = conv.weight.permute(0, 2, 1).reshape(d_out, n_f * d_in).to(h_masked.dtype)
+    bias = conv.bias.to(h_masked.dtype) if conv.bias is not None else None
+    return nn_func.linear(h_masked.reshape(b, t, n_f * d_in), pool_w, bias)
+
+
 def expand_beat_mask(beat_mask: torch.Tensor, factor: int) -> torch.Tensor:
     """Expand ``(B, T)`` beat mask into ``(B, T * factor, 1)`` float mask.
 
@@ -425,6 +464,7 @@ __all__ = [
     "SUPPORTED_ARCHES",
     "fp32_linear",
     "depthwise_conv1d",
+    "pool_subbeat_conv1d",
     "expand_beat_mask",
     "build_sdpa_mask",
     "DropPath",

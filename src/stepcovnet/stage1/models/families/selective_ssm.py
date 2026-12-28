@@ -330,7 +330,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         h_sub24 = h24.reshape(batch_size, n_beats, n_f, self.d_model)
 
         global_h = (
-            self.pool_norm(self.pool24((h24 * m_24).transpose(1, 2)).transpose(1, 2))
+            self.pool_norm(common.pool_subbeat_conv1d(h24, self.pool24, m_sub=m_24))
             * m_1
         )
         global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)

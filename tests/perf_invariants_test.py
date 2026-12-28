@@ -339,14 +339,40 @@ class PerfInvariantsTest(unittest.TestCase):
 
     def test_axial2d_phase_pool_avoids_slow_conv1d_and_compiles_bcast(self) -> None:
         """Axial2D must use weighted-sum pooling (no conv1D_NCHW_wgrad_general) and compile step-4 broadcast."""
-        from stepcovnet.stage1.models.families import axial2d
+        from stepcovnet.stage1.models.families import (
+            axial2d,
+            common,
+            conformer_families,
+            selective_ssm,
+        )
         from stepcovnet.stage1.trainers import model_builder
 
         fwd_src = inspect.getsource(axial2d.Axial2DBlock.forward)
         pool_src = inspect.getsource(axial2d.Axial2DBlock._pool_subbeat_to_beat)
+        helper_src = inspect.getsource(common.pool_subbeat_conv1d)
         self.assertNotIn("self.phase_pool_dw(", fwd_src)
         self.assertNotIn("self.phase_pool_dw(", pool_src)
-        self.assertIn("self.phase_pool_dw.weight", pool_src)
+        self.assertIn("pool_subbeat_conv1d", pool_src)
+        self.assertIn("conv.weight", helper_src)
+        import ast
+
+        helper_tree = ast.parse(helper_src)
+        direct_conv_calls = [
+            node
+            for node in ast.walk(helper_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "conv"
+        ]
+        self.assertEqual(direct_conv_calls, [])
+        for cls in (
+            axial2d.Stage1Axial2DNet,
+            conformer_families.BaseConformerFamily,
+            selective_ssm.Stage1SelectiveSSM,
+        ):
+            src = inspect.getsource(cls)
+            self.assertNotIn("self.pool24(", src)
+            self.assertIn("pool_subbeat_conv1d", src)
 
         compile_src = inspect.getsource(model_builder.compile_placement_blocks)
         self.assertIn("_compiled_subbeat_axial_and_pool", compile_src)

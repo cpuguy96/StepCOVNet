@@ -116,18 +116,25 @@ class LocalGridWindowAttention(nn.Module):
         *,
         attn_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Project Q/K/V once on ``(B, T, F, D)`` before forming ``±1`` beat K/V windows."""
+        """Project Q/K/V in one fused GEMM on ``(B, T, F, D)`` before forming ``±1`` beat K/V windows."""
         batch_size, n_beats, n_frames, _ = h_norm.shape
         n_rows = batch_size * n_beats
+        qkv_w = torch.cat(
+            (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+        ).to(h_norm.dtype)
+        q_beat, k_beat, v_beat = (
+            nn_func.linear(h_norm, qkv_w)
+            .view(batch_size, n_beats, n_frames, 3, self.d_model)
+            .unbind(dim=3)
+        )
         q = (
             (
-                self.q_proj(h_norm).reshape(n_rows, n_frames, self.d_model)
+                q_beat.reshape(n_rows, n_frames, self.d_model)
                 + self.q_pos_emb.to(dtype=h_norm.dtype)
             )
             .view(n_rows, n_frames, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
-        k_beat = self.k_proj(h_norm)
         k_pad = nn_func.pad(k_beat, (0, 0, 0, 0, 1, 1))
         k_win = torch.cat([k_pad[:, :-2], k_pad[:, 1:-1], k_pad[:, 2:]], dim=2).reshape(
             n_rows, 3 * n_frames, self.d_model
@@ -137,7 +144,6 @@ class LocalGridWindowAttention(nn.Module):
             .view(n_rows, 3 * n_frames, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
-        v_beat = self.v_proj(h_norm)
         v_pad = nn_func.pad(v_beat, (0, 0, 0, 0, 1, 1))
         v = (
             torch.cat([v_pad[:, :-2], v_pad[:, 1:-1], v_pad[:, 2:]], dim=2)
@@ -341,18 +347,8 @@ class Axial2DBlock(nn.Module):
         m_2d: torch.Tensor,
         m_1: torch.Tensor,
     ) -> torch.Tensor:
-        """Apply phase-preserving ``24 -> 1`` depthwise pool via exact weighted sum.
-
-        Mathematically identical to ``self.phase_pool_dw`` (depthwise
-        ``Conv1d(k=n_frames, groups=d_model, bias=False)`` on length-``n_frames``
-        inputs), preserving the exact ``phase_pool_dw.weight`` ``state_dict``
-        key while avoiding PyTorch's slow ``conv1D_NCHW_wgrad_general``
-        fallback (~25x faster backward, zero transpose copy).
-        """
-        pool_w = (
-            self.phase_pool_dw.weight.squeeze(1).transpose(0, 1).to(dtype=h_2d.dtype)
-        )
-        h_pool = ((h_2d * m_2d) * pool_w).sum(dim=2)
+        """Apply phase-preserving ``24 -> 1`` depthwise pool via exact weighted sum."""
+        h_pool = common.pool_subbeat_conv1d(h_2d, self.phase_pool_dw, m_sub=m_2d)
         return self.phase_pool_pw(self.phase_pool_norm(h_pool)) * m_1
 
     def _forward_subbeat_axial_and_pool(
@@ -899,9 +895,9 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 m_bt=m_bt,
             )
 
-        h_flat = (h_2d * m_2d).reshape(batch_size, n_beats * n_f, self.d_model)
         global_h = (
-            self.pool_norm(self.pool24(h_flat.transpose(1, 2)).transpose(1, 2)) * m_1
+            self.pool_norm(common.pool_subbeat_conv1d(h_2d, self.pool24, m_sub=m_2d))
+            * m_1
         )
         global_h = self.conv_head(global_h, beat_mask)
 

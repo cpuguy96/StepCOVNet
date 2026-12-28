@@ -89,6 +89,40 @@ class CommonTest(unittest.TestCase):
             self.assertTrue(torch.isfinite(out_cuda).all())
             self.assertLess(float((out_cuda.cpu() - ref).abs().max().item()), 1e-5)
 
+    def test_pool_subbeat_conv1d_parity_and_grads(self) -> None:
+        torch.manual_seed(17)
+        for groups, bias in ((1, False), (1, True), (8, False), (8, True)):
+            conv_ref = torch.nn.Conv1d(
+                8, 8, kernel_size=6, stride=6, groups=groups, bias=bias
+            )
+            conv_fast = torch.nn.Conv1d(
+                8, 8, kernel_size=6, stride=6, groups=groups, bias=bias
+            )
+            conv_fast.load_state_dict(conv_ref.state_dict())
+            x_ref = torch.randn(2, 4, 6, 8, requires_grad=True)
+            x_fast = x_ref.detach().clone().requires_grad_(True)
+            m_2d = torch.tensor([[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0]]).view(
+                2, 4, 1, 1
+            )
+            y_ref = conv_ref(
+                (x_ref * m_2d).reshape(2, 24, 8).transpose(1, 2)
+            ).transpose(1, 2)
+            y_fast = common.pool_subbeat_conv1d(x_fast, conv_fast, m_sub=m_2d)
+            self.assertLess(float((y_ref - y_fast).abs().max().item()), 1e-6)
+            y_ref.square().mean().backward()
+            y_fast.square().mean().backward()
+            assert x_ref.grad is not None and x_fast.grad is not None
+            self.assertLess(float((x_ref.grad - x_fast.grad).abs().max().item()), 1e-6)
+            assert (
+                conv_ref.weight.grad is not None and conv_fast.weight.grad is not None
+            )
+            self.assertLess(
+                float(
+                    (conv_ref.weight.grad - conv_fast.weight.grad).abs().max().item()
+                ),
+                1e-6,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
