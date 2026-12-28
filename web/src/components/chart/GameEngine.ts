@@ -109,6 +109,8 @@ export interface GameSummary {
   grade: LetterGrade;
 }
 
+export type GameResultsSummary = GameSummary;
+
 export interface GameState {
   entries: NotePlayEntry[];
   /** Monotonic scan cursor so advanceGameTime stays O(1) amortized per frame. */

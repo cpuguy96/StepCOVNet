@@ -1,8 +1,15 @@
 import type { RefObject } from "react";
-import type { LaneIndex, LetterGrade } from "./GameEngine";
+import type { GameResultsSummary, LaneIndex, LetterGrade } from "./GameEngine";
 import type { DifficultyName, ParsedChart } from "./SmParser";
 
+export type { GameResultsSummary };
+
 export type StudioPlayMode = "watch" | "play";
+
+export interface FinishResultMeta {
+  difficulty: DifficultyName;
+  speed: number;
+}
 
 export interface ChartTrackOption {
   id: string;
@@ -26,7 +33,9 @@ export interface ChartPreviewerProps {
   defaultDifficulty?: DifficultyName;
   onDifficultyChange?: (difficulty: DifficultyName) => void;
   playMode?: StudioPlayMode;
+  initialPlayMode?: StudioPlayMode;
   onPlayModeChange?: (mode: StudioPlayMode) => void;
+  onExitPlayAlong?: () => void;
   onPlayingChange?: (playing: boolean) => void;
   onStatusToast?: (msg: string) => void;
   downloadTriggerRef?: RefObject<(() => void) | null>;
@@ -35,6 +44,10 @@ export interface ChartPreviewerProps {
   tracks?: ReadonlyArray<ChartTrackOption>;
   activeTrackId?: string;
   onSelectTrack?: (trackId: string) => void;
+  audioOffsetMs?: number;
+  onApplySuggestedOffset?: (nextOffsetMs: number) => void;
+  onTapHaptic?: () => void;
+  onFinishResult?: (summary: GameResultsSummary, meta: FinishResultMeta) => void;
 }
 
 export const MIN_SPEED = 0.5;
@@ -67,6 +80,83 @@ export function formatSpeed(speed: number): string {
   return Number.isInteger(speed * 2)
     ? `${speed.toFixed(1)}x`
     : `${speed.toFixed(2)}x`;
+}
+
+export const MIN_AUDIO_OFFSET_MS = -250;
+export const MAX_AUDIO_OFFSET_MS = 250;
+export const SUGGESTED_OFFSET_THRESHOLD_MS = 15;
+
+export function clampAudioOffsetMs(ms: number): number {
+  if (!Number.isFinite(ms)) return 0;
+  const clamped = Math.min(
+    MAX_AUDIO_OFFSET_MS,
+    Math.max(MIN_AUDIO_OFFSET_MS, ms),
+  );
+  return Object.is(clamped, -0) ? 0 : clamped;
+}
+
+/**
+ * Convert raw audio playback time (seconds) into effective chart/judgement/render time.
+ * Positive audioOffsetMs compensates for late audio output (e.g. Bluetooth earbuds playing
+ * audio +150ms late, making user taps register +150ms late).
+ */
+export function applyAudioOffsetSec(
+  playbackTimeSec: number,
+  audioOffsetMs: number,
+): number {
+  const safeTime = Number.isFinite(playbackTimeSec) ? playbackTimeSec : 0;
+  return safeTime - clampAudioOffsetMs(audioOffsetMs) / 1000;
+}
+
+/**
+ * Suggest a calibrated audioOffsetMs from the player's current offset and run meanOffsetMs.
+ * Returns null when meanOffsetMs is null, non-finite, or smaller than 15 ms in magnitude.
+ */
+export function computeSuggestedAudioOffsetMs(
+  currentOffsetMs: number,
+  meanOffsetMs: number | null,
+): number | null {
+  if (meanOffsetMs === null || !Number.isFinite(meanOffsetMs)) return null;
+  if (Math.abs(meanOffsetMs) < SUGGESTED_OFFSET_THRESHOLD_MS) return null;
+  const safeCurrent = clampAudioOffsetMs(currentOffsetMs);
+  const next = clampAudioOffsetMs(Math.round(safeCurrent + meanOffsetMs));
+  return Object.is(next, -0) ? 0 : next;
+}
+
+export function triggerTapHaptic(onTapHaptic?: () => void): void {
+  if (onTapHaptic) {
+    try {
+      onTapHaptic();
+    } catch {}
+    return;
+  }
+  try {
+    navigator.vibrate?.(6);
+  } catch {}
+}
+
+export interface FinishResultReporter {
+  reset: () => void;
+  emit: (
+    summary: GameResultsSummary,
+    meta: FinishResultMeta,
+    callback?: (summary: GameResultsSummary, meta: FinishResultMeta) => void,
+  ) => boolean;
+}
+
+export function createFinishResultReporter(): FinishResultReporter {
+  let reported = false;
+  return {
+    reset() {
+      reported = false;
+    },
+    emit(summary, meta, callback) {
+      if (reported || summary.judgedCount <= 0) return false;
+      reported = true;
+      callback?.(summary, meta);
+      return true;
+    },
+  };
 }
 
 export function formatSignedOffsetMs(ms: number): string {

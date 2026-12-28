@@ -18,8 +18,12 @@ import { ChartTouchPads } from "./ChartTouchPads";
 import { ChartTransportRail } from "./ChartTransportRail";
 import { MobilePlayTopBar } from "./MobilePlayTopBar";
 import {
+  applyAudioOffsetSec,
+  clampAudioOffsetMs,
   clampSpeed,
   computeLeadInSec,
+  computeSuggestedAudioOffsetMs,
+  createFinishResultReporter,
   DEFAULT_SPEED,
   DEFAULT_VOLUME,
   formatSpeed,
@@ -29,7 +33,10 @@ import {
   resolveTransportShortcut,
   SPEED_STEP,
   stepTrackIndex,
+  triggerTapHaptic,
   type ChartPreviewerProps,
+  type FinishResultMeta,
+  type GameResultsSummary,
   type StudioPlayMode,
 } from "./chartConstants";
 import {
@@ -69,7 +76,15 @@ import {
   type ParsedSimfile,
 } from "./SmParser";
 
-export type { ChartPreviewerProps, StudioPlayMode };
+export {
+  applyAudioOffsetSec,
+  clampAudioOffsetMs,
+  computeSuggestedAudioOffsetMs,
+  type ChartPreviewerProps,
+  type FinishResultMeta,
+  type GameResultsSummary,
+  type StudioPlayMode,
+};
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -90,7 +105,9 @@ export default function ChartPreviewer({
   defaultDifficulty = "Hard",
   onDifficultyChange,
   playMode,
+  initialPlayMode,
   onPlayModeChange,
+  onExitPlayAlong,
   onPlayingChange,
   onStatusToast,
   downloadTriggerRef,
@@ -99,17 +116,22 @@ export default function ChartPreviewer({
   tracks,
   activeTrackId,
   onSelectTrack,
+  audioOffsetMs = 0,
+  onApplySuggestedOffset,
+  onTapHaptic,
+  onFinishResult,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
   const [selectedDiff, setSelectedDiff] =
     useState<DifficultyName>(defaultDifficulty);
-  const [internalMode, setInternalMode] = useState<StudioPlayMode>("watch");
+  const initialMode: StudioPlayMode = playMode ?? initialPlayMode ?? "watch";
+  const [internalMode, setInternalMode] = useState<StudioPlayMode>(initialMode);
   const mode: StudioPlayMode = playMode ?? internalMode;
 
   const [speed, setSpeed] = useState<number>(DEFAULT_SPEED);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(true);
+  const [isMuted, setIsMuted] = useState(initialMode === "watch");
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [downloading, setDownloading] = useState(false);
@@ -199,6 +221,18 @@ export default function ChartPreviewer({
   const activeChartDurationRef = useRef<number>(0);
   const onStatusToastRef = useRef(onStatusToast);
   onStatusToastRef.current = onStatusToast;
+  const audioOffsetMsRef = useRef<number>(clampAudioOffsetMs(audioOffsetMs));
+  audioOffsetMsRef.current = clampAudioOffsetMs(audioOffsetMs);
+  const onTapHapticRef = useRef(onTapHaptic);
+  onTapHapticRef.current = onTapHaptic;
+  const onFinishResultRef = useRef(onFinishResult);
+  onFinishResultRef.current = onFinishResult;
+  const onExitPlayAlongRef = useRef(onExitPlayAlong);
+  onExitPlayAlongRef.current = onExitPlayAlong;
+  const speedRef = useRef<number>(speed);
+  speedRef.current = speed;
+  const activeDiffRef = useRef<DifficultyName>(defaultDifficulty);
+  const finishReporterRef = useRef(createFinishResultReporter());
   const togglePlaybackRef = useRef<() => Promise<void>>(async () => {});
   const toggleMuteRef = useRef<() => void>(() => {});
   const startFromBeginningRef = useRef<() => Promise<void>>(async () => {});
@@ -359,6 +393,7 @@ export default function ChartPreviewer({
       simfile.charts[simfile.charts.length - 1]
     );
   }, [simfile.charts, selectedDiff]);
+  activeDiffRef.current = activeChart?.difficulty ?? selectedDiff;
 
   const onDifficultyChangeRef = useRef(onDifficultyChange);
   onDifficultyChangeRef.current = onDifficultyChange;
@@ -908,13 +943,17 @@ export default function ChartPreviewer({
       if (parkedAtStart && modeRef.current === "play") {
         parkAtStart(computeLeadInSec(activeChart));
       } else {
-        const t = getEffectiveResetTime();
+        const t = applyAudioOffsetSec(
+          getEffectiveResetTime(),
+          audioOffsetMsRef.current,
+        );
         if (t > 0.1) {
           resetGameForSeek(gameStateRef.current, t);
         }
       }
     }
     releaseAllInputs();
+    finishReporterRef.current.reset();
     setResultsSummary(null);
     if (!isTrackChange) {
       renderFrameRef.current();
@@ -948,6 +987,7 @@ export default function ChartPreviewer({
         setIsPlaying(false);
         setCurrentTime(0);
         lastUiTimeRef.current = 0;
+        finishReporterRef.current.reset();
         setResultsSummary(null);
         releaseAllInputs();
       }
@@ -1006,6 +1046,7 @@ export default function ChartPreviewer({
         ? audio.duration
         : (activeChart?.durationSec ?? 0);
     setDuration(resolvedDur);
+    finishReporterRef.current.reset();
     setResultsSummary(null);
     lastUiTimeRef.current = 0;
     resetGameForSeek(gameStateRef.current, 0);
@@ -1033,10 +1074,14 @@ export default function ChartPreviewer({
   // Reset scoring cleanly and reconcile mute preference when toggling Watch <-> Play Along
   useEffect(() => {
     releaseAllInputs();
+    finishReporterRef.current.reset();
     setResultsSummary(null);
     if (mode === "play") {
       applyMuted(userMutePrefRef.current ?? false);
-      resetGameForSeek(gameStateRef.current, getEffectiveResetTime());
+      resetGameForSeek(
+        gameStateRef.current,
+        applyAudioOffsetSec(getEffectiveResetTime(), audioOffsetMsRef.current),
+      );
     } else if (userMutePrefRef.current === null) {
       applyMuted(true);
     }
@@ -1060,7 +1105,8 @@ export default function ChartPreviewer({
       const gs = gameStateRef.current;
       const nowMs = performance.now();
       if (isPlayingRef.current) {
-        const tSec = peekPlaybackTimeSec(nowMs);
+        const rawTSec = peekPlaybackTimeSec(nowMs);
+        const tSec = applyAudioOffsetSec(rawTSec, audioOffsetMsRef.current);
         const hit = pressLane(gs, col, tSec, nowMs);
         if (hit) {
           flashPadJudgment(col, hit);
@@ -1127,9 +1173,7 @@ export default function ChartPreviewer({
           releaseInput(prevCol, `cvstouch:${touch.identifier}`);
         }
         canvasTouchesRef.current.set(touch.identifier, col);
-        try {
-          navigator.vibrate?.(6);
-        } catch {}
+        triggerTapHaptic(onTapHapticRef.current);
         pressInput(col, `cvstouch:${touch.identifier}`);
       }
     };
@@ -1365,7 +1409,8 @@ export default function ChartPreviewer({
     const renderFrame = () => {
       const nowMs = performance.now();
       const audio = audioRef.current;
-      const tSec = flushPreRollIfDue(nowMs);
+      const rawTSec = flushPreRollIfDue(nowMs);
+      const tSec = applyAudioOffsetSec(rawTSec, audioOffsetMsRef.current);
       const beatPos = timeSecToBeat(
         tSec,
         simfile.offset,
@@ -1386,11 +1431,11 @@ export default function ChartPreviewer({
       // Update song progress indicator directly at native 60/120Hz via GPU-composited scaleX
       // (zero CSS width transition lurching, zero React re-renders, instant snap on Restart/Seek).
       const totalDur = totalSecRef.current;
-      const safeT = Number.isFinite(tSec) ? tSec : 0;
+      const safeRawT = Number.isFinite(rawTSec) ? rawTSec : 0;
       const progressFrac = audio?.ended
         ? 1
         : totalDur > 0
-          ? Math.min(1, Math.max(0, safeT / totalDur))
+          ? Math.min(1, Math.max(0, safeRawT / totalDur))
           : 0;
       if (progressFillRef.current) {
         progressFillRef.current.style.transform = `scaleX(${progressFrac})`;
@@ -1399,7 +1444,7 @@ export default function ChartPreviewer({
         seekInputRef.current.value = String(
           audio?.ended
             ? Math.max(1, totalDur)
-            : Math.min(Math.max(0, safeT), Math.max(1, totalDur)),
+            : Math.min(Math.max(0, safeRawT), Math.max(1, totalDur)),
         );
       }
 
@@ -1413,7 +1458,7 @@ export default function ChartPreviewer({
         const crossedRestartThreshold =
           modeRef.current === "play" &&
           lastUiTimeRef.current <= 0.25 &&
-          tSec > 0.25;
+          rawTSec > 0.25;
         const uiInterval =
           modeRef.current === "watch"
             ? 0.1
@@ -1422,10 +1467,10 @@ export default function ChartPreviewer({
               : 0.25;
         if (
           crossedRestartThreshold ||
-          Math.abs(tSec - lastUiTimeRef.current) >= uiInterval
+          Math.abs(rawTSec - lastUiTimeRef.current) >= uiInterval
         ) {
-          lastUiTimeRef.current = tSec;
-          setCurrentTime(tSec);
+          lastUiTimeRef.current = rawTSec;
+          setCurrentTime(rawTSec);
         }
       }
 
@@ -1495,6 +1540,7 @@ export default function ChartPreviewer({
     resetGameForSeek(gameStateRef.current, 0);
     setCurrentTime(0);
     lastUiTimeRef.current = 0;
+    finishReporterRef.current.reset();
     setResultsSummary(null);
     releaseAllInputs();
     if (
@@ -1738,6 +1784,7 @@ export default function ChartPreviewer({
       );
       lastUiTimeRef.current = val;
       setCurrentTime(val);
+      finishReporterRef.current.reset();
       setResultsSummary(null);
       releaseAllInputs();
       if (wasInPreRoll) {
@@ -1887,6 +1934,7 @@ export default function ChartPreviewer({
       setIsPlaying(false);
       setCurrentTime(0);
       lastUiTimeRef.current = 0;
+      finishReporterRef.current.reset();
       setResultsSummary(null);
       releaseAllInputs();
       resetGameForSeek(gameStateRef.current, 0);
@@ -1953,7 +2001,7 @@ export default function ChartPreviewer({
 
   useEffect(() => {
     renderFrameRef.current();
-  }, [fullStageActive, isTouchStage]);
+  }, [audioOffsetMs, fullStageActive, isTouchStage]);
 
   useEffect(() => {
     releaseAllInputs();
@@ -1989,11 +2037,34 @@ export default function ChartPreviewer({
 
   const exitFullStage = useCallback(() => {
     if (mobilePlayStage) {
+      if (onExitPlayAlongRef.current) {
+        bumpPlayIntent();
+        wantAudioPlayingRef.current = false;
+        primingIntentRef.current = 0;
+        stopVolumeFade(true);
+        clearPreRoll();
+        clearSilentClock();
+        audioRef.current?.pause();
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        releaseAllInputs();
+        onExitPlayAlongRef.current();
+        return;
+      }
       handleSelectWatchMode();
     } else {
       setDesktopFullStage(false);
+      onExitPlayAlongRef.current?.();
     }
-  }, [handleSelectWatchMode, mobilePlayStage]);
+  }, [
+    bumpPlayIntent,
+    clearPreRoll,
+    clearSilentClock,
+    handleSelectWatchMode,
+    mobilePlayStage,
+    releaseAllInputs,
+    stopVolumeFade,
+  ]);
 
   const exitFullStageRef = useRef(exitFullStage);
   exitFullStageRef.current = exitFullStage;
@@ -2111,6 +2182,7 @@ export default function ChartPreviewer({
           setIsPlaying(true);
           isMutedRef.current = e.currentTarget.muted;
           setIsMuted(e.currentTarget.muted);
+          finishReporterRef.current.reset();
           setResultsSummary(null);
         }}
         onPause={(e) => {
@@ -2170,7 +2242,14 @@ export default function ChartPreviewer({
             );
             lastUiTimeRef.current = audioDur;
             setCurrentTime(audioDur);
-            finalizeGame(gameStateRef.current, audioDur, performance.now());
+            finalizeGame(
+              gameStateRef.current,
+              Math.max(
+                0,
+                applyAudioOffsetSec(audioDur, audioOffsetMsRef.current),
+              ),
+              performance.now(),
+            );
             releaseAllInputs();
             renderFrameRef.current();
             if (progressFillRef.current) {
@@ -2179,6 +2258,14 @@ export default function ChartPreviewer({
             const summary = summarizeGame(gameStateRef.current);
             if (summary.judgedCount > 0) {
               setResultsSummary(summary);
+              finishReporterRef.current.emit(
+                summary,
+                {
+                  difficulty: activeDiffRef.current,
+                  speed: speedRef.current,
+                },
+                onFinishResultRef.current,
+              );
             }
           } else {
             releaseAllInputs();
@@ -2444,6 +2531,8 @@ export default function ChartPreviewer({
             downloading={downloading}
             nextDifficulty={nextHigherChart}
             nextTrackTitle={nextTrackOption?.title ?? null}
+            audioOffsetMs={clampAudioOffsetMs(audioOffsetMs)}
+            onApplySuggestedOffset={onApplySuggestedOffset}
             onPlayAgain={() => void startFromBeginning()}
             onDownloadZip={handleDownloadZip}
             onSelectNextDifficulty={handleSelectDifficulty}
@@ -2461,6 +2550,7 @@ export default function ChartPreviewer({
           padBtnRefs={padBtnRefs}
           padTouchesRef={padTouchesRef}
           fullStage={mobilePlayStage}
+          onTapHaptic={onTapHaptic}
           onPressInput={pressInput}
           onReleaseInput={releaseInput}
         />

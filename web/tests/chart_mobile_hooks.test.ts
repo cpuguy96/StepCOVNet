@@ -1,0 +1,362 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  applyAudioOffsetSec,
+  clampAudioOffsetMs,
+  computeSuggestedAudioOffsetMs,
+  createFinishResultReporter,
+  MAX_AUDIO_OFFSET_MS,
+  MIN_AUDIO_OFFSET_MS,
+  SUGGESTED_OFFSET_THRESHOLD_MS,
+  triggerTapHaptic,
+} from "../src/components/chart/chartConstants";
+import ChartPreviewer, {
+  computeSuggestedAudioOffsetMs as reexportedSuggestedOffset,
+  type ChartPreviewerProps,
+  type FinishResultMeta,
+  type GameResultsSummary,
+} from "../src/components/chart/ChartPreviewer";
+import { ChartResultsOverlay } from "../src/components/chart/ChartResultsOverlay";
+import {
+  createGameState,
+  pressLane,
+  summarizeGame,
+} from "../src/components/chart/GameEngine";
+import type { ParsedNote } from "../src/components/chart/SmParser";
+
+const MINIMAL_SM = `#TITLE:Offset Test;
+#ARTIST:Test;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     5:
+     0,0,0,0,0:
+0000
+0000
+0000
+0000
+,
+1000
+0100
+0010
+0001
+;`;
+
+function makeSummary(
+  overrides: Partial<GameResultsSummary> = {},
+): GameResultsSummary {
+  return {
+    counts: { marvelous: 10, perfect: 2, great: 0, good: 0, miss: 0 },
+    okCount: 0,
+    ngCount: 0,
+    holdOkCount: 0,
+    holdNgCount: 0,
+    earlyCount: 0,
+    lateCount: 2,
+    meanOffsetMs: 45,
+    fullCombo: true,
+    combo: 12,
+    maxCombo: 12,
+    judgedCount: 12,
+    totalNotes: 12,
+    accuracyPct: 99.1,
+    grade: "S",
+    ...overrides,
+  };
+}
+
+function makeTap(timeSec: number, col: 0 | 1 | 2 | 3): ParsedNote {
+  return { beat: timeSec * 2, timeSec, col, kind: "tap", quant: 4 };
+}
+
+describe("audioOffsetMs clamping and sign convention", () => {
+  it("clamps offsets to [-250, 250] and sanitizes non-finite or -0 values", () => {
+    expect(MIN_AUDIO_OFFSET_MS).toBe(-250);
+    expect(MAX_AUDIO_OFFSET_MS).toBe(250);
+    expect(clampAudioOffsetMs(0)).toBe(0);
+    expect(Object.is(clampAudioOffsetMs(-0), 0)).toBe(true);
+    expect(clampAudioOffsetMs(125)).toBe(125);
+    expect(clampAudioOffsetMs(-125)).toBe(-125);
+    expect(clampAudioOffsetMs(400)).toBe(250);
+    expect(clampAudioOffsetMs(-400)).toBe(-250);
+    expect(clampAudioOffsetMs(Number.NaN)).toBe(0);
+    expect(clampAudioOffsetMs(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(clampAudioOffsetMs(Number.NEGATIVE_INFINITY)).toBe(0);
+  });
+
+  it("shifts effective chart time backward for positive offsets (late Bluetooth audio)", () => {
+    expect(applyAudioOffsetSec(1.15, 150)).toBeCloseTo(1.0, 6);
+    expect(applyAudioOffsetSec(0.92, -80)).toBeCloseTo(1.0, 6);
+    expect(applyAudioOffsetSec(1.0, 0)).toBeCloseTo(1.0, 6);
+    // Out-of-range offsets are clamped before applying
+    expect(applyAudioOffsetSec(1.0, 500)).toBeCloseTo(0.75, 6);
+    expect(applyAudioOffsetSec(1.0, -500)).toBeCloseTo(1.25, 6);
+    // Start of track smoothly goes negative without snapping to 0
+    expect(applyAudioOffsetSec(0, 150)).toBeCloseTo(-0.15, 6);
+    expect(applyAudioOffsetSec(Number.NaN, 150)).toBeCloseTo(-0.15, 6);
+  });
+
+  it("turns late Bluetooth taps into marvelous hits once calibrated with positive audioOffsetMs", () => {
+    const notes = [makeTap(1.0, 0), makeTap(2.0, 1), makeTap(3.0, 2)];
+    const rawTapTimesSec = [1.15, 2.15, 3.15]; // user hears audio +150ms late
+
+    // Uncalibrated run (0 ms): raw taps register +150ms late -> outside marvelous
+    const uncalibrated = createGameState(notes);
+    for (let i = 0; i < notes.length; i++) {
+      const effectiveT = applyAudioOffsetSec(rawTapTimesSec[i], 0);
+      pressLane(uncalibrated, notes[i].col, effectiveT, rawTapTimesSec[i] * 1000);
+    }
+    const uncalSummary = summarizeGame(uncalibrated);
+    expect(uncalSummary.counts.marvelous).toBe(0);
+
+    // Calibrated run with +150 ms audioOffsetMs: exact same raw taps hit dead-on
+    const calibrated = createGameState(notes);
+    for (let i = 0; i < notes.length; i++) {
+      const effectiveT = applyAudioOffsetSec(rawTapTimesSec[i], 150);
+      expect(
+        pressLane(calibrated, notes[i].col, effectiveT, rawTapTimesSec[i] * 1000),
+      ).toBe("marvelous");
+    }
+    const calSummary = summarizeGame(calibrated);
+    expect(calSummary.counts.marvelous).toBe(3);
+    expect(calSummary.meanOffsetMs).toBe(0);
+    expect(computeSuggestedAudioOffsetMs(150, calSummary.meanOffsetMs)).toBeNull();
+  });
+
+  it("round-trips a +60ms late run through computeSuggestedAudioOffsetMs to 0ms mean error", () => {
+    const notes = [makeTap(1.0, 0), makeTap(2.0, 1), makeTap(3.0, 2), makeTap(4.0, 3)];
+    const rawTapTimesSec = notes.map((n) => n.timeSec + 0.06);
+
+    const run1 = createGameState(notes);
+    for (let i = 0; i < notes.length; i++) {
+      const effectiveT = applyAudioOffsetSec(rawTapTimesSec[i], 0);
+      pressLane(run1, notes[i].col, effectiveT, rawTapTimesSec[i] * 1000);
+    }
+    const summary1 = summarizeGame(run1);
+    expect(summary1.meanOffsetMs).toBeCloseTo(60, 1);
+
+    const suggested = computeSuggestedAudioOffsetMs(0, summary1.meanOffsetMs);
+    expect(suggested).toBe(60);
+
+    const run2 = createGameState(notes);
+    for (let i = 0; i < notes.length; i++) {
+      const effectiveT = applyAudioOffsetSec(rawTapTimesSec[i], suggested!);
+      expect(
+        pressLane(run2, notes[i].col, effectiveT, rawTapTimesSec[i] * 1000),
+      ).toBe("marvelous");
+    }
+    const summary2 = summarizeGame(run2);
+    expect(summary2.meanOffsetMs).toBe(0);
+    expect(computeSuggestedAudioOffsetMs(suggested!, summary2.meanOffsetMs)).toBeNull();
+  });
+});
+
+describe("computeSuggestedAudioOffsetMs", () => {
+  it("is re-exported identically from ChartPreviewer", () => {
+    expect(reexportedSuggestedOffset).toBe(computeSuggestedAudioOffsetMs);
+  });
+
+  it("returns null for null, non-finite, or sub-threshold (< 15 ms) mean offsets", () => {
+    expect(SUGGESTED_OFFSET_THRESHOLD_MS).toBe(15);
+    expect(computeSuggestedAudioOffsetMs(0, null)).toBeNull();
+    expect(computeSuggestedAudioOffsetMs(40, Number.NaN)).toBeNull();
+    expect(computeSuggestedAudioOffsetMs(0, 0)).toBeNull();
+    expect(computeSuggestedAudioOffsetMs(0, 14.9)).toBeNull();
+    expect(computeSuggestedAudioOffsetMs(0, -14.9)).toBeNull();
+  });
+
+  it("computes rounded sum at and above threshold and clamps to [-250, 250]", () => {
+    expect(computeSuggestedAudioOffsetMs(0, 15)).toBe(15);
+    expect(computeSuggestedAudioOffsetMs(0, -15)).toBe(-15);
+    expect(computeSuggestedAudioOffsetMs(10, 45.4)).toBe(55);
+    expect(computeSuggestedAudioOffsetMs(10, 45.6)).toBe(56);
+    expect(computeSuggestedAudioOffsetMs(20, -55.4)).toBe(-35);
+    expect(computeSuggestedAudioOffsetMs(220, 60)).toBe(250);
+    expect(computeSuggestedAudioOffsetMs(-220, -60)).toBe(-250);
+    expect(Object.is(computeSuggestedAudioOffsetMs(20, -20), 0)).toBe(true);
+  });
+});
+
+describe("triggerTapHaptic", () => {
+  it("calls custom onTapHaptic override instead of navigator.vibrate", () => {
+    const vibrateSpy = vi.fn();
+    const originalVibrate = navigator.vibrate;
+    Object.defineProperty(navigator, "vibrate", {
+      value: vibrateSpy,
+      configurable: true,
+    });
+    try {
+      const hapticSpy = vi.fn();
+      triggerTapHaptic(hapticSpy);
+      expect(hapticSpy).toHaveBeenCalledTimes(1);
+      expect(vibrateSpy).not.toHaveBeenCalled();
+
+      // Swallows exceptions from custom bridge cleanly
+      expect(() =>
+        triggerTapHaptic(() => {
+          throw new Error("haptics unavailable");
+        }),
+      ).not.toThrow();
+      expect(vibrateSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, "vibrate", {
+        value: originalVibrate,
+        configurable: true,
+      });
+    }
+  });
+
+  it("falls back to navigator.vibrate(6) when onTapHaptic is omitted", () => {
+    const vibrateSpy = vi.fn();
+    const originalVibrate = navigator.vibrate;
+    Object.defineProperty(navigator, "vibrate", {
+      value: vibrateSpy,
+      configurable: true,
+    });
+    try {
+      triggerTapHaptic(undefined);
+      expect(vibrateSpy).toHaveBeenCalledTimes(1);
+      expect(vibrateSpy).toHaveBeenCalledWith(6);
+
+      // Swallows errors if vibrate throws
+      Object.defineProperty(navigator, "vibrate", {
+        value: () => {
+          throw new Error("blocked");
+        },
+        configurable: true,
+      });
+      expect(() => triggerTapHaptic()).not.toThrow();
+    } finally {
+      Object.defineProperty(navigator, "vibrate", {
+        value: originalVibrate,
+        configurable: true,
+      });
+    }
+  });
+});
+
+describe("createFinishResultReporter", () => {
+  it("fires once per completed play-along run and resets cleanly for the next run", () => {
+    const reporter = createFinishResultReporter();
+    const cb = vi.fn<(s: GameResultsSummary, m: FinishResultMeta) => void>();
+
+    // Zero judged notes must never report completion
+    const empty = makeSummary({ judgedCount: 0 });
+    expect(reporter.emit(empty, { difficulty: "Hard", speed: 1 }, cb)).toBe(false);
+    expect(cb).not.toHaveBeenCalled();
+
+    // First valid completion emits once; duplicate calls in same run are ignored
+    const run1 = makeSummary({ accuracyPct: 98.5, grade: "S" });
+    expect(reporter.emit(run1, { difficulty: "Hard", speed: 1.25 }, cb)).toBe(true);
+    expect(reporter.emit(run1, { difficulty: "Hard", speed: 1.25 }, cb)).toBe(false);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith(run1, { difficulty: "Hard", speed: 1.25 });
+
+    // Resetting for a new run allows the next run to report exactly once
+    reporter.reset();
+    const run2 = makeSummary({ accuracyPct: 99.4, grade: "S" });
+    expect(reporter.emit(run2, { difficulty: "Challenge", speed: 1.5 }, cb)).toBe(true);
+    expect(reporter.emit(run2, { difficulty: "Challenge", speed: 1.5 }, cb)).toBe(false);
+    expect(cb).toHaveBeenCalledTimes(2);
+    expect(cb).toHaveBeenLastCalledWith(run2, {
+      difficulty: "Challenge",
+      speed: 1.5,
+    });
+  });
+});
+
+describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
+  it("renders calibration button only when onApplySuggestedOffset is set and suggestion differs from current offset", () => {
+    const baseProps = {
+      title: "Offset Test",
+      difficulty: "Hard" as const,
+      meter: 5,
+      speed: 1,
+      resultsSummary: makeSummary({ meanOffsetMs: 45 }),
+      downloading: false,
+      onPlayAgain: () => {},
+      onDownloadZip: () => {},
+    };
+
+    // Omitted callback -> existing web/desktop output unchanged
+    const withoutCb = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, baseProps),
+    );
+    expect(withoutCb).not.toContain("calibration");
+
+    // Callback provided with +45 ms mean offset from 0 -> shows button
+    const withPositive = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        ...baseProps,
+        audioOffsetMs: 0,
+        onApplySuggestedOffset: () => {},
+      }),
+    );
+    expect(withPositive).toContain("Apply +45 ms calibration");
+
+    // Negative suggestion from existing offset (20 + (-55) = -35)
+    const withNegative = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        ...baseProps,
+        audioOffsetMs: 20,
+        resultsSummary: makeSummary({ meanOffsetMs: -55 }),
+        onApplySuggestedOffset: () => {},
+      }),
+    );
+    expect(withNegative).toContain("Apply -35 ms calibration");
+
+    // Sub-threshold meanOffsetMs -> hidden
+    const subThreshold = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        ...baseProps,
+        audioOffsetMs: 0,
+        resultsSummary: makeSummary({ meanOffsetMs: 12 }),
+        onApplySuggestedOffset: () => {},
+      }),
+    );
+    expect(subThreshold).not.toContain("calibration");
+
+    // Already clamped at max offset -> suggested equals current -> hidden
+    const alreadyClamped = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        ...baseProps,
+        audioOffsetMs: 250,
+        resultsSummary: makeSummary({ meanOffsetMs: 30 }),
+        onApplySuggestedOffset: () => {},
+      }),
+    );
+    expect(alreadyClamped).not.toContain("calibration");
+  });
+
+  it("renders ChartPreviewer with default watch mode and with initialPlayMode='play' + optional mobile hooks", () => {
+    const baseProps: ChartPreviewerProps = {
+      title: "Offset Test",
+      smText: MINIMAL_SM,
+      audioUrl: "https://example.com/audio.mp3",
+      audioFilename: "audio.mp3",
+    };
+
+    const watchHtml = renderToStaticMarkup(
+      createElement(ChartPreviewer, baseProps),
+    );
+    expect(watchHtml).toContain("Play Along");
+
+    const playHtml = renderToStaticMarkup(
+      createElement(ChartPreviewer, {
+        ...baseProps,
+        initialPlayMode: "play",
+        onExitPlayAlong: () => {},
+        audioOffsetMs: 45,
+        onApplySuggestedOffset: () => {},
+        onTapHaptic: () => {},
+        onFinishResult: () => {},
+      }),
+    );
+    expect(playHtml).toContain("Start Play Along");
+    expect(playHtml).toContain("4-panel dance pads");
+  });
+});

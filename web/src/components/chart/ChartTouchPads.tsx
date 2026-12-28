@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { PAD_META } from "./chartConstants";
+import { PAD_META, triggerTapHaptic } from "./chartConstants";
 import type { LaneIndex } from "./GameEngine";
 
 function PadArrowSvg({
@@ -44,6 +44,7 @@ export interface ChartTouchPadsProps {
   >;
   padTouchesRef?: RefObject<Map<number, LaneIndex>>;
   fullStage?: boolean;
+  onTapHaptic?: () => void;
   onPressInput: (col: LaneIndex, sourceId: string) => void;
   onReleaseInput: (col: LaneIndex, sourceId: string) => void;
 }
@@ -70,6 +71,7 @@ export function ChartTouchPads({
   padBtnRefs,
   padTouchesRef,
   fullStage = false,
+  onTapHaptic,
   onPressInput,
   onReleaseInput,
 }: ChartTouchPadsProps) {
@@ -77,8 +79,10 @@ export function ChartTouchPads({
   const localTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
   const activeTouchesRef = padTouchesRef ?? localTouchesRef;
   const sawNativeTouchRef = useRef(false);
+  const onTapHapticRef = useRef(onTapHaptic);
   const onPressRef = useRef(onPressInput);
   const onReleaseRef = useRef(onReleaseInput);
+  onTapHapticRef.current = onTapHaptic;
   onPressRef.current = onPressInput;
   onReleaseRef.current = onReleaseInput;
 
@@ -101,9 +105,7 @@ export function ChartTouchPads({
           onReleaseRef.current(prevCol, `touch:${touch.identifier}`);
         }
         activeTouchesRef.current.set(touch.identifier, col);
-        try {
-          navigator.vibrate?.(6);
-        } catch {}
+        triggerTapHaptic(onTapHapticRef.current);
         onPressRef.current(col, `touch:${touch.identifier}`);
       }
     };

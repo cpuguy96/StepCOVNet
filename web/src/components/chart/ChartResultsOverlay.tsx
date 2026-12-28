@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
 import {
+  clampAudioOffsetMs,
+  computeSuggestedAudioOffsetMs,
   DIFFICULTY_STYLES,
   formatSignedOffsetMs,
   formatSpeed,
@@ -15,6 +18,8 @@ export interface ChartResultsOverlayProps {
   downloading: boolean;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
   nextTrackTitle?: string | null;
+  audioOffsetMs?: number;
+  onApplySuggestedOffset?: (nextOffsetMs: number) => void;
   onPlayAgain: () => void;
   onDownloadZip: () => void;
   onSelectNextDifficulty?: (difficulty: DifficultyName) => void;
@@ -79,13 +84,30 @@ export function ChartResultsOverlay({
   downloading,
   nextDifficulty,
   nextTrackTitle,
+  audioOffsetMs = 0,
+  onApplySuggestedOffset,
   onPlayAgain,
   onDownloadZip,
   onSelectNextDifficulty,
   onSelectNextTrack,
 }: ChartResultsOverlayProps) {
+  const [appliedOffsetMs, setAppliedOffsetMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setAppliedOffsetMs(null);
+  }, [resultsSummary]);
+
   const { counts } = resultsSummary;
   const theme = GRADE_THEME[resultsSummary.grade];
+
+  const currentOffsetMs = Math.round(clampAudioOffsetMs(audioOffsetMs));
+  const suggestedOffsetMs = onApplySuggestedOffset
+    ? computeSuggestedAudioOffsetMs(currentOffsetMs, resultsSummary.meanOffsetMs)
+    : null;
+  const showCalibrationAction =
+    Boolean(onApplySuggestedOffset) &&
+    (appliedOffsetMs !== null ||
+      (suggestedOffsetMs !== null && suggestedOffsetMs !== currentOffsetMs));
 
   const allMarvelous =
     resultsSummary.fullCombo &&
@@ -430,6 +452,61 @@ export function ChartResultsOverlay({
                 <div className="absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#06080C]" />
               </div>
             </div>
+          )}
+
+          {/* Optional One-Tap Audio Offset Calibration */}
+          {showCalibrationAction && (
+            appliedOffsetMs !== null ? (
+              <button
+                type="button"
+                disabled
+                aria-live="polite"
+                className="w-full h-8 px-2.5 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-default"
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+                <span>Applied ({formatSignedOffsetMs(appliedOffsetMs)})</span>
+              </button>
+            ) : suggestedOffsetMs !== null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!onApplySuggestedOffset) return;
+                  onApplySuggestedOffset(suggestedOffsetMs);
+                  setAppliedOffsetMs(suggestedOffsetMs);
+                }}
+                className="w-full h-8 px-2.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/18 hover:border-[#38BDF8]/70 text-[#BAE6FD] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15.5 14" />
+                </svg>
+                <span>
+                  Apply {formatSignedOffsetMs(suggestedOffsetMs)} calibration
+                </span>
+              </button>
+            ) : null
           )}
 
           {/* Primary Actions */}
