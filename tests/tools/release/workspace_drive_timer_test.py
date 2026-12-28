@@ -18,6 +18,10 @@ class WorkspaceDriveTimerTest(unittest.TestCase):
             timer_mod.validate_remote_path("  gdrive:StepCOVNet/ws  "),
             "gdrive:StepCOVNet/ws",
         )
+        self.assertEqual(
+            timer_mod.validate_remote_path("/tmp/local_drive_mirror"),
+            "/tmp/local_drive_mirror",
+        )
         for bad_remote in (
             "",
             "   ",
@@ -27,7 +31,14 @@ class WorkspaceDriveTimerTest(unittest.TestCase):
             "C:/",
             "gdrive:",
             "gdrive:/",
+            "gdrive:../other",
+            "gdrive:..\\other",
             "gdrive:StepCOVNet/../other",
+            "gdrive:foo:../other",
+            ":local:../other",
+            "/tmp/../etc:foo",
+            "../a:b",
+            "C:../Windows",
             "-flag",
             "--config=/etc/x",
             "gdrive:a\nb",

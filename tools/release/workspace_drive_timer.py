@@ -102,8 +102,10 @@ def validate_remote_path(remote: str, *, field_name: str = "remote") -> str:
             raise ValueError(
                 f"Invalid {field_name} {remote!r}: remote path must include a subfolder."
             )
-    parts = pathlib.PurePosixPath(cleaned.replace("\\", "/")).parts
-    if ".." in parts:
+    if any(
+        ".." in pathlib.PurePosixPath(seg.replace("\\", "/")).parts
+        for seg in cleaned.split(":")
+    ):
         raise ValueError(
             f"Invalid {field_name} {remote!r}: must not contain '..' segments."
         )

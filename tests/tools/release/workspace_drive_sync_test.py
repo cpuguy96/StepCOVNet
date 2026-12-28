@@ -644,6 +644,67 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             # Failed run remains tracked in in_progress so next run resumes it.
             self.assertEqual(sync_mod._load_in_progress_runs(prog), {"r1"})
 
+            # Cover non-dir, symlinked dir, already-remote, empty-dir, successful
+            # resume/completion, and stale in-progress cleanup without requiring rclone.
+            colab_root = root / "experiments" / "colab"
+            (colab_root / "note.txt").write_text("ignore", encoding="utf-8")
+            (colab_root / "r_empty").mkdir()
+            r_done = colab_root / "r_done"
+            r_done.mkdir()
+            (r_done / "done.pt").write_bytes(b"d")
+            outside = base / "outside_run"
+            outside.mkdir()
+            (outside / "x.pt").write_bytes(b"o")
+            (colab_root / "r_sym").symlink_to(outside)
+
+            def _lsf_and_ok(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[1] == "lsf":
+                    return subprocess.CompletedProcess(cmd, 0, "r1/\nr_done/\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(
+                sync_mod.subprocess, "run", side_effect=_lsf_and_ok, autospec=True
+            ):
+                missing = sync_mod.list_missing_local_runs(
+                    repo_root=root,
+                    runs_remote="gdrive:Runs",
+                    rclone_bin="/bin/rclone",
+                    in_progress={"r1"},
+                )
+                self.assertEqual([p.name for p in missing], ["r1"])
+                self.assertEqual(
+                    sync_mod.push_missing_local_runs(
+                        repo_root=root,
+                        runs_remote="gdrive:Runs",
+                        rclone_bin="/bin/rclone",
+                        state_dir=state_dir,
+                    ),
+                    0,
+                )
+                self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
+
+            # Stale in_progress entry for a deleted/empty local run is cleared on no-op.
+            timer_mod.atomic_write_text(prog, json.dumps(["r_empty"]))
+            with mock.patch.object(
+                sync_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "r1/\nr_done/\n", ""),
+                autospec=True,
+            ) as mock_noop_run:
+                self.assertEqual(
+                    sync_mod.push_missing_local_runs(
+                        repo_root=root,
+                        runs_remote="gdrive:Runs",
+                        rclone_bin="/bin/rclone",
+                        state_dir=state_dir,
+                    ),
+                    0,
+                )
+                self.assertEqual(mock_noop_run.call_count, 1)
+            self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
+
     def test_main_cli_real_git_and_stub_rclone_without_internal_mocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
