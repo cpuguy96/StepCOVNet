@@ -1,12 +1,27 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearCanvasRendererCaches,
   computeLaneGeometry,
   computeNoteCullMargin,
+  computeNoteY,
   computePxPerBeat,
   computeReceptorY,
   drawArrow,
+  drawChartCanvas,
 } from "../src/components/chart/ChartCanvasRenderer";
-import { DEFAULT_SPEED } from "../src/components/chart/chartConstants";
+import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
+import ChartPreviewer from "../src/components/chart/ChartPreviewer";
+import { MobilePlayTopBar } from "../src/components/chart/MobilePlayTopBar";
+import {
+  DEFAULT_SPEED,
+  readStoredScrollDirection,
+  SCROLL_DIRECTION_STORAGE_KEY,
+  writeStoredScrollDirection,
+} from "../src/components/chart/chartConstants";
+import { createGameState } from "../src/components/chart/GameEngine";
+import type { ParsedChart, ParsedNote } from "../src/components/chart/SmParser";
 
 describe("computePxPerBeat", () => {
   it("starts at 1.0x and maintains a C-mod constant reading window (0.85s full-screen, 1.00s inline) across all BPMs and heights", () => {
@@ -149,5 +164,354 @@ describe("drawArrow vector rendering", () => {
     expect(drawImage).not.toHaveBeenCalled();
     expect(fill).toHaveBeenCalledTimes(2);
     expect(stroke).toHaveBeenCalledTimes(2);
+  });
+});
+
+function createMockCanvasCtx() {
+  const linearGradients: Array<[number, number, number, number]> = [];
+  const fillTexts: Array<{ text: string; x: number; y: number }> = [];
+  const strokes: Array<unknown> = [];
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    scale: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn(),
+    arcTo: vi.fn(),
+    rect: vi.fn(),
+    roundRect: vi.fn(),
+    closePath: vi.fn(),
+    clip: vi.fn(),
+    fill: vi.fn(),
+    fillRect: vi.fn(),
+    stroke: vi.fn((arg?: unknown) => {
+      strokes.push(arg);
+    }),
+    strokeText: vi.fn(),
+    fillText: vi.fn((text: string, x: number, y: number) => {
+      fillTexts.push({ text, x, y });
+    }),
+    createLinearGradient: vi.fn((x0: number, y0: number, x1: number, y1: number) => {
+      linearGradients.push([x0, y0, x1, y1]);
+      return { addColorStop: vi.fn() };
+    }),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    globalAlpha: 1,
+    lineJoin: "miter",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+  } as unknown as CanvasRenderingContext2D;
+  return { ctx, linearGradients, fillTexts, strokes };
+}
+
+describe("Downscroll geometry & rendering", () => {
+  it("mirrors computeReceptorY near the bottom with safe clearance while keeping upscroll identical", () => {
+    const cases: Array<[number, number, boolean, boolean]> = [
+      [340, 48.8, true, false],
+      [520, 55.8, true, false],
+      [718, 64.8, true, true],
+      [998, 90.1, true, true],
+      [617, 67.8, false, true],
+      [340, 51, false, false],
+      [200, 42, false, true],
+    ];
+
+    for (const [h, arrowSize, isDesktop, fullStage] of cases) {
+      const upDefault = computeReceptorY(h, arrowSize, isDesktop, fullStage);
+      const upExplicit = computeReceptorY(h, arrowSize, isDesktop, fullStage, "up");
+      const down = computeReceptorY(h, arrowSize, isDesktop, fullStage, "down");
+
+      expect(upExplicit).toBe(upDefault);
+      expect(down).toBeGreaterThan(h * 0.5);
+      // Safe bottom padding preserves arrow half-size clearance
+      expect(h - down).toBeGreaterThanOrEqual(arrowSize * 0.5);
+      // Normal heights mirror symmetrically within safe clamp
+      if (h >= 340) {
+        expect(down).toBeLessThanOrEqual(h - Math.round(arrowSize * 0.78 + 18));
+        expect(down).toBeGreaterThanOrEqual(h - upDefault - 8);
+      }
+    }
+  });
+
+  it("places upcoming notes below receptorY in upscroll and above receptorY in downscroll", () => {
+    const receptorUp = 80;
+    const receptorDown = 540;
+    const pxPerBeat = 120;
+
+    // Default matches explicit "up"
+    expect(computeNoteY(5, 4, receptorUp, pxPerBeat)).toBe(200);
+    expect(computeNoteY(5, 4, receptorUp, pxPerBeat, "up")).toBe(200);
+    expect(computeNoteY(4, 4, receptorUp, pxPerBeat, "up")).toBe(receptorUp);
+    expect(computeNoteY(3, 4, receptorUp, pxPerBeat, "up")).toBe(-40);
+
+    // Downscroll: upcoming notes enter from top (smaller Y) and fall down into bottom receptors
+    expect(computeNoteY(5, 4, receptorDown, pxPerBeat, "down")).toBe(420);
+    expect(computeNoteY(4, 4, receptorDown, pxPerBeat, "down")).toBe(receptorDown);
+    expect(computeNoteY(3, 4, receptorDown, pxPerBeat, "down")).toBe(660);
+    // Upcoming note strictly above receptorY in downscroll, strictly below in upscroll
+    expect(computeNoteY(4.5, 4, receptorDown, pxPerBeat, "down")).toBeLessThan(receptorDown);
+    expect(computeNoteY(4.5, 4, receptorUp, pxPerBeat, "up")).toBeGreaterThan(receptorUp);
+  });
+
+  it("preserves C-mod reading window using receptorY runway in downscroll", () => {
+    const h = 998;
+    const receptorDown = 883;
+    const pxPerBeat = computePxPerBeat(1.0, h, receptorDown, true, 150, "down");
+    const visibleBeats = receptorDown / pxPerBeat;
+    const visibleSec = visibleBeats * (60 / 150);
+    expect(visibleSec).toBeCloseTo(0.85, 5);
+  });
+
+  it("rebuilds horizon gradients when toggling scrollDirection and keeps HUD clear of bottom receptors", () => {
+    const { ctx, linearGradients, fillTexts } = createMockCanvasCtx();
+    const notes: ParsedNote[] = [
+      { beat: 1, timeSec: 0.4, col: 0, kind: "tap", quant: 4 },
+      { beat: 2, timeSec: 0.8, col: 1, kind: "hold", endBeat: 4, endTimeSec: 1.6, quant: 4 },
+      { beat: 3, timeSec: 1.2, col: 2, kind: "roll", endBeat: 5, endTimeSec: 2.0, quant: 8 },
+      { beat: 3.5, timeSec: 1.4, col: 3, kind: "mine", quant: 8 },
+    ];
+    const gs = createGameState(notes);
+    gs.pressedLanes = [true, false, false, false];
+    gs.entries[1].holdStatus = "active";
+    gs.activeHolds[1] = gs.entries[1];
+    gs.combo = 12;
+    gs.judgedCount = 12;
+    gs.counts.marvelous = 12;
+    gs.lastJudgment = { judgment: "marvelous", timing: null, deltaSec: 0, atMs: 1000 };
+    gs.holdFeedback[1] = { result: "ok", atMs: 1000 };
+
+    clearCanvasRendererCaches(ctx);
+    drawChartCanvas({
+      ctx,
+      width: 640,
+      height: 520,
+      timeSec: 1.0,
+      beatPos: 2.5,
+      bpm: 150,
+      speed: 1.0,
+      notes,
+      mode: "play",
+      gameState: gs,
+      nowMs: 1050,
+      isDesktopViewport: true,
+      fullStage: false,
+      scrollDirection: "up",
+    });
+    // 3 gradients created initially: topFade, bottomFade, laneBeam
+    expect(linearGradients.length).toBe(3);
+    const upLaneBeam = linearGradients[2];
+    expect(upLaneBeam[3]).toBe(520); // radiates downward to bottom
+
+    // Switching to downscroll must invalidate the cache and flip the lane beam upward
+    fillTexts.length = 0;
+    drawChartCanvas({
+      ctx,
+      width: 640,
+      height: 520,
+      timeSec: 1.0,
+      beatPos: 2.5,
+      bpm: 150,
+      speed: 1.0,
+      notes,
+      mode: "play",
+      gameState: gs,
+      nowMs: 1050,
+      isDesktopViewport: true,
+      fullStage: false,
+      scrollDirection: "down",
+    });
+    expect(linearGradients.length).toBe(6);
+    const downLaneBeam = linearGradients[5];
+    expect(downLaneBeam[3]).toBe(0); // radiates upward from bottom receptors
+
+    const { arrowSize } = computeLaneGeometry(640, true, false, 520);
+    const receptorDown = computeReceptorY(520, arrowSize, true, false, "down");
+
+    const okBadge = fillTexts.find((entry) => entry.text === "OK");
+    expect(okBadge).toBeDefined();
+    expect(okBadge!.y).toBeLessThan(receptorDown);
+
+    const keycap = fillTexts.find((entry) => entry.text === "← D");
+    expect(keycap).toBeDefined();
+    expect(keycap!.y).toBeLessThan(80); // clear of bottom receptors
+
+    // Watch mode smoke check in downscroll
+    fillTexts.length = 0;
+    drawChartCanvas({
+      ctx,
+      width: 390,
+      height: 617,
+      timeSec: 1.0,
+      beatPos: 2.5,
+      bpm: 150,
+      speed: 1.0,
+      notes,
+      mode: "watch",
+      gameState: null,
+      nowMs: 1050,
+      isDesktopViewport: false,
+      fullStage: true,
+      scrollDirection: "down",
+    });
+    const mobileReceptorDown = computeReceptorY(
+      617,
+      computeLaneGeometry(390, false, true, 617).arrowSize,
+      false,
+      true,
+      "down",
+    );
+    const comboLabel = fillTexts.find((entry) => entry.text === "COMBO");
+    expect(comboLabel).toBeDefined();
+    expect(comboLabel!.y).toBeLessThan(mobileReceptorDown);
+  });
+
+  it("reads and writes scroll direction safely when localStorage is unavailable or throwing", () => {
+    expect(readStoredScrollDirection("down")).toBe("down");
+    expect(() => writeStoredScrollDirection("down")).not.toThrow();
+
+    const originalWindow = globalThis.window;
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        localStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+        },
+      },
+      configurable: true,
+    });
+    try {
+      expect(readStoredScrollDirection("up")).toBe("up");
+      writeStoredScrollDirection("down");
+      expect(store.get(SCROLL_DIRECTION_STORAGE_KEY)).toBe("down");
+      expect(readStoredScrollDirection("up")).toBe("down");
+      store.set(SCROLL_DIRECTION_STORAGE_KEY, "invalid");
+      expect(readStoredScrollDirection("up")).toBe("up");
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true,
+      });
+    }
+  });
+});
+
+describe("Scroll direction toggle SSR rendering", () => {
+  const sampleCharts: ParsedChart[] = [
+    {
+      stepType: "dance-single",
+      difficulty: "Hard",
+      meter: 7,
+      description: "",
+      notes: [],
+      stepRows: 10,
+      durationSec: 60,
+    },
+  ];
+
+  const minimalSm = `#TITLE:Scroll Test;
+#ARTIST:Test;
+#OFFSET:0.000;
+#BPMS:0.000=120.000;
+#NOTES:
+     dance-single:
+     :
+     Hard:
+     5:
+     0,0,0,0,0:
+1000
+0100
+0010
+0001
+;`;
+
+  it("renders accessible toggle buttons with >=36px desktop and >=40px mobile hit targets", () => {
+    const controlsUp = renderToStaticMarkup(
+      createElement(ChartControlsBar, {
+        charts: sampleCharts,
+        activeDifficulty: "Hard",
+        speed: 1,
+        scrollDirection: "up",
+        mode: "watch",
+        isPlaying: false,
+        currentTime: 0,
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onToggleScrollDirection: () => {},
+        onSelectWatchMode: () => {},
+        onSelectPlayMode: () => {},
+        onRestart: () => {},
+      }),
+    );
+    expect(controlsUp).toContain('aria-pressed="false"');
+    expect(controlsUp).toContain("Scroll direction: Upscroll. Switch to Downscroll");
+    expect(controlsUp).toContain("min-h-[40px]");
+    expect(controlsUp).toContain("sm:min-h-[36px]");
+
+    const controlsDown = renderToStaticMarkup(
+      createElement(ChartControlsBar, {
+        charts: sampleCharts,
+        activeDifficulty: "Hard",
+        speed: 1,
+        scrollDirection: "down",
+        mode: "play",
+        isPlaying: true,
+        currentTime: 4,
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onToggleScrollDirection: () => {},
+        onSelectWatchMode: () => {},
+        onSelectPlayMode: () => {},
+        onRestart: () => {},
+      }),
+    );
+    expect(controlsDown).toContain('aria-pressed="true"');
+    expect(controlsDown).toContain("Scroll direction: Downscroll. Switch to Upscroll");
+    expect(controlsDown).toContain("Down");
+
+    const topBarDown = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Scroll Test",
+        charts: sampleCharts,
+        activeDifficulty: "Hard",
+        speed: 1,
+        scrollDirection: "down",
+        isPlaying: false,
+        isMuted: false,
+        currentTime: 0,
+        totalSec: 60,
+        onExit: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onToggleScrollDirection: () => {},
+        onToggleMute: () => {},
+        onRestart: () => {},
+        onTogglePlayback: () => {},
+      }),
+    );
+    expect(topBarDown).toContain('aria-pressed="true"');
+    expect(topBarDown).toContain("min-h-[40px]");
+    expect(topBarDown).toContain("min-h-[36px]");
+
+    const previewerDown = renderToStaticMarkup(
+      createElement(ChartPreviewer, {
+        title: "Scroll Test",
+        smText: minimalSm,
+        audioUrl: "https://example.com/audio.mp3",
+        audioFilename: "audio.mp3",
+        defaultScrollDirection: "down",
+      }),
+    );
+    expect(previewerDown).toContain("Scroll direction: Downscroll. Switch to Upscroll");
   });
 });

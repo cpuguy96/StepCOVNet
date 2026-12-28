@@ -1,10 +1,31 @@
 import type { RefObject } from "react";
+import type { ScrollDirection } from "./ChartCanvasRenderer";
 import type { GameResultsSummary, LaneIndex, LetterGrade } from "./GameEngine";
 import type { DifficultyName, ParsedChart } from "./SmParser";
 
-export type { GameResultsSummary };
+export type { GameResultsSummary, ScrollDirection };
 
 export type StudioPlayMode = "watch" | "play";
+
+export const SCROLL_DIRECTION_STORAGE_KEY = "stepcovnet_scroll_dir";
+
+export function readStoredScrollDirection(
+  fallback: ScrollDirection = "up",
+): ScrollDirection {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(SCROLL_DIRECTION_STORAGE_KEY);
+    if (raw === "up" || raw === "down") return raw;
+  } catch {}
+  return fallback;
+}
+
+export function writeStoredScrollDirection(direction: ScrollDirection): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SCROLL_DIRECTION_STORAGE_KEY, direction);
+  } catch {}
+}
 
 export interface FinishResultMeta {
   difficulty: DifficultyName;
@@ -32,6 +53,7 @@ export interface ChartPreviewerProps {
   jacketFilename?: string;
   defaultDifficulty?: DifficultyName;
   onDifficultyChange?: (difficulty: DifficultyName) => void;
+  defaultScrollDirection?: ScrollDirection;
   playMode?: StudioPlayMode;
   initialPlayMode?: StudioPlayMode;
   onPlayModeChange?: (mode: StudioPlayMode) => void;

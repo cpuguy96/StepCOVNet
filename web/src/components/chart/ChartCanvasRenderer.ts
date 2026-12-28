@@ -10,6 +10,8 @@ import {
 } from "./GameEngine";
 import type { ParsedNote, Quantization } from "./SmParser";
 
+export type ScrollDirection = "up" | "down";
+
 export const QUANT_COLORS: Record<Quantization, string> = {
   4: "#FF3B5C",
   8: "#3B82F6",
@@ -222,17 +224,27 @@ function traceHoldBodyPath(
   width: number,
   height: number,
   capR: number,
+  capAtTop = false,
 ): void {
   const right = left + width;
   const bottom = top + height;
   const r = Math.min(capR, width / 2, height);
   ctx.beginPath();
-  ctx.moveTo(left, top);
-  ctx.lineTo(right, top);
-  ctx.lineTo(right, bottom - r);
-  ctx.arcTo(right, bottom, right - r, bottom, r);
-  ctx.lineTo(left + r, bottom);
-  ctx.arcTo(left, bottom, left, bottom - r, r);
+  if (capAtTop) {
+    ctx.moveTo(left, bottom);
+    ctx.lineTo(left, top + r);
+    ctx.arcTo(left, top, left + r, top, r);
+    ctx.lineTo(right - r, top);
+    ctx.arcTo(right, top, right, top + r, r);
+    ctx.lineTo(right, bottom);
+  } else {
+    ctx.moveTo(left, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, bottom - r);
+    ctx.arcTo(right, bottom, right - r, bottom, r);
+    ctx.lineTo(left + r, bottom);
+    ctx.arcTo(left, bottom, left, bottom - r, r);
+  }
   ctx.closePath();
 }
 
@@ -245,17 +257,19 @@ function drawHoldOrRollBody(
   isRoll: boolean,
   active: boolean,
   dropped: boolean,
+  scrollDirection: ScrollDirection = "up",
 ): void {
   const bodyH = y2 - topY;
   if (bodyH <= 0.5) return;
 
+  const isDown = scrollDirection === "down";
   const halfW = laneW * 0.21;
   const bodyW = halfW * 2;
   const left = cx - halfW;
   const capR = Math.min(halfW, bodyH);
 
   ctx.save();
-  traceHoldBodyPath(ctx, left, topY, bodyW, bodyH, capR);
+  traceHoldBodyPath(ctx, left, topY, bodyW, bodyH, capR, isDown);
 
   ctx.fillStyle = dropped
     ? "rgba(100, 116, 139, 0.2)"
@@ -281,10 +295,15 @@ function drawHoldOrRollBody(
       : active
         ? "rgba(255, 255, 255, 0.38)"
         : "rgba(255, 255, 255, 0.2)";
-    ctx.fillRect(cx - railW / 2, topY, railW, railH);
+    ctx.fillRect(
+      cx - railW / 2,
+      isDown ? topY + capR * 0.3 : topY,
+      railW,
+      railH,
+    );
   }
 
-  // Crisp diagonal stripe chevrons on rolls (#F59E0B)
+  // Crisp diagonal stripe chevrons on rolls (#F59E0B), pointing toward the receptor
   if (isRoll) {
     const step = 12;
     const chevDepth = halfW * 0.65;
@@ -297,9 +316,15 @@ function drawHoldOrRollBody(
     ctx.lineWidth = 2;
     ctx.beginPath();
     for (let sy = firstStripe - step; sy <= y2 + step; sy += step) {
-      ctx.moveTo(left - 2, sy + chevDepth);
-      ctx.lineTo(cx, sy);
-      ctx.lineTo(left + bodyW + 2, sy + chevDepth);
+      if (isDown) {
+        ctx.moveTo(left - 2, sy);
+        ctx.lineTo(cx, sy + chevDepth);
+        ctx.lineTo(left + bodyW + 2, sy);
+      } else {
+        ctx.moveTo(left - 2, sy + chevDepth);
+        ctx.lineTo(cx, sy);
+        ctx.lineTo(left + bodyW + 2, sy + chevDepth);
+      }
     }
     ctx.stroke();
   }
@@ -307,7 +332,7 @@ function drawHoldOrRollBody(
   ctx.restore();
 
   // Outer hold/roll rim
-  traceHoldBodyPath(ctx, left, topY, bodyW, bodyH, capR);
+  traceHoldBodyPath(ctx, left, topY, bodyW, bodyH, capR, isDown);
   ctx.strokeStyle = dropped
     ? "rgba(148, 163, 184, 0.35)"
     : isRoll
@@ -334,6 +359,7 @@ export interface RenderChartParams {
   isPlaying?: boolean;
   fullStage?: boolean;
   dpr?: number;
+  scrollDirection?: ScrollDirection;
 }
 
 interface WatchAutoAnim {
@@ -457,10 +483,13 @@ function drawActiveHoldSparks(
   col: number,
   kind: "hold" | "roll",
   nowMs: number,
+  edgeClearance: number,
+  scrollDirection: ScrollDirection = "up",
 ): void {
   const isRoll = kind === "roll";
-  const glowR = Math.max(8, Math.min(receptorY - 4, arrowSize * 0.82));
+  const glowR = Math.max(8, Math.min(Math.max(12, edgeClearance) - 4, arrowSize * 0.82));
   const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.018 + col);
+  const driftSign = scrollDirection === "down" ? -1 : 1;
 
   ctx.save();
   // Soft radial receptor glow
@@ -487,7 +516,7 @@ function drawActiveHoldSparks(
     const angle = i * 1.0471975 + Math.sin(nowMs * 0.004 + i + col) * 0.35;
     const dist = arrowSize * (0.2 + phase * 0.62);
     const sx = cx + Math.cos(angle) * dist;
-    const sy = receptorY + Math.sin(angle) * dist * 0.72 + phase * 7;
+    const sy = receptorY + Math.sin(angle) * dist * 0.72 + phase * 7 * driftSign;
     const radius = (1 - phase) * Math.max(2.2, arrowSize * 0.042) + 0.6;
     ctx.globalAlpha = (1 - phase) * 0.92;
     ctx.beginPath();
@@ -528,19 +557,41 @@ export function computeLaneGeometry(
   return { laneW, startX, arrowSize };
 }
 
+export function computeNoteY(
+  noteBeat: number,
+  beatPos: number,
+  receptorY: number,
+  pxPerBeat: number,
+  scrollDirection: ScrollDirection = "up",
+): number {
+  const delta = (noteBeat - beatPos) * pxPerBeat;
+  return scrollDirection === "down" ? receptorY - delta : receptorY + delta;
+}
+
 export function computeReceptorY(
   height: number,
   arrowSize: number,
   isDesktop: boolean,
   fullStage = false,
+  scrollDirection: ScrollDirection = "up",
 ): number {
-  if (height < 240) {
-    return Math.max(44, Math.round(height * 0.25));
+  const upY =
+    height < 240
+      ? Math.max(44, Math.round(height * 0.25))
+      : Math.max(
+          Math.round(arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 34)),
+          isDesktop ? Math.round(height * 0.115) : 78,
+        );
+  if (scrollDirection !== "down") {
+    return upY;
   }
-  const minClearTop = isDesktop || fullStage ? 18 : 34;
-  const minFromArrow = Math.round(arrowSize * 0.78 + minClearTop);
-  const proportional = isDesktop ? Math.round(height * 0.115) : 78;
-  return Math.max(minFromArrow, proportional);
+  const safeBottomPad = Math.round(
+    arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 22),
+  );
+  const maxDownY = Math.max(0, Math.round(height - safeBottomPad));
+  const minDownY = Math.round(height * 0.55);
+  const mirrored = Math.round(height - upY);
+  return Math.max(minDownY, Math.min(maxDownY, mirrored));
 }
 
 export function computePxPerBeat(
@@ -549,8 +600,10 @@ export function computePxPerBeat(
   receptorY: number,
   fullStage = false,
   bpm = 150,
+  scrollDirection: ScrollDirection = "up",
 ): number {
-  const runway = Math.max(120, height - receptorY);
+  const rawRunway = scrollDirection === "down" ? receptorY : height - receptorY;
+  const runway = Math.max(120, rawRunway);
   const safeBpm = Number.isFinite(bpm) && bpm > 0 ? Math.min(300, Math.max(60, bpm)) : 150;
   const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
   // C-mod constant-time reading window (matching DDR/ITG/StepMania C450–C500 feel):
@@ -565,6 +618,7 @@ export function computePxPerBeat(
 interface CachedHorizonGradients {
   H: number;
   receptorY: number;
+  scrollDirection: ScrollDirection;
   topFadeH: number;
   topFade: CanvasGradient;
   bottomFadeH: number;
@@ -589,22 +643,37 @@ function getHorizonGradients(
   ctx: CanvasRenderingContext2D,
   H: number,
   receptorY: number,
+  scrollDirection: ScrollDirection = "up",
 ): CachedHorizonGradients {
   const existing = horizonGradientCache.get(ctx);
-  if (existing && existing.H === H && existing.receptorY === receptorY) {
+  if (
+    existing &&
+    existing.H === H &&
+    existing.receptorY === receptorY &&
+    existing.scrollDirection === scrollDirection
+  ) {
     return existing;
   }
-  const topFadeH = Math.max(22, Math.min(44, Math.round(receptorY * 0.4)));
+  const isDown = scrollDirection === "down";
+  const exitClear = isDown ? Math.max(24, H - receptorY) : receptorY;
+
+  const topFadeH = isDown
+    ? Math.min(54, Math.max(20, Math.round(H * 0.06)))
+    : Math.max(22, Math.min(44, Math.round(exitClear * 0.4)));
   const topFade = ctx.createLinearGradient(0, 0, 0, topFadeH);
-  topFade.addColorStop(0, "rgba(7, 10, 16, 0.96)");
+  topFade.addColorStop(0, isDown ? "rgba(7, 10, 16, 0.88)" : "rgba(7, 10, 16, 0.96)");
   topFade.addColorStop(1, "rgba(7, 10, 16, 0)");
 
-  const bottomFadeH = Math.min(54, Math.max(20, Math.round(H * 0.06)));
+  const bottomFadeH = isDown
+    ? Math.max(22, Math.min(44, Math.round(exitClear * 0.4)))
+    : Math.min(54, Math.max(20, Math.round(H * 0.06)));
   const bottomFade = ctx.createLinearGradient(0, H - bottomFadeH, 0, H);
   bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
-  bottomFade.addColorStop(1, "rgba(7, 10, 16, 0.88)");
+  bottomFade.addColorStop(1, isDown ? "rgba(7, 10, 16, 0.96)" : "rgba(7, 10, 16, 0.88)");
 
-  const laneBeam = ctx.createLinearGradient(0, receptorY - 24, 0, H);
+  const laneBeam = isDown
+    ? ctx.createLinearGradient(0, Math.min(H, receptorY + 24), 0, 0)
+    : ctx.createLinearGradient(0, receptorY - 24, 0, H);
   laneBeam.addColorStop(0, "rgba(56, 189, 248, 0.22)");
   laneBeam.addColorStop(0.55, "rgba(59, 130, 246, 0.08)");
   laneBeam.addColorStop(1, "rgba(59, 130, 246, 0)");
@@ -612,6 +681,7 @@ function getHorizonGradients(
   const next: CachedHorizonGradients = {
     H,
     receptorY,
+    scrollDirection,
     topFadeH,
     topFade,
     bottomFadeH,
@@ -659,8 +729,10 @@ export function drawChartCanvas({
   isPlaying = false,
   fullStage = false,
   dpr = 2,
+  scrollDirection = "up",
 }: RenderChartParams): void {
   const isDesktop = isDesktopViewport ?? W >= 420;
+  const isDown = scrollDirection === "down";
   ctx.globalAlpha = 1;
   ctx.fillStyle = "#070A10";
   ctx.fillRect(0, 0, W, H);
@@ -673,9 +745,23 @@ export function drawChartCanvas({
   );
   const holdLaneW = arrowSize / 0.74;
   const uiScale = Math.max(1, Math.min(1.5, arrowSize / 54));
-  const receptorY = computeReceptorY(H, arrowSize, isDesktop, fullStage);
-  const pxPerBeat = computePxPerBeat(speed, H, receptorY, fullStage, bpm);
-  const grads = getHorizonGradients(ctx, H, receptorY);
+  const receptorY = computeReceptorY(
+    H,
+    arrowSize,
+    isDesktop,
+    fullStage,
+    scrollDirection,
+  );
+  const edgeClearance = Math.max(12, isDown ? H - receptorY : receptorY);
+  const pxPerBeat = computePxPerBeat(
+    speed,
+    H,
+    receptorY,
+    fullStage,
+    bpm,
+    scrollDirection,
+  );
+  const grads = getHorizonGradients(ctx, H, receptorY, scrollDirection);
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
 
@@ -708,16 +794,20 @@ export function drawChartCanvas({
   ctx.lineTo(startX + laneW * 4, H);
   ctx.stroke();
 
-  // Beat & measure grid (advancing downward for upscroll)
-  const minBeat = Math.max(0, Math.floor(beatPos - 1));
-  const maxBeat = Math.ceil(beatPos + (H - receptorY) / pxPerBeat + 1);
+  // Beat & measure grid (advancing toward receptors in active scroll direction)
+  const minBeat = isDown
+    ? Math.max(0, Math.floor(beatPos - Math.max(0, H - receptorY) / pxPerBeat - 1))
+    : Math.max(0, Math.floor(beatPos - 1));
+  const maxBeat = isDown
+    ? Math.ceil(beatPos + receptorY / pxPerBeat + 1)
+    : Math.ceil(beatPos + (H - receptorY) / pxPerBeat + 1);
   const measureFontPx = Math.round(10 * uiScale);
   const measureOffsetPx = Math.round(28 * uiScale);
   ctx.font = `600 ${measureFontPx}px monospace`;
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   for (let b = minBeat; b <= maxBeat; b++) {
-    const y = receptorY + (b - beatPos) * pxPerBeat;
+    const y = computeNoteY(b, beatPos, receptorY, pxPerBeat, scrollDirection);
     if (y < 0 || y > H) continue;
     const isMeasure = b % 4 === 0;
     ctx.strokeStyle = isMeasure
@@ -777,16 +867,26 @@ export function drawChartCanvas({
     }
 
     if (activeHoldKind) {
-      drawActiveHoldSparks(ctx, cx, receptorY, arrowSize, c, activeHoldKind, nowMs);
+      drawActiveHoldSparks(
+        ctx,
+        cx,
+        receptorY,
+        arrowSize,
+        c,
+        activeHoldKind,
+        nowMs,
+        edgeClearance,
+        scrollDirection,
+      );
     }
 
     if (burstColor && burstProgress >= 0) {
       const easeOut = 1 - (1 - burstProgress) * (1 - burstProgress);
       const fade = (1 - burstProgress) * (1 - burstProgress);
 
-      // Soft radial receptor impact bloom bounded inside receptorY clearance
+      // Soft radial receptor impact bloom bounded inside receptor edge clearance
       ctx.save();
-      const bloomR = Math.min(receptorY - 4, arrowSize * (0.68 + 0.3 * easeOut));
+      const bloomR = Math.min(edgeClearance - 4, arrowSize * (0.68 + 0.3 * easeOut));
       const bloom = ctx.createRadialGradient(
         cx,
         receptorY,
@@ -825,7 +925,7 @@ export function drawChartCanvas({
       ctx.arc(
         cx,
         receptorY,
-        Math.min(receptorY - 6, arrowSize * (0.4 + 0.38 * easeOut)),
+        Math.min(edgeClearance - 6, arrowSize * (0.4 + 0.38 * easeOut)),
         0,
         Math.PI * 2,
       );
@@ -901,6 +1001,7 @@ export function drawChartCanvas({
       nowMs,
       dpr,
       grads,
+      scrollDirection,
     );
     drawPlayHud(
       ctx,
@@ -915,9 +1016,10 @@ export function drawChartCanvas({
       isDesktop,
       fullStage,
       uiScale,
+      scrollDirection,
     );
 
-    // Crisp bottom-of-lane keycaps on desktop Play Along scaled cleanly with lane width
+    // Crisp lane keycaps on desktop Play Along (bottom for upscroll, top for downscroll)
     if (isDesktop) {
       const showPairedKeys = laneW >= 54;
       const capW = showPairedKeys
@@ -925,7 +1027,9 @@ export function drawChartCanvas({
         : 24;
       const capH = Math.max(22, Math.min(32, Math.round(laneW * 0.28)));
       const capFont = Math.max(11, Math.min(14, Math.round(laneW * 0.125)));
-      const cy = H - Math.round(capH / 2) - 10;
+      const cy = isDown
+        ? Math.round(capH / 2) + 10
+        : H - Math.round(capH / 2) - 10;
       const pairedLabels = ["← D", "↓ F", "↑ J", "→ K"] as const;
       const shortLabels = ["D", "F", "J", "K"] as const;
       for (let c = 0; c < 4; c++) {
@@ -972,6 +1076,7 @@ export function drawChartCanvas({
       nowMs,
       dpr,
       grads,
+      scrollDirection,
     );
     if (watchAnim) {
       drawWatchAutoHud(
@@ -984,6 +1089,7 @@ export function drawChartCanvas({
         arrowSize,
         receptorY,
         uiScale,
+        scrollDirection,
       );
     }
   }
@@ -992,6 +1098,23 @@ export function drawChartCanvas({
 export function computeNoteCullMargin(arrowSize: number): number {
   const safeSize = Number.isFinite(arrowSize) && arrowSize > 0 ? arrowSize : 36;
   return Math.max(28, Math.ceil(safeSize * 0.62 + 8));
+}
+
+function computeNotePassAlpha(
+  y: number,
+  receptorY: number,
+  H: number,
+  scrollDirection: ScrollDirection,
+  fadeFrac: number,
+  exponent: number,
+): number {
+  const isDown = scrollDirection === "down";
+  const passed = isDown ? y > receptorY : y < receptorY;
+  if (!passed) return 1;
+  const dist = isDown ? y - receptorY : receptorY - y;
+  const span = Math.max(24, (isDown ? H - receptorY : receptorY) * fadeFrac);
+  const passFrac = Math.min(1, dist / span);
+  return Math.pow(1 - passFrac, exponent);
 }
 
 function drawWatchModeNotes(
@@ -1009,44 +1132,66 @@ function drawWatchModeNotes(
   nowMs: number,
   dpr: number,
   grads: CachedHorizonGradients,
+  scrollDirection: ScrollDirection = "up",
 ): void {
+  const isDown = scrollDirection === "down";
   const cullMargin = computeNoteCullMargin(arrowSize);
 
   for (const n of notes) {
     if ((n.kind === "hold" || n.kind === "roll") && n.endBeat !== undefined) {
-      const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
-      if (y1 > H + cullMargin) break;
+      const y1 = computeNoteY(n.beat, beatPos, receptorY, pxPerBeat, scrollDirection);
+      if (isDown ? y1 < -cullMargin : y1 > H + cullMargin) break;
       if (n.endTimeSec !== undefined && timeSec > n.endTimeSec && timeSec > 0.01) {
         continue;
       }
-      const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 >= receptorY) {
+      const y2 = computeNoteY(n.endBeat, beatPos, receptorY, pxPerBeat, scrollDirection);
+      const visible = isDown ? y2 <= receptorY : y2 >= receptorY;
+      if (visible) {
         const cx = startX + (n.col + 0.5) * laneW;
         const active = timeSec > 0.01 && timeSec >= n.timeSec;
-        const topY = active ? Math.max(receptorY, y1) : Math.max(0, y1);
-        drawHoldOrRollBody(
-          ctx,
-          cx,
-          topY,
-          y2,
-          holdLaneW,
-          n.kind === "roll",
-          active,
-          false,
-        );
+        if (isDown) {
+          const headY = active ? Math.min(receptorY, y1) : Math.min(H, y1);
+          drawHoldOrRollBody(
+            ctx,
+            cx,
+            y2,
+            headY,
+            holdLaneW,
+            n.kind === "roll",
+            active,
+            false,
+            scrollDirection,
+          );
+        } else {
+          const topY = active ? Math.max(receptorY, y1) : Math.max(0, y1);
+          drawHoldOrRollBody(
+            ctx,
+            cx,
+            topY,
+            y2,
+            holdLaneW,
+            n.kind === "roll",
+            active,
+            false,
+            scrollDirection,
+          );
+        }
       }
     }
   }
 
   for (const n of notes) {
-    const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y > H + cullMargin) break;
-    if (y < -cullMargin) continue;
+    const y = computeNoteY(n.beat, beatPos, receptorY, pxPerBeat, scrollDirection);
+    if (isDown) {
+      if (y < -cullMargin) break;
+      if (y > H + cullMargin) continue;
+    } else {
+      if (y > H + cullMargin) break;
+      if (y < -cullMargin) continue;
+    }
     if (n.kind === "mine") {
       const cx = startX + (n.col + 0.5) * laneW;
-      const passFrac =
-        y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
-      const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+      const alpha = computeNotePassAlpha(y, receptorY, H, scrollDirection, 0.88, 1.5);
       if (alpha <= 0.02) continue;
       drawMine(ctx, cx, y, arrowSize, nowMs, alpha);
       continue;
@@ -1054,9 +1199,7 @@ function drawWatchModeNotes(
     // Once hit at the receptor during playback, arrow dissolves cleanly into the expanding arrow flash
     if (timeSec > 0.01 && timeSec >= n.timeSec) continue;
     const cx = startX + (n.col + 0.5) * laneW;
-    const passFrac =
-      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
-    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+    const alpha = computeNotePassAlpha(y, receptorY, H, scrollDirection, 0.88, 1.5);
     if (alpha <= 0.02) continue;
     drawArrow(
       ctx,
@@ -1075,6 +1218,37 @@ function drawWatchModeNotes(
   drawBottomHorizonFade(ctx, startX, laneW, H, grads);
 }
 
+function computeJudgeY(
+  H: number,
+  receptorY: number,
+  arrowSize: number,
+  uiScale: number,
+  scrollDirection: ScrollDirection,
+  preferredFrac: number,
+  preferredOffsetPx: number,
+): number {
+  if (scrollDirection === "down") {
+    const maxJudgeY = receptorY - Math.round(arrowSize * 0.8 + 64 * uiScale);
+    const minJudgeY = Math.min(maxJudgeY, Math.round(58 * uiScale));
+    return Math.max(
+      minJudgeY,
+      Math.min(
+        maxJudgeY,
+        Math.max(H * (1 - preferredFrac), receptorY - Math.round(preferredOffsetPx * uiScale)),
+      ),
+    );
+  }
+  const minJudgeY = receptorY + Math.round(arrowSize * 0.8 + 26);
+  const maxJudgeY = Math.max(minJudgeY, H - Math.round(52 * uiScale));
+  return Math.min(
+    maxJudgeY,
+    Math.max(
+      minJudgeY,
+      Math.min(H * preferredFrac, receptorY + Math.round(preferredOffsetPx * uiScale)),
+    ),
+  );
+}
+
 function drawWatchAutoHud(
   ctx: CanvasRenderingContext2D,
   anim: WatchAutoAnim,
@@ -1085,7 +1259,10 @@ function drawWatchAutoHud(
   arrowSize: number,
   receptorY: number,
   uiScale: number,
+  scrollDirection: ScrollDirection = "up",
 ): void {
+  const isDown = scrollDirection === "down";
+  const badgeOffset = Math.round(arrowSize * 0.62 + 12);
   // Hold OK lane badges
   for (let c = 0; c < 4; c++) {
     const age = anim.holdOkAgeSec[c];
@@ -1096,7 +1273,7 @@ function drawWatchAutoHud(
     ctx.font = `800 ${Math.round(11 * uiScale)}px monospace`;
     ctx.textAlign = "center";
     ctx.fillStyle = "#10B981";
-    ctx.fillText("OK", cx, receptorY + Math.round(arrowSize * 0.62 + 12));
+    ctx.fillText("OK", cx, isDown ? receptorY - badgeOffset : receptorY + badgeOffset);
     ctx.restore();
   }
 
@@ -1107,11 +1284,14 @@ function drawWatchAutoHud(
     const popScale = ageMs < 85 ? 1.16 - (ageMs / 85) * 0.16 : 1.0;
 
     ctx.save();
-    const minJudgeY = receptorY + Math.round(arrowSize * 0.8 + 26);
-    const maxJudgeY = Math.max(minJudgeY, H - Math.round(52 * uiScale));
-    const watchJudgeY = Math.min(
-      maxJudgeY,
-      Math.max(minJudgeY, Math.min(H * 0.46, receptorY + Math.round(170 * uiScale))),
+    const watchJudgeY = computeJudgeY(
+      H,
+      receptorY,
+      arrowSize,
+      uiScale,
+      scrollDirection,
+      0.46,
+      170,
     );
     ctx.translate(W / 2, watchJudgeY);
     ctx.scale(popScale, popScale);
@@ -1157,55 +1337,89 @@ function drawPlayModeNotes(
   nowMs: number,
   dpr: number,
   grads: CachedHorizonGradients,
+  scrollDirection: ScrollDirection = "up",
 ): void {
+  const isDown = scrollDirection === "down";
   const cullMargin = computeNoteCullMargin(arrowSize);
 
   // Hold / roll bodies first
   for (const entry of entries) {
     const n = entry.note;
     if ((n.kind === "hold" || n.kind === "roll") && n.endBeat !== undefined) {
-      const y1 = receptorY + (n.beat - beatPos) * pxPerBeat;
-      if (y1 > H + cullMargin) break;
+      const y1 = computeNoteY(n.beat, beatPos, receptorY, pxPerBeat, scrollDirection);
+      if (isDown ? y1 < -cullMargin : y1 > H + cullMargin) break;
       if (entry.status === "skipped" || entry.holdStatus === "ok") continue;
-      const y2 = receptorY + (n.endBeat - beatPos) * pxPerBeat;
-      if (y2 < -cullMargin) continue;
+      const y2 = computeNoteY(n.endBeat, beatPos, receptorY, pxPerBeat, scrollDirection);
+      if (isDown ? y2 > H + cullMargin : y2 < -cullMargin) continue;
 
       const cx = startX + (n.col + 0.5) * laneW;
-      const topY = entry.holdStatus === "active" ? Math.max(receptorY, y1) : Math.max(0, y1);
       const isRoll = n.kind === "roll";
       const dropped = entry.holdStatus === "ng" || entry.status === "missed";
       const active = entry.holdStatus === "active";
 
-      drawHoldOrRollBody(ctx, cx, topY, y2, holdLaneW, isRoll, active, dropped);
+      if (isDown) {
+        const headY = active ? Math.min(receptorY, y1) : Math.min(H, y1);
+        drawHoldOrRollBody(
+          ctx,
+          cx,
+          y2,
+          headY,
+          holdLaneW,
+          isRoll,
+          active,
+          dropped,
+          scrollDirection,
+        );
+      } else {
+        const topY = active ? Math.max(receptorY, y1) : Math.max(0, y1);
+        drawHoldOrRollBody(
+          ctx,
+          cx,
+          topY,
+          y2,
+          holdLaneW,
+          isRoll,
+          active,
+          dropped,
+          scrollDirection,
+        );
+      }
     }
   }
 
   // Mines (not in playable entries, drawn from raw chart notes)
   for (const n of notes) {
     if (n.kind !== "mine") continue;
-    const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y > H + cullMargin) break;
-    if (y < -cullMargin) continue;
+    const y = computeNoteY(n.beat, beatPos, receptorY, pxPerBeat, scrollDirection);
+    if (isDown) {
+      if (y < -cullMargin) break;
+      if (y > H + cullMargin) continue;
+    } else {
+      if (y > H + cullMargin) break;
+      if (y < -cullMargin) continue;
+    }
     const cx = startX + (n.col + 0.5) * laneW;
-    const passFrac =
-      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.88)) : 0;
-    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.5) : 1;
+    const alpha = computeNotePassAlpha(y, receptorY, H, scrollDirection, 0.88, 1.5);
     if (alpha <= 0.02) continue;
     drawMine(ctx, cx, y, arrowSize, nowMs, alpha);
   }
 
-  // Note arrows: missed arrows glide past the receptors and melt smoothly into the top horizon
+  // Note arrows: missed arrows glide past the receptors and melt smoothly into the exit horizon
   for (const entry of entries) {
     const n = entry.note;
-    const y = receptorY + (n.beat - beatPos) * pxPerBeat;
-    if (y > H + cullMargin) break;
-    if (entry.status === "hit" || entry.status === "skipped") continue;
-    if (y < -cullMargin) continue;
+    const y = computeNoteY(n.beat, beatPos, receptorY, pxPerBeat, scrollDirection);
+    if (isDown) {
+      if (y < -cullMargin) break;
+      if (entry.status === "hit" || entry.status === "skipped") continue;
+      if (y > H + cullMargin) continue;
+    } else {
+      if (y > H + cullMargin) break;
+      if (entry.status === "hit" || entry.status === "skipped") continue;
+      if (y < -cullMargin) continue;
+    }
 
     const cx = startX + (n.col + 0.5) * laneW;
-    const passFrac =
-      y < receptorY ? Math.min(1, (receptorY - y) / (receptorY * 0.92)) : 0;
-    const alpha = passFrac > 0 ? Math.pow(1 - passFrac, 1.45) : 1;
+    const alpha = computeNotePassAlpha(y, receptorY, H, scrollDirection, 0.92, 1.45);
     if (alpha <= 0.02) continue;
 
     drawArrow(
@@ -1239,7 +1453,10 @@ function drawPlayHud(
   isDesktop: boolean,
   fullStage: boolean,
   uiScale: number,
+  scrollDirection: ScrollDirection = "up",
 ): void {
+  const isDown = scrollDirection === "down";
+  const badgeOffset = Math.round(arrowSize * 0.62 + 12);
   // Hold OK / NG micro-badges per lane
   for (let c = 0; c < 4; c++) {
     const fb = gameState.holdFeedback[c];
@@ -1255,7 +1472,7 @@ function drawPlayHud(
     ctx.fillText(
       fb.result === "ok" ? "OK" : "NG",
       cx,
-      receptorY + Math.round(arrowSize * 0.62 + 12),
+      isDown ? receptorY - badgeOffset : receptorY + badgeOffset,
     );
     ctx.restore();
   }
@@ -1274,11 +1491,14 @@ function drawPlayHud(
       const popScale = age < 85 ? 1.18 - (age / 85) * 0.18 : 1.0;
 
       ctx.save();
-      const minJudgeY = receptorY + Math.round(arrowSize * 0.8 + 26);
-      const maxJudgeY = Math.max(minJudgeY, H - Math.round(52 * uiScale));
-      const playJudgeY = Math.min(
-        maxJudgeY,
-        Math.max(minJudgeY, Math.min(H * 0.44, receptorY + Math.round(168 * uiScale))),
+      const playJudgeY = computeJudgeY(
+        H,
+        receptorY,
+        arrowSize,
+        uiScale,
+        scrollDirection,
+        0.44,
+        168,
       );
       ctx.translate(W / 2, playJudgeY);
       ctx.scale(popScale, popScale);

@@ -11,6 +11,7 @@ import {
   clearCanvasRendererCaches,
   computeLaneGeometry,
   drawChartCanvas,
+  type ScrollDirection,
 } from "./ChartCanvasRenderer";
 import { ChartControlsBar } from "./ChartControlsBar";
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
@@ -30,11 +31,13 @@ import {
   MAX_SPEED,
   MIN_SPEED,
   needsAudioReload,
+  readStoredScrollDirection,
   resolveTransportShortcut,
   runCustomExportZip,
   SPEED_STEP,
   stepTrackIndex,
   triggerTapHaptic,
+  writeStoredScrollDirection,
   type ChartPreviewerProps,
   type FinishResultMeta,
   type GameResultsSummary,
@@ -84,6 +87,7 @@ export {
   type ChartPreviewerProps,
   type FinishResultMeta,
   type GameResultsSummary,
+  type ScrollDirection,
   type StudioPlayMode,
 };
 
@@ -105,6 +109,7 @@ export default function ChartPreviewer({
   jacketFilename,
   defaultDifficulty = "Hard",
   onDifficultyChange,
+  defaultScrollDirection = "up",
   playMode,
   initialPlayMode,
   onPlayModeChange,
@@ -132,6 +137,11 @@ export default function ChartPreviewer({
   const mode: StudioPlayMode = playMode ?? internalMode;
 
   const [speed, setSpeed] = useState<number>(DEFAULT_SPEED);
+  const [scrollDirection, setScrollDirection] = useState<ScrollDirection>(
+    defaultScrollDirection,
+  );
+  const scrollDirectionRef = useRef<ScrollDirection>(scrollDirection);
+  scrollDirectionRef.current = scrollDirection;
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(initialMode === "watch");
   const [currentTime, setCurrentTime] = useState(0);
@@ -386,6 +396,21 @@ export default function ChartPreviewer({
       }
     };
   }, [stopVolumeFade]);
+
+  useEffect(() => {
+    const stored = readStoredScrollDirection(defaultScrollDirection);
+    scrollDirectionRef.current = stored;
+    setScrollDirection((prev) => (prev === stored ? prev : stored));
+  }, [defaultScrollDirection]);
+
+  const handleToggleScrollDirection = useCallback(() => {
+    setScrollDirection((prev) => {
+      const next: ScrollDirection = prev === "up" ? "down" : "up";
+      scrollDirectionRef.current = next;
+      writeStoredScrollDirection(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     onPlayingChange?.(isPlaying);
@@ -1496,6 +1521,7 @@ export default function ChartPreviewer({
         isPlaying: isPlayingRef.current,
         fullStage: fullStageActiveRef.current,
         dpr,
+        scrollDirection: scrollDirectionRef.current,
       });
     };
 
@@ -2019,7 +2045,7 @@ export default function ChartPreviewer({
 
   useEffect(() => {
     renderFrameRef.current();
-  }, [audioOffsetMs, fullStageActive, isTouchStage]);
+  }, [audioOffsetMs, fullStageActive, isTouchStage, scrollDirection]);
 
   useEffect(() => {
     releaseAllInputs();
@@ -2300,6 +2326,7 @@ export default function ChartPreviewer({
           charts={simfile.charts}
           activeDifficulty={activeChart?.difficulty}
           speed={speed}
+          scrollDirection={scrollDirection}
           isPlaying={isPlaying}
           isMuted={isMuted}
           currentTime={currentTime}
@@ -2309,6 +2336,7 @@ export default function ChartPreviewer({
           onExit={exitFullStage}
           onSelectDifficulty={handleSelectDifficulty}
           onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+          onToggleScrollDirection={handleToggleScrollDirection}
           onToggleMute={toggleMute}
           onRestart={() => void startFromBeginning()}
           onTogglePlayback={() => void togglePlayback()}
@@ -2318,6 +2346,7 @@ export default function ChartPreviewer({
           charts={simfile.charts}
           activeDifficulty={activeChart?.difficulty}
           speed={speed}
+          scrollDirection={scrollDirection}
           mode={mode}
           isPlaying={isPlaying}
           currentTime={currentTime}
@@ -2325,6 +2354,7 @@ export default function ChartPreviewer({
           fullStageBtnRef={fullStageBtnRef}
           onSelectDifficulty={handleSelectDifficulty}
           onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+          onToggleScrollDirection={handleToggleScrollDirection}
           onSelectWatchMode={handleSelectWatchMode}
           onSelectPlayMode={handleSelectPlayMode}
           onRestart={() => void startFromBeginning()}

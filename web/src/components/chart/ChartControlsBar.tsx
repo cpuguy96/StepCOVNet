@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { ControlsHelpButton } from "./ControlsHelpButton";
 import {
   DIFFICULTY_STYLES,
@@ -15,6 +16,7 @@ export interface ChartControlsBarProps {
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   speed: number;
+  scrollDirection?: ScrollDirection;
   mode: StudioPlayMode;
   isPlaying: boolean;
   currentTime: number;
@@ -22,6 +24,7 @@ export interface ChartControlsBarProps {
   fullStageBtnRef?: RefObject<HTMLButtonElement | null>;
   onSelectDifficulty: (difficulty: DifficultyName) => void;
   onStepSpeed: (delta: number) => void;
+  onToggleScrollDirection?: () => void;
   onSelectWatchMode: () => void;
   onSelectPlayMode: () => void;
   onRestart: () => void;
@@ -32,6 +35,7 @@ export function ChartControlsBar({
   charts,
   activeDifficulty,
   speed,
+  scrollDirection = "up",
   mode,
   isPlaying,
   currentTime,
@@ -39,11 +43,14 @@ export function ChartControlsBar({
   fullStageBtnRef,
   onSelectDifficulty,
   onStepSpeed,
+  onToggleScrollDirection,
   onSelectWatchMode,
   onSelectPlayMode,
   onRestart,
   onEnterFullStage,
 }: ChartControlsBarProps) {
+  const isDownscroll = scrollDirection === "down";
+  const scrollDirLabel = isDownscroll ? "Downscroll on" : "Upscroll on";
   return (
     <>
       {/* Difficulty & Speed Controls: clean 5-col equal grid on mobile (zero scrollbars/clipping) */}
@@ -117,7 +124,7 @@ export function ChartControlsBar({
       </div>
 
       {/* Mode Switch Bar: Watch (Auto-preview) vs Play Along (Keyboard / Touch) */}
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#090C12] p-0.5 border border-[#1F293B] shrink-0">
           <button
             type="button"
@@ -178,7 +185,35 @@ export function ChartControlsBar({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 ml-auto">
+          {onToggleScrollDirection && (
+            <button
+              type="button"
+              aria-pressed={isDownscroll}
+              aria-label={
+                isDownscroll
+                  ? "Scroll direction: Downscroll. Switch to Upscroll"
+                  : "Scroll direction: Upscroll. Switch to Downscroll"
+              }
+              title={
+                isDownscroll
+                  ? `${scrollDirLabel}. Click for Upscroll`
+                  : `${scrollDirLabel}. Click for Downscroll`
+              }
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleScrollDirection();
+              }}
+              className={
+                isDownscroll
+                  ? "min-h-[40px] sm:min-h-[36px] min-w-[40px] sm:min-w-[36px] px-2.5 rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                  : "min-h-[40px] sm:min-h-[36px] min-w-[40px] sm:min-w-[36px] px-2.5 rounded-md border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+              }
+            >
+              <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
+              <span>{isDownscroll ? "Down" : "Up"}</span>
+            </button>
+          )}
           {mode === "play" ? (
             <>
               {currentTime > 0.25 && (

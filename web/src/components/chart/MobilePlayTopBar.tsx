@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { ControlsHelpButton } from "./ControlsHelpButton";
 import { DifficultySwitcherMenu } from "./DifficultySwitcherMenu";
 import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
@@ -20,6 +21,7 @@ export interface MobilePlayTopBarProps {
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   speed: number;
+  scrollDirection?: ScrollDirection;
   isPlaying: boolean;
   isMuted: boolean;
   currentTime: number;
@@ -29,6 +31,7 @@ export interface MobilePlayTopBarProps {
   onExit: () => void;
   onSelectDifficulty: (difficulty: DifficultyName) => void;
   onStepSpeed: (delta: number) => void;
+  onToggleScrollDirection?: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
   onTogglePlayback: () => void;
@@ -50,6 +53,7 @@ export function MobilePlayTopBar({
   charts,
   activeDifficulty,
   speed,
+  scrollDirection = "up",
   isPlaying,
   isMuted,
   currentTime,
@@ -59,10 +63,15 @@ export function MobilePlayTopBar({
   onExit,
   onSelectDifficulty,
   onStepSpeed,
+  onToggleScrollDirection,
   onToggleMute,
   onRestart,
   onTogglePlayback,
 }: MobilePlayTopBarProps) {
+  const isDownscroll = scrollDirection === "down";
+  const scrollDirAriaLabel = isDownscroll
+    ? "Scroll direction: Downscroll. Switch to Upscroll"
+    : "Scroll direction: Upscroll. Switch to Downscroll";
   const canSwitchTrack = Boolean(tracks && tracks.length > 1 && onSelectTrack);
   const maxSec = Math.max(1, Math.round(totalSec));
   const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
@@ -223,8 +232,8 @@ export function MobilePlayTopBar({
           </div>
         </div>
 
-        {/* Mobile Row 2: Full Difficulty Pill · Spacious Speed Stepper · Mute */}
-        <div className="flex items-center justify-between gap-2">
+        {/* Mobile Row 2: Full Difficulty Pill · Spacious Speed Stepper · Scroll Dir · Mute */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 min-[380px]:gap-2">
           <DifficultySwitcherMenu
             charts={charts}
             activeDifficulty={activeDifficulty}
@@ -232,9 +241,9 @@ export function MobilePlayTopBar({
             onSelectDifficulty={onSelectDifficulty}
           />
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <div
-              className="inline-flex items-center h-9 [@media(max-height:460px)]:h-8 rounded-lg bg-[#0B0F18] border border-white/[0.1] text-xs sc-mono overflow-hidden"
+              className="inline-flex items-center h-10 [@media(max-height:460px)]:h-8 rounded-lg bg-[#0B0F18] border border-white/[0.1] text-xs sc-mono overflow-hidden"
               role="group"
               aria-label="Scroll speed"
             >
@@ -270,6 +279,29 @@ export function MobilePlayTopBar({
               </button>
             </div>
 
+            {onToggleScrollDirection && (
+              <button
+                type="button"
+                aria-pressed={isDownscroll}
+                aria-label={scrollDirAriaLabel}
+                title={
+                  isDownscroll ? "Switch to Upscroll" : "Switch to Downscroll"
+                }
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleScrollDirection();
+                }}
+                className={
+                  isDownscroll
+                    ? "min-w-[40px] min-h-[40px] [@media(max-height:460px)]:min-h-[32px] px-2 rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] text-xs font-semibold inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
+                    : "min-w-[40px] min-h-[40px] [@media(max-height:460px)]:min-h-[32px] px-2 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
+                }
+              >
+                <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
+                <span className="sr-only">{isDownscroll ? "Down" : "Up"}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
@@ -284,8 +316,8 @@ export function MobilePlayTopBar({
               }
               className={
                 isMuted
-                  ? "w-9 h-9 [@media(max-height:460px)]:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  : "w-9 h-9 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  ? "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  : "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
               }
             >
               {muteIcon}
@@ -384,6 +416,29 @@ export function MobilePlayTopBar({
               exitLabel={exitLabel}
               size="stage"
             />
+
+            {onToggleScrollDirection && (
+              <button
+                type="button"
+                aria-pressed={isDownscroll}
+                aria-label={scrollDirAriaLabel}
+                title={
+                  isDownscroll ? "Switch to Upscroll" : "Switch to Downscroll"
+                }
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleScrollDirection();
+                }}
+                className={
+                  isDownscroll
+                    ? "min-h-[36px] min-w-[36px] px-2.5 rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    : "min-h-[36px] min-w-[36px] px-2.5 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-medium whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                }
+              >
+                <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
+                <span>{isDownscroll ? "Down" : "Up"}</span>
+              </button>
+            )}
 
             <button
               type="button"
