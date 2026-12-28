@@ -856,3 +856,64 @@ def test_audit_flags_fast_hold_jacks_and_excessive_single_jacks(
     rep_ok = chart_musical_audit.audit_simfile_path(sm_ok, with_audio=False)
     assert rep_ok.fast_hold_jacks == 2
     assert not any(f.startswith("fast_hold_jacks(") for f in rep_ok.flags)
+
+
+def test_audit_flags_unplayable_pad_hands_and_quads(tmp_path: pathlib.Path) -> None:
+    """Audit flags >=3 simultaneous active panels (hold+jump, triples, quads)."""
+    sm_bad = tmp_path / "hands.sm"
+    _write_sm(
+        sm_bad,
+        bpms="0.000=120.000",
+        charts=[
+            (
+                "Challenge",
+                12,
+                [
+                    ["2000", "0110", "3000", "1111"],
+                    ["1000", "0100", "0010", "0001"],
+                ],
+            )
+        ],
+    )
+    rep_bad = chart_musical_audit.audit_simfile_path(sm_bad, with_audio=False)
+    assert rep_bad.hand_count == 2
+    assert rep_bad.quad_count == 1
+    assert any(f.startswith("unplayable_pad_hands(2/") for f in rep_bad.flags)
+    assert "unplayable_pad_quads(1)" in rep_bad.flags
+    formatted = chart_musical_audit.format_audit_report([rep_bad])
+    assert "unplayable_pad_hands(2/" in formatted
+    assert "unplayable_pad_quads(1)" in formatted
+
+    # Roll head ('4') + jump and 2-holds + tap are also counted as unplayable hands.
+    sm_roll_2h = tmp_path / "roll_2h_hands.sm"
+    _write_sm(
+        sm_roll_2h,
+        bpms="0.000=120.000",
+        charts=[
+            (
+                "Challenge",
+                12,
+                [
+                    ["4000", "0110", "3000", "2002"],
+                    ["0100", "3003", "1000", "0001"],
+                ],
+            )
+        ],
+    )
+    rep_r2h = chart_musical_audit.audit_simfile_path(sm_roll_2h, with_audio=False)
+    assert rep_r2h.hand_count == 2
+    assert rep_r2h.quad_count == 0
+    assert any(f.startswith("unplayable_pad_hands(2/") for f in rep_r2h.flags)
+    assert not any("unplayable_pad_quads" in f for f in rep_r2h.flags)
+
+    # Clean release + jump (2000 -> 3110) stays <= 2 active panels -> 0 hand flags.
+    sm_clean = tmp_path / "clean_rel_jmp.sm"
+    _write_sm(
+        sm_clean,
+        bpms="0.000=120.000",
+        charts=[("Challenge", 10, [["2000", "3110", "1000", "0001"]])],
+    )
+    rep_clean = chart_musical_audit.audit_simfile_path(sm_clean, with_audio=False)
+    assert rep_clean.hand_count == 0
+    assert rep_clean.quad_count == 0
+    assert not any("unplayable_pad_" in f for f in rep_clean.flags)

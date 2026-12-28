@@ -465,7 +465,9 @@ class PlayabilityTest(unittest.TestCase):
                 logits[:, :, _code(right=1)] = 0.9
                 return {"logits": logits, "hidden": None}
 
-        n_steps = 16
+        # 17 steps at 0.5-beat spacing spans an exact 8.0 beats so clean 1.0-beat
+        # holds land on beat 8.0 without an end-of-chart 0.5-beat truncation.
+        n_steps = 17
         beats_half = np.arange(n_steps, dtype=np.float64) * 0.5
         chart = sel_datasets.SelectionChart(
             song_key="hold_loop",

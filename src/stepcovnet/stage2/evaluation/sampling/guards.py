@@ -43,11 +43,6 @@ DEFAULT_HOLD_CHAIN_PENALTY = 3.0
 _HOLD_CHAIN_LOOKBACK_STEPS = 16
 
 
-_IS_HOLD_END_AND_START_CLASS: np.ndarray = (
-    constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS
-)
-
-
 def apply_short_hold_chain_guard(
     logits: np.ndarray,
     generated: Sequence[int],
@@ -59,10 +54,11 @@ def apply_short_hold_chain_guard(
 ) -> np.ndarray:
     """Damp self-reinforcing loops of rapid (``<= 0.5`` beat) alternating holds.
 
-    When an active hold has lasted ``<= 0.5`` beats, simultaneous
-    ``hold_end + hold_start`` tokens (e.g. ``0032`` -> ``0203`` -> ``0320``) are
-    penalized so clean releases win, while leaving normal ``>= 1.0``-beat holds
-    completely untouched. If two or more ``<= 0.5``-beat holds just ended
+    When an active hold has lasted ``<= 0.5`` beats, new ``hold_start`` tokens
+    (including ``hold_end + hold_start`` handoffs such as ``0032`` -> ``0203``
+    and overlapping second holds that would lock both feet) are penalized so
+    clean releases or single taps win, while leaving normal ``>= 1.0``-beat
+    holds completely untouched. If two or more ``<= 0.5``-beat holds just ended
     consecutively within ``1.0`` beat, subsequent hold-starts are damped
     proportionally to the excess chain length (leaving a single legitimate short
     hold unpenalized).
@@ -125,7 +121,7 @@ def apply_short_hold_chain_guard(
 
     out = logits.copy()
     if has_active_short_hold:
-        out[_IS_HOLD_END_AND_START_CLASS] -= float(penalty) * float(1 + n_short_recent)
+        out[constants.IS_HOLD_START_CLASS] -= float(penalty) * float(1 + n_short_recent)
     if n_short_recent >= 2:
         out[constants.IS_HOLD_START_CLASS] -= float(penalty) * float(n_short_recent - 1)
     return out

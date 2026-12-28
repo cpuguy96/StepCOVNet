@@ -25,7 +25,16 @@ class HoldStateLutTest(unittest.TestCase):
                 [float((bits >> c) & 1) for c in range(constants.N_PANELS)],
                 dtype=np.float32,
             )
+            self.assertEqual(hold_state.holding_to_bits(holding), bits)
             np.testing.assert_array_equal(vec_lut[bits], holding)
+            held_vec = np.array(
+                [((bits >> c) & 1) != 0 for c in range(constants.N_PANELS)],
+                dtype=bool,
+            )
+            digits = constants.ARROW_TO_DIGITS
+            still_held = held_vec[None, :] & (digits != 3)
+            pressed = (digits == 1) | (digits == 2)
+            active_counts = np.sum(still_held | pressed, axis=-1)
             for is_last in (False, True):
                 for allow_empty in (False, True):
                     ref_mask = hold_state.valid_action_mask(
@@ -34,10 +43,89 @@ class HoldStateLutTest(unittest.TestCase):
                     np.testing.assert_array_equal(
                         valid_lut[bits, int(is_last), int(allow_empty)], ref_mask
                     )
+                    # Every state has at least one legal move and never exceeds 2 active panels.
+                    self.assertTrue(bool(np.any(ref_mask)))
+                    self.assertTrue(
+                        bool(
+                            np.all(
+                                active_counts[ref_mask] <= hold_state.MAX_ACTIVE_PANELS
+                            )
+                        )
+                    )
+                    # Exact Klein-4 mirror equivariance.
+                    for mode in constants.MIRROR_MODES:
+                        perm = constants.MIRROR_PANEL_PERMS[mode]
+                        mir_bits = sum(((bits >> perm[c]) & 1) << c for c in range(4))
+                        mir_mask = valid_lut[mir_bits, int(is_last), int(allow_empty)]
+                        np.testing.assert_array_equal(
+                            mir_mask, ref_mask[constants.MIRROR_TABLES[mode]]
+                        )
+            jump_m = hold_state.two_foot_jump_mask(bits)
+            pure_m = hold_state.two_foot_pure_jump_mask(bits)
+            np.testing.assert_array_equal(
+                jump_m, hold_state.two_foot_jump_mask_table()[bits]
+            )
+            np.testing.assert_array_equal(
+                pure_m, hold_state.two_foot_pure_jump_mask_table()[bits]
+            )
+            # Both jump LUTs must be strict subsets of hold-legal non-last actions.
+            legal_non_last = valid_lut[bits, 0, 0]
+            self.assertTrue(bool(np.all(legal_non_last[jump_m])))
+            self.assertTrue(bool(np.all(legal_non_last[pure_m])))
+            self.assertTrue(
+                bool(np.all(active_counts[jump_m] <= hold_state.MAX_ACTIVE_PANELS))
+            )
+            self.assertFalse(bool(np.any(pure_m & constants.IS_HOLD_START_CLASS)))
+            # fill_valid_action_mask matches valid_action_mask across all states.
+            out_buf = np.empty((constants.N_ARROW_CLASSES,), dtype=bool)
+            for is_last in (False, True):
+                hold_state.fill_valid_action_mask(
+                    out_buf, holding, is_last_step=is_last, allow_empty=False
+                )
+                np.testing.assert_array_equal(out_buf, valid_lut[bits, int(is_last), 0])
             for code in (0, 1, 4, 16, 64, 65, 128, 130, 192, 195):
                 nxt_holding = hold_state.update_hold_state(holding, code)
                 nxt_bits = int(next_lut[bits, code])
                 np.testing.assert_array_equal(vec_lut[nxt_bits], nxt_holding)
+
+        # holding_to_bits handles short arrays and NaN safely.
+        self.assertEqual(hold_state.holding_to_bits(np.array([], dtype=np.float32)), 0)
+        self.assertEqual(
+            hold_state.holding_to_bits(np.array([1.0, float("nan")], dtype=np.float32)),
+            1,
+        )
+
+        for bad_bits in (-1, 16, True, False, 1.5):
+            with self.assertRaises(ValueError):
+                hold_state.two_foot_jump_mask(bad_bits)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                hold_state.two_foot_pure_jump_mask(bad_bits)  # type: ignore[arg-type]
+
+        # count_hand_steps catches triples, quads, hold+jumps, and 2-holds+presses,
+        # ignores special tokens (256/257/-1) without releasing open holds,
+        # while clean release+jump stays 0.
+        self.assertEqual(
+            hold_state.count_hand_steps(np.array([], dtype=np.int64)), (0, 0)
+        )
+        # Clean hold on L (2000=128) -> release L + jump DU (3110=212): 0 hands.
+        self.assertEqual(
+            hold_state.count_hand_steps(np.array([128, 212], dtype=np.int64)), (0, 0)
+        )
+        # Out-of-range START/BLANK/neg tokens must NOT release the open L hold!
+        self.assertEqual(
+            hold_state.count_hand_steps(
+                np.array([128, 256, 257, -1, 20], dtype=np.int64)
+            ),
+            (1, 0),
+        )
+        # Triple (1110=84), quad (1111=85), L hold (128) + DU jump (0110=20) + release (192),
+        # L+R hold (2002=130) + D tap (0100=16) + DU jump (0110=20) + release (3003=195).
+        self.assertEqual(
+            hold_state.count_hand_steps(
+                np.array([84, 85, 128, 20, 192, 130, 16, 20, 195], dtype=np.int64)
+            ),
+            (5, 2),
+        )
 
     def test_mirror_validation_ergonomics_and_foot_stance_edges(self) -> None:
         with self.assertRaises(ValueError):

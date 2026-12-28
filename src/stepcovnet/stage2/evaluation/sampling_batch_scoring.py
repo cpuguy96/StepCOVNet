@@ -23,7 +23,8 @@ _HOLD_START_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_START_CLASS)
 _HOLD_END_MASK: np.ndarray = constants.IS_HOLD_END_CLASS
 _HOLD_END_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_END_CLASS)
 _JUMP_MASK: np.ndarray = constants.IS_JUMP_CLASS
-_JUMP_IDX: np.ndarray = np.flatnonzero(constants.IS_JUMP_CLASS)
+_TWO_FOOT_JUMP_MASK_LUT: np.ndarray = hold_state.two_foot_jump_mask_table()
+_TWO_FOOT_PURE_JUMP_MASK_LUT: np.ndarray = hold_state.two_foot_pure_jump_mask_table()
 _SINGLE_HOLD_START_IDX: np.ndarray = np.flatnonzero(
     constants.IS_HOLD_START_CLASS
     & ~constants.IS_JUMP_CLASS
@@ -31,12 +32,6 @@ _SINGLE_HOLD_START_IDX: np.ndarray = np.flatnonzero(
 )
 _NON_JUMP_HOLD_START_MASK: np.ndarray = (
     constants.IS_HOLD_START_CLASS & ~constants.IS_JUMP_CLASS
-)
-_PURE_JUMP_IDX: np.ndarray = np.flatnonzero(
-    constants.IS_JUMP_CLASS & ~constants.IS_HOLD_START_CLASS
-)
-_IS_HOLD_END_AND_START_MASK: np.ndarray = (
-    constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS
 )
 _NOT_RELEASE_MASKS: np.ndarray = (constants.ARROW_TO_DIGITS != 3).T.astype(np.float32)
 _PANEL_RELEASE_MASKS: tuple[np.ndarray, ...] = tuple(
@@ -236,7 +231,8 @@ def _apply_rate_controllers_batched(
         p_idx = np.asarray(need_prob_rows, dtype=np.int64)
         raw_p, ok_p = _compute_raw_probs_batched(logits_v[p_idx])
         hs_probs = np.sum(raw_p[:, _HOLD_START_MASK], axis=-1)
-        jmp_probs = np.sum(raw_p[:, _JUMP_MASK], axis=-1)
+        p_hb = hold_bits[row_indices[p_idx]]
+        jmp_probs = np.sum(raw_p * _TWO_FOOT_JUMP_MASK_LUT[p_hb], axis=-1)
         for k, row_i in enumerate(need_prob_rows):
             if not ok_p[k]:
                 continue
@@ -259,8 +255,10 @@ def _apply_rate_controllers_batched(
         )
     nz_j = np.flatnonzero(j_deltas != 0.0)
     if nz_j.size > 0:
-        logits_v[nz_j[:, None], _PURE_JUMP_IDX] += j_deltas[nz_j, None].astype(
-            np.float32
+        j_hb = hold_bits[row_indices[nz_j]]
+        j_mask = _TWO_FOOT_PURE_JUMP_MASK_LUT[j_hb]
+        logits_v[nz_j] += np.where(
+            j_mask, j_deltas[nz_j, None].astype(np.float32), np.float32(0.0)
         )
     for row_i, h_row, rc in overheld_rows:
         for p in range(constants.N_PANELS):
@@ -732,8 +730,10 @@ def score_step_logits_batched(
         )
     nz_jb = np.flatnonzero(s1_jump_bias != 0.0)
     if nz_jb.size > 0:
-        logits_v[nz_jb[:, None], _JUMP_IDX] += s1_jump_bias[nz_jb, None].astype(
-            np.float32
+        jb_hb = tracker.hold_bits[row_indices[nz_jb]]
+        jb_mask = _TWO_FOOT_JUMP_MASK_LUT[jb_hb]
+        logits_v[nz_jb] += np.where(
+            jb_mask, s1_jump_bias[nz_jb, None].astype(np.float32), np.float32(0.0)
         )
 
     if s2a_logodds_beta is not None and bool(np.any(s2a_logodds_beta > 0.0)):
@@ -795,7 +795,7 @@ def score_step_logits_batched(
                         b, t_idx=t, cur_beat=float(beats_b[t])
                     )
                     if has_act:
-                        logits_v[i, _IS_HOLD_END_AND_START_MASK] -= np.float32(
+                        logits_v[i, _HOLD_START_MASK] -= np.float32(
                             hc_pen * float(1 + n_sr)
                         )
                     if n_sr >= 2:

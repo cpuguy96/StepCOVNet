@@ -415,41 +415,13 @@ def compute_s1_jump_prior_delta(
     return a * (min(max(p, 0.0), 1.0) - float(center)) if math.isfinite(p) else 0.0
 
 
-def _build_two_foot_jump_mask_lut() -> np.ndarray:
-    """Precompute ``(16, 256)`` mask of 2-foot jump actions (never 3/4-panel hands)."""
-    digits = constants.ARROW_TO_DIGITS
-    pressed = (digits == 1) | (digits == 2)
-    released = digits == 3
-    lut = np.zeros((16, constants.N_ARROW_CLASSES), dtype=bool)
-    for bits in range(16):
-        held = np.array(
-            [((bits >> c) & 1) != 0 for c in range(constants.N_PANELS)], dtype=bool
-        )
-        still_held = held[None, :] & (~released)
-        total_active = np.sum(still_held | pressed, axis=-1)
-        lut[bits] = constants.IS_JUMP_CLASS & (total_active <= 2)
-    lut.setflags(write=False)
-    return lut
-
-
-_TWO_FOOT_JUMP_MASK_LUT: np.ndarray = _build_two_foot_jump_mask_lut()
-
-
 def two_foot_jump_mask(hold_bits: int) -> np.ndarray:
     """Return read-only ``(256,)`` mask of jump classes with <= 2 active panels."""
-    bits = int(hold_bits)
-    if not (0 <= bits < 16):
-        raise ValueError(f"hold_bits must be in [0, 15], got {hold_bits!r}")
-    return _TWO_FOOT_JUMP_MASK_LUT[bits]
+    return hold_state.two_foot_jump_mask(hold_bits)
 
 
 def _holding_to_bits(holding: np.ndarray) -> int:
-    arr = np.asarray(holding, dtype=np.float32).reshape(-1)
-    bits = 0
-    for c in range(min(constants.N_PANELS, int(arr.shape[0]))):
-        if float(arr[c]) > 0.5:
-            bits |= 1 << c
-    return bits
+    return hold_state.holding_to_bits(holding)
 
 
 def apply_s1_jump_prior(
@@ -884,7 +856,9 @@ def score_step_logits(
             logits_v[constants.IS_HOLD_END_CLASS] += he_bias
     jb = float(s1_jump_prior_bias)
     if jb != 0.0 and math.isfinite(jb):
-        logits_v = apply_s1_jump_prior(logits_v, jb)
+        logits_v = apply_s1_jump_prior(
+            logits_v, jb, jump_mask=two_foot_jump_mask(hold_bits)
+        )
     if s2a_logodds_kind_deltas is not None:
         logits_v = apply_s2a_logodds_kind_deltas(logits_v, s2a_logodds_kind_deltas)
     eff_s2a_jmp_beta = (

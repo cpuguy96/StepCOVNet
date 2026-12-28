@@ -1,12 +1,13 @@
 """Reference-free Stage-B Best-of-N musicality verifier and candidate selector.
 
 Combines hard legality & playability guardrails (``n_violations == 0``,
-``streak <= 6``, ``trill <= 0.20``, ``fast_single_jack_pct <= 3.0%``,
-``hold_fast_jacks <= 2``, ``single_jack_450_pct <= 15.0%``,
-``diff_pitch_jack_rate <= 0.25``) with a Klein-4 invariant within-chart clipped
-Z-scored reward over Stage-2 log-prob, bidirectional Stage-2A coherence +
-Bayes-optimal ``soft_jump_f1``/``soft_hold_f1``, and reference-free musicality
-(``hold_sustain_db``, ``pitch_repeat_jack_lift``, ``-generic_staircase_rate``).
+``n_hands == 0``, ``streak <= 6``, ``trill <= 0.20``,
+``fast_single_jack_pct <= 3.0%``, ``hold_fast_jacks <= 2``,
+``single_jack_450_pct <= 15.0%``, ``diff_pitch_jack_rate <= 0.25``) with a
+Klein-4 invariant within-chart clipped Z-scored reward over Stage-2 log-prob,
+bidirectional Stage-2A coherence + Bayes-optimal ``soft_jump_f1``/``soft_hold_f1``,
+and reference-free musicality (``hold_sustain_db``, ``pitch_repeat_jack_lift``,
+``-generic_staircase_rate``).
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ class MusicalityVerifierConfig:
     w_ens_jump_f1: float = 0.0
     w_ens_hold_f1: float = 0.0
     require_zero_violations: bool = True
+    require_zero_hands: bool = True
     max_fast_single_jack_pct: float | None = 3.0
     max_hold_fast_jacks: int | None = 2
     max_single_jack_450_pct: float | None = 15.0
@@ -191,6 +193,7 @@ class CandidateMusicalityScore:
     s2a_stats: Stage2ACandidateStats | None = None
     hold_fast_jacks: int = 0
     single_jack_450_pct: float = 0.0
+    n_hands: int = 0
 
 
 def _clip(val: float, bounds: tuple[float, float]) -> float:
@@ -272,6 +275,7 @@ def score_candidate_musicality(
         codes, musicality_metrics.delta_beats_prev(beats_arr)
     )
     n_viol = int(round(float(erg["n_violations"])))
+    n_hands, _n_quads = hold_state.count_hand_steps(codes)
     fast_jack, hold_fast_jacks, single_jack_450 = _fast_single_jack_stats(
         raw_codes, raw_times, fast_jack_ms=cfg.fast_jack_ms
     )
@@ -285,6 +289,8 @@ def score_candidate_musicality(
     failures: list[str] = []
     if cfg.require_zero_violations and n_viol > 0:
         failures.append(f"violations({n_viol})")
+    if cfg.require_zero_hands and n_hands > 0:
+        failures.append(f"hands({n_hands})")
     if (
         cfg.max_fast_single_jack_pct is not None
         and fast_jack > cfg.max_fast_single_jack_pct
@@ -376,6 +382,7 @@ def score_candidate_musicality(
         s2a_stats=s2a_stats,
         hold_fast_jacks=hold_fast_jacks,
         single_jack_450_pct=single_jack_450,
+        n_hands=n_hands,
     )
     total = sum(
         w * float(vals[0])

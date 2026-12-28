@@ -154,6 +154,8 @@ class ChartMusicalAuditReport:
     hold_sustain_db: float | None = None
     fast_hold_jacks: int = 0
     single_jack_450_pct: float = 0.0
+    hand_count: int = 0
+    quad_count: int = 0
     flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -549,6 +551,8 @@ def audit_simfile_path(
     fast_hold_jacks = 0
     single_jacks_450 = 0
     jump_overlaps = 0
+    hand_count = 0
+    quad_count = 0
     open_holds = 0
     prev_act_t: float | None = None
     prev_act_cols: set[int] = set()
@@ -559,6 +563,14 @@ def audit_simfile_path(
         cur_cols = {
             c for c, ch_c in enumerate(row_str[:4]) if ch_c in _ACTIVE_NOTE_CHARS
         }
+        active_mask = open_holds
+        for col_i in cur_cols:
+            active_mask |= 1 << col_i
+        n_active = active_mask.bit_count()
+        if n_active >= 3:
+            hand_count += 1
+            if n_active == 4:
+                quad_count += 1
         if cur_cols:
             if prev_act_t is not None and (prev_act_cols & cur_cols):
                 dt = t_cur - prev_act_t
@@ -624,6 +636,10 @@ def audit_simfile_path(
         flags.append(f"fast_jump_overlaps({jump_overlaps}/{n_rows}={jov_pct:.1f}%)")
     if trill_pct >= _MAX_TWO_PANEL_TRILL_PCT:
         flags.append(f"two_panel_trill_collapse({trill_pct:.1f}%)")
+    if hand_count > 0:
+        flags.append(f"unplayable_pad_hands({hand_count}/{n_rows})")
+    if quad_count > 0:
+        flags.append(f"unplayable_pad_quads({quad_count})")
 
     resolved_audio: pathlib.Path | None = None
     if with_audio:
@@ -769,6 +785,8 @@ def audit_simfile_path(
         hold_sustain_db=mus.hold_sustain_db,
         fast_hold_jacks=fast_hold_jacks,
         single_jack_450_pct=sj450_pct,
+        hand_count=hand_count,
+        quad_count=quad_count,
         flags=tuple(flags),
     )
 

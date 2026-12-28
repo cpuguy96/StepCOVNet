@@ -20,6 +20,7 @@ SM_MEASURE_DIVISORS = (4, 8, 12, 16, 24, 32, 48, 64, 192)
 UNSAFE_PATH_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 DEFAULT_CHART_DESCRIPTION = "StepCOVNet"
 _NUM_COLUMNS = 4
+_MAX_ACTIVE_PANELS = 2
 _HOLD_HEAD_CHARS = frozenset({"2", "4"})
 _HOLD_TAIL_CHAR = "3"
 _EMPTY_CHAR = "0"
@@ -284,10 +285,50 @@ def transliterate_to_ascii(value: str) -> str:
     return sanitize_sm_tag(cleaned)
 
 
-def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
-    """Merge colliding 4-column arrow rows at a single tick without dropping notes.
+def _enforce_two_foot_row_cap(
+    out_chars: list[str],
+    held_before: list[bool],
+    active_holds: list[bool],
+) -> None:
+    """Drop excess newly pressed columns in place so active panels stay ``<= 2``.
 
-    Preserves distinct columns independently, keeps hold/roll heads (``2``/``4``)
+    Preserves hold tails (``3``) and prefers keeping hold/roll heads (``2``/``4``)
+    over taps (``1``) so open holds remain paired; clears ``active_holds`` for
+    any dropped head so later tails are treated cleanly as orphans.
+
+    Args:
+        out_chars: Mutable length-4 character list for the current tick row.
+        held_before: Active-hold flags prior to the current tick.
+        active_holds: Mutable active-hold flags after applying the current tick.
+    """
+    n_still_held = sum(
+        1
+        for col, was_held in enumerate(held_before[:_NUM_COLUMNS])
+        if was_held and out_chars[col] != _HOLD_TAIL_CHAR
+    )
+    pressed_cols = [
+        col
+        for col in range(_NUM_COLUMNS)
+        if out_chars[col] in (_TAP_CHAR, _HOLD_HEAD_CHAR, _ROLL_HEAD_CHAR)
+    ]
+    if n_still_held + len(pressed_cols) <= _MAX_ACTIVE_PANELS:
+        return
+    max_new = max(0, _MAX_ACTIVE_PANELS - n_still_held)
+    ranked = sorted(
+        pressed_cols,
+        key=lambda col: (0 if out_chars[col] in _HOLD_HEAD_CHARS else 1, col),
+    )
+    for drop_col in ranked[max_new:]:
+        if out_chars[drop_col] in _HOLD_HEAD_CHARS and drop_col < len(active_holds):
+            active_holds[drop_col] = False
+        out_chars[drop_col] = _EMPTY_CHAR
+
+
+def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
+    """Merge colliding 4-column arrow rows at a single tick without exceeding 2 feet.
+
+    Preserves distinct columns independently up to ``_MAX_ACTIVE_PANELS = 2``
+    simultaneous held-or-pressed panels, keeps hold/roll heads (``2``/``4``)
     and active hold tails (``3``) over taps (``1``) on same-column collisions,
     drops orphan tails (``3``) when no hold is active (letting ``1`` win when
     colliding with an inactive ``3``), suppresses nested ``2``/``4`` heads when
@@ -302,6 +343,7 @@ def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
     Returns:
         Merged 4-character StepMania arrow row string.
     """
+    held_before = list(active_holds)
     out_chars: list[str] = []
     if len(events) == 1:
         row = events[0]
@@ -323,6 +365,7 @@ def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
                 out_chars.append(_EMPTY_CHAR)
             else:
                 out_chars.append(ch)
+        _enforce_two_foot_row_cap(out_chars, held_before, active_holds)
         return "".join(out_chars)
 
     for col in range(_NUM_COLUMNS):
@@ -378,6 +421,7 @@ def _merge_tick_rows(events: list[str], active_holds: list[bool]) -> str:
         else:
             chosen = sorted(chars)[0]
         out_chars.append(chosen)
+    _enforce_two_foot_row_cap(out_chars, held_before, active_holds)
     return "".join(out_chars)
 
 

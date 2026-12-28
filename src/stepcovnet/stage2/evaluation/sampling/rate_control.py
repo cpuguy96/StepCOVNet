@@ -637,6 +637,7 @@ class NoteKindRateController:
         """Apply deadband hold/jump/crossover adjustments and hold tap-cap pressure."""
         h_delta = 0.0
         j_delta = 0.0
+        hold_bits = hold_state.holding_to_bits(holding)
         overheld_panels: list[int] = []
         if self.apply_note_kind:
             denom = float(self.steps) + self.prior_steps
@@ -688,7 +689,9 @@ class NoteKindRateController:
                         h_delta = 0.0
                     if (
                         j_delta > 0.0
-                        and float(raw_probs[constants.IS_JUMP_CLASS].sum())
+                        and float(
+                            raw_probs[hold_state.two_foot_jump_mask(hold_bits)].sum()
+                        )
                         < self.min_raw_jump_prob
                     ):
                         j_delta = 0.0
@@ -712,7 +715,7 @@ class NoteKindRateController:
             elif h_delta < 0.0:
                 out[constants.IS_HOLD_START_CLASS] += h_delta
             if j_delta != 0.0:
-                out[guards._PURE_JUMP_CLASS] += j_delta
+                out[hold_state.two_foot_pure_jump_mask(hold_bits)] += j_delta
             for p in overheld_panels:
                 not_release = constants.ARROW_TO_DIGITS[:, p] != 3
                 pen = (

@@ -34,16 +34,22 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
             self.assertLessEqual(len(cross_blk._pos_cache), 2)
 
     def test_valid_action_mask_lut_matches_reference(self) -> None:
-        """O(1) valid_action_mask LUT matches per-panel StepMania hold validity rules."""
+        """O(1) valid_action_mask LUT matches 2-foot per-panel StepMania hold rules."""
         digits = constants.ARROW_TO_DIGITS
+        pressed = (digits == 1) | (digits == 2)
+        released = digits == 3
         for hold_bits in range(16):
             holding = np.array(
                 [(hold_bits >> col) & 1 for col in range(constants.N_PANELS)],
                 dtype=np.float32,
             )
+            still_held = (holding > 0.5)[None, :] & (~released)
+            within_two_feet = (
+                np.sum(still_held | pressed, axis=-1) <= hold_state.MAX_ACTIVE_PANELS
+            )
             for is_last_step in (False, True):
                 for allow_empty in (False, True):
-                    expected = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+                    expected = within_two_feet.copy()
                     for col in range(constants.N_PANELS):
                         col_d = digits[:, col]
                         if holding[col] > 0.5:

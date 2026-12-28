@@ -185,29 +185,30 @@ def test_stream_jump_damping_parity_boundaries_partial_strength_and_k4() -> None
             out_s, out_b = _run_pair(strength, n_jumps=0, t_step=t_step)
             np.testing.assert_allclose(out_b, out_s, rtol=0.0, atol=1e-6)
 
-    # Interior step (t=2): strength=1.0 -> zero boost; strength=0.5 -> half of undamped boost
+    # Interior step (t=2): strength=1.0 -> zero boost; strength=0.5 -> half of undamped boost.
+    # Only 2-foot pure jumps are boosted; 3/4-panel hands (e.g. 1110=84, 1111=85) stay 0.
+    two_foot_pure = hold_state.two_foot_pure_jump_mask(0)
+    hand_pure = guards._PURE_JUMP_CLASS & (~two_foot_pure)
     out_d0, _ = _run_pair(0.0, n_jumps=0, t_step=2)
     out_d05, _ = _run_pair(0.5, n_jumps=0, t_step=2)
     out_d1, _ = _run_pair(1.0, n_jumps=0, t_step=2)
-    jump_delta_d1 = (
-        out_d1[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
-    )
-    jump_delta_d05 = (
-        out_d05[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
-    )
-    jump_delta_d0 = (
-        out_d0[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
-    )
+    jump_delta_d1 = out_d1[two_foot_pure] - base_logits[two_foot_pure]
+    jump_delta_d05 = out_d05[two_foot_pure] - base_logits[two_foot_pure]
+    jump_delta_d0 = out_d0[two_foot_pure] - base_logits[two_foot_pure]
     np.testing.assert_allclose(jump_delta_d1, 0.0, atol=1e-6)
     assert float(jump_delta_d05.min()) > 0.0
     assert float(jump_delta_d05.max()) < float(jump_delta_d0.min())
+    np.testing.assert_allclose(
+        out_d0[hand_pure] - base_logits[hand_pure], 0.0, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        out_d05[hand_pure] - base_logits[hand_pure], 0.0, atol=1e-6
+    )
 
     # Gallop landing (t=4), stream entry (t=5), and boundaries (t=0, n-1) retain boost
     for t_edge in (0, 4, 5, times.size - 1):
         out_edge, _ = _run_pair(1.0, n_jumps=0, t_step=t_edge)
-        edge_delta = (
-            out_edge[guards._PURE_JUMP_CLASS] - base_logits[guards._PURE_JUMP_CLASS]
-        )
+        edge_delta = out_edge[two_foot_pure] - base_logits[two_foot_pure]
         assert float(edge_delta.min()) > 0.0
 
     # Upper-bound suppression (negative j_delta) is exactly invariant across damping & batched
@@ -215,7 +216,107 @@ def test_stream_jump_damping_parity_boundaries_partial_strength_and_k4() -> None
     cap_d1_s, cap_d1_b = _run_pair(1.0, n_jumps=50, t_step=2)
     np.testing.assert_allclose(cap_d1_s, cap_d0_s, rtol=0.0, atol=1e-6)
     np.testing.assert_allclose(cap_d1_b, cap_d0_b, rtol=0.0, atol=1e-6)
-    assert float((cap_d1_s - base_logits)[guards._PURE_JUMP_CLASS].max()) < 0.0
+    assert float((cap_d1_s - base_logits)[two_foot_pure].max()) < 0.0
+    np.testing.assert_allclose((cap_d1_s - base_logits)[hand_pure], 0.0, atol=1e-6)
+
+    # Active hold on L (bits=1): jump-during-hold 0110 (code 20) gets 0 boost,
+    # whereas releasing L + jumping DU (3110 = code 212) gets boost (scalar == batched).
+    held_l = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    rc_hs = sampling.NoteKindRateController.for_difficulty("challenge", times_sec=times)
+    rc_hb = sampling.NoteKindRateController.for_difficulty("challenge", times_sec=times)
+    for rc_obj in (rc_hs, rc_hb):
+        rc_obj.steps = 100
+        rc_obj.n_jumps = 0
+        rc_obj.n_holds = 10
+    out_hs = rc_hs.apply(
+        base_logits,
+        holding=held_l,
+        delta_beat_next=0.5,
+        step_beat=0.0,
+        step_time_sec=0.0,
+    )
+    lv_hb = base_logits[None, :].copy()
+    sampling_batch_scoring._apply_rate_controllers_batched(
+        lv_hb,
+        row_indices=np.array([0], dtype=np.int64),
+        ref_charts=[dummy_chart],  # type: ignore[list-item]
+        t=0,
+        rate_ctrls=[rc_hb],
+        holding_mat=held_l[None, :],
+        foot_states=[hold_state.FootStanceState()],
+        legal_np=hold_state.valid_action_mask(held_l, is_last_step=False)[None, :],
+        crossed_full_np=None,
+        hold_bits=np.array([1], dtype=np.int64),
+        enforce_validity=True,
+    )
+    np.testing.assert_allclose(lv_hb[0], out_hs, rtol=0.0, atol=1e-6)
+    assert float(out_hs[20] - base_logits[20]) == pytest.approx(0.0, abs=1e-6)
+    assert float(out_hs[212] - base_logits[212]) > 0.0
+
+    # Illegal jump mass (e.g. orphan-3 jump 1103=83 with 0 holds, or tap-on-held-L
+    # jump 1100=80 with L held) must NOT clear min_raw_jump_prob or receive j_delta!
+    orphan_logits = np.full((256,), -20.0, dtype=np.float32)
+    orphan_logits[64] = 5.0  # single tap L
+    orphan_logits[83] = 5.0  # orphan-3 jump 1103 (illegal when hold_bits=0)
+    rc_orph_s = sampling.NoteKindRateController.for_difficulty(
+        "challenge", times_sec=times
+    )
+    rc_orph_b = sampling.NoteKindRateController.for_difficulty(
+        "challenge", times_sec=times
+    )
+    for rc_obj in (rc_orph_s, rc_orph_b):
+        rc_obj.steps = 100
+        rc_obj.n_jumps = 0
+        rc_obj.n_holds = 10
+    out_orph_s = rc_orph_s.apply(orphan_logits, holding=holding, delta_beat_next=0.5)
+    lv_orph_b = orphan_logits[None, :].copy()
+    sampling_batch_scoring._apply_rate_controllers_batched(
+        lv_orph_b,
+        row_indices=np.array([0], dtype=np.int64),
+        ref_charts=[dummy_chart],  # type: ignore[list-item]
+        t=0,
+        rate_ctrls=[rc_orph_b],
+        holding_mat=holding[None, :],
+        foot_states=[hold_state.FootStanceState()],
+        legal_np=hold_state.valid_action_mask(holding, is_last_step=False)[None, :],
+        crossed_full_np=None,
+        hold_bits=np.array([0], dtype=np.int64),
+        enforce_validity=True,
+    )
+    np.testing.assert_allclose(out_orph_s, orphan_logits, rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(lv_orph_b[0], orphan_logits, rtol=0.0, atol=1e-6)
+
+    # Negative j_delta (upper-bound suppression) parity when L is held (bits=1):
+    # suppresses legal release+jump 3110 (212), leaves illegal 0110 (20) & 1100 (80) untouched.
+    rc_neg_s = sampling.NoteKindRateController.for_difficulty(
+        "challenge", times_sec=times
+    )
+    rc_neg_b = sampling.NoteKindRateController.for_difficulty(
+        "challenge", times_sec=times
+    )
+    for rc_obj in (rc_neg_s, rc_neg_b):
+        rc_obj.steps = 100
+        rc_obj.n_jumps = 50
+        rc_obj.n_holds = 10
+    out_neg_s = rc_neg_s.apply(base_logits, holding=held_l, delta_beat_next=0.5)
+    lv_neg_b = base_logits[None, :].copy()
+    sampling_batch_scoring._apply_rate_controllers_batched(
+        lv_neg_b,
+        row_indices=np.array([0], dtype=np.int64),
+        ref_charts=[dummy_chart],  # type: ignore[list-item]
+        t=0,
+        rate_ctrls=[rc_neg_b],
+        holding_mat=held_l[None, :],
+        foot_states=[hold_state.FootStanceState()],
+        legal_np=hold_state.valid_action_mask(held_l, is_last_step=False)[None, :],
+        crossed_full_np=None,
+        hold_bits=np.array([1], dtype=np.int64),
+        enforce_validity=True,
+    )
+    np.testing.assert_allclose(lv_neg_b[0], out_neg_s, rtol=0.0, atol=1e-6)
+    assert float(out_neg_s[212] - base_logits[212]) < 0.0
+    assert float(out_neg_s[20] - base_logits[20]) == pytest.approx(0.0, abs=1e-6)
+    assert float(out_neg_s[80] - base_logits[80]) == pytest.approx(0.0, abs=1e-6)
 
     # Exact Klein-4 equivariance under stream_jump_damping=0.5
     with rate_control.stream_jump_damping_scope(0.5, fast_dt_sec=0.18):

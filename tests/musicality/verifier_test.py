@@ -105,6 +105,41 @@ def test_verifier_scores_smooth_vs_wandering_nan_safety_and_guardrails() -> None
     assert not sc_trill.guardrails_pass
     assert any("trill" in f for f in sc_trill.guardrail_failures)
 
+    # 3/4-panel hands and hold+jumps fail the default 2-foot guardrail; release+jump passes.
+    hand_c = np.asarray(
+        [_code("2000"), _code("0110"), _code("3000"), _code("1110"), _code("1111")],
+        dtype=np.int64,
+    )
+    sc_hand = musicality_verifier.score_candidate_musicality(hand_c, times[:5])
+    assert not sc_hand.guardrails_pass
+    assert sc_hand.n_hands == 3
+    assert "hands(3)" in sc_hand.guardrail_failures
+    sc_hand_off = musicality_verifier.score_candidate_musicality(
+        hand_c,
+        times[:5],
+        config=musicality_verifier.MusicalityVerifierConfig(require_zero_hands=False),
+    )
+    assert sc_hand_off.guardrails_pass
+    rel_jmp_c = np.asarray(
+        [_code("2000"), _code("3110"), _code("0001"), _code("1000")], dtype=np.int64
+    )
+    sc_rel = musicality_verifier.score_candidate_musicality(rel_jmp_c, times[:4])
+    assert sc_rel.guardrails_pass
+    assert sc_rel.n_hands == 0
+    # Two-holds + tap also triggers hands(1) guardrail, and Best-of-N selects a
+    # lower-logp 0-hand candidate over a higher-logp 1-hand candidate.
+    two_h_tap = np.asarray(
+        [_code("2002"), _code("0100"), _code("3003"), _code("0010")], dtype=np.int64
+    )
+    sc_2h = musicality_verifier.score_candidate_musicality(two_h_tap, times[:4])
+    assert not sc_2h.guardrails_pass
+    assert sc_2h.n_hands == 1
+    win_2f, _ = musicality_verifier.select_best_musicality_candidate(
+        [(times[:4], two_h_tap), (times[:4], rel_jmp_c)],
+        mean_step_logps=[-0.1, -5.0],
+    )
+    assert win_2f == 1
+
     # NaN timestamps/beats and extreme logp are filtered/clamped cleanly.
     sc_nan_row = musicality_verifier.score_candidate_musicality(
         np.concatenate([clean_codes, [_code("1000")]]),

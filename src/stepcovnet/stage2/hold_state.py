@@ -15,6 +15,7 @@ _FAST_JACK_MAX_BEATS = 0.25 + 1e-6
 _FAST_JACK_MAX_SEC = 0.15 + 1e-6
 _MAX_DU_STREAK = 16.0
 _MAX_STEPS_SINCE = 32.0
+MAX_ACTIVE_PANELS: int = 2
 
 
 def mirror_arrow_codes(codes: np.ndarray, mode: int) -> np.ndarray:
@@ -134,13 +135,18 @@ def compute_causal_hold_states(codes: np.ndarray) -> np.ndarray:
 
 
 def _build_valid_action_mask_lut() -> np.ndarray:
-    """Precompute a read-only ``(16, 2, 2, 256)`` hold-state validity mask LUT."""
+    """Precompute a read-only ``(16, 2, 2, 256)`` 2-foot hold-state validity LUT."""
     lut = np.ones((16, 2, 2, constants.N_ARROW_CLASSES), dtype=bool)
     digits = constants.ARROW_TO_DIGITS  # (256, 4)
+    pressed = (digits == 1) | (digits == 2)
+    released = digits == 3
     for hold_bits in range(16):
         h = [(hold_bits >> col) & 1 for col in range(constants.N_PANELS)]
+        held_vec = np.array([bool(bit) for bit in h], dtype=bool)
+        still_held = held_vec[None, :] & (~released)
+        within_two_feet = np.sum(still_held | pressed, axis=-1) <= MAX_ACTIVE_PANELS
         for last_i, is_last_step in enumerate((False, True)):
-            base = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+            base = within_two_feet.copy()
             for col in range(constants.N_PANELS):
                 col_d = digits[:, col]
                 if h[col]:
@@ -162,6 +168,118 @@ def _build_valid_action_mask_lut() -> np.ndarray:
 
 
 _VALID_ACTION_MASK_LUT = _build_valid_action_mask_lut()
+
+
+def _build_two_foot_jump_mask_luts() -> tuple[np.ndarray, np.ndarray]:
+    """Precompute read-only ``(16, 256)`` hold-legal 2-foot jump and pure-jump LUTs."""
+    jump_lut = np.zeros((16, constants.N_ARROW_CLASSES), dtype=bool)
+    for bits in range(16):
+        jump_lut[bits] = _VALID_ACTION_MASK_LUT[bits, 0, 0] & constants.IS_JUMP_CLASS
+    pure_jump_lut = jump_lut & (~constants.IS_HOLD_START_CLASS[None, :])
+    jump_lut.setflags(write=False)
+    pure_jump_lut.setflags(write=False)
+    return jump_lut, pure_jump_lut
+
+
+_TWO_FOOT_JUMP_MASK_LUT, _TWO_FOOT_PURE_JUMP_MASK_LUT = _build_two_foot_jump_mask_luts()
+
+
+def _validate_hold_bits(hold_bits: int) -> int:
+    """Validate that ``hold_bits`` is a non-bool integer in ``[0, 15]``."""
+    if isinstance(hold_bits, (bool, np.bool_)) or not isinstance(
+        hold_bits, (int, np.integer)
+    ):
+        raise ValueError(f"hold_bits must be an int in [0, 15], got {hold_bits!r}")
+    bits = int(hold_bits)
+    if not (0 <= bits < 16):
+        raise ValueError(f"hold_bits must be in [0, 15], got {hold_bits!r}")
+    return bits
+
+
+def holding_to_bits(holding: np.ndarray) -> int:
+    """Pack a length-4 active-hold indicator array into a 4-bit mask in ``[0, 15]``.
+
+    Args:
+        holding: Array of active hold indicators for panels ``(L, D, U, R)``.
+
+    Returns:
+        Integer bitmask in ``[0, 15]`` with bit ``c`` set when panel ``c`` is held.
+    """
+    arr = np.asarray(holding, dtype=np.float32).reshape(-1)
+    bits = 0
+    for col in range(min(constants.N_PANELS, int(arr.shape[0]))):
+        if float(arr[col]) > 0.5:
+            bits |= 1 << col
+    return bits
+
+
+def two_foot_jump_mask_table() -> np.ndarray:
+    """Return the read-only ``(16, 256)`` mask LUT of 2-foot jumps (<= 2 active)."""
+    return _TWO_FOOT_JUMP_MASK_LUT
+
+
+def two_foot_pure_jump_mask_table() -> np.ndarray:
+    """Return the read-only ``(16, 256)`` mask LUT of 2-foot non-hold jumps."""
+    return _TWO_FOOT_PURE_JUMP_MASK_LUT
+
+
+def two_foot_jump_mask(hold_bits: int) -> np.ndarray:
+    """Return read-only ``(256,)`` mask of hold-legal 2-foot jump classes.
+
+    Args:
+        hold_bits: 4-bit active-hold bitmask in ``[0, 15]``.
+
+    Returns:
+        Read-only boolean array of shape ``(256,)``.
+
+    Raises:
+        ValueError: If ``hold_bits`` is not an int in ``[0, 15]``.
+    """
+    return _TWO_FOOT_JUMP_MASK_LUT[_validate_hold_bits(hold_bits)]
+
+
+def two_foot_pure_jump_mask(hold_bits: int) -> np.ndarray:
+    """Return read-only ``(256,)`` mask of hold-legal non-hold-start 2-foot jumps.
+
+    Args:
+        hold_bits: 4-bit active-hold bitmask in ``[0, 15]``.
+
+    Returns:
+        Read-only boolean array of shape ``(256,)``.
+
+    Raises:
+        ValueError: If ``hold_bits`` is not an int in ``[0, 15]``.
+    """
+    return _TWO_FOOT_PURE_JUMP_MASK_LUT[_validate_hold_bits(hold_bits)]
+
+
+def count_hand_steps(codes: np.ndarray) -> tuple[int, int]:
+    """Count steps exceeding 2 simultaneous active panels (hands and quads).
+
+    A panel counts as active at step ``t`` when it is newly pressed (``1`` or
+    ``2``) or held from an earlier step without being released (``3``) at ``t``.
+    Out-of-range special tokens (``< 0`` or ``>= 256``) are treated as no-ops,
+    matching :func:`compute_causal_hold_states`.
+
+    Args:
+        codes: 1D integer array of chart arrow codes ``(N,)`` in ``0..255``.
+
+    Returns:
+        Tuple ``(n_hands, n_quads)`` where ``n_hands`` counts steps with
+        ``>= 3`` active panels (including quads) and ``n_quads`` counts steps
+        with ``== 4`` active panels.
+    """
+    arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    if arr.size == 0:
+        return 0, 0
+    valid = (arr >= 0) & (arr < constants.N_ARROW_CLASSES)
+    safe = np.where(valid, arr, 0)
+    digits = constants.ARROW_TO_DIGITS[safe]
+    held_before = compute_causal_hold_states(arr) > 0.5
+    still_held = held_before & (digits != 3)
+    pressed = ((digits == 1) | (digits == 2)) & valid[:, np.newaxis]
+    n_active = np.sum(still_held | pressed, axis=-1)
+    return int(np.sum(n_active >= 3)), int(np.sum(n_active == 4))
 
 
 def _build_hold_bits_tables() -> tuple[np.ndarray, np.ndarray]:
@@ -208,13 +326,16 @@ def valid_action_mask(
     is_last_step: bool = False,
     allow_empty: bool = False,
 ) -> np.ndarray:
-    """Return a boolean ``(256,)`` mask of StepMania-valid arrow classes.
+    """Return a boolean ``(256,)`` mask of 2-foot StepMania-valid arrow classes.
 
-    Enforces exact 2-state per-panel hold validity:
+    Enforces exact 2-state per-panel hold validity plus a 2-foot active-panel
+    cap (``<= MAX_ACTIVE_PANELS`` simultaneous held-or-pressed panels):
       - ``FREE (0)`` panel: allows ``0`` (empty), ``1`` (tap), or ``2``
         (hold start, disallowed on ``is_last_step``); forbids ``3``.
       - ``HOLDING (1)`` panel: allows ``0`` (continue hold, disallowed on
         ``is_last_step``) or ``3`` (release); forbids ``1`` and ``2``.
+      - Total active panels ``count(still_held | pressed) <= 2`` so 3-panel
+        hands, 4-panel quads, and jumps during active holds are disallowed.
 
     Args:
         holding: Length-4 binary/boolean array indicating active holds prior to

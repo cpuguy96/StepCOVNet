@@ -526,7 +526,8 @@ class HoldLookaheadTest(unittest.TestCase):
         exp = _tiny_exp(constants.MODEL_TYPE_ITGPT)
         mdl = _StreakJumpLookaheadModel().eval()
         ch = _toy_chart("streak_jump", n_steps=9)
-        ch.s1_jump_probs = np.ones((9,), dtype=np.float32)
+        ch.s1_jump_probs = np.zeros((9,), dtype=np.float32)
+        ch.s1_jump_probs[6] = 1.0
 
         # 1) streak_penalty=0.0 must allow tap_l at step 6 even when hold_lookahead=2 triggers.
         for fn_mode in ("batched", "single"):

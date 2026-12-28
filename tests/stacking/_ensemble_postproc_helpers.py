@@ -27,8 +27,8 @@ def _make_valid_hold_chart(
     taps = np.array([1, 4, 16, 64, 5], dtype=np.int64)
     for t in range(n_steps):
         if t == n_steps - 1:
-            # Release all active holds cleanly on final step.
-            digits = np.where(holding, 3, 1 if not np.any(holding) else 0)
+            # Release all active holds cleanly on final step (single tap if none held).
+            digits = np.where(holding, 3, 0)
             if not np.any(digits):
                 digits[0] = 1
             code = int(64 * digits[0] + 16 * digits[1] + 4 * digits[2] + digits[3])

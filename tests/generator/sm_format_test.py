@@ -328,6 +328,152 @@ class SmFormatTest(unittest.TestCase):
         )
         self.assertEqual(viols_tap_hold, 0)
 
+        # Strict 2-foot cap on tick merges and single rows:
+        # 1) 3-way colliding taps cap to 2 panels; 2) jump during hold drops 3rd panel;
+        # 3) hold-head beats tap on 1-hold overflow; 4) press during 2 holds suppressed
+        # cleanly (including orphan tail drop); 5) release+jump stays intact (<=2 active).
+        body_3way, _ = sm_format.format_sm_measures(
+            [("0.000", "1000"), ("0.000", "0100"), ("0.000", "0010")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_3way = [
+            ln for ln in body_3way.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_3way, ["1100"])
+
+        body_hj, _ = sm_format.format_sm_measures(
+            [("0.000", "2000"), ("0.500", "0110"), ("1.000", "3000")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_hj = [
+            ln for ln in body_hj.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_hj, ["2000", "0100", "3000"])
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(
+                _sm_lines_to_arrow_codes(lines_hj)
+            )[0],
+            0,
+        )
+
+        body_hpri, _ = sm_format.format_sm_measures(
+            [
+                ("0.000", "2000"),
+                ("0.500", "0100"),
+                ("0.500", "0020"),
+                ("1.000", "3030"),
+            ],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_hpri = [
+            ln for ln in body_hpri.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_hpri, ["2000", "0020", "3030"])
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(
+                _sm_lines_to_arrow_codes(lines_hpri)
+            )[0],
+            0,
+        )
+
+        body_2h, _ = sm_format.format_sm_measures(
+            [
+                ("0.000", "2002"),
+                ("0.500", "0200"),
+                ("1.000", "3303"),
+            ],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_2h = [
+            ln for ln in body_2h.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_2h, ["2002", "3003"])
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(
+                _sm_lines_to_arrow_codes(lines_2h)
+            )[0],
+            0,
+        )
+
+        body_rel_jmp, _ = sm_format.format_sm_measures(
+            [("0.000", "2000"), ("0.500", "3110")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_rel_jmp = [
+            ln
+            for ln in body_rel_jmp.replace("\n,\n", "\n").splitlines()
+            if ln != "0000"
+        ]
+        self.assertEqual(lines_rel_jmp, ["2000", "3110"])
+
+        # Single-event triple/quad ("1110", "1111"), roll-head priority ("4" over "1"),
+        # dropped roll head clearing active_holds ("4004" -> "0400" -> "3303"), and
+        # colliding release+jump ("3000" + "0110") keeping <= 2 active with 0 violations.
+        body_single_cap, _ = sm_format.format_sm_measures(
+            [("0.000", "1110"), ("0.500", "1111")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_single_cap = [
+            ln
+            for ln in body_single_cap.replace("\n,\n", "\n").splitlines()
+            if ln != "0000"
+        ]
+        self.assertEqual(lines_single_cap, ["1100", "1100"])
+
+        body_roll_cap, _ = sm_format.format_sm_measures(
+            [
+                ("0.000", "4000"),
+                ("0.500", "0100"),
+                ("0.500", "0040"),
+                ("1.000", "3030"),
+            ],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_roll_cap = [
+            ln
+            for ln in body_roll_cap.replace("\n,\n", "\n").splitlines()
+            if ln != "0000"
+        ]
+        self.assertEqual(lines_roll_cap, ["4000", "0040", "3030"])
+
+        body_2r, _ = sm_format.format_sm_measures(
+            [("0.000", "4004"), ("0.500", "0400"), ("1.000", "3303")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_2r = [
+            ln for ln in body_2r.replace("\n,\n", "\n").splitlines() if ln != "0000"
+        ]
+        self.assertEqual(lines_2r, ["4004", "3003"])
+
+        body_col_rel, _ = sm_format.format_sm_measures(
+            [("0.000", "2000"), ("0.500", "3000"), ("0.500", "0110")],
+            bpm=120.0,
+            anchor_time_sec=0.0,
+            beat_grid=None,
+        )
+        lines_col_rel = [
+            ln
+            for ln in body_col_rel.replace("\n,\n", "\n").splitlines()
+            if ln != "0000"
+        ]
+        self.assertEqual(lines_col_rel, ["2000", "3110"])
+
     def test_translit_metadata_radar_description_and_auto_pack_art(self) -> None:
         self.assertEqual(sm_format.transliterate_to_ascii(""), "")
         self.assertEqual(sm_format.transliterate_to_ascii("Plain ASCII"), "Plain ASCII")

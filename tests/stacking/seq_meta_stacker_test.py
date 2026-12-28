@@ -300,7 +300,7 @@ class SeqMetaStackerTest(unittest.TestCase):
             mode="none",
             n_folds=4,
             cand_seq_neural=True,
-            cand_seq_epochs=22,
+            cand_seq_epochs=26,
             cand_seq_dim=24,
             cand_seq_device="cpu",
             seed=42,

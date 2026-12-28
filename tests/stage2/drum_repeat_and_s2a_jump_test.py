@@ -825,13 +825,84 @@ def test_drum_repeat_min_dt_180ms_hold_suppression_and_two_foot_s2a_jump() -> No
     # Row 0 (D held): L (64) does NOT get drum-repeat bonus/exemption (soft streak penalty applies).
     assert float(s_held[64]) < -1.0
     assert float(s_free[64]) == pytest.approx(1.2, abs=1e-5)
-    # Row 0 (D held): LU keeping D held (code 68 = 1010, 3-panel hand) gets 0 jump boost,
+    # Row 0 (D held): LU keeping D held (code 68 = 1010, 3-panel hand) is masked illegal,
     # whereas D]LU releasing D (code 116 = 1310, clean 2-foot jump) gets positive jump boost.
-    assert float(s_held[68]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_held[68]) <= -1e8
     assert float(s_held[116]) > 0.5
-    # Row 1 (no holds): 3-panel hand 1110 (code 84) gets 0 boost; 2-panel jump 1001 (65) gets boost.
-    assert float(s_free[84]) == pytest.approx(0.0, abs=1e-5)
+    # Row 1 (no holds): 3-panel hand 1110 (code 84) is masked illegal; 2-panel jump 1001 (65) gets boost.
+    assert float(s_free[84]) <= -1e8
     assert float(s_free[65]) > 0.5
+    # Even with enforce_validity=False, jump priors never boost 3-panel hands (68/84)
+    # or hold-violating jumps (code 80 = 1100 tapping held D).
+    with sampling.s2a_jump_logodds_scope(0.5):
+        s_held_unmasked = sampling.score_step_logits(
+            raw[0],
+            generated=gen[0],
+            holding=holding[0],
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=False,
+            repetition_penalty_base=1.0,
+            beats=ch_ok.beats,
+            t_idx=5,
+            foot_state=foot_states[0],
+            times_sec=ch_ok.times_sec,
+            s1_jump_prior_bias=0.4,
+            s2a_posteriors=ch_ok.stage2a_posteriors,
+            motif_chart=ch_ok,
+        )
+    assert float(s_held_unmasked[68]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_held_unmasked[80]) == pytest.approx(0.0, abs=1e-5)
+    assert float(s_held_unmasked[116]) > 0.9
+
+    # Batched vs scalar parity for s1_jump_prior_alpha > 0 with D held (bits=2).
+    ch_ok.s1_jump_probs = np.ones((ch_ok.n_steps,), dtype=np.float32)
+    b_s1j = sampling_batch.score_step_logits_batched(
+        raw,
+        row_indices=np.array([0], dtype=np.int64),
+        ref_charts=[ch_ok, ch_ok],
+        t=5,
+        rate_ctrls=[None, None],
+        generated_lists=gen,
+        holding_mat=holding,
+        is_last_arr=is_last,
+        foot_states=foot_states,
+        legal_np=legal_np,
+        crossed_full_np=None,
+        hold_start_bias=np.zeros(1, dtype=np.float64),
+        enforce_validity=False,
+        repetition_penalty_base=np.ones(1, dtype=np.float64),
+        hold_chain_penalty=np.full(1, sampling.DEFAULT_HOLD_CHAIN_PENALTY),
+        crossover_penalty=np.zeros(1, dtype=np.float64),
+        doublestep_penalty=np.zeros(1, dtype=np.float64),
+        s1_hold_prior_alpha=np.zeros(1, dtype=np.float64),
+        s1_hold_prior_center=np.full(1, 0.25),
+        s1_hold_prior_jump_guard=["none"],
+        s1_hold_end_alpha=np.zeros(1, dtype=np.float64),
+        s1_hold_end_center=np.full(1, 0.68),
+        s1_jump_prior_alpha=np.array([0.8], dtype=np.float64),
+        s1_jump_prior_center=np.array([0.5], dtype=np.float64),
+        tracker=sampling_batch_state.BatchStepTracker(2),
+    )
+    s_s1j = sampling.score_step_logits(
+        raw[0],
+        generated=gen[0],
+        holding=holding[0],
+        is_last_step=False,
+        hold_start_bias=0.0,
+        enforce_validity=False,
+        repetition_penalty_base=1.0,
+        beats=ch_ok.beats,
+        t_idx=5,
+        foot_state=foot_states[0],
+        times_sec=ch_ok.times_sec,
+        s1_jump_prior_bias=0.4,
+        motif_chart=ch_ok,
+    )
+    np.testing.assert_allclose(b_s1j[0], s_s1j, atol=1e-5)
+    assert float(b_s1j[0, 116]) == pytest.approx(0.4, abs=1e-5)
+    assert float(b_s1j[0, 68]) == pytest.approx(0.0, abs=1e-5)
+    assert float(b_s1j[0, 80]) == pytest.approx(0.0, abs=1e-5)
     # Klein-4 equivariance of two_foot_jump_mask across all 4 mirror modes and all 16 hold_bits.
     for bits in range(16):
         base_m = sampling.two_foot_jump_mask(bits)
@@ -927,4 +998,5 @@ def test_drum_repeat_min_dt_180ms_hold_suppression_and_two_foot_s2a_jump() -> No
     np.testing.assert_allclose(b_ds_fast[0], s_ds_fast, atol=1e-5)
     assert float(s_ds_fast[64]) == pytest.approx(-3.0, abs=1e-5)
     assert float(s_ds_fast[112]) == pytest.approx(0.0, abs=1e-5)
-    assert float(s_ds_slow[64]) == pytest.approx(0.0, abs=1e-5)
+    # Slow gap (>180ms) skips doublestep penalty and receives the -0.5 crossover boost (+0.5).
+    assert float(s_ds_slow[64]) == pytest.approx(0.5, abs=1e-5)
