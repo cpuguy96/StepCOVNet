@@ -513,6 +513,29 @@ def test_runtime_muq_only_vs_hpss88_and_batched_solo_parity(
     assert m_sp2.call_count == 1
     assert out_full.chart_rates_by_diff is not None
     assert set(out_full.chart_rates_by_diff.keys()) == {"Easy", "Hard"}
+    # Single-chart call with use_chart_rate_head=True must also populate chart_rates_by_diff.
+    out_single = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+        ckpt_full,
+        chart_specs=[specs[0]],
+        beat_grid=grid,
+        audio_path="song.ogg",
+        preloaded=pre,
+        device="cpu",
+        stems48=stems,
+        accomp_hpss48=hpss,
+        spectral48_44k=spec,
+    )
+    assert out_single.chart_rates_by_diff is not None
+    np.testing.assert_allclose(
+        out_single.chart_rates_by_diff["Easy"],
+        out_full.chart_rates_by_diff["Easy"],
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        out_single.posteriors_by_diff["Easy"],
+        out_full.posteriors_by_diff["Easy"],
+        atol=1e-5,
+    )
     for dname, onsets, meter, td in specs:
         cr = out_full.chart_rates_by_diff[dname]
         assert 0.0 < cr[0] < 1.0 and 0.0 < cr[1] < 1.0

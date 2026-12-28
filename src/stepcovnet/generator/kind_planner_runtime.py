@@ -247,6 +247,7 @@ def predict_pack_stage2a_priors_and_posteriors(
     loaded_cfg = getattr(loaded_model, "cfg", None)
     needs_accomp_hpss48 = bool(getattr(loaded_cfg, "use_accomp_hpss48", False))
     needs_spectral48_44k = bool(getattr(loaded_cfg, "use_spectral48_44k", False))
+    needs_chart_rate_head = bool(getattr(loaded_cfg, "use_chart_rate_head", False))
     eff_stems48 = stems48
     if needs_stems48 and eff_stems48 is None:
         eff_stems48 = stage1_inference.resolve_beat_synced_stems48_44k(
@@ -287,10 +288,13 @@ def predict_pack_stage2a_priors_and_posteriors(
     chart_rates_by_diff: dict[str, tuple[float, float]] = {}
     with torch.inference_mode():
         pred_fn = kind_planner.predict_chart_kind_priors_and_posteriors
-        use_batched = len(chart_specs) > 1 and getattr(pred_fn, "__module__", "") in {
+        pred_is_default = getattr(pred_fn, "__module__", "") in {
             kind_planner.__name__,
             kind_planner.model.__name__,
         }
+        use_batched = pred_is_default and (
+            len(chart_specs) > 1 or needs_chart_rate_head
+        )
         if use_batched:
             batch_items = [
                 kind_planner_batch.KindPlannerChartInput(
@@ -307,7 +311,7 @@ def predict_pack_stage2a_priors_and_posteriors(
                 )
                 for diff_name, onsets, meter, target_density in chart_specs
             ]
-            if bool(getattr(loaded_cfg, "use_chart_rate_head", False)):
+            if needs_chart_rate_head:
                 rich_preds = kind_planner_batch.predict_charts_kind_outputs_batched(
                     resolved, batch_items, device=dev
                 )

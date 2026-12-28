@@ -121,16 +121,12 @@ def _collate_charts(
         if do_aug and rng is not None:
             # Pack auxiliary slot48 tensors so drop/insert masks stay 100% aligned.
             extra_parts: list[np.ndarray] = []
-            extra_widths: list[int] = []
             if s_row is not None:
                 extra_parts.append(s_row)
-                extra_widths.append(int(s_row.shape[1]))
             if h_feat_row is not None:
                 extra_parts.append(h_feat_row)
-                extra_widths.append(int(h_feat_row.shape[1]))
             if sp_feat_row is not None:
                 extra_parts.append(sp_feat_row)
-                extra_widths.append(int(sp_feat_row.shape[1]))
             packed_aux = (
                 np.concatenate(extra_parts, axis=1)
                 if len(extra_parts) > 1
@@ -677,6 +673,11 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         stream_entry_jump_weight=float(args.stream_entry_jump_weight),
         downbeat_jump_weight=float(args.downbeat_jump_weight),
     )
+    chart_rate_w = float(args.chart_rate_weight)
+    if not math.isfinite(chart_rate_w) or chart_rate_w < 0.0:
+        raise ValueError(
+            f"chart_rate_weight must be finite and >= 0.0, got {args.chart_rate_weight!r}"
+        )
 
     random.seed(args.seed)
     np.random.seed(args.seed)

@@ -812,9 +812,14 @@ def build_or_load_chart_pool(
             done_songs += 1
             if done_songs % 250 == 0 or done_songs == n_songs:
                 dt = max(time.perf_counter() - t_build, 1e-6)
+                miss_parts = [f"miss_stems={missing_stems}"]
+                if include_accomp_hpss48:
+                    miss_parts.append(f"miss_hpss={missing_hpss}")
+                if include_spectral48_44k:
+                    miss_parts.append(f"miss_spec={missing_spec}")
                 print(
                     f"[stage2a-pool:{split_tag}] {done_songs}/{n_songs} songs "
-                    f"({done_songs / dt:.1f} songs/s, {dt:.1f}s)",
+                    f"({done_songs / dt:.1f} songs/s, {dt:.1f}s, {' '.join(miss_parts)})",
                     flush=True,
                 )
 
