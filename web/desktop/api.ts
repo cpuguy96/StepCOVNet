@@ -22,11 +22,17 @@ export const TOKEN_HEADER = "X-StepCOVNet-Token";
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly body: Record<string, unknown> | null;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    body: Record<string, unknown> | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -103,7 +109,7 @@ async function apiRequest<T>(
       (typeof errObj?.error === "string" && errObj.error) ||
       (typeof errObj?.message === "string" && errObj.message) ||
       `Request failed (${res.status})`;
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, errObj);
   }
   return parsed as T;
 }

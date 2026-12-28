@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import collections.abc
 import contextlib
 import math
+import ntpath
 import os
 import pathlib
 import re
@@ -16,6 +18,7 @@ import zipfile
 import numpy as np
 import soundfile
 
+from stepcovnet.core import sm_media_utils
 from stepcovnet.generator import groove_radar, sm_format
 
 SUPPORTED_AUDIO_EXTENSIONS: tuple[str, ...] = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
@@ -777,6 +780,74 @@ def export_chart_zip(
                 tmp_path.unlink(missing_ok=True)
 
 
+def _safe_relative_basename(rel_name: str) -> str:
+    """Return basename for a safe multi-segment relative tag path, else ``""``."""
+    cleaned = rel_name.strip().replace("\\", "/")
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith("/")
+        or bool(ntpath.splitdrive(cleaned)[0])
+        or pathlib.PureWindowsPath(rel_name.strip()).is_absolute()
+    ):
+        return ""
+    posix = pathlib.PurePosixPath(cleaned)
+    if ".." in posix.parts or len(posix.parts) <= 1:
+        return ""
+    return posix.name
+
+
+def resolve_song_dir_art_urls(
+    song_dir_raw: str | pathlib.Path,
+    sm_text: str,
+    register_media: collections.abc.Callable[[str | pathlib.Path], str],
+    *,
+    keys: collections.abc.Collection[str] | None = None,
+) -> dict[str, str]:
+    """Resolve safe in-folder ``#JACKET``, ``#BANNER``, and ``#BACKGROUND`` URLs."""
+    raw = str(song_dir_raw or "").strip()
+    if not raw:
+        return {}
+    song_dir = pathlib.Path(raw)
+    if not song_dir.is_dir():
+        return {}
+    song_dir_resolved = song_dir.resolve()
+    resolved: dict[str, str] = {}
+    for key, tag, stem in (
+        ("cover_url", "JACKET", "jacket"),
+        ("banner_url", "BANNER", "banner"),
+        ("bg_url", "BACKGROUND", "bg"),
+    ):
+        if keys is not None and key not in keys:
+            continue
+        tag_val = read_sm_tag(sm_text, tag).strip()
+        candidates: list[str] = []
+        if tag_val:
+            candidates.append(tag_val)
+            flat_name = _safe_relative_basename(tag_val)
+            if flat_name:
+                candidates.append(flat_name)
+        candidates.extend(f"{stem}{ext}" for ext in SUPPORTED_IMAGE_EXTENSIONS)
+        matched_url = ""
+        for rel_name in dict.fromkeys(candidates):
+            cand = sm_media_utils.resolve_local_file(song_dir, rel_name)
+            if cand is None:
+                continue
+            try:
+                target = cand.resolve()
+            except OSError:
+                continue
+            if (
+                target.is_file()
+                and target.is_relative_to(song_dir_resolved)
+                and target.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
+            ):
+                matched_url = register_media(target)
+                break
+        resolved[key] = matched_url
+    return resolved
+
+
 __all__ = [
     "SUPPORTED_AUDIO_EXTENSIONS",
     "SUPPORTED_IMAGE_EXTENSIONS",
@@ -786,6 +857,7 @@ __all__ = [
     "parse_sm_bpms",
     "probe_audio_info",
     "read_sm_tag",
+    "resolve_song_dir_art_urls",
     "save_chart_to_folder",
     "summarize_sm_difficulties",
     "upsert_sm_tag",

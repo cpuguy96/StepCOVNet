@@ -200,7 +200,9 @@ export function QueueView({
                     if (clickable && item.chart) onOpenChart(item.chart);
                   }}
                   className={`px-3 sm:px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 min-w-0 ${
-                    clickable ? "hover:bg-white/[0.03] cursor-pointer" : ""
+                    clickable
+                      ? "hover:bg-white/[0.04] cursor-pointer transition"
+                      : ""
                   }`}
                 >
                   <div className="min-w-0 basis-full sm:basis-0 sm:flex-1 space-y-1">
@@ -262,6 +264,16 @@ export function QueueView({
                       className="flex items-center gap-1 shrink-0 ml-auto sm:ml-0"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {clickable && item.chart && (
+                        <button
+                          type="button"
+                          aria-label={`Open ${item.title}`}
+                          onClick={() => onOpenChart(item.chart!)}
+                          className="h-7 px-2.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:border-[#38BDF8] text-xs font-medium text-[#7DD3FC] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                        >
+                          Open
+                        </button>
+                      )}
                       {(item.status === "error" || item.status === "cancelled") && (
                         <button
                           type="button"

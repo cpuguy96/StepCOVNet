@@ -835,6 +835,133 @@ class GeneratorMediaTest(unittest.TestCase):
             self.assertIn("#OFFSET:-1.000000;", explicit_bg_sm)
             self.assertIn("#BGCHANGES:-3.000=custom.avi=1.000=0=0=1;", explicit_bg_sm)
 
+    def test_sibling_media_rejects_escaping_symlinks_non_images_and_unrelated_sm(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            outside_img = root / "outside.png"
+            Image.new("RGB", (512, 512), (10, 20, 30)).save(outside_img, format="PNG")
+            outside_sm = root / "outside.sm"
+            outside_sm.write_text("#TITLE:Secret;\n", encoding="utf-8")
+
+            # Pass 1 non-image tags + Pass 2/3 escaping symlinks AND in-dir
+            # symlinks pointing to non-image targets must be rejected.
+            song_dir = root / "song"
+            song_dir.mkdir()
+            audio = song_dir / "track.ogg"
+            audio.write_bytes(b"OggS")
+            (song_dir / "notes.txt").write_text("not an image", encoding="utf-8")
+            (song_dir / "track-jacket.png").symlink_to(outside_img)
+            (song_dir / "in_dir_fake_jacket.png").symlink_to(song_dir / "notes.txt")
+            (song_dir / "unnamed_escape.png").symlink_to(outside_img)
+            (song_dir / "escape.sm").symlink_to(outside_sm)
+            (song_dir / "fake.sm").symlink_to(song_dir / "notes.txt")
+            (song_dir / "track.sm").write_text(
+                "#MUSIC:track.ogg;\n"
+                "#JACKET:in_dir_fake_jacket.png;\n"
+                "#BANNER:track-jacket.png;\n"
+                "#LYRICSPATH:notes.txt;\n",
+                encoding="utf-8",
+            )
+            found = media.discover_sibling_media(audio)
+            self.assertIsNone(found.jacket)
+            self.assertIsNone(found.banner)
+            self.assertIsNone(found.lyrics)
+
+            # Single unrelated .sm (or stem-named .sm) whose #MUSIC explicitly
+            # names another track is ignored.
+            shared = root / "two_songs"
+            shared.mkdir()
+            audio_a = shared / "alpha.ogg"
+            audio_b = shared / "beta.ogg"
+            audio_a.write_bytes(b"OggS")
+            audio_b.write_bytes(b"OggS")
+            (shared / "alpha.sm").write_text(
+                "#TITLE:Alpha Song;\n#MUSIC:alpha.ogg;\n",
+                encoding="utf-8",
+            )
+            found_b = media.discover_sibling_media(audio_b)
+            self.assertEqual(found_b.title, "")
+            # Even when a stem-named beta.sm exists, conflicting #MUSIC rejects it.
+            (shared / "beta.sm").write_text(
+                "#TITLE:Wrong Beta;\n#MUSIC:alpha.ogg;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(media.discover_sibling_media(audio_b).title, "")
+
+            # Single .sm without a conflicting #MUSIC still matches a dedicated song dir.
+            sole_dir = root / "sole_sm"
+            sole_dir.mkdir()
+            sole_audio = sole_dir / "track.ogg"
+            sole_audio.write_bytes(b"OggS")
+            (sole_dir / "chart.sm").write_text("#TITLE:Sole Title;\n", encoding="utf-8")
+            self.assertEqual(
+                media.discover_sibling_media(sole_audio).title, "Sole Title"
+            )
+
+            # probe_image_dimensions=False skips Pass 3 PIL inspection.
+            dim_dir = root / "dim_skip"
+            dim_dir.mkdir()
+            dim_audio = dim_dir / "song.ogg"
+            dim_audio.write_bytes(b"OggS")
+            Image.new("RGB", (512, 512), (20, 40, 60)).save(
+                dim_dir / "square_art.png", format="PNG"
+            )
+            with mock.patch.object(
+                Image,
+                "open",
+                autospec=True,
+                side_effect=AssertionError("Pass 3 should be skipped"),
+            ):
+                skipped = media.discover_sibling_media(
+                    dim_audio, probe_image_dimensions=False
+                )
+            self.assertIsNone(skipped.jacket)
+
+            # Broken/unresolvable symlink OSError during iterdir and tag resolve is skipped safely.
+            oserr_dir = root / "oserr_dir"
+            oserr_dir.mkdir()
+            oserr_audio = oserr_dir / "song.ogg"
+            oserr_audio.write_bytes(b"OggS")
+            (oserr_dir / "song.sm").write_text(
+                "#TITLE:Ok;\n#JACKET:flaky.png;\n", encoding="utf-8"
+            )
+            (oserr_dir / "flaky.png").write_bytes(b"\x89PNG")
+            real_resolve = pathlib.Path.resolve
+
+            def _flaky_resolve(
+                self_p: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                if self_p.name == "song.sm":
+                    raise OSError("broken")
+                return real_resolve(self_p, strict=strict)
+
+            with mock.patch.object(
+                pathlib.Path, "resolve", autospec=True, side_effect=_flaky_resolve
+            ):
+                found_err = media.discover_sibling_media(oserr_audio)
+            self.assertEqual(found_err.title, "")
+
+            # OSError inside _resolve_local_file_with_exts after resolve_local_file succeeds
+            # (call 1: _find_reference_simfile scan, call 2: resolve_local_file, call 3: helper).
+            flaky_calls = 0
+
+            def _fail_third_flaky(
+                self_p: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                nonlocal flaky_calls
+                if self_p.name == "flaky.png":
+                    flaky_calls += 1
+                    if flaky_calls >= 3:
+                        raise OSError("loop")
+                return real_resolve(self_p, strict=strict)
+
+            with mock.patch.object(
+                pathlib.Path, "resolve", autospec=True, side_effect=_fail_third_flaky
+            ):
+                self.assertIsNone(media.discover_sibling_media(oserr_audio).jacket)
+
 
 if __name__ == "__main__":
     unittest.main()

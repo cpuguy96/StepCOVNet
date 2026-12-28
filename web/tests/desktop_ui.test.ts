@@ -58,7 +58,13 @@ import {
   resolvePreviousWalkthroughStep,
 } from "../desktop/components/WalkthroughOverlay";
 import { QueueView } from "../desktop/components/QueueView";
-import { StudioView } from "../desktop/components/StudioView";
+import { StudioView, resolveTrackCoverUrl } from "../desktop/components/StudioView";
+import {
+  applyPolishToTrack,
+  applyRecentTrackInspection,
+  isPrunedChartError,
+  resolvePostInspectionTrack,
+} from "../desktop/DesktopApp";
 import {
   INTERACTIVE_TARGET_SELECTOR,
   computeTooltipPlacement,
@@ -1645,6 +1651,220 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     const loadedAside = loadedStudioHtml.slice(0, loadedStudioHtml.indexOf("</aside>"));
     expect(loadedAside).toContain('aria-label="Recent charts"');
     expect(loadedAside).toContain(">Change</button>");
+
+    // Left-rail Track card falls back to activeChart.cover_url when track has no embedded art.
+    const chartCoverStudioHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: {
+          audio_path: "/tmp/sana.ogg",
+          filename: "sana.ogg",
+          title: "SANA MOLLETE NE ENTE",
+          artist: "",
+          subtitle: "",
+          genre: "",
+          duration_sec: 120,
+          sample_rate: 44100,
+          channels: 2,
+          format: "ogg",
+          audio_media_id: "m1",
+          audio_url: "/api/media/a",
+          cover_media_id: "",
+          cover_url: "",
+        },
+        outputDir: "",
+        bpmOverride: null,
+        recent: recentFixtures,
+        activeChart: {
+          ...recentFixtures[0],
+          title: "SANA MOLLETE NE ENTE",
+          audio_path: "/tmp/sana.ogg",
+          cover_url: "/api/media/sana-jacket",
+        },
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onRemoveRecent: () => {},
+        onClearRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    const chartCoverAside = chartCoverStudioHtml.slice(
+      0,
+      chartCoverStudioHtml.indexOf("</aside>"),
+    );
+    expect(chartCoverAside).toContain("/api/media/sana-jacket");
+
+    // Completed Batch rows render keyboard-accessible Open affordance.
+    const doneQueueHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "StepCOVNet Pack",
+          output_dir: "/tmp/out",
+          items: [
+            {
+              id: "q-done",
+              audio_path: "/tmp/sana.ogg",
+              filename: "sana.ogg",
+              title: "SANA MOLLETE NE ENTE",
+              status: "done",
+              progress: 1,
+              stage: "export",
+              message: "Done",
+              error: null,
+              chart_id: "r1",
+              chart: recentFixtures[0],
+            },
+          ],
+        },
+        packName: "StepCOVNet Pack",
+        outputDir: "/tmp/out",
+        onPackNameChange: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onAddFiles: () => {},
+        onAddFolder: () => {},
+        onStart: () => {},
+        onPause: () => {},
+        onResume: () => {},
+        onCancel: () => {},
+        onRetryItem: () => {},
+        onRemoveItem: () => {},
+        onClear: () => {},
+        onOpenChart: () => {},
+        onDropPaths: () => {},
+      }),
+    );
+    expect(doneQueueHtml).not.toContain('role="button"');
+    expect(doneQueueHtml).toContain('aria-label="Open SANA MOLLETE NE ENTE"');
+    expect(doneQueueHtml).toContain(">Open</button>");
+    expect(doneQueueHtml).toContain('aria-label="Remove SANA MOLLETE NE ENTE"');
+  });
+
+  it("syncs left-rail Track metadata/cover across polish, clear_cover, and pruned 404 errors", () => {
+    const baseTrack = {
+      audio_path: "/music/source/sana.ogg",
+      filename: "sana.ogg",
+      title: "SANA MOLLETE NE ENTE",
+      artist: "Orig Artist",
+      subtitle: "",
+      genre: "",
+      duration_sec: 120,
+      sample_rate: 44100,
+      channels: 2,
+      format: "ogg",
+      audio_media_id: "m1",
+      audio_url: "/api/media/a",
+      cover_media_id: "c1",
+      cover_url: "/api/media/orig-cover",
+    };
+    const copiedChart = {
+      id: "c-gen",
+      title: "Renamed Song",
+      artist: "New Artist",
+      subtitle: "",
+      bpm: 140,
+      offset_sec: 0,
+      sm_path: "/previews/SANA/SANA.sm",
+      song_dir: "/previews/SANA",
+      output_dir: "/previews",
+      audio_path: "/previews/SANA/sana.ogg",
+      audio_url: "/api/media/copied-a",
+      cover_url: "",
+      banner_url: "",
+      bg_url: "",
+      sm_text: "#TITLE:Renamed Song;",
+      difficulties: [],
+      playability_errors: 0,
+      preset: "default" as const,
+      saved: false,
+      created_at: "2026-12-28T00:00:00Z",
+    };
+
+    // After fresh Generate/Save, chart.audio_path points to the copied file inside song_dir,
+    // yet handlePolish must still sync title/artist/cover and never resurrect a cleared cover.
+    const cleared = applyPolishToTrack(baseTrack, copiedChart, {
+      title: "Renamed Song",
+      artist: "New Artist",
+      clear_cover: true,
+    });
+    expect(cleared).not.toBeNull();
+    expect(cleared?.title).toBe("Renamed Song");
+    expect(cleared?.artist).toBe("New Artist");
+    expect(cleared?.cover_url).toBe("");
+    expect(resolveTrackCoverUrl("ready", copiedChart, baseTrack)).toBe("");
+
+    // Single-.sm charts (no song_dir) keep track.cover_url fallback when chart has no jacket.
+    expect(
+      resolveTrackCoverUrl("ready", { ...copiedChart, song_dir: "" }, baseTrack),
+    ).toBe("/api/media/orig-cover");
+    // Before chart is ready, track.cover_url is shown.
+    expect(resolveTrackCoverUrl("loaded", copiedChart, baseTrack)).toBe(
+      "/api/media/orig-cover",
+    );
+
+    // Setting a new cover image replaces track.cover_url cleanly, and editing
+    // non-cover fields on a folder chart with no jacket never leaks stale cur.cover_url.
+    const noJacketTitleEdit = applyPolishToTrack(baseTrack, copiedChart, {
+      title: "Renamed Song",
+    });
+    expect(noJacketTitleEdit?.cover_url).toBe("");
+    const updatedCover = applyPolishToTrack(
+      baseTrack,
+      { ...copiedChart, cover_url: "/api/media/new-cover" },
+      { cover_image_path: "/tmp/new.png" },
+    );
+    expect(updatedCover?.cover_url).toBe("/api/media/new-cover");
+    expect(applyPolishToTrack(null, copiedChart, { title: "X" })).toBeNull();
+
+    // Opening a recent folder chart respects cleared cover_url AND cleared artist: "".
+    const syncedRecent = applyRecentTrackInspection(baseTrack, {
+      ...copiedChart,
+      artist: "",
+    });
+    expect(syncedRecent.title).toBe("Renamed Song");
+    expect(syncedRecent.artist).toBe("");
+    expect(syncedRecent.cover_url).toBe("");
+
+    // Slow in-flight inspectTrack from handleOpenRecent merges against post-polish
+    // activeChart so handlePolish neither cancels inspectTrack nor gets reverted.
+    const postPolishChart = {
+      ...copiedChart,
+      title: "Polished While Inspecting",
+      artist: "Fresh Artist",
+      cover_url: "/api/media/polished-cover",
+    };
+    const mergedSlowInspect = resolvePostInspectionTrack(
+      baseTrack,
+      copiedChart,
+      postPolishChart,
+    );
+    expect(mergedSlowInspect.title).toBe("Polished While Inspecting");
+    expect(mergedSlowInspect.artist).toBe("Fresh Artist");
+    expect(mergedSlowInspect.cover_url).toBe("/api/media/polished-cover");
+
+    // Only 404 responses with body.pruned === true count as deleted-from-disk prunes.
+    expect(isPrunedChartError(new ApiError(404, "Gone", { pruned: true }))).toBe(true);
+    expect(isPrunedChartError(new ApiError(404, "Chart not found.", {}))).toBe(false);
+    expect(isPrunedChartError(new ApiError(500, "Oops", { pruned: true }))).toBe(false);
+    expect(isPrunedChartError(new Error("boom"))).toBe(false);
   });
 
   it("blocks concurrent native file/folder dialogs via single-flight guard", async () => {

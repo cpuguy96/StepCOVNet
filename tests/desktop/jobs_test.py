@@ -2232,6 +2232,51 @@ class JobAndQueueManagerTest(unittest.TestCase):
                 shared_lock.release()
             self.assertEqual(qm5.snapshot()["items"][0]["status"], "cancelled")
 
+            # QueueManager completed-chart lookup/update/discard helpers cover both
+            # hit and miss paths (used to keep evicted >12 batch items openable).
+            pretrained_stub, bt_stub, gen_stub = _make_fake_deps()
+            qm6 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+                pretrained_mod=pretrained_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm6.add_paths([str(audio)], output_dir=str(out_dir))
+            self.assertIsNone(qm6.get_completed_chart("missing"))
+            self.assertFalse(qm6.update_completed_chart({"id": ""}))
+            self.assertFalse(qm6.update_completed_chart({"id": "missing"}))
+            qm6.discard_completed_chart("missing")
+            self.assertEqual(qm6.prune_missing_completed_charts(lambda _c: True), [])
+            qm6.start(settings={"preset": "default"})
+            worker6 = qm6._worker  # noqa: SLF001
+            if worker6 is not None:
+                worker6.join(timeout=5.0)
+            done_item = qm6.snapshot()["items"][0]
+            cid6 = str(done_item["chart_id"])
+            self.assertIsNotNone(qm6.get_completed_chart(cid6))
+            updated_payload = dict(done_item["chart"])
+            updated_payload["title"] = "Polished Batch Title"
+            self.assertTrue(qm6.update_completed_chart(updated_payload))
+            fetched = qm6.get_completed_chart(cid6)
+            assert fetched is not None
+            self.assertEqual(fetched["title"], "Polished Batch Title")
+            self.assertEqual(qm6.prune_missing_completed_charts(lambda _c: True), [])
+            self.assertEqual(
+                qm6.prune_missing_completed_charts(lambda _c: False), [cid6]
+            )
+            self.assertIsNone(qm6.get_completed_chart(cid6))
+            # Re-run once to also cover discard_completed_chart on a live item.
+            qm6.add_paths([str(audio)], output_dir=str(out_dir))
+            qm6.start(settings={"preset": "default"})
+            worker6b = qm6._worker  # noqa: SLF001
+            if worker6b is not None:
+                worker6b.join(timeout=5.0)
+            cid6b = str(qm6.snapshot()["items"][-1]["chart_id"])
+            qm6.discard_completed_chart(cid6b)
+            self.assertIsNone(qm6.get_completed_chart(cid6b))
+
 
 if __name__ == "__main__":
     unittest.main()

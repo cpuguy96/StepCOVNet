@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import tempfile
+import time
 import types
 import typing
 import unittest
@@ -495,6 +496,76 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertTrue(json.loads(raw_gone)["pruned"])
         self.assertEqual(self.state.recent_charts.list(), [])
         self.assertIsNone(self.state.get_chart("rec-b"))
+
+        # Real batch item evicted past BOTH Recent (12) AND _session_charts (16)
+        # still opens via QueueManager fallback (HTTP 200), polishes cleanly without
+        # resurrecting into Recent, and prunes cleanly when its files are deleted.
+        batch_out = self.root / "batch_evict_out"
+        batch_out.mkdir()
+        st_qadd, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/queue/add",
+            headers=self.tok_hdr,
+            body={"paths": [str(audio_a)], "output_dir": str(batch_out)},
+        )
+        self.assertEqual(st_qadd, 200)
+        st_qstart, _, _ = _request(
+            self.port,
+            "POST",
+            "/api/queue/start",
+            headers=self.tok_hdr,
+            body={"output_dir": str(batch_out), "settings": {"preset": "default"}},
+        )
+        self.assertEqual(st_qstart, 200)
+        deadline = time.monotonic() + 5.0
+        q_chart: dict | None = None
+        while time.monotonic() < deadline:
+            snap = self.state.queue.snapshot()
+            if snap["items"] and snap["items"][0]["status"] == "done":
+                q_chart = snap["items"][0]["chart"]
+                break
+            time.sleep(0.02)
+        assert q_chart is not None
+        q_cid = str(q_chart["id"])
+        # Record 30 subsequent charts to evict q_cid past Recent (12) + _session_charts (16).
+        for idx in range(30):
+            b_dir = self.root / f"batch_open_{idx}"
+            b_dir.mkdir()
+            b_sm = b_dir / f"b{idx}.sm"
+            b_sm.write_text(f"#TITLE:Batch {idx};\n#BPMS:0=120;\n", encoding="utf-8")
+            self.state.record_chart(
+                {
+                    "id": f"bo-{idx}",
+                    "title": f"Batch {idx}",
+                    "sm_path": str(b_sm),
+                    "song_dir": str(b_dir),
+                    "audio_path": str(audio_a),
+                }
+            )
+        self.assertNotIn(q_cid, [c["id"] for c in self.state.recent_charts.list()])
+        st_ev, _, raw_ev = _request(
+            self.port, "POST", f"/api/charts/{q_cid}/open", headers=self.tok_hdr
+        )
+        self.assertEqual(st_ev, 200)
+        self.assertEqual(json.loads(raw_ev)["chart"]["id"], q_cid)
+        st_qpol, _, raw_qpol = _request(
+            self.port,
+            "POST",
+            f"/api/charts/{q_cid}/polish",
+            headers=self.tok_hdr,
+            body={"title": "Evicted Batch Polished"},
+        )
+        self.assertEqual(st_qpol, 200)
+        self.assertEqual(json.loads(raw_qpol)["title"], "Evicted Batch Polished")
+        self.assertNotIn(q_cid, [c["id"] for c in self.state.recent_charts.list()])
+        # Deleting the evicted batch chart's .sm makes prune_missing_charts report it
+        # and clear it from QueueManager.
+        pathlib.Path(q_chart["sm_path"]).unlink()
+        _, pruned_ids = self.state.prune_missing_charts()
+        self.assertIn(q_cid, pruned_ids)
+        self.assertIsNone(self.state.queue.get_completed_chart(q_cid))
+        self.state.clear_recent()
 
         # Clear removes all remaining persisted entries without touching files.
         self.state.record_chart(

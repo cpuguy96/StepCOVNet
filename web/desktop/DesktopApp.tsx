@@ -83,6 +83,57 @@ const EMPTY_QUEUE: QueueSnapshot = {
   items: [],
 };
 
+export function isPrunedChartError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && err.body?.pruned === true;
+}
+
+export function applyRecentTrackInspection(
+  inspected: TrackMetadata,
+  chart: ChartPayload,
+): TrackMetadata {
+  return {
+    ...inspected,
+    title: chart.title || inspected.title,
+    artist: chart.artist,
+    cover_url: chart.song_dir
+      ? chart.cover_url || ""
+      : chart.cover_url || inspected.cover_url || "",
+  };
+}
+
+export function resolvePostInspectionTrack(
+  inspected: TrackMetadata,
+  openedChart: ChartPayload,
+  currentActiveChart: ChartPayload | null,
+): TrackMetadata {
+  const authoritative =
+    currentActiveChart && currentActiveChart.id === openedChart.id
+      ? currentActiveChart
+      : openedChart;
+  return applyRecentTrackInspection(inspected, authoritative);
+}
+
+export function applyPolishToTrack(
+  cur: TrackMetadata | null,
+  updated: ChartPayload,
+  payload: PolishPayload,
+): TrackMetadata | null {
+  if (!cur) return cur;
+  const nextCover = updated.song_dir
+    ? updated.cover_url || ""
+    : payload.clear_cover
+      ? ""
+      : payload.cover_image_path
+        ? updated.cover_url || ""
+        : updated.cover_url || cur.cover_url || "";
+  return {
+    ...cur,
+    title: updated.title || cur.title,
+    artist: updated.artist,
+    cover_url: nextCover,
+  };
+}
+
 export default function DesktopApp() {
   const [view, setView] = useState<ActiveView>("studio");
   const [prefs, setPrefs] = useState<DesktopPrefs>(DEFAULT_PREFS);
@@ -120,6 +171,9 @@ export default function DesktopApp() {
   const accelUnsubRef = useRef<(() => void) | null>(null);
   const logUnsubRef = useRef<(() => void) | null>(null);
   const seenBatchChartsRef = useRef<Set<string>>(new Set());
+  const openChartReqRef = useRef(0);
+  const activeChartRef = useRef<ChartPayload | null>(null);
+  activeChartRef.current = activeChart;
   const browserFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isGenerating = activeJob !== null && activeJob.status === "running";
@@ -151,6 +205,7 @@ export default function DesktopApp() {
           setActiveJob(ev);
           if (ev.status === "done" && ev.chart) {
             const generated = ev.chart;
+            openChartReqRef.current += 1;
             setActiveChart(generated);
             setRecent((cur) =>
               [
@@ -431,12 +486,15 @@ export default function DesktopApp() {
 
   const loadAudioPath = useCallback(
     async (audioPath: string) => {
+      const reqId = ++openChartReqRef.current;
       try {
         const meta = await inspectTrack(audioPath);
+        if (openChartReqRef.current !== reqId) return;
         setTrack(meta);
         setBpmOverride(null);
         setActiveChart(null);
       } catch (err) {
+        if (openChartReqRef.current !== reqId) return;
         pushToast(
           err instanceof Error ? err.message : "Could not read audio",
           "error",
@@ -502,20 +560,43 @@ export default function DesktopApp() {
 
   const handleOpenRecent = useCallback(
     async (chart: ChartPayload) => {
+      const reqId = ++openChartReqRef.current;
+      const syncTrackForChart = (targetChart: ChartPayload) => {
+        setTrack((cur) =>
+          cur && targetChart.audio_path && cur.audio_path !== targetChart.audio_path
+            ? null
+            : cur,
+        );
+        if (targetChart.audio_path) {
+          void inspectTrack(targetChart.audio_path)
+            .then((inspected) => {
+              if (openChartReqRef.current === reqId) {
+                setTrack(
+                  resolvePostInspectionTrack(
+                    inspected,
+                    targetChart,
+                    activeChartRef.current,
+                  ),
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      };
       try {
         const res = await openChartFromDisk(chart.id);
+        if (openChartReqRef.current !== reqId) return;
+        setBpmOverride(null);
         setActiveChart(res.chart);
         setRecent((cur) =>
           cur.map((c) => (c.id === res.chart.id ? res.chart : c)),
         );
-        if (res.chart.audio_path) {
-          void inspectTrack(res.chart.audio_path)
-            .then(setTrack)
-            .catch(() => {});
-        }
+        syncTrackForChart(res.chart);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
+        if (openChartReqRef.current !== reqId) return;
+        if (isPrunedChartError(err)) {
           setRecent((cur) => cur.filter((c) => c.id !== chart.id));
+          setActiveChart((cur) => (cur?.id === chart.id ? null : cur));
           pushToast(
             "Chart files were moved or deleted (removed from Recent).",
             "warning",
@@ -527,7 +608,9 @@ export default function DesktopApp() {
           "warning",
         );
         if (chart.sm_text) {
+          setBpmOverride(null);
           setActiveChart(chart);
+          syncTrackForChart(chart);
         }
       }
     },
@@ -598,6 +681,7 @@ export default function DesktopApp() {
       pushToast("Pick a song first", "warning");
       return;
     }
+    openChartReqRef.current += 1;
     try {
       const res = await startGenerationJob({
         audio_path: track.audio_path,
@@ -629,6 +713,7 @@ export default function DesktopApp() {
         pushToast("Pick a song first", "warning");
         return;
       }
+      openChartReqRef.current += 1;
       try {
         const res = await startGenerationJob({
           audio_path: chart.audio_path,
@@ -667,6 +752,7 @@ export default function DesktopApp() {
           return;
         }
       }
+      const reqAtStart = openChartReqRef.current;
       setPolishBusy(true);
       try {
         const saved = await saveChartToFolder(
@@ -674,7 +760,12 @@ export default function DesktopApp() {
           targetDir,
           prefs.settings.export_song_folder,
         );
-        setActiveChart(saved);
+        if (
+          openChartReqRef.current === reqAtStart &&
+          activeChartRef.current?.id === chart.id
+        ) {
+          setActiveChart(saved);
+        }
         setRecent((cur) =>
           [
             saved,
@@ -716,13 +807,22 @@ export default function DesktopApp() {
   const handlePolish = useCallback(
     async (payload: PolishPayload) => {
       if (!activeChart) return;
+      const targetChartId = activeChart.id;
+      const reqAtStart = openChartReqRef.current;
       setPolishBusy(true);
       try {
-        const updated = await polishChart(activeChart.id, payload);
-        setActiveChart(updated);
+        const updated = await polishChart(targetChartId, payload);
         setRecent((cur) =>
           cur.map((c) => (c.id === updated.id ? updated : c)),
         );
+        if (
+          openChartReqRef.current === reqAtStart &&
+          activeChartRef.current?.id === targetChartId
+        ) {
+          activeChartRef.current = updated;
+          setActiveChart((cur) => (cur?.id === targetChartId ? updated : cur));
+          setTrack((cur) => applyPolishToTrack(cur, updated, payload));
+        }
       } catch (err) {
         pushToast(
           err instanceof Error ? err.message : "Save failed",
@@ -1160,8 +1260,12 @@ export default function DesktopApp() {
           onRemoveItem={(id) => void removeQueueItem(id).then(setQueue)}
           onClear={() => void clearQueue().then(setQueue)}
           onOpenChart={(chart) => {
-            setActiveChart(chart);
+            if (isGenerating) {
+              pushToast("Cancel generation before switching tracks", "warning");
+              return;
+            }
             setView("studio");
+            void handleOpenRecent(chart);
           }}
           onDropPaths={handleQueueDropFiles}
         />

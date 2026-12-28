@@ -506,6 +506,122 @@ class DesktopSmHelpersTest(unittest.TestCase):
         # + 2 unterminated holds (col0, col1) = 5 violations.
         self.assertEqual(broken_diffs[0]["validity_errors"], 5)
 
+    def test_resolve_song_dir_art_urls_handles_empty_missing_tags_and_symlinks(
+        self,
+    ) -> None:
+        self.assertEqual(
+            desktop_sm.resolve_song_dir_art_urls("", _SAMPLE_SM, lambda p: str(p)),
+            {},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            self.assertEqual(
+                desktop_sm.resolve_song_dir_art_urls(
+                    tmp_p / "does_not_exist", _SAMPLE_SM, lambda p: str(p)
+                ),
+                {},
+            )
+            song_dir = tmp_p / "SANA MOLLETE NE ENTE"
+            song_dir.mkdir()
+            (song_dir / "SANA MOLLETE NE ENTE-jacket.png").write_bytes(b"\x89PNGj")
+            (song_dir / "SANA MOLLETE NE ENTE.png").write_bytes(b"\x89PNGb")
+            (song_dir / "SANA MOLLETE NE ENTE-bg.png").write_bytes(b"\x89PNGbg")
+            sm_body = (
+                "#TITLE:SANA MOLLETE NE ENTE;\n"
+                "#JACKET:SANA MOLLETE NE ENTE-jacket.png;\n"
+                "#BANNER:SANA MOLLETE NE ENTE.png;\n"
+                "#BACKGROUND:SANA MOLLETE NE ENTE-bg.png;\n"
+            )
+            urls = desktop_sm.resolve_song_dir_art_urls(
+                song_dir, sm_body, lambda p: f"media://{pathlib.Path(p).name}"
+            )
+            self.assertEqual(
+                urls,
+                {
+                    "cover_url": "media://SANA MOLLETE NE ENTE-jacket.png",
+                    "banner_url": "media://SANA MOLLETE NE ENTE.png",
+                    "bg_url": "media://SANA MOLLETE NE ENTE-bg.png",
+                },
+            )
+            # Symlink escaping song_dir is rejected.
+            outside = tmp_p / "outside.png"
+            outside.write_bytes(b"\x89PNGout")
+            escape_dir = tmp_p / "escape_song"
+            escape_dir.mkdir()
+            (escape_dir / "jacket.png").symlink_to(outside)
+            escaped = desktop_sm.resolve_song_dir_art_urls(
+                escape_dir, "#JACKET:jacket.png;\n", lambda p: str(p)
+            )
+            self.assertEqual(escaped["cover_url"], "")
+
+            # Traversal, absolute path, null byte, and non-image tags are rejected
+            # and fall back to safe stem image or nested subdirectory image.
+            hard_dir = tmp_p / "hardening_song"
+            (hard_dir / "img").mkdir(parents=True)
+            (hard_dir / "notes.txt").write_text("secret", encoding="utf-8")
+            (hard_dir / "jacket.png").write_bytes(b"\x89PNGstem")
+            (hard_dir / "img" / "nested_bg.png").write_bytes(b"\x89PNGsub")
+            hard_sm = (
+                "#JACKET:notes.txt;\n"
+                "#BANNER:../outside.png;\n"
+                "#BACKGROUND:img/nested_bg.png;\n"
+            )
+            hard_urls = desktop_sm.resolve_song_dir_art_urls(
+                hard_dir, hard_sm, lambda p: f"media://{pathlib.Path(p).name}"
+            )
+            self.assertEqual(hard_urls["cover_url"], "media://jacket.png")
+            self.assertEqual(hard_urls["banner_url"], "")
+            self.assertEqual(hard_urls["bg_url"], "media://nested_bg.png")
+
+            # Null byte and absolute path never raise and yield empty URL.
+            bad_urls = desktop_sm.resolve_song_dir_art_urls(
+                hard_dir,
+                f"#JACKET:bad\x00.png;\n#BANNER:{outside};\n",
+                lambda p: f"media://{pathlib.Path(p).name}",
+                keys=("banner_url",),
+            )
+            self.assertEqual(bad_urls, {"banner_url": ""})
+
+            # In-directory symlink to a non-image file (jacket.png -> notes.txt)
+            # must be rejected rather than served as image/media.
+            sym_nonimg = tmp_p / "sym_nonimg"
+            sym_nonimg.mkdir()
+            (sym_nonimg / "notes.txt").write_text("secret", encoding="utf-8")
+            (sym_nonimg / "jacket.png").symlink_to(sym_nonimg / "notes.txt")
+            sym_urls = desktop_sm.resolve_song_dir_art_urls(
+                sym_nonimg, "#JACKET:jacket.png;\n", lambda p: str(p)
+            )
+            self.assertEqual(sym_urls["cover_url"], "")
+
+            # OSError while resolving a matched candidate is skipped safely.
+            real_resolve = pathlib.Path.resolve
+
+            def _fail_nested_bg(
+                self_p: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                if self_p.name == "nested_bg.png":
+                    raise OSError("broken")
+                return real_resolve(self_p, strict=strict)
+
+            with (
+                mock.patch.object(
+                    desktop_sm.sm_media_utils,
+                    "resolve_local_file",
+                    autospec=True,
+                    return_value=hard_dir / "img" / "nested_bg.png",
+                ),
+                mock.patch.object(
+                    pathlib.Path, "resolve", autospec=True, side_effect=_fail_nested_bg
+                ),
+            ):
+                err_urls = desktop_sm.resolve_song_dir_art_urls(
+                    hard_dir,
+                    "#BACKGROUND:img/nested_bg.png;\n",
+                    lambda p: str(p),
+                    keys=("bg_url",),
+                )
+            self.assertEqual(err_urls, {"bg_url": ""})
+
 
 if __name__ == "__main__":
     unittest.main()

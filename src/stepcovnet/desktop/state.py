@@ -7,7 +7,6 @@ import dataclasses
 import hashlib
 import json
 import mimetypes
-import os
 import pathlib
 import threading
 import typing
@@ -20,6 +19,7 @@ from stepcovnet.desktop import jobs as desktop_jobs
 from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
+from stepcovnet.generator import media as sm_media
 from stepcovnet.generator import preset_loading, presets
 from stepcovnet.stage1 import inference as stage1_inference
 
@@ -398,13 +398,30 @@ def inspect_track(
             cover_media_id = media_registry.register(cover_path)
             cover_url = media_registry.media_url(cover_path)
 
+    discovered = sm_media.discover_sibling_media(
+        path, probe_image_dimensions=not cover_url
+    )
+    if not cover_url and media_registry is not None and discovered.jacket is not None:
+        try:
+            jacket_target = discovered.jacket.resolve()
+        except OSError:
+            jacket_target = None
+        if (
+            jacket_target is not None
+            and jacket_target.is_file()
+            and jacket_target.is_relative_to(path.parent.resolve())
+            and jacket_target.suffix.lower() in desktop_sm.SUPPORTED_IMAGE_EXTENSIONS
+        ):
+            cover_media_id = media_registry.register(jacket_target)
+            cover_url = media_registry.media_url(jacket_target)
+
     return {
         "audio_path": str(path),
         "filename": path.name,
-        "title": meta.title or path.stem,
-        "subtitle": meta.subtitle,
-        "artist": meta.artist,
-        "genre": meta.genre,
+        "title": meta.title or discovered.title or path.stem,
+        "subtitle": meta.subtitle or discovered.subtitle,
+        "artist": meta.artist or discovered.artist,
+        "genre": meta.genre or discovered.genre,
         "format": fmt,
         "duration_sec": round(duration_sec, 3),
         "sample_rate": sample_rate,
@@ -532,8 +549,8 @@ class RecentChartsStore:
                 self._save_locked()
             return removed_ids
 
-    def upsert(self, chart: dict[str, typing.Any]) -> None:
-        """Insert or move ``chart`` to the front, keeping at most ``max_items``."""
+    def upsert(self, chart: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
+        """Insert or move ``chart`` to the front, returning any evicted items."""
         chart_id = str(chart.get("id", ""))
         sm_path = str(chart.get("sm_path", ""))
         with self._lock:
@@ -543,8 +560,11 @@ class RecentChartsStore:
                 if item.get("id") != chart_id
                 and (not sm_path or item.get("sm_path") != sm_path)
             ]
-            self._items = [dict(chart), *filtered][: self._max_items]
+            combined = [dict(chart), *filtered]
+            self._items = combined[: self._max_items]
+            evicted = combined[self._max_items :]
             self._save_locked()
+            return evicted
 
 
 class DesktopState:
@@ -675,20 +695,21 @@ class DesktopState:
         chart_id = str(chart.get("id", ""))
         with self._preview_lock:
             self._session_charts.pop(chart_id, None)
-            self.recent_charts.upsert(chart)
+            self._stash_session_charts_locked(self.recent_charts.upsert(chart))
+        self.queue.update_completed_chart(chart)
 
     def update_chart_record(self, chart: dict[str, typing.Any]) -> None:
         """Update an existing chart record without resurrecting dismissed recents."""
         chart_id = str(chart.get("id", ""))
+        in_queue = self.queue.get_completed_chart(chart_id) is not None
         with self._preview_lock:
-            if (
-                chart_id in self._session_charts
-                and self.recent_charts.get(chart_id) is None
-            ):
-                self._session_charts[chart_id] = dict(chart)
-                return
-            self._session_charts.pop(chart_id, None)
-            self.recent_charts.upsert(chart)
+            in_recent = self.recent_charts.get(chart_id) is not None
+            if not in_recent and (chart_id in self._session_charts or in_queue):
+                self._stash_session_charts_locked((dict(chart),))
+            else:
+                self._session_charts.pop(chart_id, None)
+                self._stash_session_charts_locked(self.recent_charts.upsert(chart))
+        self.queue.update_completed_chart(chart)
 
     def remove_recent(self, chart_id: str) -> bool:
         """Remove ``chart_id`` from recent history while keeping active session lookup."""
@@ -711,7 +732,7 @@ class DesktopState:
     def prune_missing_charts(
         self,
     ) -> tuple[list[dict[str, typing.Any]], list[str]]:
-        """Drop missing charts from recents/session cache; return ``(recents, pruned_ids)``."""
+        """Drop missing charts from recents/session/batch; return ``(recents, pruned_ids)``."""
         with self._preview_lock:
             pruned_recent = self.recent_charts.prune_missing()
             stale_session = [
@@ -722,8 +743,13 @@ class DesktopState:
             for cid in stale_session:
                 self._session_charts.pop(cid, None)
             remaining = self.recent_charts.list()
+        pruned_queue = self.queue.prune_missing_completed_charts(
+            RecentChartsStore.entry_exists_on_disk
+        )
         pruned_ids = list(
-            dict.fromkeys(cid for cid in (*pruned_recent, *stale_session) if cid)
+            dict.fromkeys(
+                cid for cid in (*pruned_recent, *stale_session, *pruned_queue) if cid
+            )
         )
         return [self.hydrate_chart(c) for c in remaining], pruned_ids
 
@@ -732,9 +758,10 @@ class DesktopState:
         with self._preview_lock:
             self.recent_charts.remove(chart_id)
             self._session_charts.pop(chart_id, None)
+        self.queue.discard_completed_chart(chart_id)
 
     def get_chart(self, chart_id: str) -> dict[str, typing.Any] | None:
-        """Return chart record from recents or active session cache."""
+        """Return chart record from recents, active session cache, or batch queue."""
         recent = self.recent_charts.get(chart_id)
         if recent is not None:
             return recent
@@ -742,7 +769,7 @@ class DesktopState:
             session_rec = self._session_charts.get(chart_id)
             if session_rec is not None:
                 return dict(session_rec)
-        return None
+        return self.queue.get_completed_chart(chart_id)
 
     def save_chart(
         self,
@@ -861,41 +888,12 @@ class DesktopState:
             record["audio_url"] = self.media.media_url(audio_raw)
         song_dir_raw = str(record.get("song_dir", "")).strip()
         if song_dir_raw:
-            song_dir = pathlib.Path(song_dir_raw)
-            if song_dir.is_dir():
-                sm_body = str(record.get("sm_text", ""))
-                song_dir_norm = os.path.normpath(os.path.realpath(str(song_dir)))
-                song_dir_prefix = (
-                    song_dir_norm
-                    if song_dir_norm.endswith(os.sep)
-                    else song_dir_norm + os.sep
-                )
-                for key, tag, stem in (
-                    ("cover_url", "JACKET", "jacket"),
-                    ("banner_url", "BANNER", "banner"),
-                    ("bg_url", "BACKGROUND", "bg"),
-                ):
-                    tag_val = desktop_sm.read_sm_tag(sm_body, tag).strip()
-                    candidates: list[str] = []
-                    if tag_val:
-                        candidates.append(
-                            pathlib.PurePosixPath(tag_val.replace("\\", "/")).name
-                        )
-                    candidates.extend(
-                        f"{stem}{ext}" for ext in desktop_sm.SUPPORTED_IMAGE_EXTENSIONS
-                    )
-                    matched_url = ""
-                    for name in dict.fromkeys(candidates):
-                        cand_norm = os.path.normpath(
-                            os.path.realpath(str(pathlib.Path(song_dir_norm) / name))
-                        )
-                        if (
-                            cand_norm.startswith(song_dir_prefix)
-                            and pathlib.Path(cand_norm).is_file()
-                        ):
-                            matched_url = self.media.media_url(cand_norm)
-                            break
-                    record[key] = matched_url
+            art_urls = desktop_sm.resolve_song_dir_art_urls(
+                song_dir_raw,
+                str(record.get("sm_text", "")),
+                self.media.media_url,
+            )
+            record.update(art_urls)
         return record
 
     def bootstrap_payload(self, *, token: str = "") -> dict[str, typing.Any]:

@@ -222,6 +222,116 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             )
             self.assertEqual(plain_info["cover_url"], "")
 
+            # Sibling StepMania jacket art is discovered when audio has no embedded cover.
+            sm_folder = tmp_p / "SANA MOLLETE NE ENTE"
+            sm_folder.mkdir()
+            sm_audio = sm_folder / "SANA MOLLETE NE ENTE.wav"
+            _write_wav(sm_audio)
+            sibling_jacket = sm_folder / "SANA MOLLETE NE ENTE-jacket.png"
+            sibling_jacket.write_bytes(b"\x89PNG\r\n\x1a\njacket")
+            (sm_folder / "SANA MOLLETE NE ENTE.sm").write_text(
+                "#TITLE:SANA MOLLETE NE ENTE;\n"
+                "#JACKET:SANA MOLLETE NE ENTE-jacket.png;\n"
+                "#MUSIC:SANA MOLLETE NE ENTE.wav;\n",
+                encoding="utf-8",
+            )
+            sib_info = desktop_state.inspect_track(
+                sm_audio, media_registry=reg, cache_dir=tmp_p
+            )
+            self.assertEqual(sib_info["title"], "SANA MOLLETE NE ENTE")
+            self.assertIn("?token=tok456", sib_info["cover_url"])
+            self.assertEqual(
+                reg.resolve(sib_info["cover_media_id"]), sibling_jacket.resolve()
+            )
+
+            # Embedded audio cover takes precedence over sibling jacket and skips
+            # Pass 3 dimension probing.
+            with (
+                mock.patch.object(
+                    desktop_state.audio_metadata,
+                    "read_audio_metadata",
+                    return_value=fake_meta,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_state.sm_media,
+                    "discover_sibling_media",
+                    autospec=True,
+                    side_effect=desktop_state.sm_media.discover_sibling_media,
+                ) as spy_sib,
+            ):
+                emb_info = desktop_state.inspect_track(
+                    sm_audio, media_registry=reg, cache_dir=tmp_p
+                )
+            self.assertTrue(emb_info["cover_url"])
+            self.assertNotEqual(
+                reg.resolve(emb_info["cover_media_id"]), sibling_jacket.resolve()
+            )
+            self.assertFalse(spy_sib.call_args.kwargs["probe_image_dimensions"])
+
+            # Non-image #JACKET, escaping symlinks, and in-dir symlink-to-non-image
+            # are never registered by inspect_track.
+            outside_art = tmp_p / "outside_secret.png"
+            outside_art.write_bytes(b"\x89PNGout")
+            sec_dir = tmp_p / "sec_song"
+            sec_dir.mkdir()
+            sec_audio = sec_dir / "sec.wav"
+            _write_wav(sec_audio)
+            (sec_dir / "sec.txt").write_text("not image", encoding="utf-8")
+            (sec_dir / "sec-jacket.png").symlink_to(outside_art)
+            (sec_dir / "fake_jacket.png").symlink_to(sec_dir / "sec.txt")
+            (sec_dir / "sec.sm").write_text(
+                "#MUSIC:sec.wav;\n#JACKET:fake_jacket.png;\n", encoding="utf-8"
+            )
+            sec_info = desktop_state.inspect_track(
+                sec_audio, media_registry=reg, cache_dir=tmp_p
+            )
+            self.assertEqual(sec_info["cover_url"], "")
+
+            # Defense-in-depth in inspect_track also rejects bad jacket paths (both
+            # escaping, in-dir non-image symlink, and OSError on resolve).
+            for bad_jacket in (outside_art, sec_dir / "fake_jacket.png"):
+                with mock.patch.object(
+                    desktop_state.sm_media,
+                    "discover_sibling_media",
+                    autospec=True,
+                    return_value=desktop_state.sm_media.SiblingMedia(jacket=bad_jacket),
+                ):
+                    dod_info = desktop_state.inspect_track(
+                        sec_audio, media_registry=reg, cache_dir=tmp_p
+                    )
+                self.assertEqual(dod_info["cover_url"], "")
+
+            real_resolve = pathlib.Path.resolve
+
+            def _fail_fake_jacket(
+                self_p: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                if self_p.name == "fake_jacket.png":
+                    raise OSError("loop")
+                return real_resolve(self_p, strict=strict)
+
+            with (
+                mock.patch.object(
+                    desktop_state.sm_media,
+                    "discover_sibling_media",
+                    autospec=True,
+                    return_value=desktop_state.sm_media.SiblingMedia(
+                        jacket=sec_dir / "fake_jacket.png"
+                    ),
+                ),
+                mock.patch.object(
+                    pathlib.Path,
+                    "resolve",
+                    autospec=True,
+                    side_effect=_fail_fake_jacket,
+                ),
+            ):
+                oserr_info = desktop_state.inspect_track(
+                    sec_audio, media_registry=reg, cache_dir=tmp_p
+                )
+            self.assertEqual(oserr_info["cover_url"], "")
+
             with self.assertRaises(FileNotFoundError):
                 desktop_state.inspect_track(tmp_p / "missing.wav")
             unsupported = tmp_p / "notes.txt"
@@ -316,7 +426,8 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
                         "saved": False,
                     }
                 )
-            self.assertIsNone(state.get_chart("prev0"))
+            self.assertIsNone(state.recent_charts.get("prev0"))
+            self.assertIsNotNone(state.get_chart("prev0"))
             self.assertIsNotNone(state.get_chart("prev13"))
             self.assertEqual(
                 len(state.recent_charts.list()), desktop_state.MAX_RECENT_CHARTS
@@ -507,6 +618,40 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             self.assertNotIn("sess17", pruned_ids)
             self.assertIsNone(state.get_chart("sess16"))
             self.assertIsNotNone(state.get_chart("sess17"))
+
+            # Batch items evicted past MAX_RECENT_CHARTS (12) remain discoverable
+            # via _session_charts and QueueManager without resurrecting into Recent,
+            # and prune_missing_charts also prunes deleted QueueManager items.
+            for idx in range(14):
+                b_dir = tmp_p / f"batch_{idx}"
+                b_dir.mkdir()
+                b_sm = b_dir / f"b{idx}.sm"
+                b_sm.write_text(
+                    f"#TITLE:Batch {idx};\n#BPMS:0=120;\n", encoding="utf-8"
+                )
+                state.record_chart(
+                    {
+                        "id": f"b{idx}",
+                        "title": f"Batch {idx}",
+                        "sm_path": str(b_sm),
+                        "song_dir": str(b_dir),
+                        "audio_path": str(keep_audio),
+                    }
+                )
+            self.assertEqual(len(state.recent_charts.list()), 12)
+            # b0 was evicted from Recent into _session_charts; get_chart still finds it.
+            self.assertIsNotNone(state.get_chart("b0"))
+            # Updating b0 does not resurrect it into recent_charts.
+            state.update_chart_record(
+                {
+                    "id": "b0",
+                    "title": "Batch 0 Edited",
+                    "sm_path": str(tmp_p / "batch_0" / "b0.sm"),
+                    "song_dir": str(tmp_p / "batch_0"),
+                    "audio_path": str(keep_audio),
+                }
+            )
+            self.assertNotIn("b0", [c["id"] for c in state.recent_charts.list()])
 
 
 if __name__ == "__main__":

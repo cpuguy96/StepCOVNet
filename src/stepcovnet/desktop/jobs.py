@@ -611,6 +611,22 @@ def execute_single_generation(
             and pathlib.Path(exported.background_path).is_file()
         ):
             bg_url = register_media(exported.background_path)
+        missing_art_keys = [
+            key
+            for key, val in (
+                ("cover_url", cover_url),
+                ("banner_url", banner_url),
+                ("bg_url", bg_url),
+            )
+            if not val
+        ]
+        if missing_art_keys:
+            folder_art = desktop_sm.resolve_song_dir_art_urls(
+                song_dir_str, sm_text, register_media, keys=missing_art_keys
+            )
+            cover_url = cover_url or folder_art.get("cover_url", "")
+            banner_url = banner_url or folder_art.get("banner_url", "")
+            bg_url = bg_url or folder_art.get("bg_url", "")
     else:
         song_dir_str = ""
         safe_stem = sm_format.sanitize_song_folder_name(resolved_title)
@@ -1226,6 +1242,63 @@ class QueueManager:
                 self._status = "idle"
         self._broadcast()
         return self.snapshot()
+
+    def get_completed_chart(self, chart_id: str) -> dict[str, typing.Any] | None:
+        """Return a copy of a completed batch item's chart matching ``chart_id``."""
+        with self._lock:
+            for item in self._items:
+                chart = item.get("chart")
+                if item.get("chart_id") == chart_id and isinstance(chart, dict):
+                    return dict(chart)
+        return None
+
+    def update_completed_chart(self, chart: dict[str, typing.Any]) -> bool:
+        """Sync an updated chart payload back into any matching batch item."""
+        chart_id = str(chart.get("id", "")).strip()
+        if not chart_id:
+            return False
+        updated = False
+        with self._lock:
+            for item in self._items:
+                if item.get("chart_id") == chart_id and isinstance(
+                    item.get("chart"), dict
+                ):
+                    item["chart"] = dict(chart)
+                    updated = True
+        if updated:
+            self._broadcast()
+        return updated
+
+    def discard_completed_chart(self, chart_id: str) -> None:
+        """Clear a deleted chart payload from matching batch items."""
+        changed = False
+        with self._lock:
+            for item in self._items:
+                if item.get("chart_id") == chart_id and item.get("chart") is not None:
+                    item["chart"] = None
+                    changed = True
+        if changed:
+            self._broadcast()
+
+    def prune_missing_completed_charts(
+        self,
+        exists_fn: collections.abc.Callable[
+            [collections.abc.Mapping[str, typing.Any]], bool
+        ],
+    ) -> list[str]:
+        """Clear completed batch items whose files no longer exist on disk."""
+        pruned_ids: list[str] = []
+        with self._lock:
+            for item in self._items:
+                chart = item.get("chart")
+                if isinstance(chart, dict) and not exists_fn(chart):
+                    item["chart"] = None
+                    pruned_ids.append(
+                        str(item.get("chart_id") or chart.get("id") or "")
+                    )
+        if pruned_ids:
+            self._broadcast()
+        return [cid for cid in pruned_ids if cid]
 
     def _run_loop(self, run_cancel_event: threading.Event) -> None:
         """Process queued items sequentially on a background worker thread."""

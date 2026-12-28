@@ -208,30 +208,69 @@ def _parse_bgchanges(
     return tuple(events), videos
 
 
+def _resolve_local_file_with_exts(
+    folder: pathlib.Path, rel_name: str, allowed_exts: frozenset[str]
+) -> pathlib.Path | None:
+    cand = _resolve_local_file(folder, rel_name)
+    if cand is None:
+        return None
+    try:
+        target = cand.resolve()
+        folder_resolved = folder.resolve()
+        if (
+            not target.is_file()
+            or not target.is_relative_to(folder_resolved)
+            or target.suffix.lower() not in allowed_exts
+        ):
+            return None
+    except OSError:
+        return None
+    return target
+
+
 def _find_reference_simfile(
     folder: pathlib.Path, audio_name: str
 ) -> pathlib.Path | None:
-    simfiles = sorted(
-        p
-        for p in folder.iterdir()
-        if p.is_file() and p.suffix.lower() in {".sm", ".ssc"}
-    )
+    folder_resolved = folder.resolve()
+    simfiles: list[pathlib.Path] = []
+    for p in sorted(folder.iterdir()):
+        try:
+            target = p.resolve()
+            if (
+                target.is_file()
+                and target.suffix.lower() in {".sm", ".ssc"}
+                and target.is_relative_to(folder_resolved)
+            ):
+                simfiles.append(target)
+        except OSError:
+            continue
     if not simfiles:
         return None
     audio_low = audio_name.lower()
+    stem_norm = _norm(pathlib.Path(audio_name).stem)
+    music_by_sf: dict[pathlib.Path, str] = {}
     for sf in simfiles:
         try:
             txt = sf.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         music = _extract_sm_tag(txt, "MUSIC").lower()
+        music_by_sf[sf] = music
         if music and music == audio_low:
             return sf
-    stem_norm = _norm(pathlib.Path(audio_name).stem)
     for sf in simfiles:
+        sf_music = music_by_sf.get(sf, "")
+        if sf_music and _norm(pathlib.Path(sf_music).stem) != stem_norm:
+            continue
         if _norm(sf.stem) == stem_norm:
             return sf
-    return simfiles[0] if len(simfiles) == 1 else None
+    if len(simfiles) == 1:
+        sole = simfiles[0]
+        sole_music = music_by_sf.get(sole, "")
+        if sole_music and _norm(pathlib.Path(sole_music).stem) != stem_norm:
+            return None
+        return sole
+    return None
 
 
 def _classify_image(path: pathlib.Path) -> str | None:
@@ -275,7 +314,11 @@ def _classify_image_by_size(path: pathlib.Path) -> str | None:
     return None
 
 
-def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
+def discover_sibling_media(
+    audio_path: str | pathlib.Path,
+    *,
+    probe_image_dimensions: bool = True,
+) -> SiblingMedia:
     """Discover sibling artwork and videos next to ``audio_path``.
 
     Prefers explicit tags from a sibling ``.sm``/``.ssc`` referencing the same
@@ -317,11 +360,21 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             artist = _extract_sm_tag(txt, "ARTIST")
             subtitle = _extract_sm_tag(txt, "SUBTITLE")
             genre = _extract_sm_tag(txt, "GENRE")
-            banner = _resolve_local_file(folder, _extract_sm_tag(txt, "BANNER"))
-            background = _resolve_local_file(folder, _extract_sm_tag(txt, "BACKGROUND"))
-            jacket = _resolve_local_file(folder, _extract_sm_tag(txt, "JACKET"))
-            cdtitle = _resolve_local_file(folder, _extract_sm_tag(txt, "CDTITLE"))
-            lyrics = _resolve_local_file(folder, _extract_sm_tag(txt, "LYRICSPATH"))
+            banner = _resolve_local_file_with_exts(
+                folder, _extract_sm_tag(txt, "BANNER"), IMAGE_EXTS
+            )
+            background = _resolve_local_file_with_exts(
+                folder, _extract_sm_tag(txt, "BACKGROUND"), IMAGE_EXTS
+            )
+            jacket = _resolve_local_file_with_exts(
+                folder, _extract_sm_tag(txt, "JACKET"), IMAGE_EXTS
+            )
+            cdtitle = _resolve_local_file_with_exts(
+                folder, _extract_sm_tag(txt, "CDTITLE"), IMAGE_EXTS
+            )
+            lyrics = _resolve_local_file_with_exts(
+                folder, _extract_sm_tag(txt, "LYRICSPATH"), LYRICS_EXTS
+            )
             off_raw = _extract_sm_tag(txt, "OFFSET")
             if off_raw:
                 try:
@@ -338,8 +391,16 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
             )
             videos.extend(bg_vids)
 
-    children = sorted(p for p in folder.iterdir() if p.is_file())
-    audio_count = sum(1 for p in children if p.suffix.lower() in AUDIO_EXTS)
+    folder_resolved = folder.resolve()
+    children: list[tuple[pathlib.Path, pathlib.Path]] = []
+    for p in sorted(folder.iterdir()):
+        try:
+            target = p.resolve()
+            if target.is_file() and target.is_relative_to(folder_resolved):
+                children.append((p, target))
+        except OSError:
+            continue
+    audio_count = sum(1 for _p, t in children if t.suffix.lower() in AUDIO_EXTS)
     dedicated_song_dir = audio_count <= 2
     stem_norm = _norm(src_audio.stem)
 
@@ -351,60 +412,62 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     assigned: set[pathlib.Path] = {
         p.resolve() for p in (banner, background, jacket, cdtitle) if p is not None
     }
-    unclassified_images: list[pathlib.Path] = []
-    for child in children:
-        ext = child.suffix.lower()
+    unclassified_images: list[tuple[pathlib.Path, pathlib.Path]] = []
+    for child, resolved_child in children:
+        ext = resolved_child.suffix.lower()
         if not _matches_song(child):
             continue
         if ext in VIDEO_EXTS:
-            if child not in videos:
-                videos.append(child)
+            if resolved_child not in videos:
+                videos.append(resolved_child)
         elif ext in LYRICS_EXTS:
             if lyrics is None:
-                lyrics = child
+                lyrics = resolved_child
         elif ext in IMAGE_EXTS:
-            resolved_child = child.resolve()
             if resolved_child in assigned:
                 continue
             role = _classify_image(child)
             if role == "banner" and banner is None:
-                banner = child
+                banner = resolved_child
                 assigned.add(resolved_child)
             elif role == "background" and background is None:
-                background = child
+                background = resolved_child
                 assigned.add(resolved_child)
             elif role == "jacket" and jacket is None:
-                jacket = child
+                jacket = resolved_child
                 assigned.add(resolved_child)
             elif role == "cdtitle" and cdtitle is None:
-                cdtitle = child
+                cdtitle = resolved_child
                 assigned.add(resolved_child)
             elif role is None:
-                unclassified_images.append(child)
+                unclassified_images.append((child, resolved_child))
 
     # Pass 3: StepMania TidyUpData dimension/aspect-ratio fallback for still-missing slots.
-    if unclassified_images and (banner is None or background is None or jacket is None):
+    if (
+        probe_image_dimensions
+        and unclassified_images
+        and (banner is None or background is None or jacket is None)
+    ):
         unclassified_images.sort(
-            key=lambda p: (
-                0 if (stem_norm and _norm(p.stem) == stem_norm) else 1,
-                p.name.lower(),
+            key=lambda pair: (
+                0 if (stem_norm and _norm(pair[0].stem) == stem_norm) else 1,
+                pair[0].name.lower(),
             )
         )
-        for child in unclassified_images:
+        for _child, resolved_child in unclassified_images:
             if banner is not None and background is not None and jacket is not None:
                 break
-            resolved_child = child.resolve()
             if resolved_child in assigned:
                 continue
-            role = _classify_image_by_size(child)
+            role = _classify_image_by_size(resolved_child)
             if role == "banner" and banner is None:
-                banner = child
+                banner = resolved_child
                 assigned.add(resolved_child)
             elif role == "background" and background is None:
-                background = child
+                background = resolved_child
                 assigned.add(resolved_child)
             elif role == "jacket" and jacket is None:
-                jacket = child
+                jacket = resolved_child
                 assigned.add(resolved_child)
 
     return SiblingMedia(

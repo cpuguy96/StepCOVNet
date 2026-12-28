@@ -93,6 +93,19 @@ function buildStages(activeJob: JobSnapshot | null): JobStageState[] {
   }));
 }
 
+export function resolveTrackCoverUrl(
+  stageState: "empty" | "loaded" | "generating" | "ready",
+  activeChart: ChartPayload | null,
+  track: TrackMetadata,
+): string {
+  if (stageState === "ready" && activeChart) {
+    return activeChart.song_dir
+      ? activeChart.cover_url || ""
+      : activeChart.cover_url || track.cover_url || "";
+  }
+  return track.cover_url || "";
+}
+
 export function StudioView({
   prefs,
   models,
@@ -266,36 +279,45 @@ export function StudioView({
             )}
           </div>
           {track ? (
-            <div className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0">
-              {track.cover_url ? (
-                <img
-                  src={withTokenQuery(track.cover_url)}
-                  alt=""
-                  className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                    <path d="M9 18V5l12-2v13" />
-                    <circle cx="6" cy="18" r="3" />
-                    <circle cx="18" cy="16" r="3" />
-                  </svg>
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-[#F8FAFC] truncate">
-                  {track.title || track.filename}
-                </div>
-                {track.artist?.trim() && (
-                  <div className="text-xs text-[#94A3B8] truncate">
-                    {track.artist}
+            (() => {
+              const trackCoverUrl = resolveTrackCoverUrl(
+                stageState,
+                activeChart,
+                track,
+              );
+              return (
+                <div className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0">
+                  {trackCoverUrl ? (
+                    <img
+                      src={withTokenQuery(trackCoverUrl)}
+                      alt=""
+                      className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <path d="M9 18V5l12-2v13" />
+                        <circle cx="6" cy="18" r="3" />
+                        <circle cx="18" cy="16" r="3" />
+                      </svg>
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-[#F8FAFC] truncate">
+                      {track.title || track.filename}
+                    </div>
+                    {track.artist?.trim() && (
+                      <div className="text-xs text-[#94A3B8] truncate">
+                        {track.artist}
+                      </div>
+                    )}
+                    <div className="text-xs sc-mono text-[#64748B] tabular-nums">
+                      {track.format.toUpperCase()} · {formatDurationSec(track.duration_sec)}
+                    </div>
                   </div>
-                )}
-                <div className="text-xs sc-mono text-[#64748B] tabular-nums">
-                  {track.format.toUpperCase()} · {formatDurationSec(track.duration_sec)}
                 </div>
-              </div>
-            </div>
+              );
+            })()
           ) : (
             <button
               type="button"
