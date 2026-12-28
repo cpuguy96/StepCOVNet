@@ -7,6 +7,7 @@ import LiveGenerator, {
   canAcceptUpload,
   getBusyStatusHint,
   getDropzoneUiState,
+  isGenerationActive,
   type GeneratedChartResult,
 } from "../src/components/LiveGenerator";
 import { selectStudioTrack } from "../src/components/StudioWidget";
@@ -17,6 +18,43 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(canAcceptUpload(true, false)).toBe(false);
     expect(canAcceptUpload(false, true)).toBe(false);
     expect(canAcceptUpload(true, true)).toBe(false);
+    expect(canAcceptUpload("idle", false)).toBe(true);
+    expect(canAcceptUpload("checking", false)).toBe(false);
+    expect(canAcceptUpload("verifying", false)).toBe(false);
+    expect(canAcceptUpload("generating", false)).toBe(false);
+  });
+
+  it("never claims generation is running before Turnstile verification is approved", () => {
+    expect(isGenerationActive("idle")).toBe(false);
+    expect(isGenerationActive("checking")).toBe(false);
+    expect(isGenerationActive("verifying")).toBe(false);
+    expect(isGenerationActive("generating")).toBe(true);
+
+    const checking = getDropzoneUiState("checking");
+    expect(checking.ariaDisabled).toBe(true);
+    expect(checking.headline).not.toMatch(/generat/i);
+    expect(checking.ctaLabel).not.toMatch(/generat/i);
+
+    const verifyingAuto = getDropzoneUiState("verifying", false);
+    expect(verifyingAuto.ariaDisabled).toBe(true);
+    expect(verifyingAuto.tabIndex).toBe(-1);
+    expect(verifyingAuto.headline).toContain("Verifying");
+    expect(verifyingAuto.headline).not.toMatch(/generat/i);
+    expect(verifyingAuto.ctaLabel).toBe("Verifying…");
+    expect(getBusyStatusHint(25, "verifying", false)).not.toContain(
+      "Waking up the cloud GPU",
+    );
+
+    const verifyingInteractive = getDropzoneUiState("verifying", true);
+    expect(verifyingInteractive.ariaDisabled).toBe(true);
+    expect(verifyingInteractive.headline).toContain("Verification needed");
+    expect(verifyingInteractive.ctaLabel).toBe("Waiting for verification…");
+    expect(getBusyStatusHint(25, "verifying", true)).toContain(
+      "security check above",
+    );
+    expect(getBusyStatusHint(25, "verifying", true)).not.toContain(
+      "Waking up the cloud GPU",
+    );
   });
 
   it("disables dropzone affordances and switches copy while busy", () => {

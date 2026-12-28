@@ -26,25 +26,87 @@ export interface LiveGeneratorProps {
   onInteractionNeeded?: () => void;
 }
 
-export function canAcceptUpload(busy: boolean, inFlight: boolean): boolean {
-  return !busy && !inFlight;
+export type UploadPhase = "idle" | "checking" | "verifying" | "generating";
+
+export function canAcceptUpload(
+  busyOrPhase: boolean | UploadPhase,
+  inFlight: boolean,
+): boolean {
+  const isBusy =
+    typeof busyOrPhase === "boolean" ? busyOrPhase : busyOrPhase !== "idle";
+  return !isBusy && !inFlight;
 }
 
-export function getBusyStatusHint(elapsedSec: number): string {
+export function isGenerationActive(phase: UploadPhase): boolean {
+  return phase === "generating";
+}
+
+export function getBusyStatusHint(
+  elapsedSec: number,
+  phase: UploadPhase = "generating",
+  needsVerificationInteraction = false,
+): string {
+  if (phase === "checking") {
+    return "Checking audio format and duration...";
+  }
+  if (phase === "verifying") {
+    return needsVerificationInteraction
+      ? "Complete the security check above to start uploading your song."
+      : "Completing quick security check before uploading...";
+  }
   if (elapsedSec >= 20) {
     return "Waking up the cloud GPU and building your chart... first run takes ~45-90s";
   }
   return "Usually 15-30s (up to ~1 min if waking up a cold cloud GPU)";
 }
 
-export function getDropzoneUiState(busy: boolean): {
+export function getDropzoneUiState(
+  busyOrPhase: boolean | UploadPhase,
+  needsVerificationInteraction = false,
+): {
   ariaDisabled: boolean;
   tabIndex: number;
   headline: string;
   subtext: string;
   ctaLabel: string;
 } {
-  if (busy) {
+  const phase: UploadPhase =
+    typeof busyOrPhase === "boolean"
+      ? busyOrPhase
+        ? "generating"
+        : "idle"
+      : busyOrPhase;
+
+  if (phase === "checking") {
+    return {
+      ariaDisabled: true,
+      tabIndex: -1,
+      headline: "Checking your audio…",
+      subtext: "Cancel below if you want to pick a different song.",
+      ctaLabel: "Checking…",
+    };
+  }
+  if (phase === "verifying") {
+    if (needsVerificationInteraction) {
+      return {
+        ariaDisabled: true,
+        tabIndex: -1,
+        headline: "Verification needed to upload",
+        subtext:
+          "Approve the security check above to start generating, or cancel below.",
+        ctaLabel: "Waiting for verification…",
+      };
+    }
+    return {
+      ariaDisabled: true,
+      tabIndex: -1,
+      headline: "Verifying before upload…",
+      subtext:
+        "Completing a quick security check before starting. Cancel below to pick a different song.",
+      ctaLabel: "Verifying…",
+    };
+  }
+  if (phase === "generating") {
     return {
       ariaDisabled: true,
       tabIndex: -1,
@@ -85,6 +147,7 @@ declare global {
           size?: "normal" | "flexible" | "compact";
           callback?: (token: string) => void;
           "before-interactive-callback"?: () => void;
+          "after-interactive-callback"?: () => void;
           "error-callback"?: () => void;
           "expired-callback"?: () => void;
           "timeout-callback"?: () => void;
@@ -174,7 +237,9 @@ export default function LiveGenerator({
   ]);
   const [statusLabel, setStatusLabel] = useState("Ready");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<UploadPhase>("idle");
+  const [needsVerificationInteraction, setNeedsVerificationInteraction] =
+    useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [readyResult, setReadyResult] = useState<GeneratedChartResult | null>(
     null,
@@ -184,19 +249,25 @@ export default function LiveGenerator({
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
 
-  useEffect(() => {
-    onBusyChange?.(busy);
-  }, [busy, onBusyChange]);
+  const busy = phase !== "idle";
+  const generating = isGenerationActive(phase);
 
   useEffect(() => {
-    if (!busy) return;
+    onBusyChange?.(generating);
+  }, [generating, onBusyChange]);
+
+  useEffect(() => {
+    if (!generating) {
+      setElapsedSec(0);
+      return;
+    }
     const started = Date.now();
     setElapsedSec(0);
     const id = window.setInterval(() => {
       setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [busy]);
+  }, [generating]);
 
   // Abort active polling on unmount
   useEffect(() => {
@@ -281,6 +352,7 @@ export default function LiveGenerator({
       let widgetId = "";
       const cleanup = () => {
         signal.removeEventListener("abort", onAbort);
+        setNeedsVerificationInteraction(false);
         if (widgetId) {
           const idToRemove = widgetId;
           widgetId = "";
@@ -326,8 +398,16 @@ export default function LiveGenerator({
           execution: "execute",
           callback: (token: string) => settleResolve(token),
           "before-interactive-callback": () => {
+            if (settled || signal.aborted) return;
+            setNeedsVerificationInteraction(true);
+            setStatusLabel("Verification required");
             onInteractionNeeded?.();
-            onStatusToast?.("Quick verification needed to start your upload.");
+            onStatusToast?.("Complete the security check to start uploading.");
+          },
+          "after-interactive-callback": () => {
+            if (settled || signal.aborted) return;
+            setNeedsVerificationInteraction(false);
+            setStatusLabel("Verifying…");
           },
           "error-callback": () =>
             settleReject(new Error("Bot verification failed. Please retry.")),
@@ -359,7 +439,8 @@ export default function LiveGenerator({
     abortRef.current = null;
     inFlightRef.current = false;
     setSelectedFile(null);
-    setBusy(false);
+    setPhase("idle");
+    setNeedsVerificationInteraction(false);
     setElapsedSec(0);
     setDragActive(false);
     setStages(["idle", "idle", "idle", "idle"]);
@@ -395,15 +476,15 @@ export default function LiveGenerator({
     setErrorMsg(null);
     setReadyResult(null);
     setSelectedFile(file);
-    setBusy(true);
+    setPhase("checking");
+    setNeedsVerificationInteraction(false);
     setStatusLabel("Checking audio…");
-    applyStageIndex(0);
+    setStages(["idle", "idle", "idle", "idle"]);
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     const cleanTitle = file.name.replace(/\.[^.]+$/, "");
-    const startedAt = performance.now();
 
     try {
       const dur = await probeAudioDuration(file);
@@ -416,9 +497,18 @@ export default function LiveGenerator({
         return;
       }
 
-      setStatusLabel("Generating…");
+      setPhase("verifying");
+      setStatusLabel("Verifying…");
       const turnstileToken = await obtainTurnstileToken(controller.signal);
       if (controller.signal.aborted) return;
+      if (!turnstileToken) {
+        throw new Error("Bot verification did not complete. Please retry.");
+      }
+
+      const startedAt = performance.now();
+      setPhase("generating");
+      setStatusLabel("Uploading…");
+      setStages(["queued", "queued", "queued", "queued"]);
 
       const headers: Record<string, string> = {
         "Content-Type": file.type || "application/octet-stream",
@@ -467,6 +557,7 @@ export default function LiveGenerator({
       }
 
       let transientErrors = 0;
+      setStatusLabel("Generating…");
       applyStageIndex(0);
 
       for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
@@ -577,7 +668,8 @@ export default function LiveGenerator({
       if (abortRef.current === controller) {
         abortRef.current = null;
         inFlightRef.current = false;
-        setBusy(false);
+        setNeedsVerificationInteraction(false);
+        setPhase("idle");
       }
     }
   };
@@ -616,18 +708,37 @@ export default function LiveGenerator({
     }
   };
 
-  const dropzoneUi = getDropzoneUiState(busy);
+  const dropzoneUi = getDropzoneUiState(phase, needsVerificationInteraction);
   const openFilePicker = () => {
-    if (!canAcceptUpload(busy, inFlightRef.current)) return;
+    if (!canAcceptUpload(phase, inFlightRef.current)) return;
     inputRef.current?.click();
   };
 
   return (
     <div>
       <div
-        ref={turnstileRef}
-        className="flex justify-center overflow-x-auto"
-      />
+        className={
+          phase === "verifying" && needsVerificationInteraction
+            ? "mb-4 rounded-xl border border-[#38BDF8]/40 bg-[#0A1122]/90 p-3.5 text-center space-y-2.5"
+            : ""
+        }
+      >
+        {phase === "verifying" && needsVerificationInteraction && (
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold text-[#F8FAFC]">
+              Complete security verification to upload
+            </div>
+            <div className="text-xs text-[#94A3B8]">
+              Your song will start uploading as soon as the check below is
+              approved.
+            </div>
+          </div>
+        )}
+        <div
+          ref={turnstileRef}
+          className="flex justify-center overflow-x-auto"
+        />
+      </div>
       <div className="space-y-4">
 
       {/* Drag & Drop Zone */}
@@ -644,7 +755,7 @@ export default function LiveGenerator({
         }}
         onDragOver={(e) => {
           e.preventDefault();
-          if (!canAcceptUpload(busy, inFlightRef.current)) {
+          if (!canAcceptUpload(phase, inFlightRef.current)) {
             if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
             return;
           }
@@ -654,7 +765,7 @@ export default function LiveGenerator({
         onDrop={(e) => {
           e.preventDefault();
           setDragActive(false);
-          if (!canAcceptUpload(busy, inFlightRef.current)) return;
+          if (!canAcceptUpload(phase, inFlightRef.current)) return;
           const file = e.dataTransfer.files?.[0];
           if (file) void submitFile(file);
         }}
@@ -674,7 +785,7 @@ export default function LiveGenerator({
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f && canAcceptUpload(busy, inFlightRef.current)) {
+            if (f && canAcceptUpload(phase, inFlightRef.current)) {
               void submitFile(f);
             }
             e.target.value = "";
@@ -726,12 +837,16 @@ export default function LiveGenerator({
             className={`sc-mono shrink-0 ${
               readyResult
                 ? "text-[#10B981] font-semibold"
-                : busy
-                  ? "text-[#3B82F6]"
-                  : "text-[#94A3B8]"
+                : phase === "verifying" && needsVerificationInteraction
+                  ? "text-[#FBBF24] font-semibold"
+                  : phase === "verifying" || phase === "checking"
+                    ? "text-[#7DD3FC]"
+                    : generating
+                      ? "text-[#3B82F6]"
+                      : "text-[#94A3B8]"
             }`}
           >
-            {busy && elapsedSec > 0
+            {generating && elapsedSec > 0
               ? `${statusLabel} ${elapsedSec}s`
               : statusLabel}
           </span>
@@ -768,7 +883,13 @@ export default function LiveGenerator({
 
         {busy && (
           <div className="flex items-center justify-between gap-3 text-xs text-[#94A3B8] pt-1">
-            <span>{getBusyStatusHint(elapsedSec)}</span>
+            <span>
+              {getBusyStatusHint(
+                elapsedSec,
+                phase,
+                needsVerificationInteraction,
+              )}
+            </span>
             <button
               type="button"
               onClick={resetProgress}
