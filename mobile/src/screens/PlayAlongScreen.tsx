@@ -342,51 +342,80 @@ export function PlayAlongScreen({
     song.id,
   ]);
 
-  const startPlaybackRun = useCallback(() => {
-    const audio = audioRef.current;
-    const nowMs = performance.now();
-    finishedRef.current = false;
-    releaseAllInputs();
-    gameStateRef.current = createGameState(notes);
-    reporterRef.current.reset();
-    resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
-    setResultsSummary(null);
-    setIsNewBest(false);
-    setHudAccuracy(100);
-    setHudCombo(0);
-    setProgressPct(0);
+  const startPlaybackRun = useCallback(
+    (reuseGestureStart = false) => {
+      const audio = audioRef.current;
+      const nowMs = performance.now();
+      finishedRef.current = false;
+      releaseAllInputs();
+      gameStateRef.current = createGameState(notes);
+      reporterRef.current.reset();
+      resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
+      setResultsSummary(null);
+      setIsNewBest(false);
+      setHudAccuracy(100);
+      setHudCombo(0);
+      setProgressPct(0);
 
-    const gen = ++audioUnlockGenRef.current;
-    if (audio) {
-      audio.pause();
-      try {
-        audio.currentTime = 0;
-      } catch {
-        // Ignore seek before metadata ready
-      }
-      audio.muted = false;
-    }
+      const gen = ++audioUnlockGenRef.current;
+      const isPriming =
+        reuseGestureStart && audio?.dataset.scUnlockState === "priming";
+      const alreadyGesturePlaying =
+        reuseGestureStart && audio?.dataset.scUnlockState === "playing";
 
-    if (leadInSec > 0.02) {
-      songTimeRef.current = -leadInSec;
-      leadInOffsetSecRef.current = -leadInSec;
-      leadInStartPerfRef.current = nowMs;
-      phaseRef.current = "leadin";
-      setPhase("leadin");
-    } else {
-      songTimeRef.current = 0;
-      phaseRef.current = "playing";
-      setPhase("playing");
-      if (audio) {
-        resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
-        void audio.play().catch(() => {
-          if (audioUnlockGenRef.current === gen && phaseRef.current === "playing") {
-            // Audio may still be buffering; rAF keeps ready
+      if (leadInSec > 0.02) {
+        if (audio && !isPriming) {
+          delete audio.dataset.scUnlockState;
+          audio.pause();
+          try {
+            audio.currentTime = 0;
+          } catch {
+            // Ignore seek before metadata ready
           }
-        });
+          audio.muted = false;
+        }
+        songTimeRef.current = -leadInSec;
+        leadInOffsetSecRef.current = -leadInSec;
+        leadInStartPerfRef.current = nowMs;
+        phaseRef.current = "leadin";
+        setPhase("leadin");
+      } else {
+        if (audio && alreadyGesturePlaying) {
+          // Consume the gesture-started playback without a redundant pause+seek+play stutter
+          delete audio.dataset.scUnlockState;
+          const startAt = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+          audio.muted = false;
+          songTimeRef.current = startAt;
+          phaseRef.current = "playing";
+          setPhase("playing");
+          resetSmoothAudioClock(smoothClockRef.current, startAt, nowMs, true);
+          return;
+        }
+        if (audio) {
+          delete audio.dataset.scUnlockState;
+          audio.pause();
+          try {
+            audio.currentTime = 0;
+          } catch {
+            // Ignore seek before metadata ready
+          }
+          audio.muted = false;
+        }
+        songTimeRef.current = 0;
+        phaseRef.current = "playing";
+        setPhase("playing");
+        if (audio) {
+          resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
+          void audio.play().catch(() => {
+            if (audioUnlockGenRef.current === gen && phaseRef.current === "playing") {
+              // Audio may still be buffering; rAF keeps ready
+            }
+          });
+        }
       }
-    }
-  }, [leadInSec, notes, releaseAllInputs]);
+    },
+    [leadInSec, notes, releaseAllInputs],
+  );
 
   const handlePause = useCallback(() => {
     const cur = phaseRef.current;
@@ -395,8 +424,12 @@ export function PlayAlongScreen({
     audioUnlockGenRef.current += 1;
     releaseAllInputs();
     const audio = audioRef.current;
-    if (audio && !audio.paused) {
-      audio.pause();
+    if (audio) {
+      delete audio.dataset.scUnlockState;
+      audio.muted = false;
+      if (!audio.paused) {
+        audio.pause();
+      }
     }
     phaseRef.current = "paused";
     setPhase("paused");
@@ -426,8 +459,9 @@ export function PlayAlongScreen({
     audioRef.current = audio;
     audio.setAttribute("playsinline", "true");
     audio.preload = "auto";
-    audio.muted = false;
     if (audio.dataset.scSrc !== song.audioUrl) {
+      delete audio.dataset.scUnlockState;
+      audio.muted = false;
       audio.src = song.audioUrl;
       audio.dataset.scSrc = song.audioUrl;
     }
@@ -439,11 +473,14 @@ export function PlayAlongScreen({
     };
     audio.addEventListener("ended", onEnded);
 
-    startPlaybackRun();
+    startPlaybackRun(true);
 
     return () => {
       audioUnlockGenRef.current += 1;
+      releaseAllInputs();
       audio.removeEventListener("ended", onEnded);
+      delete audio.dataset.scUnlockState;
+      audio.muted = false;
       audio.pause();
       if (ownsAudioRef.current) {
         audio.src = "";
@@ -609,6 +646,8 @@ export function PlayAlongScreen({
           setPhase("playing");
           resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
           if (audio) {
+            delete audio.dataset.scUnlockState;
+            audio.muted = false;
             try {
               audio.currentTime = 0;
             } catch {
@@ -909,7 +948,7 @@ export function PlayAlongScreen({
 
             <button
               type="button"
-              onClick={startPlaybackRun}
+              onClick={() => startPlaybackRun(false)}
               className="w-full h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[15px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <RestartIcon />
@@ -928,7 +967,7 @@ export function PlayAlongScreen({
                     aria-label="Decrease audio offset"
                     disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                     onClick={() => handleOffsetStep(-5)}
-                    className="min-w-[44px] h-10 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    className="min-w-[44px] h-11 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
                   >
                     -5
                   </button>
@@ -940,7 +979,7 @@ export function PlayAlongScreen({
                     aria-label="Increase audio offset"
                     disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                     onClick={() => handleOffsetStep(5)}
-                    className="min-w-[44px] h-10 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    className="min-w-[44px] h-11 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
                   >
                     +5
                   </button>
@@ -957,7 +996,7 @@ export function PlayAlongScreen({
                     aria-label="Decrease scroll speed"
                     disabled={scrollSpeed <= MIN_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                    className="min-w-[44px] h-10 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    className="min-w-[44px] h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
                   >
                     -
                   </button>
@@ -969,7 +1008,7 @@ export function PlayAlongScreen({
                     aria-label="Increase scroll speed"
                     disabled={scrollSpeed >= MAX_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                    className="min-w-[44px] h-10 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    className="min-w-[44px] h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
                   >
                     +
                   </button>
@@ -1009,7 +1048,7 @@ export function PlayAlongScreen({
           isNewBest={isNewBest}
           exporting={exporting}
           onApplySuggestedOffset={onApplySuggestedOffset}
-          onPlayAgain={startPlaybackRun}
+          onPlayAgain={() => startPlaybackRun(false)}
           onExportSm={() => void handleExportSm()}
           onExitLibrary={onExit}
         />

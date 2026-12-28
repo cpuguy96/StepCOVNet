@@ -70,6 +70,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const resumingRef = useRef<boolean>(false);
   const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUnlockTokenRef = useRef<number>(0);
   const launchCounterRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
@@ -358,16 +359,28 @@ export default function App() {
           parsed?.charts.find((c) => c.difficulty === config.difficulty) ??
           parsed?.charts[parsed.charts.length - 1];
         const leadIn = computeLeadInSec(chart);
+        const token = String(++audioUnlockTokenRef.current);
+        audio.dataset.scUnlockToken = token;
         if (leadIn <= 0.02) {
+          audio.dataset.scUnlockState = "playing";
           audio.muted = false;
-          void audio.play().catch(() => undefined);
+          void audio.play().catch(() => {
+            if (audio.dataset.scUnlockToken === token) {
+              delete audio.dataset.scUnlockState;
+            }
+          });
         } else {
-          // Grant gesture activation on the element while staying silent during lead-in
+          // Grant gesture activation on the element while staying silent during lead-in.
+          // PlayAlongScreen coordinates via scUnlockState so it never unmutes prematurely.
+          audio.dataset.scUnlockState = "priming";
           audio.muted = true;
           void audio
             .play()
             .then(() => {
-              if (audio.muted) {
+              if (
+                audio.dataset.scUnlockToken === token &&
+                audio.dataset.scUnlockState === "priming"
+              ) {
                 audio.pause();
                 try {
                   audio.currentTime = 0;
@@ -375,10 +388,14 @@ export default function App() {
                   // ignore
                 }
                 audio.muted = false;
+                delete audio.dataset.scUnlockState;
               }
             })
             .catch(() => {
-              audio.muted = false;
+              if (audio.dataset.scUnlockToken === token) {
+                audio.muted = false;
+                delete audio.dataset.scUnlockState;
+              }
             });
         }
       }
