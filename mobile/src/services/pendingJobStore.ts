@@ -4,6 +4,7 @@ import { base64ToUint8Array } from "@chart/SmPackager";
 import type { PendingJobRecord, UserSongMeta } from "../types/song";
 import {
   pollMobileJobUntilDone,
+  type CloudApiError,
   type CloudClientOptions,
   type JobPollResponse,
 } from "./cloudApi";
@@ -95,6 +96,16 @@ export async function finalizePendingJob(
   return savedMeta;
 }
 
+export function isTerminalPendingJobError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const apiErr = err as CloudApiError;
+  return (
+    apiErr.status === 404 ||
+    apiErr.status === 410 ||
+    (apiErr.status === undefined && apiErr.code === "server")
+  );
+}
+
 export async function resumePendingJob(
   record: PendingJobRecord,
   deps: {
@@ -122,11 +133,7 @@ export async function resumePendingJob(
     });
     return await finalizePendingJob(record, completed, { store, pending });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "";
-    if (
-      message !== "Cancelled" &&
-      (message.includes("failed") || message.includes("404") || message.includes("not found"))
-    ) {
+    if (isTerminalPendingJobError(err)) {
       await store.deletePendingAudio(record.localAudioPath);
       await pending.clear();
     }

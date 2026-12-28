@@ -146,4 +146,87 @@ describe("pendingJobStore", () => {
     expect(await env.pending.load()).toBeNull();
     expect(env.fileMap.has(audioPath)).toBe(false);
   });
+
+  it("preserves pending job and local audio on transient 503 and 429 poll errors", async () => {
+    const env = makeMemoryEnv();
+    const audioPath = await env.library.savePendingAudio(
+      "job-transient",
+      new Uint8Array([3, 4, 5]),
+      "mp3",
+    );
+    const record = {
+      jobId: "job-transient",
+      localAudioPath: audioPath,
+      audioFilename: "keep.mp3",
+      audioMimeType: "audio/mpeg",
+      audioSizeBytes: 3,
+      title: "Keep Track",
+      createdAt: 700,
+    };
+    await env.pending.save(record);
+
+    await expect(
+      resumePendingJob(record, {
+        store: env.library,
+        pending: env.pending,
+        sleepFn: async () => {},
+        maxAttempts: 3,
+        cloud: {
+          fetchImpl: (async () => new Response("Service Unavailable", { status: 503 })) as typeof fetch,
+        },
+      }),
+    ).rejects.toThrow("Status check failed (503).");
+
+    expect(await env.pending.load()).toEqual(record);
+    expect(env.fileMap.has(audioPath)).toBe(true);
+
+    await expect(
+      resumePendingJob(record, {
+        store: env.library,
+        pending: env.pending,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+        cloud: {
+          fetchImpl: (async () => new Response("Too Many Requests", { status: 429 })) as typeof fetch,
+        },
+      }),
+    ).rejects.toThrow("Status check failed (429).");
+
+    expect(await env.pending.load()).toEqual(record);
+    expect(env.fileMap.has(audioPath)).toBe(true);
+  });
+
+  it("clears pending job and local audio on terminal 404 response", async () => {
+    const env = makeMemoryEnv();
+    const audioPath = await env.library.savePendingAudio(
+      "job-gone",
+      new Uint8Array([7, 8]),
+      "wav",
+    );
+    const record = {
+      jobId: "job-gone",
+      localAudioPath: audioPath,
+      audioFilename: "gone.wav",
+      audioMimeType: "audio/wav",
+      audioSizeBytes: 2,
+      title: "Gone Track",
+      createdAt: 800,
+    };
+    await env.pending.save(record);
+
+    await expect(
+      resumePendingJob(record, {
+        store: env.library,
+        pending: env.pending,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+        cloud: {
+          fetchImpl: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
+        },
+      }),
+    ).rejects.toThrow("Status check failed (404).");
+
+    expect(await env.pending.load()).toBeNull();
+    expect(env.fileMap.has(audioPath)).toBe(false);
+  });
 });
