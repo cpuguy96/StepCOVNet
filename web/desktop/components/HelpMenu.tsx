@@ -4,22 +4,26 @@ import { Tooltip } from "./Tooltip";
 
 export interface HelpMenuProps {
   open: boolean;
+  logsOpen?: boolean;
   updateInfo: AppUpdateInfo | null;
   checkingUpdate: boolean;
   onToggle: () => void;
   onClose: () => void;
   onStartTour: () => void;
+  onToggleLogs?: () => void;
   onCheckUpdate: () => void;
   onOpenUpdate: (info: AppUpdateInfo) => void;
 }
 
 export function HelpMenu({
   open,
+  logsOpen = false,
   updateInfo,
   checkingUpdate,
   onToggle,
   onClose,
   onStartTour,
+  onToggleLogs,
   onCheckUpdate,
   onOpenUpdate,
 }: HelpMenuProps) {
@@ -59,7 +63,7 @@ export function HelpMenu({
 
   return (
     <div ref={containerRef} className="relative shrink-0">
-      <Tooltip side="bottom" disabled={open} content="Help, Quick Tour & Updates">
+      <Tooltip side="bottom" disabled={open} content="Help, Tour, Logs & Updates">
         <button
           type="button"
           aria-label="Help and updates"
@@ -111,6 +115,40 @@ export function HelpMenu({
               </div>
             </div>
           </button>
+
+          {onToggleLogs && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onToggleLogs();
+              }}
+              className="w-full px-3 py-2 text-left hover:bg-white/[0.06] flex items-start gap-2.5 cursor-pointer transition"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                className={`mt-0.5 shrink-0 ${logsOpen ? "text-[#34D399]" : "text-[#94A3B8]"}`}
+              >
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#F8FAFC]">
+                  {logsOpen ? "Hide Console Logs" : "Console Logs"}
+                </div>
+                <div className="text-[11px] text-[#94A3B8]">
+                  Live output &amp; diagnostics
+                </div>
+              </div>
+            </button>
+          )}
 
           <button
             type="button"

@@ -220,6 +220,13 @@ export function StudioView({
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
       {/* Left Rail: all studio controls directly in view, zero drawers */}
       <aside className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019]/75 p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
+        <fieldset
+          disabled={isGenerating}
+          aria-disabled={isGenerating}
+          className={`min-w-0 border-0 p-0 m-0 flex flex-col gap-4 transition-opacity ${
+            isGenerating ? "opacity-55 select-none" : ""
+          }`}
+        >
         {/* 1. Track */}
         <section data-walkthrough-target="track" className="space-y-2">
           <div className="flex items-center justify-between">
@@ -357,7 +364,7 @@ export function StudioView({
                   label={opt.label}
                   badge={
                     ready === true
-                      ? { text: "Ready offline", tone: "emerald" }
+                      ? { text: "Ready", tone: "emerald" }
                       : ready === false
                         ? { text: "Auto-downloads", tone: "cyan" }
                         : undefined
@@ -434,6 +441,26 @@ export function StudioView({
           >
             <span>{isGenerating ? "Generating…" : "Generate"}</span>
           </button>
+          {isGenerating && (
+            <div
+              role="note"
+              className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-[#94A3B8]"
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                aria-hidden="true"
+              >
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span>Options locked while generating</span>
+            </div>
+          )}
         </div>
 
         {/* 5. Collapsible Advanced overrides (Auto-save folder, Remember folder, BPM) */}
@@ -575,18 +602,20 @@ export function StudioView({
             </div>
           )}
         </section>
+        </fieldset>
       </aside>
 
       {/* Right Focal Stage */}
       <main
         onDragOver={(e) => {
           e.preventDefault();
-          setDragOver(true);
+          if (!isGenerating) setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragOver(false);
+          if (isGenerating) return;
           const file = e.dataTransfer.files[0];
           if (file) onDropTrackFile(file);
         }}
@@ -758,6 +787,7 @@ export function StudioView({
               titleSeed={track?.audio_path ?? activeJob.job_id}
               durationHintSec={track?.duration_sec ?? 0}
               sweepProgress={activeJob.progress}
+              progressLabel={activeJob.message || "Working…"}
             />
 
             <div className="space-y-2.5">
@@ -782,15 +812,6 @@ export function StudioView({
                 </span>
               </div>
 
-              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#38BDF8] transition-all duration-200"
-                  style={{
-                    width: `${Math.min(100, Math.round(Math.max(4, activeJob.progress * 100)))}%`,
-                  }}
-                />
-              </div>
-
               <div className="grid grid-cols-5 gap-2">
                 {stages.map((st) => {
                   const cls =
@@ -804,9 +825,25 @@ export function StudioView({
                   return (
                     <div
                       key={st.id}
-                      className={`px-2 py-2 rounded-xl border text-center text-xs font-medium truncate ${cls}`}
+                      className={`px-2 py-2 rounded-xl border text-center text-xs font-medium truncate inline-flex items-center justify-center gap-1 ${cls}`}
                     >
-                      {st.label}
+                      {st.status === "done" && (
+                        <svg
+                          width="11"
+                          height="11"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="shrink-0"
+                          aria-hidden="true"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                      <span className="truncate">{st.label}</span>
                     </div>
                   );
                 })}
@@ -819,6 +856,7 @@ export function StudioView({
           <div data-walkthrough-target="stage" className="max-w-4xl mx-auto space-y-3">
             <div className="sc-instrument rounded-2xl p-3 sm:p-4">
               <ChartPreviewer
+                chartId={activeChart.id}
                 title={activeChart.title}
                 smText={activeChart.sm_text}
                 audioUrl={withTokenQuery(activeChart.audio_url)}
@@ -843,22 +881,28 @@ export function StudioView({
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div
+              data-chart-footer="true"
+              className="rounded-2xl bg-[#0C1019] border border-white/[0.08] p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center gap-4 md:gap-5"
+            >
               <GrooveRadar
+                embedded
                 difficulty={selectedDifficultySummary}
                 playabilityErrors={activeChart.playability_errors ?? 0}
               />
-              <div className="min-w-0 flex flex-col">
-                <QuickPolish
-                  chart={activeChart}
-                  busy={polishBusy}
-                  onPolish={onPolish}
-                  onSaveChart={() => onSaveChart(activeChart)}
-                  onOpenFolder={() => onOpenFolder(activeChart)}
-                  onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
-                  onRegenerate={() => onRegenerateChart(activeChart)}
-                />
-              </div>
+              <div
+                aria-hidden="true"
+                className="h-px w-full md:h-20 md:w-px bg-white/[0.08] shrink-0"
+              />
+              <QuickPolish
+                chart={activeChart}
+                busy={polishBusy}
+                onPolish={onPolish}
+                onSaveChart={() => onSaveChart(activeChart)}
+                onOpenFolder={() => onOpenFolder(activeChart)}
+                onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
+                onRegenerate={() => onRegenerateChart(activeChart)}
+              />
             </div>
           </div>
         )}

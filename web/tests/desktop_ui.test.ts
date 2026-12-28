@@ -7,11 +7,15 @@ import {
   basename,
   buildAuthHeaders,
   canStartGeneration,
+  clearConsoleLogs,
   computeAdjustedOffsetSec,
   formatBytes,
   formatDurationSec,
+  formatHardwareLabel,
   formatOffsetMs,
+  formatVramUsage,
   getAppUpdateStatus,
+  getConsoleLogs,
   openExternalUrl,
   previewImageFile,
   removeInstalledModels,
@@ -28,6 +32,12 @@ import {
   buildRadarVertex,
   clampRadarValue,
 } from "../desktop/components/GrooveRadar";
+import {
+  ConsoleLogsDrawer,
+  filterConsoleEntries,
+  formatLogTimestamp,
+} from "../desktop/components/ConsoleLogsDrawer";
+import { EditChartModal } from "../desktop/components/EditChartModal";
 import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
 import { QuickPolish } from "../desktop/components/QuickPolish";
@@ -193,6 +203,34 @@ describe("Desktop API auth and guards", () => {
     expect(await openExternalUrl("https://stepcov.net/download")).toEqual({
       ok: true,
     });
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ entries: [], last_seq: 3, total: 0 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    expect(await getConsoleLogs(2)).toEqual({
+      entries: [],
+      last_seq: 3,
+      total: 0,
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/logs?after=2",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    expect(await clearConsoleLogs()).toEqual({ ok: true });
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "/api/logs/clear",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 
   it("formats Quick Polish offset math and path helpers accurately", () => {
@@ -210,10 +248,38 @@ describe("Desktop API auth and guards", () => {
     expect(formatBytes(2.5 * 1024 * 1024 * 1024)).toBe("2.50 GB");
     expect(formatDurationSec(125)).toBe("2:05");
     expect(formatLoadedPresetLabel("fast||")).toBe("Fast");
-    expect(formatLoadedPresetLabel("champion||")).toBe("Studio Best");
+    expect(formatLoadedPresetLabel("champion||")).toBe("Best");
     expect(formatLoadedPresetLabel("default||")).toBe("Fallback");
     expect(formatLoadedPresetLabel("custom|/a.pt|/b.pt")).toBe("Custom");
     expect(formatLoadedPresetLabel(null)).toBe("");
+
+    // Deduplicated hardware and VRAM formatting across CUDA, MPS, and CPU.
+    expect(
+      formatHardwareLabel(
+        { device_type: "cuda", device_name: "NVIDIA GeForce RTX 4090" },
+        { compact: true },
+      ),
+    ).toBe("CUDA · GeForce RTX 4090");
+    expect(
+      formatHardwareLabel(
+        { device_type: "cuda", device_name: "NVIDIA GeForce RTX 4090" },
+        { compact: false },
+      ),
+    ).toBe("CUDA · NVIDIA GeForce RTX 4090");
+    expect(
+      formatHardwareLabel({ device_type: "mps", device_name: "Apple Silicon (MPS)" }),
+    ).toBe("MPS · Apple Silicon");
+    expect(
+      formatHardwareLabel({ device_type: "cpu", device_name: "CPU" }),
+    ).toBe("CPU");
+    expect(
+      formatHardwareLabel({ device_type: "cpu", device_name: "CPU (forced)" }),
+    ).toBe("CPU · Forced");
+    expect(formatHardwareLabel(null)).toBe("CPU");
+    expect(formatVramUsage(0, 8192)).toBe("0 MB / 8.0 GB");
+    expect(formatVramUsage(256, 8192)).toBe("256 MB / 8.0 GB");
+    expect(formatVramUsage(2048, 8192)).toBe("2.0 GB / 8.0 GB");
+    expect(formatVramUsage(512, null)).toBe("512 MB");
   });
 });
 
@@ -326,7 +392,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(step3EmptyHtml).toContain("Preview, play &amp; save");
     expect(step3EmptyHtml).toContain("After generating, your chart opens right here");
-    expect(step3EmptyHtml).not.toContain("Play, sync &amp; save");
+    expect(step3EmptyHtml).not.toContain("Play, edit &amp; save");
 
     const step3LoadedHtml = renderToStaticMarkup(
       createElement(WalkthroughOverlay, {
@@ -351,9 +417,9 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onComplete: () => {},
       }),
     );
-    expect(step3Html).toContain("Play, sync &amp; save");
+    expect(step3Html).toContain("Play, edit &amp; save");
     expect(step3Html).toContain("4 / 4");
-    expect(step3Html).toContain("nudge Sync -5 / +5");
+    expect(step3Html).toContain("customize timing offset or artwork in Edit Info");
     expect(step3Html).toContain(">Back<");
     expect(step3Html).toContain(">Done<");
 
@@ -377,41 +443,78 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onToggle: () => {},
         onClose: () => {},
         onStartTour: () => {},
+        onToggleLogs: () => {},
         onCheckUpdate: () => {},
         onOpenUpdate: () => {},
       }),
     );
     expect(helpMenuHtml).toContain("Quick Tour");
+    expect(helpMenuHtml).toContain("Console Logs");
     expect(helpMenuHtml).toContain("Check for Updates");
     expect(helpMenuHtml).toContain("Get v2.1.2");
     expect(helpMenuHtml).toContain("v2.1.1");
   });
 
-  it("renders QuickPolish with a single Edit Info action, cover thumbnail, and clear tooltips", () => {
+  it("renders ConsoleLogsDrawer filters, copy/clear controls, and timestamp formatting", () => {
+    const sampleEntries = [
+      { seq: 1, ts: 1700000000, stream: "system", level: "info" as const, text: "Studio ready" },
+      { seq: 2, ts: 1700000005, stream: "stderr", level: "warning" as const, text: "Slow cache warning" },
+      { seq: 3, ts: 1700000010, stream: "stderr", level: "error" as const, text: "Traceback: failed" },
+    ];
+    expect(filterConsoleEntries(sampleEntries, "all", "")).toHaveLength(3);
+    expect(filterConsoleEntries(sampleEntries, "warnings", "")).toHaveLength(2);
+    expect(filterConsoleEntries(sampleEntries, "errors", "")).toHaveLength(1);
+    expect(filterConsoleEntries(sampleEntries, "all", "cache")).toHaveLength(1);
+    expect(formatLogTimestamp(0)).toBe("--:--:--");
+    expect(formatLogTimestamp(1700000000)).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+
+    const drawerHtml = renderToStaticMarkup(
+      createElement(ConsoleLogsDrawer, {
+        open: true,
+        entries: sampleEntries,
+        onClose: () => {},
+        onClear: () => {},
+        onCopySuccess: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain('role="region"');
+    expect(drawerHtml).toContain('aria-label="Console logs"');
+    expect(drawerHtml).toContain("Studio ready");
+    expect(drawerHtml).toContain("Traceback: failed");
+    expect(drawerHtml).toContain(">Copy<");
+    expect(drawerHtml).toContain(">Clear<");
+  });
+
+  it("renders QuickPolish with inline offset edit, Edit Info modal, and full metadata/artwork slots", () => {
+    const chartFixture = {
+      id: "c1",
+      title: "Zombie Maker",
+      artist: "Demo",
+      subtitle: "Remix",
+      genre: "Electronic",
+      credit: "StepCOVNet",
+      bpm: 140,
+      offset_sec: 0.015,
+      sample_start_sec: 30,
+      sample_length_sec: 15,
+      preset: "fast",
+      saved: false,
+      sm_path: "/tmp/song/song.sm",
+      sm_text: "",
+      audio_path: "/tmp/song/song.ogg",
+      audio_url: "/api/media/a1",
+      cover_url: "/api/media/cov1",
+      banner_url: "/api/media/ban1",
+      bg_url: "/api/media/bg1",
+      output_dir: "",
+      song_dir: "/tmp/song",
+      created_at: "2026-12-27T00:00:00Z",
+      difficulties: [],
+      playability_errors: 0,
+    };
     const html = renderToStaticMarkup(
       createElement(QuickPolish, {
-        chart: {
-          id: "c1",
-          title: "Zombie Maker",
-          artist: "Demo",
-          subtitle: "",
-          bpm: 140,
-          offset_sec: 0.015,
-          preset: "fast",
-          saved: false,
-          sm_path: "/tmp/song.sm",
-          sm_text: "",
-          audio_path: "/tmp/song.ogg",
-          audio_url: "/api/media/a1",
-          cover_url: "/api/media/cov1",
-          banner_url: "",
-          bg_url: "",
-          output_dir: "",
-          song_dir: "/tmp/song",
-          created_at: "2026-12-27T00:00:00Z",
-          difficulties: [],
-          playability_errors: 0,
-        },
+        chart: chartFixture,
         busy: false,
         onPolish: async () => {},
         onSaveChart: () => {},
@@ -422,28 +525,62 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(html).toContain(">Edit Info<");
     expect(html).not.toContain(">Edit<");
-    expect(html).toContain("/api/media/cov1");
-    expect(html).toContain("Shift arrows 5 ms later");
-    expect(html).toContain("Shift arrows 5 ms earlier");
+    // Sync lives solely inside Edit Chart Info modal (never duplicated outside).
+    expect(html).not.toContain(">Sync<");
     expect(html).toContain("Save playable song folder");
     expect(html).toContain("Export a shareable .zip archive");
+    expect(html).toContain("Generate a fresh chart for this track.");
+
+    const modalHtml = renderToStaticMarkup(
+      createElement(EditChartModal, {
+        open: true,
+        chart: chartFixture,
+        busy: false,
+        onClose: () => {},
+        onSave: async () => {},
+      }),
+    );
+    expect(modalHtml).toContain('role="dialog"');
+    expect(modalHtml).toContain('aria-label="Edit chart info"');
+    expect(modalHtml).toContain('aria-label="Chart genre"');
+    expect(modalHtml).not.toContain("Chart Credit");
+    expect(modalHtml).not.toContain('aria-label="Chart credit"');
+    expect(modalHtml).toContain('aria-label="Timing offset in milliseconds"');
+    expect(modalHtml).toContain('aria-label="Song preview start seconds"');
+    expect(modalHtml).toContain('aria-label="Song preview length seconds"');
+    expect(modalHtml).toContain("Cover / Jacket");
+    expect(modalHtml).toContain("Banner");
+    expect(modalHtml).toContain("Background");
+    expect(modalHtml).toContain("/api/media/bg1");
   });
 
   it("clarifies Fast vs Best quality presets and Models vs Cache storage in StudioView and ModelsView", () => {
     const modelsFixture = {
       hardware: {
-        device_type: "cpu",
-        device_name: "CPU",
-        cuda_available: false,
+        device_type: "cuda",
+        device_name: "NVIDIA GeForce RTX 4070",
+        cuda_available: true,
         mps_available: false,
         torch_version: "2.6.0",
         force_cpu: false,
-        nvidia_gpu_name: null,
+        nvidia_gpu_name: "NVIDIA GeForce RTX 4070",
         can_install_cuda: false,
         can_switch_to_cpu: false,
       },
-      session: { loaded: false, warm_preset: null, device: null, vram_mb: null },
-      disk: { app_root: "/tmp/app", models_bytes: 2_000_000_000, cache_bytes: 5_000_000 },
+      session: {
+        loaded: false,
+        warm_preset: null,
+        device: null,
+        vram_mb: 256,
+        vram_total_mb: 8192,
+      },
+      disk: {
+        app_root: "/tmp/app",
+        presets_bytes: 900_000_000,
+        encoders_bytes: 400_000_000,
+        models_bytes: 1_300_000_000,
+        cache_bytes: 5_000_000,
+      },
       mirror_url: "https://mirror.example",
       fallback_models_ready: false,
       presets: [
@@ -462,7 +599,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         },
         {
           key: "champion" as const,
-          label: "Studio Best",
+          label: "Best",
           available: true,
           ready: false,
           ready_file_count: 0,
@@ -571,8 +708,14 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsHtml).toContain("installer wheel cache");
     expect(modelsHtml).toContain("free GPU and RAM without deleting files");
     expect(modelsHtml).toContain("disabled:pointer-events-none");
-    expect(modelsHtml).toContain("Included with Studio Best");
-    expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Studio Best</);
+    expect(modelsHtml).toContain("Included with Best");
+    expect(modelsHtml).toContain(">Ready<");
+    expect(modelsHtml).not.toContain("Offline");
+    expect(modelsHtml).not.toContain("Studio Best");
+    expect(modelsHtml).toContain("Presets");
+    expect(modelsHtml).toContain("Audio Encoders");
+    expect(modelsHtml).toContain("VRAM 256 MB / 8.0 GB");
+    expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Best</);
     expect(modelsHtml).toContain(">Remove<");
     expect(modelsHtml).toContain(">Remove Models<");
     expect(modelsHtml).toContain('aria-label="Clear custom onset model"');
@@ -584,7 +727,13 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       createElement(ModelsView, {
         models: {
           ...modelsFixture,
-          disk: { app_root: "/tmp/app", models_bytes: 0, cache_bytes: 0 },
+          disk: {
+            app_root: "/tmp/app",
+            presets_bytes: 0,
+            encoders_bytes: 0,
+            models_bytes: 0,
+            cache_bytes: 0,
+          },
           presets: [
             {
               ...modelsFixture.presets[0],
@@ -806,6 +955,13 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(html).toContain("Waiting for previous run to stop…");
     expect(html).toContain("24%");
     expect(html).not.toContain("hidden sm:inline");
+    // Single progress bar (WaveformPlayer sweep with role="progressbar"), zero duplicate h-1.5 bar.
+    expect(html.match(/role="progressbar"/g)).toHaveLength(1);
+    expect(html).toContain('aria-valuenow="24"');
+    expect(html).not.toContain("h-1.5 rounded-full bg-white/[0.08]");
+    // Generation lockout disables the Studio options fieldset and surfaces lock notice.
+    expect(html).toContain('<fieldset disabled="" aria-disabled="true"');
+    expect(html).toContain("Options locked while generating");
 
     const queueHtml = renderToStaticMarkup(
       createElement(QueueView, {

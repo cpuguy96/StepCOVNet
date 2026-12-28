@@ -71,6 +71,7 @@ export interface WaveformPlayerProps {
   titleSeed: string;
   durationHintSec?: number;
   sweepProgress?: number | null;
+  progressLabel?: string;
   compact?: boolean;
 }
 
@@ -79,6 +80,7 @@ export function WaveformPlayer({
   titleSeed,
   durationHintSec = 0,
   sweepProgress = null,
+  progressLabel,
   compact = false,
 }: WaveformPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -200,6 +202,8 @@ export function WaveformPlayer({
   };
 
   const isSweep = sweepProgress !== null;
+  const progressPct = Math.round(effectiveProgress * 100);
+  const playheadIdx = Math.round(effectiveProgress * Math.max(0, peaks.length - 1));
 
   return (
     <div className={`rounded-xl bg-[#090D16] border border-white/[0.08] ${compact ? "p-3" : "p-4"}`}>
@@ -246,11 +250,12 @@ export function WaveformPlayer({
 
         <div
           ref={trackRef}
-          role={isSweep ? "img" : "slider"}
-          aria-label={isSweep ? "Processing waveform" : "Audio waveform scrubber"}
-          aria-valuemin={isSweep ? undefined : 0}
-          aria-valuemax={isSweep ? undefined : Math.round(duration)}
-          aria-valuenow={isSweep ? undefined : Math.round(currentTime)}
+          role={isSweep ? "progressbar" : "slider"}
+          aria-label={isSweep ? "Chart generation progress" : "Audio waveform scrubber"}
+          aria-valuemin={0}
+          aria-valuemax={isSweep ? 100 : Math.round(duration)}
+          aria-valuenow={isSweep ? progressPct : Math.round(currentTime)}
+          aria-valuetext={isSweep && progressLabel ? `${progressPct}% · ${progressLabel}` : undefined}
           tabIndex={isSweep ? undefined : 0}
           onPointerDown={handlePointerDown}
           onKeyDown={(e) => {
@@ -270,7 +275,7 @@ export function WaveformPlayer({
           {peaks.map((peak, idx) => {
             const barPos = idx / Math.max(1, peaks.length - 1);
             const active = barPos <= effectiveProgress;
-            const isPlayhead = Math.abs(barPos - effectiveProgress) < 0.025;
+            const isPlayhead = idx === playheadIdx && (effectiveProgress > 0 || isSweep);
             return (
               <div
                 key={idx}
@@ -280,7 +285,7 @@ export function WaveformPlayer({
                   className="w-full rounded-full transition-colors duration-100"
                   style={{
                     height: `${Math.round(peak * 92)}%`,
-                    backgroundColor: isPlayhead && effectiveProgress > 0
+                    backgroundColor: isPlayhead
                       ? "#F8FAFC"
                       : active
                         ? "#38BDF8"

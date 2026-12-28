@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatBytes } from "../api";
+import { formatBytes, formatHardwareLabel, formatVramUsage } from "../api";
 import type {
   AccelerationEvent,
   DesktopSettings,
@@ -13,7 +13,7 @@ export function formatLoadedPresetLabel(raw: string | null | undefined): string 
   if (!raw) return "";
   const base = raw.split("|")[0].trim().toLowerCase();
   if (base === "fast") return "Fast";
-  if (base === "champion") return "Studio Best";
+  if (base === "champion") return "Best";
   if (base === "default") return "Fallback";
   if (base === "custom") return "Custom";
   return base || "Custom";
@@ -96,7 +96,7 @@ export function ModelsView({
                   }}
                 />
                 <span className="text-sm font-semibold text-[#F8FAFC] truncate">
-                  {hw ? `${hw.device_type.toUpperCase()} · ${hw.device_name}` : "Hardware"}
+                  {hw ? formatHardwareLabel(hw, { compact: false }) : "Hardware"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs sc-mono text-[#94A3B8] tabular-nums">
@@ -104,9 +104,18 @@ export function ModelsView({
                 {detectedGpuShort && !hw?.cuda_available && (
                   <span className="text-[#7DD3FC]">GPU available: {detectedGpuShort}</span>
                 )}
-                {session?.vram_mb !== null && session?.vram_mb !== undefined && (
-                  <span>VRAM {Math.round(session.vram_mb)} MB</span>
-                )}
+                {hw?.device_type === "cuda" &&
+                  session?.vram_mb !== null &&
+                  session?.vram_mb !== undefined && (
+                    <Tooltip
+                      side="bottom"
+                      content="GPU memory reserved by StepCOVNet out of your GPU's total VRAM. Use Unload to release it."
+                    >
+                      <span>
+                        VRAM {formatVramUsage(session.vram_mb, session.vram_total_mb)}
+                      </span>
+                    </Tooltip>
+                  )}
                 <span>
                   {session?.warm_preset
                     ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
@@ -153,12 +162,17 @@ export function ModelsView({
                   side="bottom"
                   content="Run chart generation on your CPU instead of your GPU."
                 >
-                  <label className="inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] cursor-pointer select-none">
+                  <label
+                    className={`inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs text-[#E2E8F0] select-none ${
+                      busy ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
+                    }`}
+                  >
                     <input
                       type="checkbox"
+                      disabled={busy}
                       checked={settings.force_cpu}
                       onChange={(e) => onToggleForceCpu(e.target.checked)}
-                      className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB]"
+                      className="w-3.5 h-3.5 m-0 shrink-0 accent-[#2563EB] disabled:pointer-events-none"
                     />
                     <span>Force CPU</span>
                   </label>
@@ -260,7 +274,7 @@ export function ModelsView({
                           : "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
                       }`}
                     >
-                      {preset.ready ? "Offline ✓" : "Not Downloaded"}
+                      {preset.ready ? "Ready" : "Not Downloaded"}
                     </span>
                   </div>
 
@@ -342,10 +356,10 @@ export function ModelsView({
                             <Tooltip
                               side="top"
                               className="block"
-                              content="Shared with Studio Best. Remove Studio Best first to free these files."
+                              content="Shared with Best. Remove Best first to free these files."
                             >
                               <p className="py-1.5 text-center text-xs text-[#94A3B8]">
-                                Included with Studio Best
+                                Included with Best
                               </p>
                             </Tooltip>
                           );
@@ -447,8 +461,9 @@ export function ModelsView({
                 </div>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={onPickCustomOnset}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
                 >
                   Browse
                 </button>
@@ -456,9 +471,10 @@ export function ModelsView({
                   <Tooltip side="top" content="Clear custom onset model">
                     <button
                       type="button"
+                      disabled={busy}
                       aria-label="Clear custom onset model"
                       onClick={onClearCustomOnset}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
                     >
                       ×
                     </button>
@@ -474,8 +490,9 @@ export function ModelsView({
                 </div>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={onPickCustomArrow}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
                 >
                   Browse
                 </button>
@@ -483,9 +500,10 @@ export function ModelsView({
                   <Tooltip side="top" content="Clear custom arrow model">
                     <button
                       type="button"
+                      disabled={busy}
                       aria-label="Clear custom arrow model"
                       onClick={onClearCustomArrow}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
                     >
                       ×
                     </button>
@@ -498,7 +516,14 @@ export function ModelsView({
 
         {/* Storage Footprint */}
         {(() => {
+          const presetsBytes =
+            disk?.presets_bytes !== undefined
+              ? disk.presets_bytes
+              : (disk?.models_bytes ?? 0);
+          const encodersBytes = disk?.encoders_bytes ?? 0;
           const hasLocalModels = (disk?.models_bytes ?? 0) > 0;
+          const hasLocalPresets = presetsBytes > 0;
+          const hasLocalEncoders = encodersBytes > 0;
           const hasLocalCache = (disk?.cache_bytes ?? 0) > 0;
           const hasExternalReady = presets.some(
             (p) => p.ready && (p.removable_bytes ?? 0) === 0 && !p.shared_only,
@@ -508,20 +533,33 @@ export function ModelsView({
               <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
                 <Tooltip
                   side="top"
-                  content="Installed StepCOVNet models and audio encoders on disk (preserved when clearing cache)."
+                  content="Installed Fast / Best chart models in this app folder (preserved when clearing cache)."
                 >
                   <div>
-                    <span className="text-[#94A3B8] mr-2">Models</span>
+                    <span className="text-[#94A3B8] mr-2">Presets</span>
                     <span className="text-[#F8FAFC] font-semibold">
-                      {!hasLocalModels && hasExternalReady
+                      {!hasLocalPresets && hasExternalReady
                         ? "Outside app folder"
-                        : formatBytes(disk?.models_bytes ?? 0)}
+                        : formatBytes(presetsBytes)}
                     </span>
                   </div>
                 </Tooltip>
+                {hasLocalEncoders && (
+                  <Tooltip
+                    side="top"
+                    content="Shared beat tracker, stem separator, and audio encoder models downloaded for chart generation (preserved when clearing cache)."
+                  >
+                    <div>
+                      <span className="text-[#94A3B8] mr-2">Audio Encoders</span>
+                      <span className="text-[#F8FAFC] font-semibold">
+                        {formatBytes(encodersBytes)}
+                      </span>
+                    </div>
+                  </Tooltip>
+                )}
                 <Tooltip
                   side="top"
-                  content="Temporary song feature caches, previews, covers, and installer wheel cache (safe to clear; preserves models)."
+                  content="Temporary song feature caches, previews, covers, and installer wheel cache (capped at 1 GB; safe to clear without deleting models)."
                 >
                   <div>
                     <span className="text-[#94A3B8] mr-2">Cache</span>

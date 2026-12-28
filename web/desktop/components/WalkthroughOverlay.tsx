@@ -40,12 +40,12 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 3,
     target: "stage",
     title: "Preview, play & save",
-    hint: "After generating, your chart opens right here: Watch or Play Along (D F J K), nudge Sync -5 / +5, edit cover info, then Save a song folder or export a .ZIP.",
+    hint: "After generating, your chart opens right here: Watch or Play Along (D F J K), customize timing or artwork in Edit Info, then Save a song folder or export a .ZIP.",
     loadedStageHint:
-      "Once generation finishes, your chart opens right here: Watch or Play Along (D F J K), nudge Sync -5 / +5, edit cover info, then Save a song folder or export a .ZIP.",
-    readyTitle: "Play, sync & save",
+      "Once generation finishes, your chart opens right here: Watch or Play Along (D F J K), customize timing or artwork in Edit Info, then Save a song folder or export a .ZIP.",
+    readyTitle: "Play, edit & save",
     readyHint:
-      "Preview or Play Along right here, nudge Sync -5 / +5 if arrows feel early or late, edit cover info, then Save a playable song folder or export a .ZIP.",
+      "Preview or Play Along right here, customize timing offset or artwork in Edit Info, then Save a playable song folder or export a .ZIP.",
   },
 ];
 

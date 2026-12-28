@@ -1,0 +1,534 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  basename,
+  pickImageFileNative,
+  previewImageFile,
+  withTokenQuery,
+} from "../api";
+import type { ChartPayload, PolishPayload } from "../types";
+import { Tooltip } from "./Tooltip";
+
+export interface EditChartModalProps {
+  open: boolean;
+  chart: ChartPayload;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (payload: PolishPayload) => Promise<void>;
+}
+
+interface ArtSlotState {
+  stagedPath: string | null;
+  previewUrl: string | null;
+  cleared: boolean;
+}
+
+const EMPTY_ART: ArtSlotState = {
+  stagedPath: null,
+  previewUrl: null,
+  cleared: false,
+};
+
+export function EditChartModal({
+  open,
+  chart,
+  busy,
+  onClose,
+  onSave,
+}: EditChartModalProps) {
+  const [title, setTitle] = useState(chart.title);
+  const [artist, setArtist] = useState(chart.artist);
+  const [subtitle, setSubtitle] = useState(chart.subtitle);
+  const [genre, setGenre] = useState(chart.genre ?? "");
+  const [offsetMs, setOffsetMs] = useState(String(Math.round(chart.offset_sec * 1000)));
+  const [sampleStart, setSampleStart] = useState(
+    String(chart.sample_start_sec ?? 0),
+  );
+  const [sampleLength, setSampleLength] = useState(
+    String(chart.sample_length_sec ?? 15),
+  );
+  const [cover, setCover] = useState<ArtSlotState>(EMPTY_ART);
+  const [banner, setBanner] = useState<ArtSlotState>(EMPTY_ART);
+  const [bg, setBg] = useState<ArtSlotState>(EMPTY_ART);
+  const slotReqRef = useRef<{ cover: number; banner: number; bg: number }>({
+    cover: 0,
+    banner: 0,
+    bg: 0,
+  });
+
+  const hasSongDir = Boolean(
+    chart.song_dir &&
+      (!chart.output_dir || chart.song_dir.trim() !== chart.output_dir.trim()),
+  );
+
+  // Sync form state whenever the modal opens or switches to a different chart.
+  useEffect(() => {
+    if (!open) return;
+    slotReqRef.current.cover += 1;
+    slotReqRef.current.banner += 1;
+    slotReqRef.current.bg += 1;
+    setTitle(chart.title);
+    setArtist(chart.artist);
+    setSubtitle(chart.subtitle);
+    setGenre(chart.genre ?? "");
+    setOffsetMs(String(Math.round(chart.offset_sec * 1000)));
+    setSampleStart(String(chart.sample_start_sec ?? 0));
+    setSampleLength(String(chart.sample_length_sec ?? 15));
+    setCover(EMPTY_ART);
+    setBanner(EMPTY_ART);
+    setBg(EMPTY_ART);
+  }, [
+    open,
+    chart.id,
+    chart.title,
+    chart.artist,
+    chart.subtitle,
+    chart.genre,
+    chart.offset_sec,
+    chart.sample_start_sec,
+    chart.sample_length_sec,
+  ]);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, busy, onClose]);
+
+  if (!open) return null;
+
+  const pickArtSlot = async (
+    slotKey: "cover" | "banner" | "bg",
+    dialogTitle: string,
+    setter: (next: ArtSlotState) => void,
+  ) => {
+    try {
+      const picked = await pickImageFileNative(dialogTitle);
+      if (!picked) return;
+      const reqId = ++slotReqRef.current[slotKey];
+      setter({ stagedPath: picked, previewUrl: null, cleared: false });
+      try {
+        const res = await previewImageFile(picked);
+        if (slotReqRef.current[slotKey] === reqId && res.url) {
+          setter({ stagedPath: picked, previewUrl: res.url, cleared: false });
+        }
+      } catch {
+        // Keep filename staged even if preview fetch fails
+      }
+    } catch {
+      // Ignore if native picker is unavailable
+    }
+  };
+
+  const resetArtSlot = (
+    slotKey: "cover" | "banner" | "bg",
+    setter: (next: ArtSlotState) => void,
+    next: ArtSlotState,
+  ) => {
+    slotReqRef.current[slotKey] += 1;
+    setter(next);
+  };
+
+  const nudgeOffset = (delta: number) => {
+    const cur = Number.parseFloat(offsetMs);
+    const base = Number.isFinite(cur) ? cur : Math.round(chart.offset_sec * 1000);
+    setOffsetMs(String(Math.round(base + delta)));
+  };
+
+  const handleSubmit = async () => {
+    const parsedOffsetMs = Number.parseFloat(offsetMs);
+    const initialOffsetMs = Math.round(chart.offset_sec * 1000);
+    const parsedSampleStart = Number.parseFloat(sampleStart);
+    const parsedSampleLength = Number.parseFloat(sampleLength);
+
+    const payload: PolishPayload = {
+      title: title.trim() || chart.title,
+      artist: artist.trim(),
+      subtitle: subtitle.trim(),
+      genre: genre.trim(),
+    };
+    if (
+      Number.isFinite(parsedOffsetMs) &&
+      Math.round(parsedOffsetMs) !== initialOffsetMs
+    ) {
+      payload.offset_sec = Math.round(parsedOffsetMs) / 1000;
+    }
+    if (Number.isFinite(parsedSampleStart) && parsedSampleStart >= 0) {
+      payload.sample_start_sec = parsedSampleStart;
+    }
+    if (Number.isFinite(parsedSampleLength) && parsedSampleLength > 0) {
+      payload.sample_length_sec = parsedSampleLength;
+    }
+    if (cover.stagedPath) payload.cover_image_path = cover.stagedPath;
+    else if (cover.cleared) payload.clear_cover = true;
+
+    if (banner.stagedPath) payload.banner_image_path = banner.stagedPath;
+    else if (banner.cleared) payload.clear_banner = true;
+
+    if (bg.stagedPath) payload.bg_image_path = bg.stagedPath;
+    else if (bg.cleared) payload.clear_bg = true;
+
+    try {
+      await onSave(payload);
+      onClose();
+    } catch {
+      // Keep dialog open so the user can fix or retry
+    }
+  };
+
+  const artSlots: ReadonlyArray<{
+    key: "cover" | "banner" | "bg";
+    label: string;
+    hint: string;
+    dialogTitle: string;
+    currentUrl: string | null;
+    state: ArtSlotState;
+    setter: (next: ArtSlotState) => void;
+    thumbClass: string;
+  }> = [
+    {
+      key: "cover",
+      label: "Cover / Jacket",
+      hint: "Square song-list jacket",
+      dialogTitle: "Select Cover Image",
+      currentUrl: chart.cover_url,
+      state: cover,
+      setter: setCover,
+      thumbClass: "w-11 h-11",
+    },
+    {
+      key: "banner",
+      label: "Banner",
+      hint: "Wide song-wheel & header banner",
+      dialogTitle: "Select Banner Image",
+      currentUrl: chart.banner_url,
+      state: banner,
+      setter: setBanner,
+      thumbClass: "w-16 h-9",
+    },
+    {
+      key: "bg",
+      label: "Background",
+      hint: "Full-stage image behind arrows",
+      dialogTitle: "Select Background Image",
+      currentUrl: chart.bg_url,
+      state: bg,
+      setter: setBg,
+      thumbClass: "w-16 h-9",
+    },
+  ];
+
+  const dialog = (
+    <div
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-[#03050A]/75 backdrop-blur-sm"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Edit chart info"
+        className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden"
+      >
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
+            <p className="text-[11px] text-[#94A3B8]">
+              Updates the chart metadata, timing offset, and artwork in place.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label="Close edit chart info"
+            onClick={onClose}
+            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-sm text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-5 py-4 space-y-5">
+          {/* 1. Track Info */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-medium text-[#94A3B8]">Song Metadata</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Title</span>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Title"
+                  aria-label="Chart title"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Artist</span>
+                <input
+                  type="text"
+                  value={artist}
+                  onChange={(e) => setArtist(e.target.value)}
+                  placeholder="Artist"
+                  aria-label="Chart artist"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Subtitle</span>
+                <input
+                  type="text"
+                  value={subtitle}
+                  onChange={(e) => setSubtitle(e.target.value)}
+                  placeholder="Subtitle (optional)"
+                  aria-label="Chart subtitle"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Genre</span>
+                <input
+                  type="text"
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  placeholder="Genre (optional)"
+                  aria-label="Chart genre"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* 2. Timing & Song-Select Preview */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-medium text-[#94A3B8]">Timing &amp; Song Preview</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Tooltip
+                  side="top"
+                  className="inline-flex"
+                  content="StepMania #OFFSET in milliseconds. Increase (+) for earlier arrows, decrease (-) for later arrows."
+                >
+                  <label htmlFor="edit-chart-offset" className="text-[11px] text-[#94A3B8]">
+                    Offset (ms)
+                  </label>
+                </Tooltip>
+                <div className="flex items-center rounded-lg border border-white/[0.12] bg-[#06080C] overflow-hidden h-8">
+                  <button
+                    type="button"
+                    aria-label="Decrease offset by 5 ms"
+                    onClick={() => nudgeOffset(-5)}
+                    className="px-2 h-full text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition"
+                  >
+                    -5
+                  </button>
+                  <input
+                    id="edit-chart-offset"
+                    type="number"
+                    step="1"
+                    value={offsetMs}
+                    onChange={(e) => setOffsetMs(e.target.value)}
+                    aria-label="Timing offset in milliseconds"
+                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#38BDF8] font-semibold tabular-nums focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase offset by 5 ms"
+                    onClick={() => nudgeOffset(5)}
+                    className="px-2 h-full text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition"
+                  >
+                    +5
+                  </button>
+                </div>
+              </div>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Preview Start (s)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  value={sampleStart}
+                  onChange={(e) => setSampleStart(e.target.value)}
+                  aria-label="Song preview start seconds"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-[#94A3B8]">Preview Length (s)</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={sampleLength}
+                  onChange={(e) => setSampleLength(e.target.value)}
+                  aria-label="Song preview length seconds"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* 3. Artwork (Cover, Banner, Background) */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium text-[#94A3B8]">Artwork</h3>
+              {!hasSongDir && (
+                <span className="text-[11px] text-[#94A3B8]">
+                  Requires song folder export
+                </span>
+              )}
+            </div>
+            <div className="space-y-2">
+              {artSlots.map((slot) => {
+                const activeUrl = slot.state.cleared
+                  ? ""
+                  : slot.state.stagedPath
+                    ? slot.state.previewUrl
+                      ? withTokenQuery(slot.state.previewUrl)
+                      : ""
+                    : slot.currentUrl
+                      ? withTokenQuery(slot.currentUrl)
+                      : "";
+                const hasExistingOrStaged = Boolean(
+                  !slot.state.cleared && (slot.state.stagedPath || slot.currentUrl),
+                );
+                const statusText = slot.state.cleared
+                  ? "Will be removed on save"
+                  : slot.state.stagedPath
+                    ? basename(slot.state.stagedPath)
+                    : slot.currentUrl
+                      ? "Current image"
+                      : "None";
+
+                return (
+                  <div
+                    key={slot.key}
+                    className="flex items-center gap-3 p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
+                  >
+                    {activeUrl ? (
+                      <img
+                        src={activeUrl}
+                        alt={`${slot.label} preview`}
+                        className={`${slot.thumbClass} rounded-md object-cover border border-white/[0.12] shrink-0`}
+                      />
+                    ) : (
+                      <div
+                        className={`${slot.thumbClass} rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#64748B] shrink-0`}
+                      >
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          aria-hidden="true"
+                        >
+                          <rect x="3" y="3" width="18" height="18" rx="2" />
+                          <circle cx="8.5" cy="8.5" r="1.5" />
+                          <polyline points="21 15 16 10 5 21" />
+                        </svg>
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-[#F8FAFC]">
+                        {slot.label}
+                      </div>
+                      <div className="text-[11px] text-[#94A3B8] truncate">
+                        {statusText} · {slot.hint}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy || !hasSongDir}
+                        onClick={() =>
+                          void pickArtSlot(slot.key, slot.dialogTitle, slot.setter)
+                        }
+                        className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8] text-xs text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                      >
+                        {hasExistingOrStaged ? "Change" : "Choose"}
+                      </button>
+                      {slot.state.stagedPath || slot.state.cleared ? (
+                        <Tooltip side="top" content={`Revert ${slot.label.toLowerCase()} change`}>
+                          <button
+                            type="button"
+                            aria-label={`Revert ${slot.label}`}
+                            onClick={() =>
+                              resetArtSlot(slot.key, slot.setter, EMPTY_ART)
+                            }
+                            className="h-7 px-2 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white cursor-pointer transition"
+                          >
+                            Undo
+                          </button>
+                        </Tooltip>
+                      ) : slot.currentUrl && hasSongDir ? (
+                        <Tooltip side="top" content={`Remove ${slot.label.toLowerCase()}`}>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${slot.label}`}
+                            disabled={busy}
+                            onClick={() =>
+                              resetArtSlot(slot.key, slot.setter, {
+                                stagedPath: null,
+                                previewUrl: null,
+                                cleared: true,
+                              })
+                            }
+                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                          >
+                            ×
+                          </button>
+                        </Tooltip>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-white/[0.08] bg-[#090D16] flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="h-8 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSubmit()}
+            className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Save Changes"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (typeof document !== "undefined") {
+    return createPortal(dialog, document.body);
+  }
+  return dialog;
+}

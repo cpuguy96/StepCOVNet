@@ -75,6 +75,7 @@ const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export default function ChartPreviewer({
+  chartId,
   title,
   smText,
   audioUrl,
@@ -100,6 +101,7 @@ export default function ChartPreviewer({
   onSelectTrack,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
+  const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
   const [selectedDiff, setSelectedDiff] =
     useState<DifficultyName>(defaultDifficulty);
   const [internalMode, setInternalMode] = useState<StudioPlayMode>("watch");
@@ -160,7 +162,7 @@ export default function ChartPreviewer({
     [Set<string>, Set<string>, Set<string>, Set<string>]
   >([new Set(), new Set(), new Set(), new Set()]);
   const isMountedRef = useRef<boolean>(true);
-  const lastTrackKeyRef = useRef<string>(`${audioUrl}\0${smText}`);
+  const lastTrackKeyRef = useRef<string>(trackResetKey);
   const lastAudioUrlRef = useRef<string>(audioUrl);
   const playIntentRef = useRef<number>(0);
   const fadeRafRef = useRef<number>(0);
@@ -896,8 +898,7 @@ export default function ChartPreviewer({
 
   // Rebuild game state whenever chart changes (Watch keeps timestamp; Play Along resets cleanly to start via handleSelectDifficulty)
   useEffect(() => {
-    const trackKey = `${audioUrl}\0${smText}`;
-    const isTrackChange = lastTrackKeyRef.current !== trackKey;
+    const isTrackChange = lastTrackKeyRef.current !== trackResetKey;
     gameStateRef.current = createGameState(activeChart?.notes ?? []);
     if (!isTrackChange) {
       const parkedAtStart =
@@ -920,8 +921,7 @@ export default function ChartPreviewer({
     }
   }, [
     activeChart,
-    audioUrl,
-    smText,
+    trackResetKey,
     getEffectiveResetTime,
     parkAtStart,
     releaseAllInputs,
@@ -971,7 +971,7 @@ export default function ChartPreviewer({
     const expectedIntent = bumpPlayIntent();
     wantAudioPlayingRef.current = false;
     const audioUrlChanged = lastAudioUrlRef.current !== audioUrl;
-    lastTrackKeyRef.current = `${audioUrl}\0${smText}`;
+    lastTrackKeyRef.current = trackResetKey;
     lastAudioUrlRef.current = audioUrl;
 
     const audio = audioRef.current;
@@ -1019,7 +1019,7 @@ export default function ChartPreviewer({
     renderFrameRef.current();
   }, [
     audioUrl,
-    smText,
+    trackResetKey,
     attemptAutoplay,
     bumpPlayIntent,
     clearPreRoll,

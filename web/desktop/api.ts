@@ -3,8 +3,11 @@ import type {
   AppUpdateInfo,
   BootstrapPayload,
   ChartPayload,
+  ConsoleLogEntry,
+  ConsoleLogsSnapshot,
   DesktopPrefs,
   DesktopSettings,
+  HardwareInfo,
   JobSnapshot,
   ModelDownloadEvent,
   ModelsOverview,
@@ -347,6 +350,37 @@ export function openExternalUrl(url: string): Promise<{ ok: boolean }> {
   });
 }
 
+export function getConsoleLogs(afterSeq: number = 0): Promise<ConsoleLogsSnapshot> {
+  const qs = afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "";
+  return apiRequest<ConsoleLogsSnapshot>(`/api/logs${qs}`);
+}
+
+export function clearConsoleLogs(): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>("/api/logs/clear", { method: "POST" });
+}
+
+export function subscribeConsoleLogEvents(
+  onSnapshot: (snap: ConsoleLogsSnapshot) => void,
+  onEntry: (entry: ConsoleLogEntry) => void,
+  onCleared: () => void,
+  onError?: () => void,
+): () => void {
+  return subscribeSse<unknown>(
+    "/api/logs/events",
+    ["snapshot", "log", "cleared"],
+    (data, eventName) => {
+      if (eventName === "snapshot") {
+        onSnapshot(data as ConsoleLogsSnapshot);
+      } else if (eventName === "log") {
+        onEntry(data as ConsoleLogEntry);
+      } else if (eventName === "cleared") {
+        onCleared();
+      }
+    },
+    onError,
+  );
+}
+
 export function subscribeSse<T>(
   url: string,
   eventNames: readonly string[],
@@ -487,7 +521,9 @@ export async function pickModelFileNative(): Promise<string | null> {
   return res.path?.trim() ? res.path : null;
 }
 
-export async function pickImageFileNative(): Promise<string | null> {
+export async function pickImageFileNative(
+  title: string = "Select Cover Image",
+): Promise<string | null> {
   const api = getNativeApi();
   if (api?.pick_image_file) {
     const res = await api.pick_image_file();
@@ -495,7 +531,7 @@ export async function pickImageFileNative(): Promise<string | null> {
   }
   const res = await apiRequest<{ path: string }>("/api/dialogs/pick-file", {
     method: "POST",
-    body: { kind: "image", title: "Select Cover Image" },
+    body: { kind: "image", title },
   });
   return res.path?.trim() ? res.path : null;
 }
@@ -578,4 +614,47 @@ export function formatDurationSec(sec: number): string {
 /** Pure helper: Studio generation only requires a track (output folder optional). */
 export function canStartGeneration(trackPath: string): boolean {
   return trackPath.trim().length > 0;
+}
+
+/** Pure helper: deduplicate hardware device label prefixes across CUDA, MPS, and CPU. */
+export function formatHardwareLabel(
+  hardware: Pick<HardwareInfo, "device_type" | "device_name"> | null | undefined,
+  options: { compact?: boolean } = {},
+): string {
+  if (!hardware) return "CPU";
+  const typeUpper = (hardware.device_type || "cpu").trim().toUpperCase();
+  const rawName = (hardware.device_name || "").trim();
+  if (typeUpper === "CPU") {
+    if (!rawName || rawName.toUpperCase() === "CPU") return "CPU";
+    if (/^cpu\s*\(forced\)$/i.test(rawName)) return "CPU · Forced";
+    return rawName.replace(/^CPU\s*[:·-]\s*/i, "CPU · ");
+  }
+  if (typeUpper === "MPS") {
+    const stripped = rawName.replace(/\s*\(MPS\)\s*$/i, "").trim();
+    return stripped ? `MPS · ${stripped}` : "MPS";
+  }
+  if (!rawName || rawName.toUpperCase() === typeUpper) {
+    return typeUpper;
+  }
+  const displayName = options.compact
+    ? rawName.replace(/^NVIDIA\s+/i, "")
+    : rawName;
+  return `${typeUpper} · ${displayName}`;
+}
+
+/** Pure helper: format GPU VRAM used/total cleanly (MB below 1 GB, GB at/above 1 GB). */
+export function formatVramUsage(
+  usedMb: number | null | undefined,
+  totalMb: number | null | undefined,
+): string {
+  const fmt = (mb: number): string => {
+    if (!Number.isFinite(mb) || mb <= 0) return "0 MB";
+    if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+    return `${Math.round(mb)} MB`;
+  };
+  const used = fmt(usedMb ?? 0);
+  if (totalMb !== null && totalMb !== undefined && Number.isFinite(totalMb) && totalMb > 0) {
+    return `${used} / ${fmt(totalMb)}`;
+  }
+  return used;
 }

@@ -168,20 +168,16 @@ export function WalkthroughStagePreview() {
           </div>
         </div>
 
-        {/* Bottom polish & export bar preview */}
+        {/* Bottom unified chart stats & export dock preview */}
         <div
           aria-hidden="true"
           className="rounded-xl bg-[#06080C] border border-white/[0.08] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
         >
-          <div className="inline-flex items-center gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">Sync</span>
-            <div className="inline-flex items-center rounded-lg border border-white/[0.1] bg-[#0C1019] text-xs sc-mono">
-              <span className="px-2 py-1 text-[#CBD5E1]">-5</span>
-              <span className="px-2 py-1 text-[#38BDF8] font-semibold border-x border-white/[0.08]">
-                +0 ms
-              </span>
-              <span className="px-2 py-1 text-[#CBD5E1]">+5</span>
-            </div>
+          <div className="inline-flex items-center gap-2 text-xs">
+            <span className="font-semibold text-[#FF3B5C]">Hard 8</span>
+            <span className="px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[11px] sc-mono text-[#34D399]">
+              0 errors
+            </span>
           </div>
 
           <div className="flex items-center gap-2 text-xs font-medium">

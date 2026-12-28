@@ -51,11 +51,14 @@ export interface HardwareInfo {
 export interface SessionInfo {
   warm_preset: string | null;
   vram_mb: number | null;
+  vram_total_mb?: number | null;
   loaded: boolean;
 }
 
 export interface DiskInfo {
   app_root: string;
+  presets_bytes?: number;
+  encoders_bytes?: number;
   models_bytes: number;
   cache_bytes: number;
 }
@@ -102,8 +105,12 @@ export interface ChartPayload {
   title: string;
   artist: string;
   subtitle: string;
+  genre?: string;
+  credit?: string;
   bpm: number;
   offset_sec: number;
+  sample_start_sec?: number;
+  sample_length_sec?: number;
   sm_path: string;
   output_dir: string;
   song_dir: string;
@@ -236,7 +243,32 @@ export interface PolishPayload {
   title?: string;
   artist?: string;
   subtitle?: string;
+  genre?: string;
+  sample_start_sec?: number;
+  sample_length_sec?: number;
   cover_image_path?: string;
+  clear_cover?: boolean;
+  banner_image_path?: string;
+  clear_banner?: boolean;
+  bg_image_path?: string;
+  clear_bg?: boolean;
+}
+
+export type ConsoleLogLevel = "info" | "warning" | "error";
+
+export interface ConsoleLogEntry {
+  seq: number;
+  ts: number;
+  stream: "stdout" | "stderr" | "system" | string;
+  level: ConsoleLogLevel;
+  text: string;
+  progress?: boolean;
+}
+
+export interface ConsoleLogsSnapshot {
+  entries: ConsoleLogEntry[];
+  last_seq: number;
+  total: number;
 }
 
 export interface ToastMessage {

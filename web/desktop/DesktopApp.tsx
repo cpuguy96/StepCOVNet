@@ -3,10 +3,12 @@ import {
   addToQueue,
   cancelJob,
   cancelQueue,
+  clearConsoleLogs,
   clearModelCache,
   clearQueue,
   exportChartZip,
   formatBytes,
+  formatHardwareLabel,
   getAppUpdateStatus,
   getBootstrap,
   getModelsOverview,
@@ -35,12 +37,14 @@ import {
   startModelDownload,
   startQueue,
   subscribeAccelerationEvents,
+  subscribeConsoleLogEvents,
   subscribeDownloadEvents,
   subscribeJobEvents,
   subscribeQueueEvents,
   unloadModels,
 } from "./api";
 import { BrandMark } from "./components/BrandMark";
+import { ConsoleLogsDrawer } from "./components/ConsoleLogsDrawer";
 import { HelpMenu } from "./components/HelpMenu";
 import { ModelsView } from "./components/ModelsView";
 import { QueueView } from "./components/QueueView";
@@ -55,6 +59,7 @@ import type {
   ActiveView,
   AppUpdateInfo,
   ChartPayload,
+  ConsoleLogEntry,
   DesktopPrefs,
   DesktopSettings,
   JobSnapshot,
@@ -100,13 +105,18 @@ export default function DesktopApp() {
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [logEntries, setLogEntries] = useState<ConsoleLogEntry[]>([]);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(0);
   const jobUnsubRef = useRef<(() => void) | null>(null);
   const dlUnsubRef = useRef<(() => void) | null>(null);
   const accelUnsubRef = useRef<(() => void) | null>(null);
+  const logUnsubRef = useRef<(() => void) | null>(null);
   const browserFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isGenerating = activeJob !== null && activeJob.status === "running";
 
   const pushToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "info") => {
@@ -232,8 +242,48 @@ export default function DesktopApp() {
       jobUnsubRef.current?.();
       dlUnsubRef.current?.();
       accelUnsubRef.current?.();
+      logUnsubRef.current?.();
     };
   }, [attachJobStream, pushToast]);
+
+  // Live SSE console log subscription while Console Logs drawer is open
+  useEffect(() => {
+    if (!logsOpen) {
+      logUnsubRef.current?.();
+      logUnsubRef.current = null;
+      return;
+    }
+    logUnsubRef.current?.();
+    logUnsubRef.current = subscribeConsoleLogEvents(
+      (snap) => {
+        setLogEntries(snap.entries);
+      },
+      (entry) => {
+        setLogEntries((cur) => {
+          if (
+            entry.progress &&
+            cur.length > 0 &&
+            cur[cur.length - 1].progress &&
+            cur[cur.length - 1].stream === entry.stream
+          ) {
+            return [...cur.slice(0, -1), entry];
+          }
+          if (cur.length > 0 && cur[cur.length - 1].seq === entry.seq) {
+            return cur;
+          }
+          const next = [...cur, entry];
+          return next.length > 2000 ? next.slice(-2000) : next;
+        });
+      },
+      () => {
+        setLogEntries([]);
+      },
+    );
+    return () => {
+      logUnsubRef.current?.();
+      logUnsubRef.current = null;
+    };
+  }, [logsOpen]);
 
   // Refresh model readiness whenever entering Models view
   useEffect(() => {
@@ -348,12 +398,20 @@ export default function DesktopApp() {
             ),
           );
       } else {
+        if (isGenerating) {
+          pushToast("Cancel generation before switching tracks", "warning");
+          return;
+        }
         void loadAudioPath(paths[0]);
       }
     });
-  }, [loadAudioPath, outputDir, packName, pushToast, view]);
+  }, [isGenerating, loadAudioPath, outputDir, packName, pushToast, view]);
 
   const handlePickTrack = useCallback(async () => {
+    if (isGenerating) {
+      pushToast("Cancel generation before switching tracks", "warning");
+      return;
+    }
     try {
       const picked = await pickAudioFileNative();
       if (picked) {
@@ -365,7 +423,7 @@ export default function DesktopApp() {
         "warning",
       );
     }
-  }, [loadAudioPath, pushToast]);
+  }, [isGenerating, loadAudioPath, pushToast]);
 
   const handleOutputDirChange = useCallback(
     (dir: string) => {
@@ -592,6 +650,10 @@ export default function DesktopApp() {
 
   const handleDropTrackFile = useCallback(
     (file: File) => {
+      if (isGenerating) {
+        pushToast("Cancel generation before switching tracks", "warning");
+        return;
+      }
       const maybePath =
         (file as File & { pywebviewFullPath?: string; path?: string }).pywebviewFullPath ||
         (file as File & { path?: string }).path;
@@ -601,7 +663,7 @@ export default function DesktopApp() {
         pushToast("Use Choose File for local path", "warning");
       }
     },
-    [loadAudioPath, pushToast],
+    [isGenerating, loadAudioPath, pushToast],
   );
 
   const handleQueueDropFiles = useCallback(
@@ -656,9 +718,7 @@ export default function DesktopApp() {
   const hardware = models?.hardware ?? null;
   const session = models?.session ?? null;
 
-  const shortDevice = hardware
-    ? `${hardware.device_type.toUpperCase()} · ${hardware.device_name.replace(/^NVIDIA\s+/i, "")}`
-    : "CPU";
+  const shortDevice = formatHardwareLabel(hardware, { compact: true });
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#06080C] text-[#F8FAFC]">
@@ -768,6 +828,7 @@ export default function DesktopApp() {
 
           <HelpMenu
             open={helpMenuOpen}
+            logsOpen={logsOpen}
             updateInfo={updateInfo}
             checkingUpdate={checkingUpdate}
             onToggle={() => setHelpMenuOpen((v) => !v)}
@@ -777,6 +838,7 @@ export default function DesktopApp() {
               setWalkthroughStep(0);
               setWalkthroughOpen(true);
             }}
+            onToggleLogs={() => setLogsOpen((v) => !v)}
             onCheckUpdate={() => void handleCheckUpdate()}
             onOpenUpdate={(info) => void handleOpenUpdate(info)}
           />
@@ -901,7 +963,7 @@ export default function DesktopApp() {
           settings={prefs.settings}
           download={download}
           acceleration={acceleration}
-          busy={modelsBusy}
+          busy={modelsBusy || isGenerating}
           onUnload={async () => {
             setModelsBusy(true);
             try {
@@ -1076,6 +1138,18 @@ export default function DesktopApp() {
           }}
         />
       )}
+
+      <ConsoleLogsDrawer
+        open={logsOpen}
+        entries={logEntries}
+        onClose={() => setLogsOpen(false)}
+        onClear={() => {
+          void clearConsoleLogs()
+            .then(() => setLogEntries([]))
+            .catch(() => pushToast("Could not clear logs", "warning"));
+        }}
+        onCopySuccess={() => pushToast("Copied logs to clipboard", "success")}
+      />
 
       <WalkthroughOverlay
         open={walkthroughOpen && view === "studio"}

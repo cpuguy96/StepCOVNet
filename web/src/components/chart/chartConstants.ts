@@ -11,6 +11,7 @@ export interface ChartTrackOption {
 }
 
 export interface ChartPreviewerProps {
+  chartId?: string;
   title: string;
   smText: string;
   audioUrl: string;

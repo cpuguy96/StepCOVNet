@@ -1,0 +1,255 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ConsoleLogEntry } from "../types";
+import { Tooltip } from "./Tooltip";
+
+export type LogFilterMode = "all" | "warnings" | "errors";
+
+export interface ConsoleLogsDrawerProps {
+  open: boolean;
+  entries: ConsoleLogEntry[];
+  onClose: () => void;
+  onClear: () => void;
+  onCopySuccess: () => void;
+}
+
+export function formatLogTimestamp(tsSec: number): string {
+  if (!Number.isFinite(tsSec) || tsSec <= 0) return "--:--:--";
+  const d = new Date(tsSec * 1000);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+export function filterConsoleEntries(
+  entries: readonly ConsoleLogEntry[],
+  mode: LogFilterMode,
+  query: string,
+): ConsoleLogEntry[] {
+  const q = query.trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (mode === "errors" && entry.level !== "error") return false;
+    if (mode === "warnings" && entry.level === "info") return false;
+    if (q && !entry.text.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+export function ConsoleLogsDrawer({
+  open,
+  entries,
+  onClose,
+  onClear,
+  onCopySuccess,
+}: ConsoleLogsDrawerProps) {
+  const [filterMode, setFilterMode] = useState<LogFilterMode>("all");
+  const [query, setQuery] = useState("");
+  const [pinnedToBottom, setPinnedToBottom] = useState(true);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const visibleEntries = useMemo(
+    () => filterConsoleEntries(entries, filterMode, query),
+    [entries, filterMode, query],
+  );
+
+  useEffect(() => {
+    if (!open || !pinnedToBottom) return;
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [open, pinnedToBottom, visibleEntries]);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleCopy = async () => {
+    const text = visibleEntries
+      .map(
+        (e) =>
+          `[${formatLogTimestamp(e.ts)}] [${e.level.toUpperCase()}] ${e.text}`,
+      )
+      .join("\n");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      onCopySuccess();
+    } catch {
+      // Ignore clipboard permission errors in restricted contexts
+    }
+  };
+
+  return (
+    <section
+      id="console-logs-panel"
+      role="region"
+      aria-label="Console logs"
+      className="h-64 sm:h-72 shrink-0 border-t border-white/[0.1] bg-[#06080C] flex flex-col min-h-0"
+    >
+      {/* Drawer Header */}
+      <div className="px-3 sm:px-4 py-2 border-b border-white/[0.08] bg-[#0C1019] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0"
+            aria-hidden="true"
+          />
+          <span className="text-xs font-semibold text-[#F8FAFC]">
+            Console Logs
+          </span>
+          <span className="text-[11px] sc-mono text-[#94A3B8] tabular-nums">
+            {visibleEntries.length}
+            {visibleEntries.length !== entries.length ? ` / ${entries.length}` : ""}{" "}
+            {visibleEntries.length === 1 ? "line" : "lines"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Log severity filter"
+            className="inline-flex items-center rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08]"
+          >
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "warnings", label: "Warn+" },
+                { id: "errors", label: "Errors" },
+              ] as const
+            ).map((opt) => {
+              const active = filterMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilterMode(opt.id)}
+                  className={
+                    active
+                      ? "px-2 py-0.5 rounded-md bg-[#1E293B] text-[11px] font-semibold text-[#F8FAFC] cursor-pointer"
+                      : "px-2 py-0.5 rounded-md text-[11px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  }
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter…"
+            aria-label="Filter console logs"
+            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+          />
+
+          <Tooltip side="top" content="Copy visible log lines to clipboard.">
+            <button
+              type="button"
+              disabled={visibleEntries.length === 0}
+              onClick={() => void handleCopy()}
+              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+            >
+              Copy
+            </button>
+          </Tooltip>
+
+          <Tooltip side="top" content="Clear buffered console output.">
+            <button
+              type="button"
+              disabled={entries.length === 0}
+              onClick={onClear}
+              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+            >
+              Clear
+            </button>
+          </Tooltip>
+
+          <Tooltip side="top" content="Close console logs (Esc).">
+            <button
+              type="button"
+              aria-label="Close console logs"
+              onClick={onClose}
+              className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+            >
+              ×
+            </button>
+          </Tooltip>
+        </div>
+      </div>
+
+      {/* Live Stream Output */}
+      <div className="relative flex-1 min-h-0">
+        <div
+          ref={scrollRef}
+          aria-live="off"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+            setPinnedToBottom(atBottom);
+          }}
+          className="h-full overflow-y-auto sc-scroll px-3 sm:px-4 py-2 sc-mono text-xs leading-relaxed select-text"
+        >
+          {visibleEntries.length === 0 ? (
+            <div className="h-full flex items-center justify-center text-[#64748B]">
+              {entries.length === 0
+                ? "No console output yet."
+                : "No lines match the current filter."}
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {visibleEntries.map((entry) => {
+                const textColor =
+                  entry.level === "error"
+                    ? "text-[#FF5C77]"
+                    : entry.level === "warning"
+                      ? "text-[#FBBF24]"
+                      : entry.stream === "system"
+                        ? "text-[#7DD3FC]"
+                        : "text-[#CBD5E1]";
+                return (
+                  <div
+                    key={entry.seq}
+                    className="flex items-start gap-2.5 whitespace-pre-wrap break-words"
+                  >
+                    <span className="text-[#475569] tabular-nums shrink-0 select-none">
+                      {formatLogTimestamp(entry.ts)}
+                    </span>
+                    <span className={`min-w-0 flex-1 ${textColor}`}>
+                      {entry.text}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {!pinnedToBottom && visibleEntries.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setPinnedToBottom(true);
+              const el = scrollRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+            }}
+            className="absolute right-4 bottom-3 px-2.5 py-1 rounded-lg bg-[#131927] border border-[#38BDF8]/50 text-[11px] font-medium text-[#7DD3FC] shadow-lg cursor-pointer hover:bg-[#1E293B] transition"
+          >
+            Jump to latest
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
