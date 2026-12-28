@@ -13,6 +13,7 @@ import argparse
 import collections.abc
 import contextlib
 import dataclasses
+import importlib
 import json
 import os
 import pathlib
@@ -217,13 +218,12 @@ def _try_file_lock(lock_path: pathlib.Path) -> collections.abc.Iterator[bool]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
         try:
-            import fcntl  # noqa: PLC0415
+            fcntl = importlib.import_module("fcntl")
         except ImportError:
-            import msvcrt  # noqa: PLC0415
-
+            msvcrt = importlib.import_module("msvcrt")
             handle.seek(0)
             try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 yield False
                 return
@@ -231,7 +231,7 @@ def _try_file_lock(lock_path: pathlib.Path) -> collections.abc.Iterator[bool]:
                 yield True
             finally:
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             return
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)

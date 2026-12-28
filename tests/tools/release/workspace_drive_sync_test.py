@@ -7,7 +7,6 @@ import os
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 import types
 import unittest
@@ -497,7 +496,18 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     raise OSError("locked")
 
             fake_msvcrt.locking = _win_lock  # type: ignore[attr-defined]
-            with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": fake_msvcrt}):
+
+            def _fake_import(name: str) -> object:
+                if name == "fcntl":
+                    raise ImportError("no fcntl on Windows")
+                return fake_msvcrt
+
+            with mock.patch.object(
+                sync_mod.importlib,
+                "import_module",
+                side_effect=_fake_import,
+                autospec=True,
+            ):
                 with sync_mod._try_file_lock(lock_path) as acquired:
                     self.assertTrue(acquired)
                 with sync_mod._try_file_lock(lock_path) as contended:

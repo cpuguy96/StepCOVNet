@@ -92,7 +92,7 @@ def _load_preset_manifest_json(
         if not default_path.is_file():
             raise FileNotFoundError(f"Default preset pointer not found: {default_path}")
         pointer = json.loads(default_path.read_text(encoding="utf-8"))
-        key = str(pointer.get("default", "")).strip()
+        key = str(pointer.get("preset") or pointer.get("default") or "").strip()
     manifest_path = presets_dir / f"{key}.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Preset manifest not found: {manifest_path}")

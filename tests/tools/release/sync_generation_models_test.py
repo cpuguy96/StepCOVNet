@@ -29,7 +29,7 @@ def _write_sample_presets(
     gen_dir = root / "configs" / "generation"
     gen_dir.mkdir(parents=True, exist_ok=True)
     (gen_dir / "default.json").write_text(
-        json.dumps({"schema_version": 1, "default": "champion"}),
+        json.dumps({"schema_version": 1, "preset": "champion"}),
         encoding="utf-8",
     )
     (gen_dir / "champion.json").write_text(
