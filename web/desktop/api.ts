@@ -302,7 +302,7 @@ export function clearModelCache(): Promise<{
 }
 
 export function removeInstalledModels(
-  preset: "fast" | "champion" | "all",
+  preset: "fast" | "champion" | "encoders" | "all",
 ): Promise<{
   ok: boolean;
   removed_files: number;

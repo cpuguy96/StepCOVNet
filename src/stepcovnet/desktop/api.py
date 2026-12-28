@@ -1233,9 +1233,10 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return True
             if path == "/api/models/remove":
                 raw_preset = str(body.get("preset") or "").strip().lower()
-                if raw_preset not in {"fast", "champion", "all"}:
+                if raw_preset not in {"fast", "champion", "encoders", "all"}:
                     raise ValueError(
-                        "Invalid model removal target; expected 'fast', 'champion', or 'all'."
+                        "Invalid model removal target; expected 'fast', "
+                        "'champion', 'encoders', or 'all'."
                     )
                 with state.admission_lock():
                     op_token = state.try_acquire_model_op("remove")

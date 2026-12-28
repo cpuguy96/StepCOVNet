@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import pathlib
 import tempfile
 import types
@@ -589,13 +590,37 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(imp_payload["imported_files"], 1)
         self.assertIn("models/imported/custom.pt", imp_payload["imported_paths"])
 
-        st_rem, _, raw_rem = _request(
-            self.port,
-            "POST",
-            "/api/models/remove",
-            headers=self.tok_hdr,
-            body={"preset": "all"},
-        )
+        # target="encoders" deletes only hf_cache/torch_cache while preserving imported models.
+        enc_cache_dir = self.root / "cache"
+        enc_dir = enc_cache_dir / "torch_cache"
+        enc_dir.mkdir(parents=True, exist_ok=True)
+        (enc_dir / "beat_this.ckpt").write_bytes(b"enc-weights")
+        with mock.patch.dict(
+            os.environ,
+            {"STEPCOVNET_CACHE_DIR": str(enc_cache_dir)},
+            clear=False,
+        ):
+            st_enc, _, raw_enc = _request(
+                self.port,
+                "POST",
+                "/api/models/remove",
+                headers=self.tok_hdr,
+                body={"preset": "encoders"},
+            )
+            self.assertEqual(st_enc, 200)
+            enc_payload = json.loads(raw_enc)
+            self.assertTrue(enc_payload["ok"])
+            self.assertEqual(enc_payload["removed_files"], 1)
+            self.assertEqual(enc_payload["models"]["disk"]["encoders_bytes"], 0)
+            self.assertTrue((self.root / "app/models/imported/custom.pt").is_file())
+
+            st_rem, _, raw_rem = _request(
+                self.port,
+                "POST",
+                "/api/models/remove",
+                headers=self.tok_hdr,
+                body={"preset": "all"},
+            )
         self.assertEqual(st_rem, 200)
         rem_payload = json.loads(raw_rem)
         self.assertTrue(rem_payload["ok"])

@@ -36,7 +36,7 @@ export interface ModelsViewProps {
   onEnableGpu: () => void;
   onImportFolder: () => void;
   onDownloadPreset: (preset: QualityPreset) => void;
-  onRemovePreset: (preset: "fast" | "champion" | "all") => void;
+  onRemovePreset: (preset: "fast" | "champion" | "encoders" | "all") => void;
   onPickCustomOnset: () => void;
   onClearCustomOnset: () => void;
   onPickCustomArrow: () => void;
@@ -516,38 +516,58 @@ export function ModelsView({
 
         {/* Storage Footprint */}
         {(() => {
+          const encodersBytes = disk?.encoders_bytes ?? 0;
           const presetsBytes =
             disk?.presets_bytes !== undefined
               ? disk.presets_bytes
-              : (disk?.models_bytes ?? 0);
-          const encodersBytes = disk?.encoders_bytes ?? 0;
+              : Math.max(0, (disk?.models_bytes ?? 0) - encodersBytes);
+          const externalPresetsBytes = disk?.external_presets_bytes ?? 0;
           const hasLocalModels = (disk?.models_bytes ?? 0) > 0;
           const hasLocalPresets = presetsBytes > 0;
+          const hasExternalPresets = externalPresetsBytes > 0;
           const hasLocalEncoders = encodersBytes > 0;
           const hasLocalCache = (disk?.cache_bytes ?? 0) > 0;
-          const hasExternalReady = presets.some(
-            (p) => p.ready && (p.removable_bytes ?? 0) === 0 && !p.shared_only,
-          );
+          const hasExternalReady =
+            hasExternalPresets ||
+            presets.some(
+              (p) => p.ready && (p.removable_bytes ?? 0) === 0 && !p.shared_only,
+            );
+          const onlyLocalEncoders = !hasLocalPresets && hasLocalEncoders;
+          const presetsDisplay = hasLocalPresets
+            ? hasExternalPresets
+              ? `${formatBytes(presetsBytes)} (+${formatBytes(externalPresetsBytes)} outside app)`
+              : formatBytes(presetsBytes)
+            : hasExternalPresets
+              ? `${formatBytes(externalPresetsBytes)} (outside app)`
+              : hasExternalReady
+                ? "Outside app folder"
+                : formatBytes(0);
+          const presetsTooltip =
+            hasLocalPresets && hasExternalPresets
+              ? "Fast / Best chart models in this app folder plus external models loaded from outside this app folder."
+              : !hasLocalPresets && hasExternalReady
+                ? "Fast / Best chart models loaded from outside this app folder (managed on disk; not deleted from here)."
+                : "Installed Fast / Best chart models in this app folder (preserved when clearing cache).";
+          const removeLocalTooltip = onlyLocalEncoders
+            ? hasExternalReady
+              ? "Delete downloaded audio encoders (beat tracker, stems) from this app folder without touching external presets."
+              : "Delete downloaded audio encoders (beat tracker, stems) from this app folder to free disk space."
+            : "Delete all downloaded models from this app folder to free disk space.";
           return (
             <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
-                <Tooltip
-                  side="top"
-                  content="Installed Fast / Best chart models in this app folder (preserved when clearing cache)."
-                >
+                <Tooltip side="top" content={presetsTooltip}>
                   <div>
                     <span className="text-[#94A3B8] mr-2">Presets</span>
                     <span className="text-[#F8FAFC] font-semibold">
-                      {!hasLocalPresets && hasExternalReady
-                        ? "Outside app folder"
-                        : formatBytes(presetsBytes)}
+                      {presetsDisplay}
                     </span>
                   </div>
                 </Tooltip>
                 {hasLocalEncoders && (
                   <Tooltip
                     side="top"
-                    content="Shared beat tracker, stem separator, and audio encoder models downloaded for chart generation (preserved when clearing cache)."
+                    content="Shared beat tracker, stem separator, and audio encoder models downloaded into this app folder (preserved when clearing cache)."
                   >
                     <div>
                       <span className="text-[#94A3B8] mr-2">Audio Encoders</span>
@@ -594,18 +614,17 @@ export function ModelsView({
                             disabled={busy || anyDownloading}
                             onClick={() => {
                               setConfirmRemoveAll(false);
-                              onRemovePreset("all");
+                              onRemovePreset(onlyLocalEncoders ? "encoders" : "all");
                             }}
                             className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
                           >
-                            Confirm Remove All
+                            {onlyLocalEncoders
+                              ? "Confirm Remove Encoders"
+                              : "Confirm Remove All"}
                           </button>
                         </div>
                       ) : (
-                        <Tooltip
-                          side="top"
-                          content="Delete all downloaded models from this app folder to free disk space."
-                        >
+                        <Tooltip side="top" content={removeLocalTooltip}>
                           <button
                             type="button"
                             disabled={busy || anyDownloading}
@@ -616,7 +635,7 @@ export function ModelsView({
                             }}
                             className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                           >
-                            Remove Models
+                            {onlyLocalEncoders ? "Remove Encoders" : "Remove Models"}
                           </button>
                         </Tooltip>
                       ))}

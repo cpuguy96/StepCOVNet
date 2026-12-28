@@ -269,6 +269,10 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                     + 1,  # default_model
                 )
                 self.assertEqual(
+                    overview_with_aux["disk"]["external_presets_bytes"],
+                    0,
+                )
+                self.assertEqual(
                     overview_with_aux["disk"]["encoders_bytes"],
                     4 + 6,  # hf_cache/hub.bin + torch_cache/beat_this.ckpt
                 )
@@ -1360,6 +1364,132 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
             ) as m_bt_clear:
                 desktop_models.release_aux_feature_models(evict=True)
             m_bt_clear.assert_called_once()
+
+    def test_external_presets_bytes_deduplicated_separately_from_local_encoders(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            root = tmp_p / "app"
+            pdir = root / "configs" / "generation"
+            cache_dir = tmp_p / "cache"
+            ext_models = tmp_p / "external_models"
+            (ext_models / "release").mkdir(parents=True)
+            root.mkdir(parents=True)
+            (root / "models").symlink_to(ext_models, target_is_directory=True)
+
+            shared_s1 = b"shared-stage1-weights"
+            shared_s2 = b"shared-stage2-weights"
+            champ_s2 = b"champion-extra-stage2-weights"
+            (ext_models / "release" / "s1.pt").write_bytes(shared_s1)
+            (ext_models / "release" / "s2.pt").write_bytes(shared_s2)
+            (ext_models / "release" / "c2.pt").write_bytes(champ_s2)
+
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1.pt",
+                hashlib.sha256(shared_s1).hexdigest(),
+                "models/release/s2.pt",
+                hashlib.sha256(shared_s2).hexdigest(),
+            )
+            _write_preset(
+                pdir,
+                "champion",
+                "models/release/s1.pt",
+                hashlib.sha256(shared_s1).hexdigest(),
+                "models/release/s2.pt",
+                hashlib.sha256(shared_s2).hexdigest(),
+                extra_s2_models=[
+                    {
+                        "path": "models/release/c2.pt",
+                        "weight": 1.0,
+                        "sha256": hashlib.sha256(champ_s2).hexdigest(),
+                    }
+                ],
+            )
+            (cache_dir / "torch_cache").mkdir(parents=True)
+            (cache_dir / "torch_cache" / "beat_this.ckpt").write_bytes(b"0123456789")
+
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+                "STEPCOVNET_MERT_CACHE_DIR": "off",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                overview = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root
+                )
+            self.assertEqual(overview["disk"]["presets_bytes"], 0)
+            self.assertEqual(
+                overview["disk"]["external_presets_bytes"],
+                len(shared_s1) + len(shared_s2) + len(champ_s2),
+            )
+            self.assertEqual(overview["disk"]["encoders_bytes"], 10)
+            self.assertEqual(overview["disk"]["models_bytes"], 10)
+
+            # Real <app_root>/models containing an internal symlink (models/release/s1.pt
+            # -> models/v2/s1.pt) must count inside presets_bytes (not external), while a
+            # per-file external symlink counts in external_presets_bytes; removing
+            # "encoders" deletes only hf_cache/torch_cache and never touches models/ or
+            # cache/models/.
+            root2 = tmp_p / "app_mixed"
+            pdir2 = root2 / "configs" / "generation"
+            cache_dir2 = tmp_p / "cache_mixed"
+            (root2 / "models" / "v2").mkdir(parents=True)
+            (root2 / "models" / "release").mkdir(parents=True)
+            local_v2 = root2 / "models" / "v2" / "s1.pt"
+            local_v2.write_bytes(shared_s1)
+            local_link = root2 / "models" / "release" / "s1.pt"
+            local_link.symlink_to(local_v2)
+            ext_link = root2 / "models" / "release" / "s2.pt"
+            ext_link.symlink_to(ext_models / "release" / "s2.pt")
+            _write_preset(
+                pdir2,
+                "fast",
+                "models/release/s1.pt",
+                hashlib.sha256(shared_s1).hexdigest(),
+                "models/release/s2.pt",
+                hashlib.sha256(shared_s2).hexdigest(),
+            )
+            (cache_dir2 / "models").mkdir(parents=True)
+            preserved_default = cache_dir2 / "models" / "custom_keep.pt"
+            preserved_default.write_bytes(b"keep")
+            (cache_dir2 / "hf_cache").mkdir(parents=True)
+            (cache_dir2 / "hf_cache" / "mert.bin").write_bytes(b"12345")
+            (cache_dir2 / "torch_cache").mkdir(parents=True)
+            (cache_dir2 / "torch_cache" / "beat_this.ckpt").write_bytes(b"678901")
+
+            env2 = {
+                presets.APP_ROOT_ENV_VAR: str(root2),
+                presets.PRESETS_ENV_VAR: str(pdir2),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir2),
+                "STEPCOVNET_MERT_CACHE_DIR": "off",
+            }
+            with mock.patch.dict(os.environ, env2, clear=False):
+                mixed_ov = desktop_models.get_models_overview(
+                    desktop_models.ModelSessionCache(), app_root=root2
+                )
+                self.assertEqual(mixed_ov["disk"]["presets_bytes"], len(shared_s1))
+                self.assertEqual(
+                    mixed_ov["disk"]["external_presets_bytes"], len(shared_s2)
+                )
+                self.assertEqual(mixed_ov["disk"]["encoders_bytes"], 11)
+
+                rem_files, freed_bytes = desktop_models.remove_installed_models(
+                    "encoders",
+                    session_cache=desktop_models.ModelSessionCache(),
+                    app_root=root2,
+                )
+                self.assertEqual(rem_files, 2)
+                self.assertEqual(freed_bytes, 11)
+                self.assertTrue(local_link.is_symlink())
+                self.assertTrue(ext_link.is_symlink())
+                self.assertTrue(local_v2.is_file())
+                self.assertTrue(preserved_default.is_file())
+                self.assertFalse((cache_dir2 / "hf_cache").exists())
+                self.assertFalse((cache_dir2 / "torch_cache").exists())
 
 
 if __name__ == "__main__":

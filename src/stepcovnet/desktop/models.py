@@ -266,8 +266,9 @@ def _installed_generation_models_breakdown(
     app_root: pathlib.Path,
     default_files: list[pathlib.Path],
     cache_dir: pathlib.Path,
-) -> tuple[int, int]:
-    """Return ``(presets_bytes, encoders_bytes)`` used by installed models on disk."""
+    resolved_preset_files: collections.abc.Iterable[tuple[pathlib.Path, int]] = (),
+) -> tuple[int, int, int]:
+    """Return ``(presets_bytes, external_presets_bytes, encoders_bytes)`` on disk."""
     seen: set[pathlib.Path] = set()
     presets_total = 0
 
@@ -289,7 +290,11 @@ def _installed_generation_models_breakdown(
             _add_file(local_path)
 
     raw_models_root = app_root / "models"
+    local_models_root: pathlib.Path | None = None
     if not _is_reparse_or_symlink(raw_models_root):
+        if raw_models_root.is_dir():
+            with contextlib.suppress(OSError):
+                local_models_root = raw_models_root.resolve()
         for extra_dir in (
             raw_models_root / "release",
             raw_models_root / "imported",
@@ -312,11 +317,23 @@ def _installed_generation_models_breakdown(
         if not _is_reparse_or_symlink(df.parent):
             _add_file(df)
 
+    external_presets_total = 0
+    for resolved_path, size_bytes in resolved_preset_files:
+        if resolved_path in seen:
+            continue
+        seen.add(resolved_path)
+        if local_models_root is not None and resolved_path.is_relative_to(
+            local_models_root
+        ):
+            presets_total += size_bytes
+        else:
+            external_presets_total += size_bytes
+
     encoders_total = sum(
         _directory_size_no_follow(aux_model_dir)
         for aux_model_dir in (cache_dir / "hf_cache", cache_dir / "torch_cache")
     )
-    return presets_total, encoders_total
+    return presets_total, external_presets_total, encoders_total
 
 
 def _installed_generation_models_bytes(
@@ -326,10 +343,12 @@ def _installed_generation_models_bytes(
     cache_dir: pathlib.Path,
 ) -> int:
     """Return deduplicated disk bytes used by installed model and audio encoder weights."""
-    presets_bytes, encoders_bytes = _installed_generation_models_breakdown(
-        app_root=app_root,
-        default_files=default_files,
-        cache_dir=cache_dir,
+    presets_bytes, _external_presets_bytes, encoders_bytes = (
+        _installed_generation_models_breakdown(
+            app_root=app_root,
+            default_files=default_files,
+            cache_dir=cache_dir,
+        )
     )
     return presets_bytes + encoders_bytes
 
@@ -446,12 +465,12 @@ def _preset_file_stats(
     preset_name: str,
     *,
     app_root: pathlib.Path,
-) -> tuple[bool, int, int, int, str, str, bool]:
-    """Return readiness, ready count, file count, byte size, version, description, and SHA flag."""
+) -> tuple[bool, int, int, int, str, str, bool, list[tuple[pathlib.Path, int]]]:
+    """Return readiness, counts, byte size, metadata, SHA flag, and resolved files."""
     try:
         loaded = presets.load_preset(preset_name, app_root=app_root)
     except (FileNotFoundError, ValueError, OSError):
-        return (False, 0, 0, 0, "", "", False)
+        return (False, 0, 0, 0, "", "", False, [])
     paths: list[str] = [
         spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
     ]
@@ -463,11 +482,15 @@ def _preset_file_stats(
     unique_rels = list(dict.fromkeys(paths))
     ready_count = 0
     total_bytes = 0
+    resolved_files: list[tuple[pathlib.Path, int]] = []
     for rel in unique_rels:
         try:
             resolved = presets.resolve_checkpoint_path(rel, base_dir=app_root)
-            total_bytes += int(resolved.stat().st_size)
+            resolved_path = resolved.resolve()
+            size_bytes = int(resolved_path.stat().st_size)
+            total_bytes += size_bytes
             ready_count += 1
+            resolved_files.append((resolved_path, size_bytes))
         except (FileNotFoundError, OSError):
             continue
     ready = bool(unique_rels) and ready_count == len(unique_rels)
@@ -482,6 +505,7 @@ def _preset_file_stats(
         loaded.version,
         loaded.description,
         sha_present,
+        resolved_files,
     )
 
 
@@ -520,25 +544,36 @@ def get_models_overview(
         else set()
     )
 
-    preset_stats: dict[str, tuple[bool, int, int, int, str, str, bool]] = {}
+    preset_stats: dict[
+        str, tuple[bool, int, int, int, str, str, bool, list[tuple[pathlib.Path, int]]]
+    ] = {}
     preset_files: dict[str, list[pathlib.Path]] = {}
+    all_resolved_preset_files: list[tuple[pathlib.Path, int]] = []
     for key in ("fast", "champion"):
         is_available = key in available_presets
         preset_stats[key] = (
             _preset_file_stats(key, app_root=root)
             if is_available
-            else (False, 0, 0, 0, "", "", False)
+            else (False, 0, 0, 0, "", "", False, [])
         )
         preset_files[key] = (
             _preset_resolved_paths(key, app_root=root) if is_available else []
         )
+        all_resolved_preset_files.extend(preset_stats[key][7])
 
     preset_entries: list[dict[str, typing.Any]] = []
     for key in ("fast", "champion"):
         is_available = key in available_presets
-        ready, ready_count, file_count, total_bytes, version, desc, sha_flag = (
-            preset_stats[key]
-        )
+        (
+            ready,
+            ready_count,
+            file_count,
+            total_bytes,
+            version,
+            desc,
+            sha_flag,
+            _resolved_files,
+        ) = preset_stats[key]
         mirror_ready = bool(
             mirror_url
             and is_available
@@ -600,10 +635,13 @@ def get_models_overview(
         }
     )
 
-    presets_bytes, encoders_bytes = _installed_generation_models_breakdown(
-        app_root=root,
-        default_files=default_files,
-        cache_dir=cache_dir,
+    presets_bytes, external_presets_bytes, encoders_bytes = (
+        _installed_generation_models_breakdown(
+            app_root=root,
+            default_files=default_files,
+            cache_dir=cache_dir,
+            resolved_preset_files=all_resolved_preset_files,
+        )
     )
     models_bytes = presets_bytes + encoders_bytes
     cache_bytes = _feature_cache_bytes(cache_dir)
@@ -627,6 +665,7 @@ def get_models_overview(
         "disk": {
             "app_root": str(root),
             "presets_bytes": presets_bytes,
+            "external_presets_bytes": external_presets_bytes,
             "encoders_bytes": encoders_bytes,
             "models_bytes": models_bytes,
             "cache_bytes": cache_bytes,
@@ -850,7 +889,7 @@ def remove_installed_models(
     follows symlinked model or cache directories.
 
     Args:
-        target: ``"fast"``, ``"champion"``, or ``"all"``.
+        target: ``"fast"``, ``"champion"``, ``"encoders"``, or ``"all"``.
         session_cache: Optional active :class:`ModelSessionCache` to unload first.
         app_root: Optional portable or repository root override.
 
@@ -858,10 +897,11 @@ def remove_installed_models(
         Tuple of ``(removed_files, freed_bytes)``.
 
     Raises:
-        ValueError: If ``target`` is not ``"fast"``, ``"champion"``, or ``"all"``.
+        ValueError: If ``target`` is not ``"fast"``, ``"champion"``,
+            ``"encoders"``, or ``"all"``.
     """
     clean_target = str(target or "").strip().lower()
-    if clean_target not in {"fast", "champion", "all"}:
+    if clean_target not in {"fast", "champion", "encoders", "all"}:
         raise ValueError(f"Unsupported model removal target: {target!r}")
 
     if session_cache is not None:
@@ -903,6 +943,16 @@ def remove_installed_models(
                 continue
             _unlink_file(fp)
         _prune_empty_dirs(models_root)
+        return removed, freed
+
+    if clean_target == "encoders":
+        cache_dir = pretrained.get_default_cache_dir()
+        for subdir_name in ("hf_cache", "torch_cache"):
+            r_sub, f_sub = _delete_dir_tree_no_follow(
+                cache_dir / subdir_name, remove_root=True
+            )
+            removed += r_sub
+            freed += f_sub
         return removed, freed
 
     # target == "all": remove checkpoints under <app_root>/models plus

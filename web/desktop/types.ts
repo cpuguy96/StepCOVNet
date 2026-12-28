@@ -58,6 +58,7 @@ export interface SessionInfo {
 export interface DiskInfo {
   app_root: string;
   presets_bytes?: number;
+  external_presets_bytes?: number;
   encoders_bytes?: number;
   models_bytes: number;
   cache_bytes: number;

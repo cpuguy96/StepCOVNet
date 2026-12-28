@@ -777,6 +777,127 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsExternalHtml).not.toContain(">Remove Models<");
     expect(modelsExternalHtml).not.toContain(">Clear Cache<");
 
+    // External presets + local Audio Encoders displays external preset footprint
+    // and labels the cleanup button "Remove Encoders" instead of "Remove Models".
+    const modelsExternalWithEncodersHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: {
+          ...modelsFixture,
+          disk: {
+            app_root: "/tmp/app",
+            presets_bytes: 0,
+            external_presets_bytes: 955_000_000,
+            encoders_bytes: 400_000_000,
+            models_bytes: 400_000_000,
+            cache_bytes: 5_000_000,
+          },
+          presets: [
+            {
+              ...modelsFixture.presets[0],
+              ready: true,
+              removable_bytes: 0,
+              shared_only: false,
+            },
+            {
+              ...modelsFixture.presets[1],
+              ready: true,
+              removable_bytes: 0,
+              shared_only: false,
+            },
+          ],
+        },
+        settings: DEFAULT_SETTINGS,
+        download: null,
+        acceleration: null,
+        busy: false,
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsExternalWithEncodersHtml).toContain("911 MB (outside app)");
+    expect(modelsExternalWithEncodersHtml).toContain("Audio Encoders");
+    expect(modelsExternalWithEncodersHtml).toContain(">Remove Encoders<");
+    expect(modelsExternalWithEncodersHtml).not.toContain(">Remove Models<");
+
+    // Mixed local + external presets shows both sizes and keeps "Remove Models".
+    const modelsMixedHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: {
+          ...modelsFixture,
+          disk: {
+            app_root: "/tmp/app",
+            presets_bytes: 132 * 1024 * 1024,
+            external_presets_bytes: 800 * 1024 * 1024,
+            encoders_bytes: 400 * 1024 * 1024,
+            models_bytes: 532 * 1024 * 1024,
+            cache_bytes: 0,
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        download: null,
+        acceleration: null,
+        busy: false,
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsMixedHtml).toContain("132 MB (+800 MB outside app)");
+    expect(modelsMixedHtml).toContain(">Remove Models<");
+
+    // Local Audio Encoders only (no external presets ready) uses "Remove Encoders".
+    const modelsEncodersOnlyHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        models: {
+          ...modelsFixture,
+          disk: {
+            app_root: "/tmp/app",
+            presets_bytes: 0,
+            external_presets_bytes: 0,
+            encoders_bytes: 396 * 1024 * 1024,
+            models_bytes: 396 * 1024 * 1024,
+            cache_bytes: 0,
+          },
+          presets: modelsFixture.presets.map((p) => ({ ...p, ready: false })),
+        },
+        settings: DEFAULT_SETTINGS,
+        download: null,
+        acceleration: null,
+        busy: false,
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+        onImportFolder: () => {},
+        onDownloadPreset: () => {},
+        onRemovePreset: () => {},
+        onPickCustomOnset: () => {},
+        onClearCustomOnset: () => {},
+        onPickCustomArrow: () => {},
+        onClearCustomArrow: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    expect(modelsEncodersOnlyHtml).toContain("396 MB");
+    expect(modelsEncodersOnlyHtml).toContain(">Remove Encoders<");
+    expect(modelsEncodersOnlyHtml).not.toContain("without touching external presets");
+
     // StudioView renders a clean Generate button (no Ctrl+Enter badge), keeps Quality
     // details in custom dark-glass Tooltip popovers (no redundant paragraph or raw title),
     // keeps Output tucked under Advanced (1-to-1 with the walkthrough), and swaps the
