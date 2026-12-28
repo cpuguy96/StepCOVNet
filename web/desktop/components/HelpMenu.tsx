@@ -84,7 +84,7 @@ export function HelpMenu({
         <div
           role="menu"
           aria-label="Help menu"
-          className="absolute right-0 mt-2 w-60 rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl py-1.5 z-50"
+          className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl py-1.5 z-50"
         >
           <button
             type="button"

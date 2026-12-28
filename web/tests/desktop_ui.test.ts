@@ -559,6 +559,14 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modalHtml).toContain("Banner");
     expect(modalHtml).toContain("Background");
     expect(modalHtml).toContain("/api/media/bg1");
+    // Artwork rows stack actions below thumbnail+text on narrow viewports (<460px) and
+    // clip titles cleanly so Banner/Background labels never collide with Change/Remove buttons.
+    expect(modalHtml).toContain('data-art-slot="cover"');
+    expect(modalHtml).toContain('data-art-slot="banner"');
+    expect(modalHtml).toContain('data-art-slot="bg"');
+    expect(modalHtml).toContain("flex-col min-[460px]:flex-row");
+    expect(modalHtml).toContain("min-w-0 flex-1 overflow-hidden");
+    expect(modalHtml).toContain("text-xs font-medium text-[#F8FAFC] truncate");
   });
 
   it("clarifies Fast vs Best quality presets and Models vs Cache storage in StudioView and ModelsView", () => {
@@ -990,6 +998,9 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(selectorParts).toContain("button:not(:disabled)");
     expect(selectorParts).toContain("a[href]");
     expect(selectorParts).toContain("input:not(:disabled)");
+    expect(selectorParts).toContain("select:not(:disabled)");
+    expect(selectorParts).toContain("textarea:not(:disabled)");
+    expect(selectorParts).toContain("label");
     expect(selectorParts).toContain('[role="button"]:not([aria-disabled="true"])');
     expect(selectorParts).toContain('[role="menuitem"]:not([aria-disabled="true"])');
     expect(selectorParts).toContain('[role="tab"]:not([aria-disabled="true"])');

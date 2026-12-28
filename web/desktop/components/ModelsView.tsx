@@ -91,7 +91,7 @@ export function ModelsView({
                   key={preset.key}
                   className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-3 min-w-0"
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-[#F8FAFC] truncate">
                         {preset.label}

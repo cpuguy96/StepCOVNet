@@ -227,7 +227,7 @@ export function EditChartModal({
 
   const dialog = (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-[#03050A]/75 backdrop-blur-sm"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-3 sm:p-4 bg-[#03050A]/75 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
@@ -239,8 +239,8 @@ export function EditChartModal({
         className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-          <div>
+        <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
             <p className="text-[11px] text-[#94A3B8]">
               Updates the chart metadata, timing offset, and artwork in place.
@@ -251,14 +251,14 @@ export function EditChartModal({
             disabled={busy}
             aria-label="Close edit chart info"
             onClick={onClose}
-            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-sm text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-sm text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
           >
             ×
           </button>
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-5 py-4 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-4 space-y-5">
           {/* 1. Track Info */}
           <section className="space-y-2.5">
             <h3 className="text-xs font-medium text-[#94A3B8]">Song Metadata</h3>
@@ -416,44 +416,47 @@ export function EditChartModal({
                 return (
                   <div
                     key={slot.key}
-                    className="flex items-center gap-3 p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
+                    data-art-slot={slot.key}
+                    className="flex flex-col min-[460px]:flex-row min-[460px]:items-center gap-2.5 min-[460px]:gap-3 p-2.5 min-[460px]:p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
                   >
-                    {activeUrl ? (
-                      <img
-                        src={activeUrl}
-                        alt={`${slot.label} preview`}
-                        className={`${slot.thumbClass} rounded-md object-cover border border-white/[0.12] shrink-0`}
-                      />
-                    ) : (
-                      <div
-                        className={`${slot.thumbClass} rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#64748B] shrink-0`}
-                      >
-                        <svg
-                          width="15"
-                          height="15"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          aria-hidden="true"
+                    <div className="flex items-center gap-2.5 min-[460px]:gap-3 min-w-0 flex-1">
+                      {activeUrl ? (
+                        <img
+                          src={activeUrl}
+                          alt={`${slot.label} preview`}
+                          className={`${slot.thumbClass} rounded-md object-cover border border-white/[0.12] shrink-0`}
+                        />
+                      ) : (
+                        <div
+                          className={`${slot.thumbClass} rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#64748B] shrink-0`}
                         >
-                          <rect x="3" y="3" width="18" height="18" rx="2" />
-                          <circle cx="8.5" cy="8.5" r="1.5" />
-                          <polyline points="21 15 16 10 5 21" />
-                        </svg>
-                      </div>
-                    )}
+                          <svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            aria-hidden="true"
+                          >
+                            <rect x="3" y="3" width="18" height="18" rx="2" />
+                            <circle cx="8.5" cy="8.5" r="1.5" />
+                            <polyline points="21 15 16 10 5 21" />
+                          </svg>
+                        </div>
+                      )}
 
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-[#F8FAFC]">
-                        {slot.label}
-                      </div>
-                      <div className="text-[11px] text-[#94A3B8] truncate">
-                        {statusText} · {slot.hint}
+                      <div className="min-w-0 flex-1 overflow-hidden">
+                        <div className="text-xs font-medium text-[#F8FAFC] truncate">
+                          {slot.label}
+                        </div>
+                        <div className="text-[11px] text-[#94A3B8] truncate">
+                          {statusText} · {slot.hint}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center justify-end gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={busy || !hasSongDir}
@@ -505,7 +508,7 @@ export function EditChartModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-white/[0.08] bg-[#090D16] flex items-center justify-end gap-2 shrink-0">
+        <div className="px-4 sm:px-5 py-3 border-t border-white/[0.08] bg-[#090D16] flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             disabled={busy}

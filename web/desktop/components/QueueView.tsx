@@ -74,7 +74,7 @@ export function QueueView({
     >
       {/* Top Controls Bar */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-3 flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 min-w-[160px] flex-1">
+        <label className="flex flex-col gap-1 min-w-0 basis-full sm:basis-0 sm:min-w-[160px] sm:flex-1">
           <span className="text-xs font-medium text-[#94A3B8]">Pack Name</span>
           <input
             type="text"
@@ -85,7 +85,7 @@ export function QueueView({
           />
         </label>
 
-        <div className="flex flex-col gap-1 min-w-[220px] flex-[1.4]">
+        <div className="flex flex-col gap-1 min-w-0 basis-full sm:basis-0 sm:min-w-[220px] sm:flex-[1.4]">
           <div className="flex items-center gap-1.5">
             <div className="flex-1 min-w-0 flex items-center justify-between">
               <span className="text-xs font-medium text-[#94A3B8]">Output Folder</span>
@@ -119,7 +119,7 @@ export function QueueView({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onAddFiles}
@@ -199,11 +199,11 @@ export function QueueView({
                   onClick={() => {
                     if (clickable && item.chart) onOpenChart(item.chart);
                   }}
-                  className={`px-4 py-3 flex items-center gap-3 min-w-0 ${
+                  className={`px-3 sm:px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 min-w-0 ${
                     clickable ? "hover:bg-white/[0.03] cursor-pointer" : ""
                   }`}
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 basis-full sm:basis-0 sm:flex-1 space-y-1">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-sm font-medium text-[#F8FAFC] truncate">
                         {item.title}
@@ -257,20 +257,20 @@ export function QueueView({
                     {item.status}
                   </span>
 
-                  <div
-                    className="flex items-center gap-1 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {(item.status === "error" || item.status === "cancelled") && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryItem(item.id)}
-                        className="px-2 py-1 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#E2E8F0] cursor-pointer"
-                      >
-                        Retry
-                      </button>
-                    )}
-                    {item.status !== "running" && (
+                  {item.status !== "running" && (
+                    <div
+                      className="flex items-center gap-1 shrink-0 ml-auto sm:ml-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {(item.status === "error" || item.status === "cancelled") && (
+                        <button
+                          type="button"
+                          onClick={() => onRetryItem(item.id)}
+                          className="px-2 py-1 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#E2E8F0] cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Remove ${item.title}`}
@@ -279,8 +279,8 @@ export function QueueView({
                       >
                         ×
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </li>
               );
             })}
