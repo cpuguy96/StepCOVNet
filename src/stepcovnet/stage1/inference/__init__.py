@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from stepcovnet.stage1.inference import (
     audio_cache,
+    combiner,
     decoding,
     ensemble,
     hmm_params,
@@ -51,6 +52,12 @@ from stepcovnet.stage1.inference.audio_cache import (
     single_needs_struct_bar,
     single_needs_superflux48_transient,
     song_phase1_cache_scope,
+)
+from stepcovnet.stage1.inference.combiner import (
+    PowerMonotoneCombiner,
+    Stage1EnsembleCombiner,
+    load_stage1_combiner,
+    save_stage1_combiner,
 )
 from stepcovnet.stage1.inference.decoding import (
     DEFAULT_S1_INTRO_PREROLL_BEATS,
@@ -159,6 +166,8 @@ __all__ = [
     "MAX_S1_INTRO_PREROLL_BEATS",
     "MemberCacheScope",
     "OnsetEnsembleModelWrapper",
+    "PowerMonotoneCombiner",
+    "Stage1EnsembleCombiner",
     "SLOTS_8TH",
     "SLOTS_16TH",
     "SLOTS_16TH_24TH",
@@ -187,6 +196,7 @@ __all__ = [
     "extract_optional_spectral48_44k",
     "extract_optional_stems48",
     "extract_optional_stems48_44k",
+    "combiner",
     "extract_optional_struct_bar",
     "extract_optional_superflux48",
     "get_active_member_cache",
@@ -200,6 +210,7 @@ __all__ = [
     "load_onset_model_auto",
     "load_onset_models_auto",
     "load_or_extract_mert_for_audio",
+    "load_stage1_combiner",
     "loaders",
     "member_cache",
     "member_cache_scope",
@@ -249,6 +260,7 @@ __all__ = [
     "resolve_stage1_vocab_patterns",
     "riff_boost",
     "sample_hold_probs_at_times",
+    "save_stage1_combiner",
     "shift_tta_steps",
     "single_needs_accomp_hpss48_transient",
     "single_needs_beat_this_activations",

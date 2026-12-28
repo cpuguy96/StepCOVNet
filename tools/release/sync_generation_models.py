@@ -162,6 +162,13 @@ def collect_preset_checkpoints(
         stage2 = manifest.get("stage2") or {}
         for spec in (*stage1.get("models", ()), *stage2.get("models", ())):
             _record(str(spec.get("path", "")), str(spec.get("sha256", "")), label)
+        s1_comb_path = stage1.get("combiner_path")
+        if s1_comb_path:
+            _record(
+                str(s1_comb_path),
+                str(stage1.get("combiner_sha256") or ""),
+                label,
+            )
         meta_path = stage2.get("meta_stacker_path")
         if meta_path:
             _record(

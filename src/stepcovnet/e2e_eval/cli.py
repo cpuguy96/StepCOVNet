@@ -462,6 +462,8 @@ def _load_cli_models(
         }
         if getattr(args, "onset_intro_weights", None) is not None:
             s1_load_kw["intro_weights"] = args.onset_intro_weights
+        if getattr(args, "onset_combiner_path", None):
+            s1_load_kw["combiner_path"] = args.onset_combiner_path
         onset_model = stage1_inference.load_onset_models_auto(
             resolved_onset_paths,
             **s1_load_kw,
@@ -721,6 +723,7 @@ def _compute_cli_fingerprint(args: Any, onset_paths: list[str]) -> str:
         onset_hold_weights=args.onset_hold_weights,
         onset_jump_weights=args.onset_jump_weights,
         onset_intro_weights=getattr(args, "onset_intro_weights", None),
+        onset_combiner_path=getattr(args, "onset_combiner_path", None),
         threshold=float(args.threshold),
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
@@ -947,6 +950,7 @@ def _evaluate_dataset_for_cli(
                 if getattr(args, "onset_intro_weights", None)
                 else None
             ),
+            "onset_combiner_path": getattr(args, "onset_combiner_path", None),
             "arrow_model_paths": arrow_paths,
             "arrow_weights": list(args.arrow_weights) if args.arrow_weights else None,
             "arrow_blend_mode": args.arrow_blend_mode,
@@ -1048,6 +1052,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 onset_hold_weights=args.onset_hold_weights,
                 onset_jump_weights=args.onset_jump_weights,
                 onset_intro_weights=getattr(args, "onset_intro_weights", None),
+                onset_combiner_path=getattr(args, "onset_combiner_path", None),
                 arrow_paths=resolved_arrow_paths,
                 arrow_weights=args.arrow_weights,
                 arrow_blend_mode=args.arrow_blend_mode,

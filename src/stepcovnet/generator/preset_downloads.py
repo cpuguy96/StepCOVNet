@@ -195,6 +195,8 @@ def iter_manifest_entries(
 
     for spec in (*manifest.stage1.models, *manifest.stage2.models):
         _record(spec.path, spec.sha256)
+    if manifest.stage1.combiner_path:
+        _record(manifest.stage1.combiner_path, manifest.stage1.combiner_sha256)
     if manifest.stage2.meta_stacker_path:
         _record(manifest.stage2.meta_stacker_path, manifest.stage2.meta_stacker_sha256)
     kp_path = manifest.stage2.decoding.get("selection_kind_planner_path")

@@ -365,6 +365,7 @@ def predict_itgpt_onsets_for_mert(
     jump_grid: np.ndarray | None = None
     offset_grid: np.ndarray | None = None
     if isinstance(itgpt_model, loaders.OnsetEnsembleModelWrapper):
+        active_combiner = getattr(itgpt_model, "combiner", None)
         ens_weights, ens_hold_weights = ensemble.resolve_ensemble_member_weights(
             itgpt_model
         )
@@ -374,6 +375,7 @@ def predict_itgpt_onsets_for_mert(
             getattr(itgpt_model, "intro_beats", loaders.DEFAULT_INTRO_BEATS)
         )
         probs_acc_list: list[np.ndarray] | None = None
+        combiner_member_probs: list[list[np.ndarray]] | None = None
         intro_acc_list: list[np.ndarray] | None = None
         intro_weight_sum = 0.0
         hs_acc: np.ndarray | None = None
@@ -441,7 +443,13 @@ def predict_itgpt_onsets_for_mert(
             )
             need_hold = need_hs or need_he
             need_jump = out_jump_probs is not None and w_jump > 0.0
-            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
+            if (
+                active_combiner is None
+                and w_slot <= 0.0
+                and w_intro <= 0.0
+                and not need_hold
+                and not need_jump
+            ):
                 continue
             member_mert, member_transient, member_beat_act = (
                 ensemble.prepare_member_inputs(
@@ -483,6 +491,16 @@ def predict_itgpt_onsets_for_mert(
                 run_member_vocab_blend=vocab_ok,
                 out_hmm_aux=member_hmm_aux,
             )
+            if active_combiner is not None:
+                if combiner_member_probs is None:
+                    combiner_member_probs = [
+                        [np.asarray(mp, dtype=np.float32)] for mp in raw_probs_list
+                    ]
+                else:
+                    for idx, mp in enumerate(raw_probs_list):
+                        combiner_member_probs[idx].append(
+                            np.asarray(mp, dtype=np.float32)
+                        )
             if w_slot > 0.0:
                 if probs_acc_list is None:
                     probs_acc_list = [
@@ -566,6 +584,44 @@ def predict_itgpt_onsets_for_mert(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
         probs_per_spec = [acc.astype(np.float32) for acc in probs_acc_list]
+        if active_combiner is not None and combiner_member_probs is not None:
+            comb_audio_nz = (
+                np.max(np.abs(beat_mert), axis=tuple(range(1, beat_mert.ndim))) > 0.0
+                if n_beats > 0
+                else np.empty((0,), dtype=bool)
+            )
+            comb_intro_b0 = (
+                int(np.searchsorted(grid.beat_times, float(min_time_sec)))
+                if min_time_sec is not None
+                else 0
+            )
+            comb_allowed = loaders.resolve_allowed_slots_for_bpm(
+                allowed_slots,
+                float(grid.bpm),
+                difficulty=difficulty,
+            )
+            comb_bpm = (
+                float(np.median(stream[:, 1])) if n_beats > 0 else float(grid.bpm)
+            )
+            spec_densities: list[float] = [float(target_density)]
+            if riff_probe is not None:
+                spec_densities.append(float(riff_probe[0]))
+            probs_per_spec = [
+                active_combiner.combine_probs(
+                    np.stack(per_m_list, axis=0),
+                    weights=ens_weights,
+                    allowed_slots=comb_allowed,
+                    target_density=(
+                        spec_densities[s_idx]
+                        if s_idx < len(spec_densities)
+                        else float(target_density)
+                    ),
+                    bpm=comb_bpm,
+                    intro_b0=comb_intro_b0,
+                    audio_nonzero=comb_audio_nz,
+                )
+                for s_idx, per_m_list in enumerate(combiner_member_probs)
+            ]
         if intro_acc_list is not None and intro_weight_sum > 0.0:
             for idx, p_arr in enumerate(probs_per_spec):
                 k_intro = int(intro_acc_list[idx].shape[0])

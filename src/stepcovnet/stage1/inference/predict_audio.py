@@ -900,6 +900,7 @@ def predict_itgpt_pack_from_audio(
         else:
             rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
     is_ensemble = isinstance(itgpt_model, loaders.OnsetEnsembleModelWrapper)
+    active_combiner = getattr(itgpt_model, "combiner", None) if is_ensemble else None
     ens_weights: tuple[float, ...] = ()
     ens_hold_weights: tuple[float, ...] = ()
     ens_jump_weights: tuple[float, ...] = ()
@@ -971,7 +972,13 @@ def predict_itgpt_pack_from_audio(
                 out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
             )
             need_jump = out_jump_probs is not None and w_jump > 0.0
-            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
+            if (
+                active_combiner is None
+                and w_slot <= 0.0
+                and w_intro <= 0.0
+                and not need_hold
+                and not need_jump
+            ):
                 continue
             member_queries.append(
                 member_cache.MemberCacheQuery(
@@ -989,7 +996,10 @@ def predict_itgpt_pack_from_audio(
                     want_jump=need_jump,
                     run_member_hmm=(not defer_hmm_to_ensemble),
                     run_member_vocab_blend=vocab_ok,
-                    need_audio_nz=bool(defer_hmm_to_ensemble and m_idx == 0),
+                    need_audio_nz=bool(
+                        (defer_hmm_to_ensemble or active_combiner is not None)
+                        and m_idx == 0
+                    ),
                 )
             )
     else:
@@ -1100,7 +1110,7 @@ def predict_itgpt_pack_from_audio(
         extract_indices = list(cache_probe.missed_indices)
         if (
             is_ensemble
-            and defer_hmm_to_ensemble
+            and (defer_hmm_to_ensemble or active_combiner is not None)
             and cached_audio_nz is None
             and 0 not in extract_indices
         ):
@@ -1456,6 +1466,11 @@ def predict_itgpt_pack_from_audio(
     offset_per_preset: list[np.ndarray] | None = None
     if is_ensemble:
         probs_acc_list: list[np.ndarray] | None = None
+        combiner_member_probs: list[list[np.ndarray]] | None = (
+            [[] for _ in range(len(pack_preset_specs))]
+            if active_combiner is not None
+            else None
+        )
         intro_acc_list: list[np.ndarray] | None = None
         intro_weight_sum = 0.0
         hs_acc_list: list[np.ndarray] | None = None
@@ -1504,7 +1519,13 @@ def predict_itgpt_pack_from_audio(
             need_he = out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
             need_hold = need_hs or need_he
             need_jump = out_jump_probs is not None and w_jump > 0.0
-            if w_slot <= 0.0 and w_intro <= 0.0 and not need_hold and not need_jump:
+            if (
+                active_combiner is None
+                and w_slot <= 0.0
+                and w_intro <= 0.0
+                and not need_hold
+                and not need_jump
+            ):
                 continue
             want_card = defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
             want_trans = defer_hmm_to_ensemble and w_slot > 0.0
@@ -1626,6 +1647,11 @@ def predict_itgpt_pack_from_audio(
                         ),
                         existing=cache_probe.partial.get(m_idx),
                     )
+            if combiner_member_probs is not None:
+                for p_idx, mp in enumerate(member_probs_list):
+                    combiner_member_probs[p_idx].append(
+                        np.asarray(mp, dtype=np.float32)
+                    )
             if w_slot > 0.0:
                 if probs_acc_list is None:
                     probs_acc_list = [
@@ -1729,6 +1755,68 @@ def predict_itgpt_pack_from_audio(
         if shared_inputs_cache is not None:
             shared_inputs_cache.clear()
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
+        if active_combiner is not None and combiner_member_probs is not None:
+            comb_audio_nz = (
+                cached_audio_nz
+                if cached_audio_nz is not None
+                else (
+                    member_cache.compute_audio_nonzero_mask(adj_beat_mert)
+                    if adj_beat_mert.size > 0
+                    else None
+                )
+            )
+            comb_intro_b0 = (
+                int(np.searchsorted(adj_grid.beat_times, float(min_time_sec)))
+                if min_time_sec is not None
+                else 0
+            )
+            comb_bpm = (
+                float(np.median(per_beat_bpm))
+                if per_beat_bpm.size > 0
+                else float(adj_grid.bpm)
+            )
+            riff_parent_by_idx = {
+                probe_idx: parent_idx
+                for parent_idx, probe_idx in extra_riff_idx.items()
+            }
+            eff_td_denom = max(float(min(orig_n_beats, n_beats)), 1.0)
+            combined_list: list[np.ndarray] = []
+            for p_idx, per_m_list in enumerate(combiner_member_probs):
+                if p_idx < len(difficulties):
+                    p_preset = difficulties[p_idx]
+                    p_allowed = loaders.resolve_allowed_slots_for_bpm(
+                        p_preset.allowed_slots,
+                        float(adj_grid.bpm),
+                        difficulty=p_preset.name,
+                    )
+                    p_td = float(p_preset.resolve_target_density(adj_grid.bpm))
+                else:
+                    parent_preset = difficulties[riff_parent_by_idx[p_idx]]
+                    p_allowed = loaders.resolve_allowed_slots_for_bpm(
+                        parent_preset.allowed_slots,
+                        float(adj_grid.bpm),
+                        difficulty=parent_preset.name,
+                    )
+                    p_td = (
+                        float(
+                            np.asarray(
+                                pack_preset_specs[p_idx][3], dtype=np.float32
+                            ).sum()
+                        )
+                        / eff_td_denom
+                    )
+                combined_list.append(
+                    active_combiner.combine_probs(
+                        np.stack(per_m_list, axis=0),
+                        weights=ens_weights,
+                        allowed_slots=p_allowed,
+                        target_density=p_td,
+                        bpm=comb_bpm,
+                        intro_b0=comb_intro_b0,
+                        audio_nonzero=comb_audio_nz,
+                    )
+                )
+            probs_per_preset = combined_list
         if intro_acc_list is not None and intro_weight_sum > 0.0:
             for p_idx, p_arr in enumerate(probs_per_preset):
                 k_intro = int(intro_acc_list[p_idx].shape[0])

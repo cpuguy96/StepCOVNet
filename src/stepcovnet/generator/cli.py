@@ -130,6 +130,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--onset_combiner_path",
+    type=str,
+    default=None,
+    help=(
+        "Optional trained Stage1EnsembleCombiner checkpoint (.pt) replacing "
+        "linear slot-probability averaging for --onset_model_paths."
+    ),
+)
+PARSER.add_argument(
     "--arrow_model_path",
     type=str,
     default=None,
@@ -1044,6 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
         PARSER.error("--onset_jump_weights requires --onset_model_paths.")
     if args.onset_model_path and args.onset_intro_weights is not None:
         PARSER.error("--onset_intro_weights requires --onset_model_paths.")
+    if args.onset_model_path and args.onset_combiner_path:
+        PARSER.error("--onset_combiner_path requires --onset_model_paths.")
     if args.arrow_model_path and args.arrow_meta_stacker_path:
         PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
     _validate_cli_scalar_args(args)
@@ -1109,6 +1120,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         except ValueError as exc:
             PARSER.error(str(exc))
+    if args.onset_combiner_path and (
+        not args.onset_model_paths or len(args.onset_model_paths) < 2
+    ):
+        PARSER.error(
+            "--onset_combiner_path requires --onset_model_paths with >= 2 models."
+        )
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
     _validate_cli_scalar_args(args)
@@ -1116,23 +1133,15 @@ def main(argv: list[str] | None = None) -> int:
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
     if args.onset_model_paths:
-        if args.onset_intro_weights is not None:
-            onset_model = stage1_inference.load_onset_models_auto(
-                args.onset_model_paths,
-                weights=args.onset_weights,
-                hold_weights=args.onset_hold_weights,
-                jump_weights=args.onset_jump_weights,
-                intro_weights=args.onset_intro_weights,
-                device=device,
-            )
-        else:
-            onset_model = stage1_inference.load_onset_models_auto(
-                args.onset_model_paths,
-                weights=args.onset_weights,
-                hold_weights=args.onset_hold_weights,
-                jump_weights=args.onset_jump_weights,
-                device=device,
-            )
+        onset_model = stage1_inference.load_onset_models_auto(
+            args.onset_model_paths,
+            weights=args.onset_weights,
+            hold_weights=args.onset_hold_weights,
+            jump_weights=args.onset_jump_weights,
+            intro_weights=args.onset_intro_weights,
+            combiner_path=args.onset_combiner_path,
+            device=device,
+        )
     else:
         onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
         onset_model = _load_onset_model_auto(onset_path, device=device)

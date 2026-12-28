@@ -106,6 +106,7 @@ def compute_suite_run_signature(
     onset_hold_weights: collections.abc.Sequence[float] | None,
     onset_jump_weights: collections.abc.Sequence[float] | None,
     onset_intro_weights: collections.abc.Sequence[float] | None,
+    onset_combiner_path: str | None = None,
     arrow_paths: collections.abc.Sequence[str],
     arrow_weights: collections.abc.Sequence[float] | None,
     arrow_blend_mode: str,
@@ -170,6 +171,11 @@ def compute_suite_run_signature(
         ),
         "onset_intro_weights": (
             [float(w) for w in onset_intro_weights] if onset_intro_weights else None
+        ),
+        **(
+            {"onset_combiner_path": _path_stat_tag(onset_combiner_path)}
+            if onset_combiner_path
+            else {}
         ),
         "arrow_paths": [_path_stat_tag(p) for p in arrow_paths],
         "arrow_weights": [float(w) for w in arrow_weights] if arrow_weights else None,

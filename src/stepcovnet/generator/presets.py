@@ -61,6 +61,7 @@ _VERSION_DATE_PREFIX_LEN: int = 10
 RUNTIME_PRESET_CAPABILITIES: frozenset[str] = frozenset(
     {
         "stage1_48f",
+        "stage1_combiner",
         "stems48_44k",
         "accomp_hpss48",
         "superflux48",
@@ -191,6 +192,8 @@ class Stage1Spec:
         threshold: Onset probability threshold.
         s1_quiet_rel_db: Optional acoustic quiet-gap gate threshold in dB.
         s1_quiet_window_sec: Local RMS half-window in seconds for quiet gating.
+        combiner_path: Optional :class:`Stage1EnsembleCombiner` checkpoint path.
+        combiner_sha256: Optional lowercase hex SHA-256 of ``combiner_path``.
         extra_kwargs: Additional validated Stage-1 ``generate_output_data`` kwargs.
     """
 
@@ -198,6 +201,8 @@ class Stage1Spec:
     threshold: float = 0.5
     s1_quiet_rel_db: float | None = None
     s1_quiet_window_sec: float = 0.25
+    combiner_path: str | None = None
+    combiner_sha256: str = ""
     extra_kwargs: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -435,6 +440,8 @@ def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
     ).lower()
     if any("48f" in p or "44k" in p for p in s1_paths):
         caps.add("stage1_48f")
+    if preset.stage1.combiner_path:
+        caps.add("stage1_combiner")
     if any("44k" in p or "stems48" in p for p in (*s1_paths, kp_path)):
         caps.add("stems48_44k")
     if any("hpss88" in p or "accomp_hpss" in p or "sf92" in p for p in s1_paths):
@@ -774,11 +781,24 @@ def load_preset(
             s1_extra["s1_intro_threshold"]
         )
     raw_quiet = raw_s1.get("s1_quiet_rel_db")
+    raw_s1_comb = raw_s1.get("combiner_path")
+    s1_combiner_path = (str(raw_s1_comb).strip() or None) if raw_s1_comb else None
+    s1_combiner_sha256 = str(raw_s1.get("combiner_sha256", "")).strip().lower()
+    if s1_combiner_path and len(s1_models) < 2:
+        raise ValueError(
+            f"Preset {path} sets stage1.combiner_path with fewer than 2 models."
+        )
+    if s1_combiner_sha256 and not s1_combiner_path:
+        raise ValueError(
+            f"Preset {path} sets stage1.combiner_sha256 without stage1.combiner_path."
+        )
     stage1 = Stage1Spec(
         models=s1_models,
         threshold=float(raw_s1.get("threshold", 0.5)),
         s1_quiet_rel_db=float(raw_quiet) if raw_quiet is not None else None,
         s1_quiet_window_sec=float(raw_s1.get("s1_quiet_window_sec", 0.25)),
+        combiner_path=s1_combiner_path,
+        combiner_sha256=s1_combiner_sha256,
         extra_kwargs=s1_extra,
     )
 
@@ -956,6 +976,10 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
         "s1_quiet_rel_db": preset.stage1.s1_quiet_rel_db,
         "s1_quiet_window_sec": preset.stage1.s1_quiet_window_sec,
     }
+    if preset.stage1.combiner_path:
+        stage1_dict["combiner_path"] = preset.stage1.combiner_path
+    if preset.stage1.combiner_sha256:
+        stage1_dict["combiner_sha256"] = preset.stage1.combiner_sha256
     if preset.stage1.extra_kwargs:
         stage1_dict["extra_kwargs"] = dict(preset.stage1.extra_kwargs)
 

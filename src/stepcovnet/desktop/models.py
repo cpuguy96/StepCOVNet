@@ -406,6 +406,8 @@ def _preset_resolved_paths(
     rels: list[str] = [
         spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
     ]
+    if loaded.stage1.combiner_path:
+        rels.append(loaded.stage1.combiner_path)
     if loaded.stage2.meta_stacker_path:
         rels.append(loaded.stage2.meta_stacker_path)
     kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
@@ -474,6 +476,8 @@ def _preset_file_stats(
     paths: list[str] = [
         spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
     ]
+    if loaded.stage1.combiner_path:
+        paths.append(loaded.stage1.combiner_path)
     if loaded.stage2.meta_stacker_path:
         paths.append(loaded.stage2.meta_stacker_path)
     kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
@@ -732,6 +736,8 @@ def _collect_known_manifest_targets(
             (spec.path, spec.sha256)
             for spec in (*loaded.stage1.models, *loaded.stage2.models)
         ]
+        if loaded.stage1.combiner_path:
+            entries.append((loaded.stage1.combiner_path, loaded.stage1.combiner_sha256))
         if loaded.stage2.meta_stacker_path:
             entries.append(
                 (loaded.stage2.meta_stacker_path, loaded.stage2.meta_stacker_sha256)

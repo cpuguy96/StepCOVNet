@@ -34,6 +34,34 @@ _E2E_STAGE1_EXTRA_KEYS: tuple[str, ...] = (
 )
 
 
+def _stage_and_hash_optional_checkpoint(
+    raw_path: Any,
+    *,
+    stage_subdir: str,
+    root: pathlib.Path,
+    compute_hashes: bool,
+    stage_release: bool,
+    release_dir: str,
+) -> tuple[str | None, str]:
+    """Optionally stage and SHA-256 hash a single auxiliary checkpoint path."""
+    if not raw_path:
+        return None, ""
+    rel = (
+        stage_release_checkpoint(
+            str(raw_path),
+            root=root,
+            stage_subdir=stage_subdir,
+            release_dir=release_dir,
+        )
+        if stage_release
+        else preset_staging.to_repo_relative(str(raw_path), root=root)
+    )
+    sha = preset_staging.hash_if_requested(
+        rel, root=root, compute_hashes=compute_hashes
+    )
+    return rel, sha
+
+
 def build_preset_from_e2e_json(
     e2e_json_path: str | pathlib.Path,
     *,
@@ -111,11 +139,26 @@ def build_preset_from_e2e_json(
         if k in dec and k in presets.VALID_STAGE1_EXTRA_KEYS
     }
     raw_quiet = dec.get("s1_quiet_rel_db")
+    raw_s1_comb = meta.get("onset_combiner_path")
+    if raw_s1_comb and len(s1_models) < 2:
+        raise ValueError(
+            "onset_combiner_path requires at least 2 Stage-1 onset models."
+        )
+    s1_comb_rel, s1_comb_sha = _stage_and_hash_optional_checkpoint(
+        raw_s1_comb,
+        stage_subdir="stage1_combiner",
+        root=base_root,
+        compute_hashes=compute_hashes,
+        stage_release=stage_release,
+        release_dir=release_dir,
+    )
     stage1 = presets.Stage1Spec(
         models=s1_models,
         threshold=float(dec.get("threshold", 0.5)),
         s1_quiet_rel_db=float(raw_quiet) if raw_quiet is not None else None,
         s1_quiet_window_sec=float(dec.get("s1_quiet_window_sec", 0.25)),
+        combiner_path=s1_comb_rel,
+        combiner_sha256=s1_comb_sha,
         extra_kwargs=s1_extra,
     )
 
@@ -138,27 +181,13 @@ def build_preset_from_e2e_json(
         kp_sha = preset_staging.hash_if_requested(
             kp_rel, root=base_root, compute_hashes=compute_hashes
         )
-    raw_ms = meta.get("arrow_meta_stacker_path")
-    ms_rel = (
-        stage_release_checkpoint(
-            str(raw_ms),
-            root=base_root,
-            stage_subdir="meta",
-            release_dir=release_dir,
-        )
-        if (raw_ms and stage_release)
-        else (
-            preset_staging.to_repo_relative(str(raw_ms), root=base_root)
-            if raw_ms
-            else None
-        )
-    )
-    ms_sha = (
-        preset_staging.hash_if_requested(
-            ms_rel, root=base_root, compute_hashes=compute_hashes
-        )
-        if ms_rel
-        else ""
+    ms_rel, ms_sha = _stage_and_hash_optional_checkpoint(
+        meta.get("arrow_meta_stacker_path"),
+        stage_subdir="meta",
+        root=base_root,
+        compute_hashes=compute_hashes,
+        stage_release=stage_release,
+        release_dir=release_dir,
     )
     stage2 = presets.Stage2Spec(
         models=s2_models,
@@ -235,6 +264,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Optional Stage-1 hold weights matching --onset_model_paths.",
+    )
+    parser.add_argument(
+        "--onset_combiner_path",
+        type=str,
+        default=None,
+        help="Optional Stage-1 Stage1EnsembleCombiner checkpoint path.",
     )
     parser.add_argument(
         "--arrow_model_paths",
@@ -390,6 +425,10 @@ def main(
             parser.error(
                 "Pass --from_e2e_json OR both --onset_model_paths and --arrow_model_paths."
             )
+        if args.onset_combiner_path and len(args.onset_model_paths) < 2:
+            parser.error(
+                "--onset_combiner_path requires at least 2 --onset_model_paths."
+            )
         s1_models = preset_staging.build_model_specs(
             args.onset_model_paths,
             weights=args.onset_weights,
@@ -410,28 +449,21 @@ def main(
             stage_release=stage_release,
             release_dir=release_dir,
         )
-        ms_rel = (
-            stage_release_checkpoint(
-                args.arrow_meta_stacker_path,
-                root=base_root,
-                stage_subdir="meta",
-                release_dir=release_dir,
-            )
-            if (args.arrow_meta_stacker_path and stage_release)
-            else (
-                preset_staging.to_repo_relative(
-                    args.arrow_meta_stacker_path, root=base_root
-                )
-                if args.arrow_meta_stacker_path
-                else None
-            )
+        ms_rel, ms_sha = _stage_and_hash_optional_checkpoint(
+            args.arrow_meta_stacker_path,
+            stage_subdir="meta",
+            root=base_root,
+            compute_hashes=compute_hashes,
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
-        ms_sha = (
-            preset_staging.hash_if_requested(
-                ms_rel, root=base_root, compute_hashes=compute_hashes
-            )
-            if ms_rel
-            else ""
+        s1_comb_rel, s1_comb_sha = _stage_and_hash_optional_checkpoint(
+            args.onset_combiner_path,
+            stage_subdir="stage1_combiner",
+            root=base_root,
+            compute_hashes=compute_hashes,
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
         today = datetime.date.today().strftime("%Y.%m.%d")
         preset = presets.GenerationPreset(
@@ -445,6 +477,8 @@ def main(
                 threshold=float(args.threshold),
                 s1_quiet_rel_db=args.s1_quiet_rel_db,
                 s1_quiet_window_sec=float(args.s1_quiet_window_sec),
+                combiner_path=s1_comb_rel,
+                combiner_sha256=s1_comb_sha,
                 extra_kwargs={"beat_tracker": "auto", "snap_beats": True},
             ),
             stage2=presets.Stage2Spec(

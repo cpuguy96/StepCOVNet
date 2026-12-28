@@ -45,6 +45,9 @@ def set_onset_model_device(onset_model: Any, target: Any) -> None:
         if sub is not None:
             for item in sub:
                 set_onset_model_device(item, target)
+            comb = getattr(onset_model, "combiner", None)
+            if comb is not None:
+                comb.to(target)
             return
     inner = getattr(onset_model, "model", None)
     if inner is not None:

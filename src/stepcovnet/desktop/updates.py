@@ -110,6 +110,8 @@ def prune_superseded_release_checkpoints(
         rels: list[str] = [
             spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
         ]
+        if loaded.stage1.combiner_path:
+            rels.append(loaded.stage1.combiner_path)
         if loaded.stage2.meta_stacker_path:
             rels.append(loaded.stage2.meta_stacker_path)
         kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")

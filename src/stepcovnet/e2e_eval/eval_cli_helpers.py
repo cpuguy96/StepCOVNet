@@ -84,6 +84,7 @@ def compute_onset_fingerprint(
     onset_hold_weights: list[float] | None = None,
     onset_jump_weights: list[float] | None = None,
     onset_intro_weights: list[float] | None = None,
+    onset_combiner_path: str | None = None,
     threshold: float,
     beat_tracker: str,
     snap_beats: bool,
@@ -146,6 +147,19 @@ def compute_onset_fingerprint(
         payload["onset_jump_weights"] = [float(w) for w in onset_jump_weights]
     if onset_intro_weights:
         payload["onset_intro_weights"] = [float(w) for w in onset_intro_weights]
+    if onset_combiner_path:
+        c_path = pathlib.Path(onset_combiner_path)
+        c_stat_path = (
+            c_path
+            if (c_path.is_absolute() or data_root is None)
+            else data_root / c_path
+        )
+        c_stat = (
+            f"{c_stat_path.stat().st_mtime_ns}:{c_stat_path.stat().st_size}"
+            if c_stat_path.is_file()
+            else "missing"
+        )
+        payload["onset_combiner_path"] = f"{c_path.as_posix()}@{c_stat}"
     scale = float(subslot_offset_scale)
     if scale != 0.0:
         payload["subslot_offset_scale"] = scale
@@ -419,6 +433,12 @@ def validate_cli_args(
             )
         except ValueError as exc:
             parser.error(str(exc))
+    if getattr(args, "onset_combiner_path", None) and (
+        not args.onset_model_paths or len(args.onset_model_paths) < 2
+    ):
+        parser.error(
+            "--onset_combiner_path requires --onset_model_paths with >= 2 models."
+        )
     if args.arrow_model_paths and args.arrow_model_path:
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:

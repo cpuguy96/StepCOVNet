@@ -196,6 +196,7 @@ def compute_raw_s1_fingerprint(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
+    onset_combiner_path: str | None = None,
     struct_bar_flags: collections.abc.Sequence[bool] | None = None,
     data_root: pathlib.Path | None = None,
     max_lag: int = phrase_consistency.DEFAULT_MAX_PRECOMPUTED_LAG,
@@ -240,6 +241,19 @@ def compute_raw_s1_fingerprint(
     if int(s1_intro_preroll_beats) > 0:
         payload["s1_intro_preroll_beats"] = int(s1_intro_preroll_beats)
         payload["intro_splice_v"] = 3
+    if onset_combiner_path:
+        c_path = pathlib.Path(onset_combiner_path)
+        c_stat_path = (
+            (data_root / c_path)
+            if (data_root is not None and not c_path.is_absolute())
+            else c_path
+        )
+        c_tag = (
+            f"{c_stat_path.stat().st_mtime_ns}:{c_stat_path.stat().st_size}"
+            if c_stat_path.is_file()
+            else "missing"
+        )
+        payload["onset_combiner_path"] = f"{c_path.as_posix()}@{c_tag}"
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]

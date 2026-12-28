@@ -24,6 +24,7 @@ _GENERIC_PARENT_NAMES: frozenset[str] = frozenset(
         "stage2",
         "stage2a",
         "meta",
+        "stage1_combiner",
     }
 )
 
@@ -74,8 +75,8 @@ def audit_fast_preset_parity(
 ) -> list[str]:
     """Return unported ``champion`` items that diverge from ``fast`` (preserving 1m+1m N=1).
 
-    Intentionally ignores ensemble-only settings (``meta_stacker_path``,
-    multi-model counts, ``selection_best_of_n > 1``, and
+    Intentionally ignores ensemble-only settings (``stage1.combiner_path``,
+    ``meta_stacker_path``, multi-model counts, ``selection_best_of_n > 1``, and
     ``selection_kind_planner_logodds_beta``) as well as disabled/zero defaults
     serialized on ``champion`` that are omitted on ``fast``.
 
@@ -193,7 +194,7 @@ def _release_target_rel_path(
     parent = src.parent
     root_res = root.resolve()
     use_parent_dir = (
-        sub != "meta"
+        sub not in ("meta", "stage1_combiner")
         and parent.resolve() != root_res
         and parent.name
         and parent.name.lower() not in _GENERIC_PARENT_NAMES

@@ -304,6 +304,12 @@ def validate_sweep_cli_args(args: argparse.Namespace) -> None:
         raise ValueError(
             "--onset_weights length must match --onset_model_paths length."
         )
+    if getattr(args, "onset_combiner_path", None) and (
+        not args.onset_model_paths or len(args.onset_model_paths) < 2
+    ):
+        raise ValueError(
+            "--onset_combiner_path requires --onset_model_paths with >= 2 models."
+        )
     decoding.validate_s1_blend_and_hmm(
         args.s1_beat_vocab_blend_weight,
         args.s1_beat_hmm_alpha,
@@ -344,6 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--onset_weights", nargs="+", type=float, default=None)
     parser.add_argument("--onset_hold_weights", nargs="+", type=float, default=None)
     parser.add_argument("--onset_jump_weights", nargs="+", type=float, default=None)
+    parser.add_argument("--onset_combiner_path", type=str, default=None)
     parser.add_argument(
         "--beat_tracker",
         choices=(
@@ -484,6 +491,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         s1_beat_card_weight=float(args.s1_beat_card_weight),
+        onset_combiner_path=getattr(args, "onset_combiner_path", None),
         struct_bar_flags=struct_bar_flags,
         max_lag=eff_max_lag,
     )
@@ -515,12 +523,17 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         wsl_gpu.guard_pytorch_gpu_job(str(pathlib.Path(SCRIPT_REL)))
         dev = _get_device()
         if args.onset_model_paths:
+            load_kw: dict[str, Any] = {
+                "weights": args.onset_weights,
+                "hold_weights": args.onset_hold_weights,
+                "jump_weights": args.onset_jump_weights,
+                "device": dev,
+            }
+            if getattr(args, "onset_combiner_path", None):
+                load_kw["combiner_path"] = args.onset_combiner_path
             return stage1_inference.load_onset_models_auto(
                 onset_paths,
-                weights=args.onset_weights,
-                hold_weights=args.onset_hold_weights,
-                jump_weights=args.onset_jump_weights,
-                device=dev,
+                **load_kw,
             )
         return stage1_inference.load_onset_model_auto(onset_paths[0], device=dev)
 
@@ -557,6 +570,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         payload = {
             "raw_fingerprint": raw_fp,
             "mode": str(args.mode),
+            "onset_combiner_path": getattr(args, "onset_combiner_path", None),
             "cache_stats": cache_stats,
             "load_or_extract_sec": extract_sec,
             "summary": summary,

@@ -92,6 +92,8 @@ def build_eval_cmd(
             "--onset_hold_weights",
             *[str(m.get("hold_weight", 0.0)) for m in s1_models],
         ]
+    if s1.get("combiner_path"):
+        cmd += ["--onset_combiner_path", str(s1["combiner_path"])]
     if "threshold" in s1:
         cmd += ["--threshold", str(s1["threshold"])]
     for key in ("s1_quiet_rel_db", "s1_quiet_window_sec"):

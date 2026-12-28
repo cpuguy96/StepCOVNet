@@ -17,6 +17,7 @@ from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1 import trainers as itgpt_trainers
+from stepcovnet.stage1.inference import combiner as combiner_mod
 from stepcovnet.stage1.models import families as itgpt_arch_families
 
 __all__ = [
@@ -98,6 +99,8 @@ class OnsetEnsembleModelWrapper:
             tuple cached on the ensemble for HMM decoding.
         checkpoint_paths: Optional tuple of checkpoint file paths corresponding to
             ``models``.
+        combiner: Optional trained :class:`Stage1EnsembleCombiner` replacing
+            flat linear slot-probability averaging across ``models``.
     """
 
     models: tuple[Any, ...]
@@ -110,6 +113,9 @@ class OnsetEnsembleModelWrapper:
         dataclasses.field(default=None, compare=False, repr=False)
     )
     checkpoint_paths: tuple[str, ...] | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
+    combiner: combiner_mod.Stage1EnsembleCombiner | None = dataclasses.field(
         default=None, compare=False, repr=False
     )
 
@@ -517,6 +523,7 @@ def load_onset_models_auto(
     jump_weights: collections.abc.Sequence[float] | None = None,
     intro_weights: collections.abc.Sequence[float] | None = None,
     intro_beats: int = DEFAULT_INTRO_BEATS,
+    combiner_path: str | pathlib.Path | None = None,
     device: str | torch.device | None = None,
 ) -> Any:
     """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
@@ -527,6 +534,8 @@ def load_onset_models_auto(
             ``checkpoint_paths``.
         hold_weights: Optional non-negative hold-head ensemble weights matching
             ``checkpoint_paths`` (``None`` reuses ``weights``).
+        combiner_path: Optional path to a trained
+            :class:`Stage1EnsembleCombiner` checkpoint (requires ``>= 2`` models).
         device: Optional target compute device.
 
     Returns:
@@ -535,8 +544,8 @@ def load_onset_models_auto(
 
     Raises:
         ValueError: If ``checkpoint_paths`` is empty, ``weights`` or
-            ``hold_weights`` are invalid, or any path is not an ITGPT placement
-            checkpoint.
+            ``hold_weights`` are invalid, ``combiner_path`` disagrees with
+            ensemble size, or any path is not an ITGPT placement checkpoint.
     """
     if (
         isinstance(intro_beats, bool)
@@ -545,6 +554,8 @@ def load_onset_models_auto(
     ):
         raise ValueError(f"intro_beats must be a non-negative int, got {intro_beats!r}")
     if isinstance(checkpoint_paths, (str, pathlib.Path)):
+        if combiner_path is not None:
+            raise ValueError("combiner_path requires >= 2 onset ensemble checkpoints")
         normalize_onset_weights(1, weights)
         if hold_weights is not None:
             normalize_onset_weights(1, hold_weights, label="onset_hold_weights")
@@ -573,8 +584,16 @@ def load_onset_models_auto(
         else None
     )
     if len(path_list) == 1:
+        if combiner_path is not None:
+            raise ValueError("combiner_path requires >= 2 onset ensemble checkpoints")
         return load_onset_model_auto(path_list[0], device=device)
     target = runtime.resolve_device(device)
+    loaded_combiner: combiner_mod.Stage1EnsembleCombiner | None = None
+    if combiner_path is not None:
+        loaded_combiner = combiner_mod.load_stage1_combiner(
+            combiner_path, device=target
+        )
+        combiner_mod.validate_combiner_for_member_count(loaded_combiner, len(path_list))
     models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
     norm_hold_weights = normalize_onset_hold_weights(models, hold_weights)
     norm_jump_weights = normalize_onset_jump_weights(models, jump_weights)
@@ -586,6 +605,7 @@ def load_onset_models_auto(
         intro_weights=norm_intro_weights,
         intro_beats=int(intro_beats),
         checkpoint_paths=tuple(str(p) for p in path_list),
+        combiner=loaded_combiner,
     )
 
 

@@ -79,6 +79,10 @@ def preset_checkpoints_available(
         )
         for spec in (*loaded.stage1.models, *loaded.stage2.models):
             presets.resolve_checkpoint_path(spec.path, base_dir=base_dir)
+        if loaded.stage1.combiner_path:
+            presets.resolve_checkpoint_path(
+                loaded.stage1.combiner_path, base_dir=base_dir
+            )
         if loaded.stage2.meta_stacker_path:
             presets.resolve_checkpoint_path(
                 loaded.stage2.meta_stacker_path, base_dir=base_dir
@@ -143,12 +147,17 @@ def preset_cli_defaults(
     elif "selection_kind_planner_path" in defaults:
         defaults["selection_kind_planner_path"] = None
     if len(s1_paths) == 1:
+        if preset.stage1.combiner_path:
+            raise ValueError(
+                f"Preset {preset.name!r} sets stage1.combiner_path with fewer than 2 models."
+            )
         defaults["onset_model_path"] = s1_paths[0]
         defaults["onset_model_paths"] = None
         defaults["onset_weights"] = None
         defaults["onset_hold_weights"] = None
         defaults["onset_jump_weights"] = None
         defaults["onset_intro_weights"] = None
+        defaults["onset_combiner_path"] = None
     else:
         defaults["onset_model_path"] = None
         defaults["onset_model_paths"] = s1_paths
@@ -174,6 +183,15 @@ def preset_cli_defaults(
             ]
         else:
             defaults["onset_intro_weights"] = None
+        defaults["onset_combiner_path"] = (
+            str(
+                presets.resolve_checkpoint_path(
+                    preset.stage1.combiner_path, base_dir=base_dir
+                )
+            )
+            if preset.stage1.combiner_path
+            else None
+        )
 
     if len(s2_paths) == 1:
         defaults["arrow_model_path"] = s2_paths[0]
@@ -216,6 +234,11 @@ def verify_preset_hashes(
     for spec in (*preset.stage1.models, *preset.stage2.models):
         resolved = presets.resolve_checkpoint_path(spec.path, base_dir=base_dir)
         verify_file_sha256(resolved, spec.sha256)
+    if preset.stage1.combiner_path:
+        comb_path = presets.resolve_checkpoint_path(
+            preset.stage1.combiner_path, base_dir=base_dir
+        )
+        verify_file_sha256(comb_path, preset.stage1.combiner_sha256)
     if preset.stage2.meta_stacker_path:
         ms_path = presets.resolve_checkpoint_path(
             preset.stage2.meta_stacker_path, base_dir=base_dir
@@ -254,6 +277,10 @@ def load_preset_stage1_model(
             verify_file_sha256(resolved, spec.sha256)
         paths.append(str(resolved))
     if len(paths) == 1:
+        if preset.stage1.combiner_path:
+            raise ValueError(
+                f"Preset {preset.name!r} sets stage1.combiner_path with fewer than 2 models."
+            )
         return beat_tracking_mod.load_onset_model_auto(paths[0], device=device)
     weights = [m.weight for m in preset.stage1.models]
     hold_weights = (
@@ -288,6 +315,13 @@ def load_preset_stage1_model(
     }
     if intro_weights is not None:
         load_kw["intro_weights"] = intro_weights
+    if preset.stage1.combiner_path:
+        resolved_comb = presets.resolve_checkpoint_path(
+            preset.stage1.combiner_path, base_dir=base_dir
+        )
+        if verify_sha256:
+            verify_file_sha256(resolved_comb, preset.stage1.combiner_sha256)
+        load_kw["combiner_path"] = str(resolved_comb)
     return beat_tracking_mod.load_onset_models_auto(
         paths,
         **load_kw,
@@ -409,6 +443,7 @@ def apply_preset_to_cli_args(
         "onset_hold_weights",
         "onset_jump_weights",
         "onset_intro_weights",
+        "onset_combiner_path",
     }
     s2_model_keys = {
         "arrow_model_path",
@@ -437,10 +472,11 @@ def format_preset_summary(preset: presets.GenerationPreset) -> str:
     Returns:
         Formatted summary string with version and Stage-1/Stage-2 counts.
     """
+    s1_comb_tag = "+comb" if preset.stage1.combiner_path else ""
     ms_tag = "+meta" if preset.stage2.meta_stacker_path else ""
     ver = preset.version or "unversioned"
     return (
-        f"{ver} ({len(preset.stage1.models)}m S1 + "
+        f"{ver} ({len(preset.stage1.models)}m{s1_comb_tag} S1 + "
         f"{len(preset.stage2.models)}m{ms_tag} S2)"
     )
 

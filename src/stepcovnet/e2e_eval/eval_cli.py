@@ -218,6 +218,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--onset_combiner_path",
+        type=str,
+        default=None,
+        help=(
+            "Optional trained Stage1EnsembleCombiner checkpoint (.pt) for "
+            "--onset_model_paths."
+        ),
+    )
+    parser.add_argument(
         "--arrow_model_path",
         type=str,
         default=None,
