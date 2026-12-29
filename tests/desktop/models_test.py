@@ -1514,6 +1514,15 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 str(ext_dir / "s2.pt"),
                 hashlib.sha256(s2_bytes).hexdigest(),
             )
+            # Second preset sharing the same checkpoints verifies deduplication in fast=True.
+            _write_preset(
+                pdir,
+                "champion",
+                "models/release/s1.pt",
+                hashlib.sha256(s1_bytes).hexdigest(),
+                str(ext_dir / "s2.pt"),
+                hashlib.sha256(s2_bytes).hexdigest(),
+            )
             (cache_dir / "hf_cache").mkdir(parents=True)
             (cache_dir / "hf_cache" / "enc.bin").write_bytes(b"123456")
             (cache_dir / "previews").mkdir(parents=True)
