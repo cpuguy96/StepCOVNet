@@ -345,8 +345,15 @@ PYEOF
         break
       fi
       if [[ "$attempt" -lt 2 ]]; then
-        echo "[sharded-kd][$lane] Provisioning attempt $attempt/2 failed; retrying in 20s..." >&2
-        sleep 20
+        local retry_sleep_s="${COLAB_MINT_RETRY_SLEEP_S-20}"
+        if [[ ! "$retry_sleep_s" =~ ^[0-9]+$ ]]; then
+          echo "[sharded-kd][$lane] WARN: invalid COLAB_MINT_RETRY_SLEEP_S='${retry_sleep_s}', defaulting to 20s" >&2
+          retry_sleep_s=20
+        fi
+        echo "[sharded-kd][$lane] Provisioning attempt $attempt/2 failed; retrying in ${retry_sleep_s}s..." >&2
+        if [[ ! "$retry_sleep_s" =~ ^0+$ ]]; then
+          sleep "$retry_sleep_s"
+        fi
       fi
     done
     if [[ "$prov_ok" -ne 1 ]]; then

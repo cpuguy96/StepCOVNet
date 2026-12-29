@@ -602,8 +602,19 @@ class ColabStateConfigTests(unittest.TestCase):
             if not had_nb_legacy:
                 neighbor_legacy.write_text("{}", encoding="utf-8")
             calls_log.write_text("", encoding="utf-8")
+            sleep_log = tmp / "sleep_calls.txt"
+            sleep_stub = bin_dir / "sleep"
+            _write_exec(
+                sleep_stub,
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$*" >> "$TEST_SLEEP_CALLS"\n'
+                "exit 0\n",
+            )
+            sleep_log.write_text("", encoding="utf-8")
             env_mint = env.copy()
             env_mint["HOME"] = str(mint_home)
+            env_mint["COLAB_MINT_RETRY_SLEEP_S"] = "0"
+            env_mint["TEST_SLEEP_CALLS"] = str(sleep_log)
             try:
                 mint_run = subprocess.run(
                     [
@@ -624,6 +635,8 @@ class ColabStateConfigTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertNotEqual(mint_run.returncode, 0)
+                self.assertIn("retrying in 0s...", mint_run.stderr)
+                self.assertEqual(sleep_log.read_text(encoding="utf-8").strip(), "")
                 self.assertFalse(spawned_pers.exists())
                 self.assertFalse(spawned_legacy.exists())
                 self.assertTrue(neighbor_pers.exists())
@@ -634,7 +647,68 @@ class ColabStateConfigTests(unittest.TestCase):
                     f"--config {spawned_legacy} stop -s kdtest-l4", mint_calls
                 )
                 self.assertNotIn("kdtest-other-l4", mint_calls)
+
+                # Empty/negative/invalid COLAB_MINT_RETRY_SLEEP_S falls back safely to 20s.
+                for bad_sleep in ("", "-5", "abc"):
+                    sleep_log.write_text("", encoding="utf-8")
+                    env_bad_sleep = env_mint.copy()
+                    env_bad_sleep["COLAB_MINT_RETRY_SLEEP_S"] = bad_sleep
+                    mint_bad_sleep = subprocess.run(
+                        [
+                            "bash",
+                            str(_MINT_SCRIPT),
+                            "--manifest",
+                            str(manifest),
+                            "--output",
+                            str(tmp / "out.npz"),
+                            "--session-prefix",
+                            "kdbadsleep",
+                            "--lanes",
+                            "L4",
+                        ],
+                        env=env_bad_sleep,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(mint_bad_sleep.returncode, 0, msg=bad_sleep)
+                    self.assertIn(
+                        f"WARN: invalid COLAB_MINT_RETRY_SLEEP_S='{bad_sleep}', defaulting to 20s",
+                        mint_bad_sleep.stderr,
+                    )
+                    self.assertIn("retrying in 20s...", mint_bad_sleep.stderr)
+                    self.assertEqual(
+                        sleep_log.read_text(encoding="utf-8").strip(), "20"
+                    )
+
+                # Leading-zero decimal ("08") passes validation without bash octal error.
+                sleep_log.write_text("", encoding="utf-8")
+                env_oct_sleep = env_mint.copy()
+                env_oct_sleep["COLAB_MINT_RETRY_SLEEP_S"] = "08"
+                mint_oct_sleep = subprocess.run(
+                    [
+                        "bash",
+                        str(_MINT_SCRIPT),
+                        "--manifest",
+                        str(manifest),
+                        "--output",
+                        str(tmp / "out.npz"),
+                        "--session-prefix",
+                        "kdoctsleep",
+                        "--lanes",
+                        "L4",
+                    ],
+                    env=env_oct_sleep,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(mint_oct_sleep.returncode, 0)
+                self.assertNotIn("WARN:", mint_oct_sleep.stderr)
+                self.assertIn("retrying in 08s...", mint_oct_sleep.stderr)
+                self.assertEqual(sleep_log.read_text(encoding="utf-8").strip(), "08")
             finally:
+                sleep_stub.unlink(missing_ok=True)
                 if not had_sp_legacy and spawned_legacy.exists():
                     spawned_legacy.unlink()
                 if not had_nb_legacy and neighbor_legacy.exists():
