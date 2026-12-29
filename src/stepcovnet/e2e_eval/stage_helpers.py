@@ -672,13 +672,20 @@ def phase1_is_fully_cached(
     check_silence_fp: bool = False,
     want_slot_grids: bool = False,
     want_stems48_44k: bool = False,
+    want_accomp_hpss48: bool = False,
+    want_spectral48_44k: bool = False,
 ) -> bool:
     """Return True iff every Phase-1 artifact for ``song_groups`` hits ``cache``.
 
     Restores ``cache.cache_hits`` and ``cache.cache_misses`` after probing so
     Stage-1 cache telemetry stays exact during the real Phase-1 pass.
     """
-    if cache.cache_dir is None or check_silence_fp:
+    if (
+        cache.cache_dir is None
+        or check_silence_fp
+        or want_accomp_hpss48
+        or want_spectral48_44k
+    ):
         return False
     want_holds = (
         float(decoding.selection_s1_hold_prior_alpha) != 0.0
@@ -805,6 +812,8 @@ def resolve_phase1_for_songs(
     out_slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]]
     | None = None,
     out_stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = None,
+    out_accomp_hpss48_by_song: dict[str, dict[str, np.ndarray | None]] | None = None,
+    out_spectral48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = None,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[types.Phase2Item]:
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
@@ -924,6 +933,8 @@ def resolve_phase1_for_songs(
             jumps_by_mode: dict[str, list[np.ndarray | None]] = {}
             slot_grids_by_mode: dict[str, list[np.ndarray | None]] = {}
             stems48_44k_by_mode: dict[str, np.ndarray | None] = {}
+            accomp_hpss48_by_mode: dict[str, np.ndarray | None] = {}
+            spectral48_44k_by_mode: dict[str, np.ndarray | None] = {}
             song_bt = 0.0
             song_s1 = 0.0
             misses_before = int(cache.cache_misses)
@@ -1019,6 +1030,30 @@ def resolve_phase1_for_songs(
                                 beat_times=grid.beat_times,
                             )
                         stems48_44k_by_mode[mode] = stems_arr
+                    is_oracle_mode = mode in (
+                        types.MODE_ORACLE_GRID,
+                        types.MODE_ORACLE_ONSETS,
+                    )
+                    if out_accomp_hpss48_by_song is not None:
+                        accomp_hpss48_by_mode[mode] = (
+                            stage1_inference.resolve_beat_synced_accomp_hpss48(
+                                song.audio_path,
+                                grid,
+                                device=device,
+                                use_mert_cache=decoding.use_mert_cache,
+                                is_oracle_grid=is_oracle_mode,
+                            )
+                        )
+                    if out_spectral48_44k_by_song is not None:
+                        spectral48_44k_by_mode[mode] = (
+                            stage1_inference.resolve_beat_synced_spectral48_44k(
+                                song.audio_path,
+                                grid,
+                                device=device,
+                                use_mert_cache=decoding.use_mert_cache,
+                                is_oracle_grid=is_oracle_mode,
+                            )
+                        )
                     dt_s1 = time.monotonic() - t_s1
                     song_s1 += dt_s1
                     for target_timings in timings_targets:
@@ -1047,6 +1082,10 @@ def resolve_phase1_for_songs(
                 out_slot_prob_grids_by_song[song.song_key] = slot_grids_by_mode
             if out_stems48_44k_by_song is not None:
                 out_stems48_44k_by_song[song.song_key] = stems48_44k_by_mode
+            if out_accomp_hpss48_by_song is not None:
+                out_accomp_hpss48_by_song[song.song_key] = accomp_hpss48_by_mode
+            if out_spectral48_44k_by_song is not None:
+                out_spectral48_44k_by_song[song.song_key] = spectral48_44k_by_mode
             phase1_items.append((song, grids_by_mode, onsets_by_mode))
     finally:
         if pending_prefetch is not None:

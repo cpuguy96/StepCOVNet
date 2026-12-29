@@ -186,6 +186,20 @@ def evaluate_e2e_pipeline(
     stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
         {} if want_kind_planner_stems48 else None
     )
+    want_kind_planner_accomp_hpss48 = kind_planner.kind_planner_requires_accomp_hpss48(
+        cfg.selection_kind_planner_path
+    )
+    want_kind_planner_spectral48_44k = (
+        kind_planner.kind_planner_requires_spectral48_44k(
+            cfg.selection_kind_planner_path
+        )
+    )
+    accomp_hpss48_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_accomp_hpss48 else None
+    )
+    spectral48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_spectral48_44k else None
+    )
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
@@ -195,6 +209,8 @@ def evaluate_e2e_pipeline(
         or float(cfg.selection_s1_hold_rate_control) > 0.0
         or float(cfg.selection_s1_hold_rc_gate) > 0.0
         or want_kind_planner_stems48
+        or want_kind_planner_accomp_hpss48
+        or want_kind_planner_spectral48_44k
         or bool(check_silence_fp)
     )
     if needs_phase1_gpu and stage_helpers.phase1_is_fully_cached(
@@ -206,6 +222,8 @@ def evaluate_e2e_pipeline(
         check_silence_fp=bool(check_silence_fp),
         want_slot_grids=(slot_prob_grids_by_song is not None),
         want_stems48_44k=want_kind_planner_stems48,
+        want_accomp_hpss48=want_kind_planner_accomp_hpss48,
+        want_spectral48_44k=want_kind_planner_spectral48_44k,
     ):
         needs_phase1_gpu = False
     offloaded_stage2 = False
@@ -234,6 +252,10 @@ def evaluate_e2e_pipeline(
             phase1_kw["out_slot_prob_grids_by_song"] = slot_prob_grids_by_song
         if stems48_44k_by_song is not None:
             phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
+        if accomp_hpss48_by_song is not None:
+            phase1_kw["out_accomp_hpss48_by_song"] = accomp_hpss48_by_song
+        if spectral48_44k_by_song is not None:
+            phase1_kw["out_spectral48_44k_by_song"] = spectral48_44k_by_song
         phase1_items = stage_helpers.resolve_phase1_for_songs(
             song_groups,
             modes=modes,
@@ -331,6 +353,8 @@ def evaluate_e2e_pipeline(
                         else {}
                     ),
                     stems48_44k_by_song=stems48_44k_by_song,
+                    accomp_hpss48_by_song=accomp_hpss48_by_song,
+                    spectral48_44k_by_song=spectral48_44k_by_song,
                 )
             ),
         )
@@ -502,6 +526,20 @@ def evaluate_e2e_decoding_sweep(
     stems48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
         {} if want_kind_planner_stems48 else None
     )
+    want_kind_planner_accomp_hpss48 = any(
+        kind_planner.kind_planner_requires_accomp_hpss48(c.selection_kind_planner_path)
+        for c in decoding_configs
+    )
+    want_kind_planner_spectral48_44k = any(
+        kind_planner.kind_planner_requires_spectral48_44k(c.selection_kind_planner_path)
+        for c in decoding_configs
+    )
+    accomp_hpss48_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_accomp_hpss48 else None
+    )
+    spectral48_44k_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
+        {} if want_kind_planner_spectral48_44k else None
+    )
     phase1_cfg = base_cfg
     for attr_name, positive_only in (
         ("selection_s1_hold_prior_alpha", False),
@@ -531,6 +569,8 @@ def evaluate_e2e_decoding_sweep(
         or float(phase1_cfg.selection_s1_hold_rate_control) > 0.0
         or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
         or want_kind_planner_stems48
+        or want_kind_planner_accomp_hpss48
+        or want_kind_planner_spectral48_44k
     )
     if needs_phase1_gpu and stage_helpers.phase1_is_fully_cached(
         song_groups,
@@ -541,6 +581,8 @@ def evaluate_e2e_decoding_sweep(
         check_silence_fp=False,
         want_slot_grids=False,
         want_stems48_44k=want_kind_planner_stems48,
+        want_accomp_hpss48=want_kind_planner_accomp_hpss48,
+        want_spectral48_44k=want_kind_planner_spectral48_44k,
     ):
         needs_phase1_gpu = False
     offloaded_stage2 = False
@@ -566,6 +608,10 @@ def evaluate_e2e_decoding_sweep(
         sweep_phase1_kw: dict[str, Any] = {}
         if stems48_44k_by_song is not None:
             sweep_phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
+        if accomp_hpss48_by_song is not None:
+            sweep_phase1_kw["out_accomp_hpss48_by_song"] = accomp_hpss48_by_song
+        if spectral48_44k_by_song is not None:
+            sweep_phase1_kw["out_spectral48_44k_by_song"] = spectral48_44k_by_song
         phase1_items = stage_helpers.resolve_phase1_for_songs(
             song_groups,
             modes=modes,
@@ -646,6 +692,8 @@ def evaluate_e2e_decoding_sweep(
                     hold_end_probs_by_song=hold_end_probs_by_song,
                     jump_probs_by_song=jump_probs_by_song,
                     stems48_44k_by_song=stems48_44k_by_song,
+                    accomp_hpss48_by_song=accomp_hpss48_by_song,
+                    spectral48_44k_by_song=spectral48_44k_by_song,
                 )
             ),
         )

@@ -225,6 +225,14 @@ def evaluate_superbatch_with_decoding(
         str, collections.abc.Mapping[str, np.ndarray | None]
     ]
     | None = None,
+    accomp_hpss48_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
+    spectral48_44k_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ same-bucket songs in a single Stage-2 super-batch call."""
     eff_slot_by_song = (
@@ -276,6 +284,16 @@ def evaluate_superbatch_with_decoding(
             stems48_44k_by_mode=(
                 stems48_44k_by_song.get(song.song_key)
                 if stems48_44k_by_song is not None
+                else None
+            ),
+            accomp_hpss48_by_mode=(
+                accomp_hpss48_by_song.get(song.song_key)
+                if accomp_hpss48_by_song is not None
+                else None
+            ),
+            spectral48_44k_by_mode=(
+                spectral48_44k_by_song.get(song.song_key)
+                if spectral48_44k_by_song is not None
                 else None
             ),
         )
@@ -341,6 +359,16 @@ def evaluate_superbatch_with_decoding(
             if stems48_44k_by_song is not None
             else None
         )
+        song_accomp_hpss48_by_mode = (
+            accomp_hpss48_by_song.get(song.song_key)
+            if accomp_hpss48_by_song is not None
+            else None
+        )
+        song_spectral48_44k_by_mode = (
+            spectral48_44k_by_song.get(song.song_key)
+            if spectral48_44k_by_song is not None
+            else None
+        )
         song_muq = (
             superbatch_sweep.resolve_song_muq_for_kind_planner(
                 preloaded, song.audio_path, use_mert_cache=cfg.use_mert_cache
@@ -354,6 +382,16 @@ def evaluate_superbatch_with_decoding(
             mode_stems48 = (
                 song_stems48_by_mode.get(mode)
                 if song_stems48_by_mode is not None
+                else None
+            )
+            mode_accomp_hpss48 = (
+                song_accomp_hpss48_by_mode.get(mode)
+                if song_accomp_hpss48_by_mode is not None
+                else None
+            )
+            mode_spectral48_44k = (
+                song_spectral48_44k_by_mode.get(mode)
+                if song_spectral48_44k_by_mode is not None
                 else None
             )
             mode_holds = (
@@ -435,6 +473,8 @@ def evaluate_superbatch_with_decoding(
                                 meter=chart.meter,
                                 target_density=chart.target_density,
                                 stems48=mode_stems48,
+                                accomp_hpss48=mode_accomp_hpss48,
+                                spectral48_44k=mode_spectral48_44k,
                                 song_muq=song_muq,
                             )
                         )
@@ -443,6 +483,11 @@ def evaluate_superbatch_with_decoding(
                             (start_flat, start_flat + len(seed_list))
                         )
                     else:
+                        extra_s2a_kw: dict[str, Any] = {}
+                        if mode_accomp_hpss48 is not None:
+                            extra_s2a_kw["accomp_hpss48"] = mode_accomp_hpss48
+                        if mode_spectral48_44k is not None:
+                            extra_s2a_kw["spectral48_44k"] = mode_spectral48_44k
                         s2a_hp, s2a_he, s2a_jp, post_i = (
                             kind_planner.predict_chart_kind_priors_and_posteriors(
                                 cfg.selection_kind_planner_path,
@@ -454,6 +499,7 @@ def evaluate_superbatch_with_decoding(
                                 target_density=chart.target_density,
                                 stems48=mode_stems48,
                                 song_muq=song_muq,
+                                **extra_s2a_kw,
                             )
                         )
                         if not cfg.keep_s1_priors_with_kind_planner():
@@ -729,6 +775,10 @@ def evaluate_song_with_decoding(
     slot_prob_grids_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
     | None = None,
     stems48_44k_by_mode: collections.abc.Mapping[str, np.ndarray | None] | None = None,
+    accomp_hpss48_by_mode: collections.abc.Mapping[str, np.ndarray | None]
+    | None = None,
+    spectral48_44k_by_mode: collections.abc.Mapping[str, np.ndarray | None]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score one song across ``modes`` and ``seed_list`` in one Stage-2 call."""
     if not modes or not seed_list or not song.charts:
@@ -790,6 +840,16 @@ def evaluate_song_with_decoding(
         mode_stems48 = (
             stems48_44k_by_mode.get(mode) if stems48_44k_by_mode is not None else None
         )
+        mode_accomp_hpss48 = (
+            accomp_hpss48_by_mode.get(mode)
+            if accomp_hpss48_by_mode is not None
+            else None
+        )
+        mode_spectral48_44k = (
+            spectral48_44k_by_mode.get(mode)
+            if spectral48_44k_by_mode is not None
+            else None
+        )
         for chart_idx, (chart, orig_onsets) in enumerate(
             zip(song.charts, chart_onsets, strict=True)
         ):
@@ -840,6 +900,11 @@ def evaluate_song_with_decoding(
             )
             post_i: np.ndarray | None = None
             if cfg.selection_kind_planner_path:
+                extra_s2a_kw: dict[str, Any] = {}
+                if mode_accomp_hpss48 is not None:
+                    extra_s2a_kw["accomp_hpss48"] = mode_accomp_hpss48
+                if mode_spectral48_44k is not None:
+                    extra_s2a_kw["spectral48_44k"] = mode_spectral48_44k
                 s2a_hp, s2a_he, s2a_jp, post_i = (
                     kind_planner.predict_chart_kind_priors_and_posteriors(
                         cfg.selection_kind_planner_path,
@@ -851,6 +916,7 @@ def evaluate_song_with_decoding(
                         target_density=chart.target_density,
                         stems48=mode_stems48,
                         song_muq=song_muq,
+                        **extra_s2a_kw,
                     )
                 )
                 if not cfg.keep_s1_priors_with_kind_planner():
@@ -1107,6 +1173,14 @@ def evaluate_sweep_superbatch(
         str, collections.abc.Mapping[str, np.ndarray | None]
     ]
     | None = None,
+    accomp_hpss48_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
+    spectral48_44k_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ songs across all sweep candidates in packed super-batches."""
     eff_slot_by_song = (
@@ -1131,6 +1205,8 @@ def evaluate_sweep_superbatch(
         jump_probs_by_song=jump_probs_by_song,
         slot_probs_by_song=eff_slot_by_song,
         stems48_44k_by_song=stems48_44k_by_song,
+        accomp_hpss48_by_song=accomp_hpss48_by_song,
+        spectral48_44k_by_song=spectral48_44k_by_song,
         score_fn=score_decoded_chart_batch,
     )
 

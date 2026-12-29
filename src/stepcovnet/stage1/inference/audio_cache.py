@@ -49,6 +49,7 @@ __all__ = [
     "prepare_beat_mert_for_onset_model",
     "prepare_beat_ssl_for_onset_model",
     "resolve_beat_synced_accomp_hpss48",
+    "resolve_beat_synced_spectral48_44k",
     "resolve_beat_synced_stems48_44k",
     "resolve_beat_synced_superflux48",
     "resolve_member_mert_suffix",
@@ -491,21 +492,40 @@ def extract_optional_stems48(
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
 
 
-def extract_optional_spectral48_44k(
+def resolve_beat_synced_spectral48_44k(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
-    itgpt_model: Any,
     *,
     device: torch.device | str | None = None,
-) -> np.ndarray | None:
-    """Compute beat-synced 48-ch 44.1 kHz spectral48 features iff required."""
-    if not needs_spectral48_44k_transient(itgpt_model):
-        return None
-    fn = spectral48.compute_beat_synced_spectral48_44k_features
-    if (
-        getattr(fn, "__module__", "") == spectral48.__name__
-        and pathlib.Path(audio_path).is_file()
+    use_mert_cache: bool = False,
+    is_oracle_grid: bool | None = None,
+    cache_suffix: str = spectral48.SPECTRAL48_44K_CACHE_SUFFIX,
+    dtype: Any = np.float16,
+) -> np.ndarray:
+    """Resolve beat-synced 48-ch 44.1 kHz ``spectral48`` aligned strictly to ``grid``.
+
+    Reuses a sibling ``.spectral48_44k.npy`` sidecar only when
+    ``use_mert_cache=True``, ``grid`` is verified as an Oracle grid, and the
+    sidecar matches ``(grid.n_beats, 48, 48)`` exactly. Otherwise computes live
+    from frame-level features (reusing the active Phase-1 frame cache when
+    populated) aligned to ``grid.beat_times_with_end``.
+    """
+    audio_p = pathlib.Path(audio_path)
+    if _can_reuse_oracle_sidecar(
+        grid, use_mert_cache=use_mert_cache, is_oracle_grid=is_oracle_grid
     ):
+        sidecar_path = audio_p.with_suffix(cache_suffix)
+        if sidecar_path.is_file():
+            loaded = np.load(sidecar_path, allow_pickle=False)
+            if (
+                loaded.ndim == 3
+                and int(loaded.shape[0]) == int(grid.n_beats)
+                and int(loaded.shape[1]) == 48
+                and int(loaded.shape[2]) == spectral48.SPECTRAL48_44K_FEATURE_DIM
+            ):
+                return loaded.astype(dtype, copy=False)
+    fn = spectral48.compute_beat_synced_spectral48_44k_features
+    if getattr(fn, "__module__", "") == spectral48.__name__ and audio_p.is_file():
         phase1_cache = get_active_phase1_audio_cache()
         if phase1_cache is not None:
             sp_cache = phase1_cache.setdefault("spectral48_44k_frames", {})
@@ -524,7 +544,7 @@ def extract_optional_spectral48_44k(
             feats, f_times = cached_frames
             return spectral48.align_spectral48_features_to_beats(
                 feats, f_times, grid.beat_times_with_end
-            ).astype(np.float32)
+            ).astype(dtype, copy=False)
         y, actual_sr = beat_grid_mod.load_mono_audio_cached(
             audio_path, sr=spectral48.SPECTRAL48_44K_SR
         )
@@ -534,8 +554,28 @@ def extract_optional_spectral48_44k(
             sr=int(actual_sr),
             y=y,
             device=device,
-        ).astype(np.float32)
-    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+        ).astype(dtype, copy=False)
+    return fn(audio_path, grid.beat_times_with_end).astype(dtype, copy=False)
+
+
+def extract_optional_spectral48_44k(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> np.ndarray | None:
+    """Compute beat-synced 48-ch 44.1 kHz spectral48 features iff required."""
+    if not needs_spectral48_44k_transient(itgpt_model):
+        return None
+    return resolve_beat_synced_spectral48_44k(
+        audio_path,
+        grid,
+        device=device,
+        use_mert_cache=False,
+        is_oracle_grid=False,
+        dtype=np.float32,
+    )
 
 
 def _can_reuse_oracle_sidecar(

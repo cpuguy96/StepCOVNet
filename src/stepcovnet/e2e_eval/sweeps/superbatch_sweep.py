@@ -160,6 +160,14 @@ def evaluate_sweep_superbatch_impl(
         str, collections.abc.Mapping[str, np.ndarray | None]
     ]
     | None = None,
+    accomp_hpss48_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
+    spectral48_44k_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, np.ndarray | None]
+    ]
+    | None = None,
     score_fn: Any,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ songs across all sweep candidates in packed super-batches."""
@@ -217,6 +225,16 @@ def evaluate_sweep_superbatch_impl(
             if stems48_44k_by_song is not None
             else None
         )
+        song_accomp_hpss48_by_mode = (
+            accomp_hpss48_by_song.get(song.song_key)
+            if accomp_hpss48_by_song is not None
+            else None
+        )
+        song_spectral48_44k_by_mode = (
+            spectral48_44k_by_song.get(song.song_key)
+            if spectral48_44k_by_song is not None
+            else None
+        )
         any_planner = any(bool(c.selection_kind_planner_path) for c in decoding_configs)
         song_muq = (
             resolve_song_muq_for_kind_planner(
@@ -231,6 +249,16 @@ def evaluate_sweep_superbatch_impl(
             mode_stems48 = (
                 song_stems48_by_mode.get(mode)
                 if song_stems48_by_mode is not None
+                else None
+            )
+            mode_accomp_hpss48 = (
+                song_accomp_hpss48_by_mode.get(mode)
+                if song_accomp_hpss48_by_mode is not None
+                else None
+            )
+            mode_spectral48_44k = (
+                song_spectral48_44k_by_mode.get(mode)
+                if song_spectral48_44k_by_mode is not None
                 else None
             )
             mode_holds = (
@@ -286,6 +314,21 @@ def evaluate_sweep_superbatch_impl(
                         planner_key = str(pathlib.Path(cand_planner_path).resolve())
                         cached_priors = planner_priors_cache.get(planner_key)
                         if cached_priors is None:
+                            cand_extra_kw: dict[str, Any] = {}
+                            if (
+                                mode_accomp_hpss48 is not None
+                                and kind_planner.kind_planner_requires_accomp_hpss48(
+                                    cand_planner_path
+                                )
+                            ):
+                                cand_extra_kw["accomp_hpss48"] = mode_accomp_hpss48
+                            if (
+                                mode_spectral48_44k is not None
+                                and kind_planner.kind_planner_requires_spectral48_44k(
+                                    cand_planner_path
+                                )
+                            ):
+                                cand_extra_kw["spectral48_44k"] = mode_spectral48_44k
                             cached_priors = (
                                 kind_planner.predict_chart_kind_priors_and_posteriors(
                                     cand_planner_path,
@@ -297,6 +340,7 @@ def evaluate_sweep_superbatch_impl(
                                     target_density=chart.target_density,
                                     stems48=mode_stems48,
                                     song_muq=song_muq,
+                                    **cand_extra_kw,
                                 )
                             )
                             planner_priors_cache[planner_key] = cached_priors
