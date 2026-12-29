@@ -68,7 +68,13 @@ def extract_beat_times_for_flux(pack: models.ParsedSongPack) -> np.ndarray | Non
     ) or next((c for c in pack.charts if c.times_sec), None)
     segments = models.resolve_timing_segments(pack.metadata, ref_chart)
     if not segments or any(
-        not (math.isfinite(float(s.bpm)) and float(s.bpm) > 0.0) for s in segments
+        not (
+            math.isfinite(float(s.bpm))
+            and float(s.bpm) > 0.0
+            and math.isfinite(float(s.start_beat))
+            and math.isfinite(float(getattr(s, "start_time_sec", 0.0)))
+        )
+        for s in segments
     ):
         return None
     max_time = max(
@@ -112,13 +118,20 @@ def compute_peak_from_flux(
     Returns:
         Sub-frame peak residual in milliseconds, or ``None`` if insufficient data.
     """
-    if flux.size < 16 or f_times.size != flux.size:
+    hop_s = float(hop_sec)
+    if (
+        flux.size < 16
+        or f_times.size != flux.size
+        or not (math.isfinite(hop_s) and hop_s > 0.0)
+        or not bool(np.all(np.isfinite(flux)))
+        or not bool(np.all(np.isfinite(f_times)))
+    ):
         return None
-    hop_ms = 1000.0 * float(hop_sec)
+    hop_ms = 1000.0 * hop_s
     radius = max(1, int(round(float(max_window_ms) / hop_ms)))
-    offsets_sec = np.arange(-radius, radius + 1, dtype=np.float64) * float(hop_sec)
-    t_min = float(f_times[0]) + radius * float(hop_sec)
-    t_max = float(f_times[-1]) - radius * float(hop_sec)
+    offsets_sec = np.arange(-radius, radius + 1, dtype=np.float64) * hop_s
+    t_min = float(f_times[0]) + radius * hop_s
+    t_max = float(f_times[-1]) - radius * hop_s
     acc = np.zeros((2 * radius + 1,), dtype=np.float64)
     count = 0
     for bt in beat_times:
@@ -214,7 +227,7 @@ def compute_flux_peak_from_waveform(
     Returns:
         Estimated onset-flux peak residual in ms, or ``None``.
     """
-    if y.size < 512 or not bool(np.all(np.isfinite(y))):
+    if int(sr) <= 0 or y.size < 512 or not bool(np.all(np.isfinite(y))):
         return None
     if float(np.max(np.abs(y))) <= 1e-9:
         return None
@@ -235,6 +248,8 @@ def compute_flux_peak_from_waveform(
         .abs()
         .pow(2)
     )
+    if not bool(torch.isfinite(s_pow).all().item()):
+        return None
     mel_fb = _cached_flux_mel_fb(int(sr), n_fft)
     mel = torch.matmul(mel_fb, s_pow).transpose(0, 1)
     mel_sum = mel.sum(dim=1)
@@ -279,25 +294,27 @@ def audit_song_audio_fast(
     Returns:
         Tuple ``(src_sr, hf_ratio_db, bw_ok, flux_peak_ms)``, or ``None``.
     """
+    probe_dur = float(probe_duration_sec)
+    if not (math.isfinite(probe_dur) and probe_dur > 0.0):
+        return None
     try:
         info = sf.info(str(audio_path))
         src_sr = int(info.samplerate)
-        total_dur = float(info.duration)
-    except (OSError, RuntimeError, ValueError):
+        raw_dur = float(info.duration)
+    except (OSError, RuntimeError, ValueError, OverflowError):
         return None
     if src_sr <= 0:
         return None
-    mid_offset = (
-        max(0.0, 0.5 * total_dur - 0.5 * probe_duration_sec) if total_dur > 0 else 0.0
-    )
+    total_dur = raw_dur if (math.isfinite(raw_dur) and raw_dur > 0.0) else 0.0
+    mid_offset = max(0.0, 0.5 * total_dur - 0.5 * probe_dur) if total_dur > 0 else 0.0
     if src_sr < int(min_sr):
         return src_sr, -120.0, False, None
 
     beat_times = extract_beat_times_for_flux(pack) if need_flux else None
     try:
         if beat_times is not None:
-            flux_end = float(beat_times[-1]) + 0.5
-            read_sec = max(flux_end, mid_offset + float(probe_duration_sec))
+            flux_end = max(0.0, float(np.max(beat_times)) + 0.5)
+            read_sec = max(flux_end, mid_offset + probe_dur)
             y, loaded_sr = sf.read(
                 str(audio_path),
                 frames=int(math.ceil(read_sec * src_sr)),
@@ -307,19 +324,19 @@ def audit_song_audio_fast(
             if y.ndim == 2:
                 y = y.mean(axis=1)
             s0 = int(mid_offset * loaded_sr)
-            y_mid = y[s0 : s0 + int(probe_duration_sec * loaded_sr)]
+            y_mid = y[s0 : s0 + int(probe_dur * loaded_sr)]
         else:
             y_mid, loaded_sr = sf.read(
                 str(audio_path),
                 start=int(mid_offset * src_sr),
-                frames=int(probe_duration_sec * src_sr),
+                frames=int(probe_dur * src_sr),
                 dtype="float32",
                 always_2d=False,
             )
             if y_mid.ndim == 2:
                 y_mid = y_mid.mean(axis=1)
             y = y_mid
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, OverflowError):
         return None
 
     sr_out, hf_db, bw_ok = compute_bandwidth_from_waveform(
@@ -331,7 +348,8 @@ def audit_song_audio_fast(
     )
     flux_ms: float | None = None
     if bw_ok and beat_times is not None:
-        flux_frames = int(math.ceil((float(beat_times[-1]) + 0.5) * int(loaded_sr)))
+        flux_end = max(0.0, float(np.max(beat_times)) + 0.5)
+        flux_frames = max(0, int(math.ceil(flux_end * int(loaded_sr))))
         flux_ms = compute_flux_peak_from_waveform(
             y[:flux_frames],
             int(loaded_sr),

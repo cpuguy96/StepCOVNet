@@ -225,3 +225,44 @@ def test_pack_audit_audio_edge_cases_and_fallbacks(
         )
         is None
     )
+    # Finite float32 spike >= 1e20 overflows pow(2) -> must return None (never NaN!)
+    spike = np.zeros(44100 * 6, dtype=np.float32)
+    spike[1000] = 1e20
+    assert pack_audit_audio.compute_flux_peak_from_waveform(spike, 44100, bt) is None
+    assert pack_audit_audio.compute_flux_peak_from_waveform(spike, 0, bt) is None
+    # All-NaN flux and non-finite hop_sec must return None
+    assert (
+        pack_audit_audio.compute_peak_from_flux(
+            np.full(64, np.nan),
+            np.arange(64, dtype=np.float64) * 0.003,
+            bt,
+            hop_sec=0.003,
+        )
+        is None
+    )
+    assert (
+        pack_audit_audio.compute_peak_from_flux(
+            np.ones(64), np.arange(64, dtype=np.float64) * 0.003, bt, hop_sec=0.0
+        )
+        is None
+    )
+    # Non-finite probe_duration_sec and inf info.duration handled without OverflowError
+    assert (
+        pack_audit_audio.audit_song_audio_fast(
+            wav, pack, need_flux=True, probe_duration_sec=float("nan")
+        )
+        is None
+    )
+
+    class _InfDurInfo:
+        samplerate = 44100
+        duration = float("inf")
+
+    monkeypatch.setattr(pack_audit_audio.sf, "info", lambda *_a, **_k: _InfDurInfo())
+    res_inf = pack_audit_audio.audit_song_audio_fast(wav, pack, need_flux=True)
+    assert res_inf is not None and res_inf[2] is True
+    monkeypatch.undo()
+    # Non-finite timing_segment start_time_sec returns None
+    bad_seg_pack = _make_pack([0.5 * k for k in range(1, 11)])
+    bad_seg_pack.metadata.timing_segments[0].start_time_sec = float("inf")
+    assert pack_audit_audio.extract_beat_times_for_flux(bad_seg_pack) is None
