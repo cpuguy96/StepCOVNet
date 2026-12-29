@@ -42,11 +42,16 @@ def validate_inner_paths(
     init_weights: str | pathlib.Path,
     out_dir: str | pathlib.Path,
     ds_cfg: config.SelectionDatasetConfig | None = None,
+    teacher_logits_dir: str | pathlib.Path | None = None,
 ) -> None:
     """Block any Blind OOD path from entering inner RLOO LoRA search."""
     ood_firewall.assert_inner_search_allowed(config_path, context="config")
     ood_firewall.assert_inner_search_allowed(init_weights, context="init_weights")
     ood_firewall.assert_inner_search_allowed(out_dir, context="out_dir")
+    if teacher_logits_dir:
+        ood_firewall.assert_inner_search_allowed(
+            teacher_logits_dir, context="teacher_logits_dir"
+        )
     if ds_cfg is None:
         return
     ood_firewall.assert_inner_search_allowed(
@@ -79,7 +84,7 @@ def _build_prev_actions(
     return prev
 
 
-def _gather_token_logp(
+def _gather_rollout_logp(
     model: nn.Module,
     prev_actions: torch.Tensor,
     actions: torch.Tensor,
@@ -89,7 +94,8 @@ def _gather_token_logp(
     step_audio: torch.Tensor | None,
     valid_mask: torch.Tensor,
     group_size: int,
-) -> torch.Tensor:
+    return_kind_lp: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
     b, g, seq_len = actions.shape
     bg = b * g
     out = model(
@@ -102,7 +108,13 @@ def _gather_token_logp(
     )
     log_probs = nn_func.log_softmax(out["logits"].float(), dim=-1)
     safe = actions.reshape(bg, seq_len).clamp(0, constants.N_ARROW_CLASSES - 1)
-    return log_probs.gather(-1, safe.unsqueeze(-1)).squeeze(-1).view(b, g, seq_len)
+    tok_lp = log_probs.gather(-1, safe.unsqueeze(-1)).squeeze(-1).view(b, g, seq_len)
+    kind_lp = (
+        rloo_rollout.aggregate_note_kind_log_probs(log_probs).view(b, g, seq_len, -1)
+        if return_kind_lp
+        else None
+    )
+    return tok_lp, kind_lp
 
 
 def rloo_train_step(
@@ -126,8 +138,13 @@ def rloo_train_step(
     polyloss_eps: float = 0.5,
     clip_norm: float = 1.0,
     allow_empty: bool = True,
+    teacher_probs: torch.Tensor | None = None,
+    lambda_kd: float = 0.0,
+    kd_temperature: float = 1.0,
+    trrd_mix_alpha: float = 0.5,
+    kind_kl_weight: float = 0.0,
 ) -> dict[str, float]:
-    """Execute one Phase 2C-B online RLOO + ``k3`` KL + PolyLoss-1 CE step."""
+    """Execute one Phase 2C-B online RLOO + ``k3`` KL + TRRD/CE step."""
     seq_len = min(int(chunk_len), int(aux.shape[1]))
     prev_tok, tgt = prev_tokens[:, :seq_len], targets[:, :seq_len]
     aux_c, vm = aux[:, :seq_len], valid_mask[:, :seq_len].to(torch.bool)
@@ -135,6 +152,9 @@ def rloo_train_step(
     s_aud = step_audio[:, :seq_len] if step_audio is not None else None
     b_sl = beats[:, :seq_len] if beats is not None else None
     t_sl = times[:, :seq_len] if times is not None else None
+    use_kd = teacher_probs is not None and float(lambda_kd) > 0.0
+    use_kind_kl = float(kind_kl_weight) > 0.0
+    tp_c = teacher_probs[:, :seq_len] if use_kd and teacher_probs is not None else None
 
     start_tokens = prev_tok[:, 0]
     was_training = model.training
@@ -154,8 +174,9 @@ def rloo_train_step(
     viol = rloo_lora.count_hold_violations(actions, roll_vm)
     rewards = rloo_lora.score_rollout_rewards(actions, tgt, b_sl, t_sl, roll_vm)
     prev_actions = _build_prev_actions(actions, start_tokens)
+    ref_gt_logits: torch.Tensor | None = None
     with torch.no_grad(), rloo_lora.disable_lora(model, adapters):
-        logp_ref = _gather_token_logp(
+        logp_ref, ref_kind_lp = _gather_rollout_logp(
             model,
             prev_actions,
             actions,
@@ -164,11 +185,21 @@ def rloo_train_step(
             step_audio=s_aud,
             valid_mask=roll_vm,
             group_size=group_size,
+            return_kind_lp=use_kind_kl,
         )
+        if use_kd:
+            ref_gt_logits = model(
+                prev_tok,
+                aux_c,
+                step_aux=s_aux,
+                step_audio=s_aud,
+                valid_mask=vm,
+                return_future=False,
+            )["logits"].detach()
 
     optimizer.zero_grad(set_to_none=True)
     # Keep eval() for logp_pi so base dropout matches logp_ref (exact kl=0 at init).
-    logp_pi = _gather_token_logp(
+    logp_pi, pi_kind_lp = _gather_rollout_logp(
         model,
         prev_actions,
         actions,
@@ -177,20 +208,60 @@ def rloo_train_step(
         step_audio=s_aud,
         valid_mask=roll_vm,
         group_size=group_size,
+        return_kind_lp=use_kind_kl,
     )
-    if was_training:
-        model.train()
-    gt_out = model(
-        prev_tok,
-        aux_c,
-        step_aux=s_aux,
-        step_audio=s_aud,
-        valid_mask=vm,
-        return_future=False,
+    kind_kl = (
+        rloo_rollout.note_kind_marginal_kl_from_log_probs(
+            pi_kind_lp, ref_kind_lp, valid_mask=roll_vm
+        )
+        if use_kind_kl and pi_kind_lp is not None and ref_kind_lp is not None
+        else None
     )
-    ce_loss, _ = losses.compute_selection_loss(
-        gt_out["logits"], tgt, polyloss_eps=polyloss_eps
-    )
+    kd_loss: torch.Tensor | None = None
+    kd_stats: dict[str, torch.Tensor] = {}
+    if use_kd and tp_c is not None:
+        # Keep eval() for GT anchor so TRRD delta KL matches ref_gt_logits exactly.
+        gt_out = model(
+            prev_tok,
+            aux_c,
+            step_aux=s_aux,
+            step_audio=s_aud,
+            valid_mask=vm,
+            return_future=False,
+        )
+        tgt_valid = vm & (tgt != -100)
+        kd_loss, kd_stats = rloo_rollout.trrd_soft_kd_loss(
+            gt_out["logits"],
+            tp_c,
+            ref_logits=ref_gt_logits,
+            valid_mask=tgt_valid,
+            temperature=kd_temperature,
+            mix_alpha=trrd_mix_alpha,
+        )
+        if was_training:
+            model.train()
+        if float(lambda_ce) > 0.0:
+            ce_loss, _ = losses.compute_selection_loss(
+                gt_out["logits"], tgt, polyloss_eps=polyloss_eps
+            )
+        else:
+            ce_loss = torch.zeros(
+                (), device=gt_out["logits"].device, dtype=torch.float32
+            )
+    else:
+        if was_training:
+            model.train()
+        gt_out = model(
+            prev_tok,
+            aux_c,
+            step_aux=s_aux,
+            step_audio=s_aud,
+            valid_mask=vm,
+            return_future=False,
+        )
+        ce_loss, _ = losses.compute_selection_loss(
+            gt_out["logits"], tgt, polyloss_eps=polyloss_eps
+        )
     total_loss, stats = rloo_lora.rloo_kl_loss(
         logp_pi,
         logp_ref,
@@ -199,17 +270,23 @@ def rloo_train_step(
         ce_loss,
         beta_kl=beta_kl,
         lambda_ce=lambda_ce,
+        kind_kl=kind_kl,
+        kind_kl_weight=kind_kl_weight,
+        kd_loss=kd_loss,
+        lambda_kd=lambda_kd,
     )
     total_loss.backward()
     trainable = [p for p in model.parameters() if p.requires_grad]
     grad_norm = float(nn.utils.clip_grad_norm_(trainable, max_norm=clip_norm).item())
     optimizer.step()
-    return {
+    out_stats = {
         "loss": float(total_loss.detach().item()),
         **{k: float(v.item()) for k, v in stats.items()},
+        **{k: float(v.item()) for k, v in kd_stats.items()},
         "grad_norm": grad_norm,
         "viol": float(viol),
     }
+    return out_stats
 
 
 def _extract_id_windows(
@@ -374,7 +451,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--temp", type=float, default=1.0)
     p.add_argument("--beta_kl", type=float, default=0.05)
-    p.add_argument("--lambda_ce", type=float, default=0.10)
+    p.add_argument("--kind_kl_weight", type=float, default=0.0)
+    p.add_argument(
+        "--lambda_ce",
+        type=float,
+        default=None,
+        help="Hard-GT PolyLoss CE weight (defaults to 0.0 w/ KD bundle, else 0.10).",
+    )
+    p.add_argument(
+        "--teacher_logits_dir",
+        default="",
+        help="Path to frozen teacher KD .npz/.pt bundle or single-bundle directory.",
+    )
+    p.add_argument("--lambda_kd", type=float, default=0.10)
+    p.add_argument("--kd_temperature", type=float, default=1.0)
+    p.add_argument("--trrd_mix_alpha", type=float, default=0.5)
     p.add_argument("--polyloss_eps", type=float, default=0.5)
     p.add_argument("--eval_every", type=int, default=100)
     p.add_argument("--max_delta_ece", type=float, default=0.0005)
@@ -389,7 +480,10 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     out_dir = pathlib.Path(args.out_dir)
     validate_inner_paths(
-        config_path=args.config, init_weights=args.init_weights, out_dir=out_dir
+        config_path=args.config,
+        init_weights=args.init_weights,
+        out_dir=out_dir,
+        teacher_logits_dir=args.teacher_logits_dir or None,
     )
     experiment = config.SelectionExperimentConfig.from_dict(
         json.loads(pathlib.Path(args.config).read_text(encoding="utf-8"))
@@ -399,6 +493,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         init_weights=args.init_weights,
         out_dir=out_dir,
         ds_cfg=experiment.dataset,
+        teacher_logits_dir=args.teacher_logits_dir or None,
     )
     runtime.set_seed(int(args.seed))
     target_device = runtime.resolve_device(args.device)
@@ -406,6 +501,37 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
 
     train_charts = datasets.load_selection_split(experiment.dataset, split="train")
     val_charts = datasets.load_selection_split(experiment.dataset, split="val")
+    teacher_bundle = None
+    if str(args.teacher_logits_dir).strip():
+        bundle_path = rloo_rollout.resolve_teacher_bundle_path(args.teacher_logits_dir)
+        teacher_bundle = datasets.load_teacher_kd_bundle(bundle_path)
+        matched = 0
+        for chart in train_charts:
+            entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+            if entry is not None:
+                if entry.n_steps != chart.n_steps:
+                    raise ValueError(
+                        f"KD step count mismatch for ({chart.song_key}, "
+                        f"{chart.difficulty}): chart={chart.n_steps}, "
+                        f"bundle={entry.n_steps}"
+                    )
+                matched += 1
+        if matched == 0:
+            raise ValueError(
+                f"No training charts matched teacher KD bundle: {bundle_path}"
+            )
+        print(
+            f"[rloo] teacher_kd={bundle_path} matched={matched}/{len(train_charts)} "
+            f"top_k={teacher_bundle.top_k} alpha={args.trrd_mix_alpha} "
+            f"T={args.kd_temperature} lambda_kd={args.lambda_kd}",
+            flush=True,
+        )
+    effective_lambda_ce = (
+        (0.0 if teacher_bundle is not None else 0.10)
+        if args.lambda_ce is None
+        else float(args.lambda_ce)
+    )
+    effective_lambda_kd = float(args.lambda_kd) if teacher_bundle is not None else 0.0
     train_weights = datasets.chart_sampling_weights(train_charts)
     sample_ds_cfg = copy.deepcopy(experiment.dataset)
     sample_ds_cfg.batch_size, sample_ds_cfg.context_len = (
@@ -462,6 +588,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                 rng,
                 chart_weights=train_weights,
                 pool_step_mert=pool_mert,
+                teacher_bundle=teacher_bundle,
             )
             stats = rloo_train_step(
                 model,
@@ -483,8 +610,15 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                 chunk_len=int(args.chunk_len),
                 temp=float(args.temp),
                 beta_kl=float(args.beta_kl),
-                lambda_ce=float(args.lambda_ce),
+                lambda_ce=effective_lambda_ce,
                 polyloss_eps=float(args.polyloss_eps),
+                teacher_probs=torch.from_numpy(raw["teacher_probs"]).to(target_device)
+                if "teacher_probs" in raw
+                else None,
+                lambda_kd=effective_lambda_kd,
+                kd_temperature=float(args.kd_temperature),
+                trrd_mix_alpha=float(args.trrd_mix_alpha),
+                kind_kl_weight=float(args.kind_kl_weight),
             )
             if step % max(1, int(args.eval_every)) == 0 or step == total_steps:
                 ev = evaluate_id_windows(model, val_windows, device=target_device)

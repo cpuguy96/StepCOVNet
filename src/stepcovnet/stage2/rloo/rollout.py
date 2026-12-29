@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import pathlib
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,243 @@ from stepcovnet.core import metrics as core_metrics
 from stepcovnet.stage2 import config, constants, datasets, hold_state, playability
 from stepcovnet.stage2.datasets import audio as ds_audio
 from stepcovnet.stage2.datasets import aux_features as ds_aux
+from stepcovnet.stage2.datasets import teacher_kd
+
+_KIND_INDICES_CACHE: dict[str, tuple[torch.Tensor, ...]] = {}
+
+
+def _get_note_kind_indices(device: torch.device) -> tuple[torch.Tensor, ...]:
+    """Return cached per-device 256-to-5 mutually exclusive note-kind indices."""
+    key = str(device)
+    cached = _KIND_INDICES_CACHE.get(key)
+    if cached is not None:
+        return cached
+    indices = tuple(
+        torch.as_tensor(idxs, dtype=torch.long, device=device)
+        for idxs in constants.NOTE_KIND_CLASS_INDICES
+    )
+    _KIND_INDICES_CACHE[key] = indices
+    _KIND_INDICES_CACHE[str(indices[0].device)] = indices
+    return indices
+
+
+def aggregate_note_kind_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
+    """Aggregate ``(..., 256)`` log-probs into ``(..., 5)`` note-kind log-probs.
+
+    Args:
+        log_probs: Log-probabilities over all 256 arrow classes ``(..., 256)``.
+
+    Returns:
+        Tensor of shape ``(..., 5)`` containing marginalized note-kind
+        log-probabilities for ``constants.NOTE_KIND_NAMES``.
+    """
+    kind_indices = _get_note_kind_indices(log_probs.device)
+    return torch.stack(
+        [
+            torch.logsumexp(log_probs.index_select(-1, idx_t), dim=-1)
+            for idx_t in kind_indices
+        ],
+        dim=-1,
+    )
+
+
+def resolve_teacher_bundle_path(path: str | pathlib.Path) -> pathlib.Path:
+    """Resolve a teacher KD ``.npz``/``.pt`` file path or single-bundle directory.
+
+    Args:
+        path: File path to a ``stepcovnet_teacher_kd_v1`` bundle or a directory
+            containing exactly one ``.npz`` (preferred) or ``.pt`` bundle.
+
+    Returns:
+        Resolved :class:`pathlib.Path` to the teacher bundle file.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist or contains no bundle.
+        ValueError: If a directory contains multiple candidate bundles.
+    """
+    target = pathlib.Path(path)
+    if target.is_file():
+        return target
+    if not target.is_dir():
+        raise FileNotFoundError(f"Teacher KD bundle path not found: {target}")
+    candidates = sorted(target.glob("*.npz")) or sorted(target.glob("*.pt"))
+    if not candidates:
+        raise FileNotFoundError(
+            f"No .npz or .pt teacher KD bundle found in directory: {target}"
+        )
+    if len(candidates) > 1:
+        names = ", ".join(c.name for c in candidates)
+        raise ValueError(
+            f"Multiple teacher KD bundles in {target} ({names}); pass an explicit file"
+        )
+    return candidates[0]
+
+
+def note_kind_marginal_kl_from_log_probs(
+    pi_log_probs: torch.Tensor,
+    ref_log_probs: torch.Tensor,
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute masked note-kind marginal forward KL ``KL(p_ref_kind || p_pi_kind)``.
+
+    Aggregates 256-class log-probabilities over the exhaustive partition
+    ``(single_tap, jump_or_hand, hold_start, hold_end, empty)`` (reducing to the
+    4 active kinds when ``P(empty) == 0``). Pure intra-kind arrow shifts yield
+    zero loss and zero gradient while cross-kind marginal shifts are penalized.
+
+    Args:
+        pi_log_probs: Policy log-probabilities ``(..., 256)`` or already
+            aggregated ``(..., 5)``.
+        ref_log_probs: Reference log-probabilities matching ``pi_log_probs`` or
+            already aggregated ``(..., 5)``.
+        valid_mask: Optional boolean or float mask matching leading dimensions.
+
+    Returns:
+        Scalar float32 marginal note-kind KL tensor (bit-exact ``0.0`` when
+        ``pi_log_probs == ref_log_probs``).
+    """
+    pi_f = pi_log_probs.float()
+    ref_f = ref_log_probs.float()
+    pi_kind = (
+        aggregate_note_kind_log_probs(pi_f)
+        if int(pi_f.shape[-1]) == constants.N_ARROW_CLASSES
+        else pi_f
+    )
+    ref_kind = (
+        aggregate_note_kind_log_probs(ref_f)
+        if int(ref_f.shape[-1]) == constants.N_ARROW_CLASSES
+        else ref_f
+    )
+    p_ref = ref_kind.exp()
+    kl_elem = torch.where(
+        p_ref > 0.0,
+        p_ref * (ref_kind - pi_kind),
+        torch.zeros_like(p_ref),
+    )
+    per_tok = kl_elem.sum(dim=-1)
+    if valid_mask is None:
+        return per_tok.mean()
+    vm = valid_mask.float()
+    return (per_tok * vm).sum() / vm.sum().clamp_min(1.0)
+
+
+def note_kind_marginal_kl(
+    pi_logits: torch.Tensor,
+    ref_logits: torch.Tensor,
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute masked note-kind marginal forward KL from unnormalized logits.
+
+    Args:
+        pi_logits: Policy logits ``(..., 256)``.
+        ref_logits: Reference logits ``(..., 256)``.
+        valid_mask: Optional boolean or float mask matching leading dimensions.
+
+    Returns:
+        Scalar float32 marginal note-kind KL tensor.
+    """
+    return note_kind_marginal_kl_from_log_probs(
+        nn_func.log_softmax(pi_logits.float(), dim=-1),
+        nn_func.log_softmax(ref_logits.float(), dim=-1),
+        valid_mask=valid_mask,
+    )
+
+
+def trrd_soft_kd_loss(
+    student_logits: torch.Tensor,
+    teacher_probs: torch.Tensor,
+    *,
+    ref_logits: torch.Tensor | None = None,
+    valid_mask: torch.Tensor | None = None,
+    temperature: float = 1.0,
+    mix_alpha: float = 0.5,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """Compute TRRD teacher-mixture Soft-KD KL loss (RLAD, arXiv:2602.22495).
+
+    Forms ``p_mix = mix_alpha * p_teacher_T + (1 - mix_alpha) * p_ref_T`` (or
+    ``p_teacher_T`` when ``ref_logits`` is ``None``) and computes masked forward
+    KL ``KL(p_mix || p_student_T) * T^2``. Also reports ``trrd_delta_kl``,
+    defined as ``(KL(p_mix || p_student_T) - KL(p_mix || p_ref_T)) * T^2``, which
+    is bit-exact ``0.0`` whenever ``student_logits == ref_logits``.
+
+    Args:
+        student_logits: Current policy logits ``(..., 256)``.
+        teacher_probs: Frozen Soft-KD teacher probs at ``T=1``, matching shape.
+        ref_logits: Optional frozen reference logits ``(..., 256)`` for the
+            trust-region mixture target.
+        valid_mask: Optional boolean or float mask matching leading dimensions.
+        temperature: Positive distillation softmax temperature ``T``.
+        mix_alpha: Weight on teacher distribution in ``[0, 1]`` (``1.0`` = pure
+            Soft-KD against teacher probabilities).
+
+    Returns:
+        Tuple ``(kd_kl, stats)`` with detached ``kd_kl``, ``trrd_delta_kl``, and
+        ``teacher_cov`` telemetry tensors.
+
+    Raises:
+        ValueError: If ``temperature <= 0`` or ``mix_alpha`` is not in ``[0, 1]``.
+    """
+    temp = float(temperature)
+    alpha = float(mix_alpha)
+    if temp <= 0.0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    if not (0.0 <= alpha <= 1.0):
+        raise ValueError(f"mix_alpha must be in [0, 1], got {mix_alpha}")
+
+    n_cls = int(student_logits.shape[-1])
+    z_s = student_logits.float().reshape(-1, n_cls)
+    p_t_raw = teacher_probs.float().reshape(-1, n_cls).clamp(min=0.0)
+    t_sum = p_t_raw.sum(dim=-1)
+    has_teacher = (t_sum > 0.0).float()
+    if valid_mask is None:
+        vm = has_teacher
+        base_denom = float(max(1, int(z_s.shape[0])))
+        cov = has_teacher.sum() / base_denom
+    else:
+        vm_in = valid_mask.float().reshape(-1)
+        vm = vm_in * has_teacher
+        cov = vm.sum() / vm_in.sum().clamp_min(1.0)
+    denom = vm.sum().clamp_min(1.0)
+
+    log_q_t = nn_func.log_softmax(z_s / temp, dim=-1)
+    if temp == 1.0:
+        p_t = p_t_raw / t_sum.clamp_min(1e-12).unsqueeze(-1)
+    else:
+        powered = p_t_raw.pow(1.0 / temp)
+        p_t = powered / powered.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+    scale = temp * temp
+    if ref_logits is not None:
+        ref_lp_t = nn_func.log_softmax(
+            ref_logits.float().reshape(-1, n_cls) / temp, dim=-1
+        )
+        p_ref_t = ref_lp_t.exp()
+        p_mix = alpha * p_t + (1.0 - alpha) * p_ref_t
+        log_p_mix = torch.log(p_mix.clamp_min(1e-12))
+        delta_elem = torch.where(
+            p_mix > 0.0,
+            p_mix * (ref_lp_t - log_q_t),
+            torch.zeros_like(p_mix),
+        )
+        trrd_delta = ((delta_elem.sum(dim=-1) * scale) * vm).sum() / denom
+    else:
+        p_mix = p_t
+        log_p_mix = torch.log(p_mix.clamp_min(1e-12))
+        trrd_delta = None
+
+    kl_elem = torch.where(
+        p_mix > 0.0,
+        p_mix * (log_p_mix - log_q_t),
+        torch.zeros_like(p_mix),
+    )
+    kd_kl = ((kl_elem.sum(dim=-1) * scale) * vm).sum() / denom
+    return kd_kl, {
+        "kd_kl": kd_kl.detach(),
+        "trrd_delta_kl": (
+            kd_kl.detach() if trrd_delta is None else trrd_delta.detach()
+        ),
+        "teacher_cov": cov.detach(),
+    }
 
 
 def _tile_optional(t: torch.Tensor | None, group_size: int) -> torch.Tensor | None:
@@ -247,11 +485,16 @@ def rloo_kl_loss(
     *,
     beta_kl: float = 0.05,
     lambda_ce: float = 0.10,
+    kind_kl: torch.Tensor | None = None,
+    kind_kl_weight: float = 0.0,
+    kd_loss: torch.Tensor | None = None,
+    lambda_kd: float = 0.0,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Compute XLA-safe RLOO policy-gradient loss with Schulman ``k3`` KL penalty.
 
     Zero ``.item()``, zero ``einsum``, zero rank-5 tensors, and static tensor
-    masking ``g_mask = (std > 1e-4)`` for zero-variance groups.
+    masking ``g_mask = (std > 1e-4)`` for zero-variance groups. Supports optional
+    separate note-kind marginal KL tethering and TRRD / Soft-KD anchoring.
 
     Args:
         logp_pi: Current policy token log-probabilities ``(B, G, L)``.
@@ -261,16 +504,24 @@ def rloo_kl_loss(
         ce_loss: Scalar supervised anchor loss (e.g. PolyLoss-1 CE on human GT).
         beta_kl: Weight on exact ``k3`` reverse KL penalty.
         lambda_ce: Weight on supervised CE anchor term.
+        kind_kl: Optional scalar marginal note-kind KL tether loss.
+        kind_kl_weight: Weight on ``kind_kl`` (must be ``>= 0``).
+        kd_loss: Optional scalar TRRD / Soft-KD teacher anchor loss.
+        lambda_kd: Weight on ``kd_loss`` (must be ``>= 0``).
 
     Returns:
         Tuple ``(total_loss, stats)`` with detached scalar telemetry tensors.
 
     Raises:
-        ValueError: If group size ``G < 2``.
+        ValueError: If group size ``G < 2`` or negative tether/KD weights given.
     """
     group_size = int(logp_pi.shape[1])
     if group_size < 2:
         raise ValueError(f"RLOO requires group_size >= 2, got {group_size}")
+    if float(kind_kl_weight) < 0.0:
+        raise ValueError(f"kind_kl_weight must be >= 0, got {kind_kl_weight}")
+    if float(lambda_kd) < 0.0:
+        raise ValueError(f"lambda_kd must be >= 0, got {lambda_kd}")
     r = rewards.float()
     baseline = (r.sum(dim=1, keepdim=True) - r) / float(group_size - 1)
     adv = (r - baseline).clamp(-2.0, 2.0)
@@ -282,7 +533,7 @@ def rloo_kl_loss(
     kl_mean = ((log_ratio.exp() - log_ratio - 1.0) * vm).sum() / vm.sum().clamp_min(1.0)
     ce_f = ce_loss.float()
     total = pg + float(beta_kl) * kl_mean + float(lambda_ce) * ce_f
-    return total, {
+    stats: dict[str, torch.Tensor] = {
         "pg": pg.detach(),
         "kl": kl_mean.detach(),
         "ce": ce_f.detach(),
@@ -290,6 +541,17 @@ def rloo_kl_loss(
         "reward_std": r.std(unbiased=False).detach(),
         "active_groups": g_mask.mean().detach(),
     }
+    if kind_kl is not None:
+        kind_kl_f = kind_kl.float()
+        if float(kind_kl_weight) > 0.0:
+            total = total + float(kind_kl_weight) * kind_kl_f
+        stats["kind_kl"] = kind_kl_f.detach()
+    if kd_loss is not None:
+        kd_f = kd_loss.float()
+        if float(lambda_kd) > 0.0:
+            total = total + float(lambda_kd) * kd_f
+        stats["kd_kl"] = kd_f.detach()
+    return total, stats
 
 
 def compute_ece_15bin(
@@ -397,8 +659,9 @@ def sample_rloo_chunk_batch(
     *,
     chart_weights: np.ndarray,
     pool_step_mert: bool,
+    teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
 ) -> dict[str, np.ndarray]:
-    """Sample a chunk batch with exact ``beats``, ``times``, and ``step_aux``."""
+    """Sample a chunk batch with exact ``beats``, ``times``, ``step_aux``, and KD."""
     bs, ctx = int(ds_cfg.batch_size), int(ds_cfg.context_len)
     indices = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
     prev_tokens = np.full((bs, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
@@ -408,6 +671,11 @@ def sample_rloo_chunk_batch(
     times = np.zeros((bs, ctx), dtype=np.float64)
     aux_buf: np.ndarray | None = None
     aud_buf: np.ndarray | None = None
+    teacher_buf: np.ndarray | None = (
+        np.zeros((bs, ctx, constants.N_ARROW_CLASSES), dtype=np.float32)
+        if teacher_bundle is not None
+        else None
+    )
     for b_idx, c_idx in enumerate(indices):
         chart = charts[int(c_idx)]
         mode = (
@@ -430,6 +698,18 @@ def sample_rloo_chunk_batch(
         valid_mask[b_idx, :length] = True
         beats[b_idx, :length] = chart.beats[start:end]
         times[b_idx, :length] = chart.times_sec[start:end]
+        if teacher_buf is not None and teacher_bundle is not None:
+            kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+            if kd_entry is not None:
+                if kd_entry.n_steps != chart.n_steps:
+                    raise ValueError(
+                        f"KD step count mismatch for ({chart.song_key}, "
+                        f"{chart.difficulty}): chart={chart.n_steps}, "
+                        f"bundle={kd_entry.n_steps}"
+                    )
+                teacher_buf[b_idx, :length] = teacher_kd.slice_teacher_probs(
+                    kd_entry, start, end, mirror_mode=mode
+                )
         if start == 0:
             prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
             prev_tokens[b_idx, 1:length] = codes[: max(0, length - 1)]
@@ -452,16 +732,23 @@ def sample_rloo_chunk_batch(
     }
     if aud_buf is not None:
         batch["step_audio"] = aud_buf
+    if teacher_buf is not None:
+        batch["teacher_probs"] = teacher_buf
     return batch
 
 
 __all__ = [
+    "aggregate_note_kind_log_probs",
     "check_rollback_guard",
     "compute_ece_15bin",
     "count_hold_violations",
     "load_step_audio",
+    "note_kind_marginal_kl",
+    "note_kind_marginal_kl_from_log_probs",
+    "resolve_teacher_bundle_path",
     "rloo_kl_loss",
     "sample_legal_rollouts",
     "sample_rloo_chunk_batch",
     "score_rollout_rewards",
+    "trrd_soft_kd_loss",
 ]
