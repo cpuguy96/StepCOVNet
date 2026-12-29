@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import os
 import pathlib
+import types
 from unittest import mock
 
 import numpy as np
@@ -529,7 +531,7 @@ def test_trainers_3d_motif_dropout_and_scaler_and_tpu_cast_paths(
             ),
         ),
         mock.patch.object(
-            datasets, "load_selection_split", side_effect=[[ch], []], autospec=True
+            datasets, "load_selection_split", side_effect=[[ch], [ch]], autospec=True
         ),
         mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
         mock.patch.object(
@@ -582,12 +584,21 @@ def test_trainers_3d_motif_dropout_and_scaler_and_tpu_cast_paths(
     with contextlib.ExitStack() as stack:
         for patcher in tpu_patches:
             stack.enter_context(patcher)
+        rewarm_spy = stack.enter_context(
+            mock.patch.object(
+                aux_disk_cache,
+                "rewarm_active_pooled_mmap_if_needed",
+                wraps=aux_disk_cache.rewarm_active_pooled_mmap_if_needed,
+                autospec=True,
+            )
+        )
         assert (
             trainers.train_selection(exp_tpu, device="tpu", precision="bf16")[
                 "epochs_completed"
             ]
             == 1
         )
+        assert rewarm_spy.call_count == 1
 
 
 def test_maybe_rewarm_post_ep1_mmap_triggers_only_on_stalled_ep1(
@@ -648,6 +659,59 @@ def test_maybe_rewarm_post_ep1_mmap_triggers_only_on_stalled_ep1(
             assert not thread.is_alive()
         out = capsys.readouterr().out
         assert "post-ep1 mmap page-cache rewarm started (stalled.pooled.npy)" in out
+
+        # Without env override, post-Ep 1 steady-state rewarm uses the 2 GiB
+        # post-compile headroom floor (not pre-compile 8 GiB): 26 GiB file fits
+        # in 31 GiB post-XLA MemAvailable (5 GiB spare >= 2 GiB).
+        orig_stat = pathlib.Path.stat
+        orig_open = pathlib.Path.open
+        meminfo_path = pathlib.Path("/proc/meminfo")
+
+        def _fake_stat_26g(
+            self_p: pathlib.Path, *args: object, **kwargs: object
+        ) -> object:
+            if self_p == resolved:
+                return types.SimpleNamespace(st_size=26 * (1024**3))
+            return orig_stat(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+        def _fake_meminfo(avail_gib: int):
+            def _opener(
+                self_p: pathlib.Path, *args: object, **kwargs: object
+            ) -> object:
+                if self_p == meminfo_path:
+                    return io.StringIO(f"MemAvailable: {avail_gib * 1024 * 1024} kB\n")
+                return orig_open(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+            return _opener
+
+        with (
+            mock.patch.object(
+                pathlib.Path, "stat", side_effect=_fake_stat_26g, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path, "open", side_effect=_fake_meminfo(31), autospec=True
+            ),
+        ):
+            trainers._maybe_rewarm_post_ep1_mmap(0, 800.0, 310.0, total_epochs=30)
+        thread2 = aux_disk_cache._ACTIVE_PREWARM_THREADS.get(resolved)
+        if thread2 is not None:
+            thread2.join(timeout=5.0)
+            assert not thread2.is_alive()
+        out2 = capsys.readouterr().out
+        assert "post-ep1 mmap page-cache rewarm started (stalled.pooled.npy)" in out2
+
+        # Rejecting side of the 2 GiB post-Ep 1 floor: 27 GiB - 26 GiB = 1 GiB < 2 GiB.
+        with (
+            mock.patch.object(
+                pathlib.Path, "stat", side_effect=_fake_stat_26g, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path, "open", side_effect=_fake_meminfo(27), autospec=True
+            ),
+        ):
+            trainers._maybe_rewarm_post_ep1_mmap(0, 800.0, 310.0, total_epochs=30)
+        assert resolved not in aux_disk_cache._ACTIVE_PREWARM_THREADS
+        assert capsys.readouterr().out == ""
     finally:
         ch._ddcl_mert_pooled_cache = None
         aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()

@@ -103,7 +103,9 @@ def _maybe_rewarm_post_ep1_mmap(
         or (data_s / total_s) <= _POST_EP1_REWARM_DATA_FRAC
     ):
         return
-    rewarmed = aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
+    rewarmed = aux_disk_cache.rewarm_active_pooled_mmap_if_needed(
+        min_headroom_bytes=aux_disk_cache.POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES,
+    )
     if rewarmed:
         names = ", ".join(p.name for p in rewarmed)
         print(
@@ -207,6 +209,9 @@ def train_selection(
             save_pooled_to_disk=True,
             force_mmap_pooled=is_tpu,
         )
+        # Re-warm train's active mmap pooled cache if a slow val cache MISS
+        # finished after initial bg_prewarm and evicted train pages before Ep 1.
+        aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
 
     out_dir = (
         pathlib.Path(run_cfg.model_output_dir)

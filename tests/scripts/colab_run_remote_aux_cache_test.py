@@ -23,6 +23,16 @@ class ColabRunRemoteAuxCacheMaxGibTests(unittest.TestCase):
             ),
             2,
         )
+        self.assertEqual(
+            text.count('--env "STEPCOVNET_POOLED_MMAP=${STEPCOVNET_POOLED_MMAP:-}"'),
+            2,
+        )
+        self.assertEqual(
+            text.count(
+                '--env "STEPCOVNET_POOLED_RAM_HEADROOM_GIB=${STEPCOVNET_POOLED_RAM_HEADROOM_GIB:-}"'
+            ),
+            2,
+        )
         self.assertIn("import datetime, json, math, os, pathlib,", text)
         self.assertIn(
             '_aux_max_raw = env.get("STEPCOVNET_AUX_CACHE_MAX_GIB", "").strip()',
@@ -105,3 +115,25 @@ class ColabRunRemoteAuxCacheMaxGibTests(unittest.TestCase):
             check=True,
         )
         self.assertEqual(override.stdout, "32")
+
+        # Verify STEPCOVNET_POOLED_MMAP and STEPCOVNET_POOLED_RAM_HEADROOM_GIB
+        # bash expansions preserve unset/empty as "" and forward explicit overrides.
+        for var, sample in (
+            ("STEPCOVNET_POOLED_MMAP", "0"),
+            ("STEPCOVNET_POOLED_RAM_HEADROOM_GIB", "8"),
+        ):
+            v_expr = f'printf "%s" "${{{var}:-}}"'
+            v_base = {k: v for k, v in os.environ.items() if k != var}
+            for env_in, exp_out in (
+                (v_base, ""),
+                ({**v_base, var: ""}, ""),
+                ({**v_base, var: sample}, sample),
+            ):
+                res = subprocess.run(
+                    ["bash", "-c", v_expr],
+                    env=env_in,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(res.stdout, exp_out)

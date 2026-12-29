@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from tools.ci import audit_config_vs_champion
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -199,3 +201,179 @@ def test_audit_config_vs_champion_edge_cases() -> None:
             configs_root=cfgs,
         )
         assert not any("STAGE2_FALSIFIED_ITGPT_SS" in e for e in errs_ss_ok)
+
+
+def test_audit_stage2a_config_vs_champion(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+    import tempfile
+
+    # Shipped s42 and true unconfounded mv2_s42 exact twin both pass and match
+    # on every key except base_config.
+    shipped_p = (
+        _REPO_ROOT / "configs/stage2a/stage2a_bi_conformer_muq_stems48_s1grid_s42.json"
+    )
+    twin_p = (
+        _REPO_ROOT
+        / "configs/stage2a/stage2a_bi_conformer_muq_stems48_s1grid_mv2_s42.json"
+    )
+    shipped_cfg = json.loads(shipped_p.read_text(encoding="utf-8"))
+    twin_cfg = json.loads(twin_p.read_text(encoding="utf-8"))
+    assert {k: v for k, v in shipped_cfg.items() if k != "base_config"} == {
+        k: v for k, v in twin_cfg.items() if k != "base_config"
+    }
+    assert audit_config_vs_champion.main([str(shipped_p)]) == 0
+    assert audit_config_vs_champion.main([str(twin_p)]) == 0
+
+    # Confounded hpss88 config fails loudly on all 3 cut jump weights.
+    hpss = (
+        _REPO_ROOT
+        / "configs/stage2a/stage2a_bi_conformer_muq_stems48_hpss88_s1grid_mv2_s42.json"
+    )
+    assert audit_config_vs_champion.main([str(hpss)]) == 1
+    captured = capsys.readouterr()
+    assert "STAGE2A_JUMP_WEIGHT_REGRESSION" in captured.err
+    for key in ("jump_weight", "stream_entry_jump_weight", "downbeat_jump_weight"):
+        assert key in captured.err
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        cfgs = root / "configs"
+        cfgs.mkdir()
+        champ_dir = root / "gen"
+        champ_dir.mkdir(parents=True)
+
+        # Non-dict stage2 / decoding and blank kind planner path do not crash.
+        for name, payload in (
+            ("champ_null_s2.json", {"stage2": None}),
+            ("champ_null_dec.json", {"stage2": {"decoding": None}}),
+            (
+                "champ_blank.json",
+                {"stage2": {"decoding": {"selection_kind_planner_path": ""}}},
+            ),
+            (
+                "champ_missing.json",
+                {
+                    "stage2": {
+                        "decoding": {
+                            "selection_kind_planner_path": "models/s2a_missing/best.pt"
+                        }
+                    }
+                },
+            ),
+        ):
+            cp = champ_dir / name
+            cp.write_text(json.dumps(payload), encoding="utf-8")
+            errs, diffs, ref_name = audit_config_vs_champion.audit_config_dict(
+                {"base_config": "x.json"},
+                config_name="s2a_no_stems_key",
+                champion_path=cp,
+                configs_root=cfgs,
+            )
+            assert errs == []
+            assert diffs == []
+            assert ref_name is None
+
+        (cfgs / "s2a_ref.json").write_text(
+            json.dumps(
+                {
+                    "base_config": "ref.json",
+                    "use_stems48": True,
+                    "jump_weight": 0.35,
+                    "stream_entry_jump_weight": 0.75,
+                    "downbeat_jump_weight": 0.0,
+                    "epochs": 12,
+                    "seed": 42,
+                }
+            ),
+            encoding="utf-8",
+        )
+        champ_ref = champ_dir / "champ_ref.json"
+        champ_ref.write_text(
+            json.dumps(
+                {
+                    "stage2": {
+                        "decoding": {
+                            "selection_kind_planner_path": "models/s2a_ref/best.pt"
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Missing jump_weight uses train_cli default 0.2 (< 0.8 * 0.35 = 0.28),
+        # exact 80% boundary 0.60 vs 0.75 passes without IEEE-754 false positive,
+        # and omitted use_stems48 is still audited.
+        errs_cut, diffs_cut, ref_name = audit_config_vs_champion.audit_config_dict(
+            {
+                "base_config": "cand.json",
+                "stream_entry_jump_weight": 0.60,
+                "downbeat_jump_weight": 0.0,
+                "epochs": 20,
+                "seed": 99,
+            },
+            config_name="s2a_boundary",
+            champion_path=champ_ref,
+            configs_root=cfgs,
+        )
+        assert ref_name == "s2a_ref"
+        assert any("epochs" in d for d in diffs_cut)
+        assert any("base_config" in d for d in diffs_cut)
+        assert not any("seed" in d for d in diffs_cut)
+        assert len(errs_cut) == 1
+        assert "jump_weight=0.2" in errs_cut[0]
+
+        # Non-numeric, bool, null, NaN, and negative weights fail with STAGE2A_INVALID_WEIGHT.
+        errs_inv, _, _ = audit_config_vs_champion.audit_config_dict(
+            {
+                "base_config": "cand.json",
+                "jump_weight": True,
+                "stream_entry_jump_weight": float("nan"),
+                "downbeat_jump_weight": -0.5,
+            },
+            config_name="s2a_invalid",
+            champion_path=champ_ref,
+            configs_root=cfgs,
+        )
+        assert len(errs_inv) == 3
+        assert all("STAGE2A_INVALID_WEIGHT" in e for e in errs_inv)
+        errs_null, _, _ = audit_config_vs_champion.audit_config_dict(
+            {
+                "base_config": "cand.json",
+                "jump_weight": None,
+                "stream_entry_jump_weight": 0.75,
+                "downbeat_jump_weight": 0.0,
+            },
+            config_name="s2a_null_weight",
+            champion_path=champ_ref,
+            configs_root=cfgs,
+        )
+        assert len(errs_null) == 1
+        assert "STAGE2A_INVALID_WEIGHT" in errs_null[0]
+
+        # Invalid ref weight is ignored cleanly rather than crashing.
+        (cfgs / "s2a_badref.json").write_text(
+            json.dumps({"base_config": "ref.json", "jump_weight": "bad"}),
+            encoding="utf-8",
+        )
+        champ_badref = champ_dir / "champ_badref.json"
+        champ_badref.write_text(
+            json.dumps(
+                {
+                    "stage2": {
+                        "decoding": {
+                            "selection_kind_planner_path": "models/s2a_badref/best.pt"
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        errs_br, _, _ = audit_config_vs_champion.audit_config_dict(
+            {"base_config": "cand.json", "jump_weight": 0.2},
+            config_name="s2a_vs_badref",
+            champion_path=champ_badref,
+            configs_root=cfgs,
+        )
+        assert errs_br == []

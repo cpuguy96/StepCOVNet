@@ -33,6 +33,7 @@ MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
 _POOLED_RAM_HEADROOM_BYTES = 16 * 1024 * 1024 * 1024
 _POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
 _POOLED_MMAP_PREWARM_HEADROOM_BYTES = 8 * 1024 * 1024 * 1024
+POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES = 2 * 1024 * 1024 * 1024
 _POOLED_MMAP_PREWARM_CHUNK_BYTES = 8 * 1024 * 1024
 _POOLED_RAM_LOG_MIN_BYTES = 512 * 1024 * 1024
 _CACHE_SCHEMA_VERSION = _core._CACHE_SCHEMA_VERSION
@@ -124,12 +125,17 @@ def _should_prewarm_mmap_page_cache(
     *,
     size_bytes: int,
     avail_bytes: int | None,
+    min_headroom_bytes: int | None = None,
 ) -> bool:
     """Return True when background sequential page-cache warming is safe and useful.
 
     Args:
         size_bytes: Size of the ``.pooled.npy`` file in bytes.
         avail_bytes: Available host RAM in bytes, or ``None`` if unavailable.
+        min_headroom_bytes: Optional spare RAM floor override in bytes. Defaults
+            to ``_POOLED_MMAP_PREWARM_HEADROOM_BYTES`` (pre-compile startup);
+            post-Ep 1 rewarm passes ``POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES``
+            because model/optimizer/XLA RAM is already resident in steady state.
 
     Returns:
         ``True`` when sequential background warming should run.
@@ -148,10 +154,15 @@ def _should_prewarm_mmap_page_cache(
                 UserWarning,
                 stacklevel=2,
             )
+    headroom = (
+        _POOLED_MMAP_PREWARM_HEADROOM_BYTES
+        if min_headroom_bytes is None
+        else max(0, int(min_headroom_bytes))
+    )
     return (
         size_bytes >= _POOLED_MMAP_MIN_BYTES
         and avail_bytes is not None
-        and (avail_bytes - size_bytes) >= _POOLED_MMAP_PREWARM_HEADROOM_BYTES
+        and (avail_bytes - size_bytes) >= headroom
     )
 
 
@@ -160,6 +171,7 @@ def _spawn_mmap_page_cache_prewarm(
     *,
     size_bytes: int,
     avail_bytes: int | None,
+    min_headroom_bytes: int | None = None,
 ) -> threading.Thread | None:
     """Sequentially warm OS page cache for an mmap'd ``.pooled.npy`` in background.
 
@@ -170,12 +182,15 @@ def _spawn_mmap_page_cache_prewarm(
         pooled_path: Path to the validated ``.pooled.npy`` cache file.
         size_bytes: File size in bytes.
         avail_bytes: Available host RAM in bytes, or ``None`` if unavailable.
+        min_headroom_bytes: Optional spare RAM floor override in bytes.
 
     Returns:
         Started daemon thread, or ``None`` if skipped or already running.
     """
     if not _should_prewarm_mmap_page_cache(
-        size_bytes=size_bytes, avail_bytes=avail_bytes
+        size_bytes=size_bytes,
+        avail_bytes=avail_bytes,
+        min_headroom_bytes=min_headroom_bytes,
     ):
         return None
     resolved = pooled_path.resolve()
@@ -217,6 +232,7 @@ def _spawn_mmap_page_cache_prewarm(
 def rewarm_active_pooled_mmap_if_needed(
     *,
     avail_bytes: int | None = None,
+    min_headroom_bytes: int | None = None,
 ) -> list[pathlib.Path]:
     """Re-run sequential page-cache warming for active mmap'd ``.pooled.npy`` files.
 
@@ -225,6 +241,7 @@ def rewarm_active_pooled_mmap_if_needed(
 
     Args:
         avail_bytes: Optional available host RAM override in bytes.
+        min_headroom_bytes: Optional spare RAM floor override in bytes.
 
     Returns:
         List of resolved ``.pooled.npy`` paths for which a rewarm thread started.
@@ -262,6 +279,7 @@ def rewarm_active_pooled_mmap_if_needed(
                 path,
                 size_bytes=cur_size,
                 avail_bytes=remaining_avail,
+                min_headroom_bytes=min_headroom_bytes,
             )
             is not None
         ):
@@ -674,6 +692,7 @@ __all__ = [
     "DEFAULT_AUX_CACHE_MAX_GIB",
     "MIN_POOLED_CACHE_FREE_BYTES",
     "POOLED_MMAP_ENV_VAR",
+    "POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES",
     "POOLED_MMAP_PREWARM_ENV_VAR",
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "build_cache_key",

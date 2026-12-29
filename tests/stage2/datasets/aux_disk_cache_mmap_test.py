@@ -429,10 +429,27 @@ def test_mmap_page_cache_prewarm_policy_and_background_reader(
         )
         is True
     )
-    # Tight RAM (< 8 GiB headroom) skips prewarm so it never thrashes small hosts.
+    # Tight RAM (< 8 GiB headroom) skips prewarm so it never thrashes small hosts,
+    # while explicit post-Ep1 min_headroom_bytes (2 GiB) allows steady-state rewarm.
     assert (
         aux_disk_cache._should_prewarm_mmap_page_cache(
             size_bytes=13 * _GIB, avail_bytes=16 * _GIB
+        )
+        is False
+    )
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=26 * _GIB,
+            avail_bytes=31 * _GIB,
+            min_headroom_bytes=aux_disk_cache.POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES,
+        )
+        is True
+    )
+    assert (
+        aux_disk_cache._should_prewarm_mmap_page_cache(
+            size_bytes=26 * _GIB,
+            avail_bytes=27 * _GIB,
+            min_headroom_bytes=aux_disk_cache.POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES,
         )
         is False
     )

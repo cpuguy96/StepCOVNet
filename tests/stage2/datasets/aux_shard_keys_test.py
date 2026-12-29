@@ -551,3 +551,100 @@ def test_cross_shard_local_sim_no_double_count_and_rejected_pooled_write(
     assert not isinstance(ch_zero._ddcl_mert_pooled_cache[1], np.memmap)
     if getattr(mm_arr, "_mmap", None) is not None:
         mm_arr._mmap.close()  # type: ignore[attr-defined]
+
+
+def test_mert_reuse_keys_ignore_missing_raw_audio_and_invalidate_sidecar_or_mel(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Colab VMs omit raw .ogg/.mp3 under MERT; keys must match via sidecar only."""
+    root = tmp_path / "data"
+    root.mkdir()
+    audio_p = root / "song.ogg"
+    audio_p.write_bytes(b"local-raw-audio-bytes")
+    muq_p = root / "song.muq.npy"
+    np.save(muq_p, np.ones((24, 8), dtype=np.float16))
+
+    ds_mert = config.SelectionDatasetConfig(
+        training_index_path=str(root / "idx.json"),
+        data_root=str(root),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_file_suffix=".muq.npy",
+        audio_radius=1,
+        use_mert_accent_input=True,
+    )
+    ch_local = _make_simple_chart("b/song", audio_p, n_steps=4)
+    ch_local_b = dataclasses.replace(ch_local, difficulty="challenge")
+    k_with_raw = aux_shard_keys.build_chart_reuse_keys(
+        [ch_local, ch_local_b], ds_mert, family="mert"
+    )[:1]
+
+    # Save an indexed shard locally while raw .ogg exists, then remove raw .ogg
+    # (exact Colab __meta state) and verify 100% shard reuse + key parity.
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    accent = np.full((4, motif.MERT_ACCENT_DIM), 0.75, dtype=np.float32)
+    ch_local._mert_accent_cache = (1, accent)
+    assert aux_disk_cache_core._save_core_bundle(
+        cache_dir / "local_shard.core.npz",
+        "local_shard",
+        [ch_local],
+        ds_mert,
+        motif_k=0,
+        step_counts=np.asarray([4], dtype=np.int64),
+    )
+
+    audio_p.unlink()
+    ch_colab = _make_simple_chart("b/song", audio_p, n_steps=4)
+    k_without_raw = aux_shard_keys.build_chart_reuse_keys(
+        [ch_colab], ds_mert, family="mert"
+    )
+    assert np.array_equal(k_with_raw, k_without_raw)
+
+    plan = aux_shard_reuse.plan_shard_reuse(
+        cache_dir, "colab_target", [ch_colab], ds_mert, motif_k=0, need_pooled=False
+    )
+    rep = aux_shard_reuse.apply_shard_reuse(plan, [ch_colab], ds_mert, motif_k=0)
+    assert rep.counts["mert_accent"] == 1
+    assert ch_colab._mert_accent_cache is not None
+    np.testing.assert_allclose(ch_colab._mert_accent_cache[1], accent)
+
+    # Mutating or deleting the .muq.npy sidecar MUST invalidate MERT reuse.
+    np.save(muq_p, np.full((24, 8), 2.0, dtype=np.float16))
+    k_mut_sidecar = aux_shard_keys.build_chart_reuse_keys(
+        [ch_colab], ds_mert, family="mert"
+    )
+    assert not np.array_equal(k_with_raw, k_mut_sidecar)
+
+    # Dual-SSL secondary sidecar mutation MUST invalidate MERT reuse key.
+    sec_p = root / "song.mert.npy"
+    np.save(sec_p, np.ones((24, 8), dtype=np.float16))
+    ds_dual = dataclasses.replace(ds_mert, secondary_mert_file_suffix=".mert.npy")
+    k_dual_v1 = aux_shard_keys.build_chart_reuse_keys(
+        [ch_colab], ds_dual, family="mert"
+    )
+    np.save(sec_p, np.full((24, 8), 3.0, dtype=np.float16))
+    k_dual_v2 = aux_shard_keys.build_chart_reuse_keys(
+        [ch_colab], ds_dual, family="mert"
+    )
+    assert not np.array_equal(k_dual_v1, k_dual_v2)
+
+    # Deleting primary sidecar must NOT match a shard built with the sidecar present.
+    muq_p.unlink()
+    ch_missing_sidecar = _make_simple_chart("b/song", audio_p, n_steps=4)
+    plan_missing = aux_shard_reuse.plan_shard_reuse(
+        cache_dir,
+        "colab_missing",
+        [ch_missing_sidecar],
+        ds_mert,
+        motif_k=0,
+        need_pooled=False,
+    )
+    assert plan_missing.matches == []
+
+    # Non-MERT (e.g. mel) still reads raw audio and MUST invalidate on raw audio edits.
+    ds_mel = dataclasses.replace(ds_mert, audio_feature_type=constants.AUDIO_TYPE_MEL)
+    audio_p.write_bytes(b"mel-audio-v1")
+    k_mel_v1 = aux_shard_keys.build_chart_reuse_keys([ch_colab], ds_mel, family="mert")
+    audio_p.write_bytes(b"mel-audio-v2")
+    k_mel_v2 = aux_shard_keys.build_chart_reuse_keys([ch_colab], ds_mel, family="mert")
+    assert not np.array_equal(k_mel_v1, k_mel_v2)

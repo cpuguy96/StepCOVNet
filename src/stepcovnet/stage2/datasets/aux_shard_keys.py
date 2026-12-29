@@ -199,7 +199,6 @@ def build_chart_reuse_keys(
     for chart in charts:
         fp: list[Any] = [family, _chart_base_hash(chart)]
         if family == "mert":
-            fp.append(list(_digest(chart.audio_path)))
             if is_mert:
                 chart_root = core._resolve_chart_data_root(
                     chart.audio_path, dataset_config, roots
@@ -221,6 +220,8 @@ def build_chart_reuse_keys(
                         mirror_root=eff_mirror,
                     )
                     fp.append(list(_digest(sec_npy)))
+            else:
+                fp.append(list(_digest(chart.audio_path)))
         elif family == "drum":
             from stepcovnet.stage2.kind_planner import features as kpf  # noqa: PLC0415
 
