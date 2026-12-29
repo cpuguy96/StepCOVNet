@@ -406,6 +406,32 @@ describe("Customer-facing website copy hygiene", () => {
     }
   });
 
+  it("links StepMania on the home page with noopener noreferrer and exposes live play CTA", () => {
+    const indexSrc = fs.readFileSync(
+      path.join(WEB_SRC, "pages", "index.astro"),
+      "utf-8",
+    );
+    expect(indexSrc).toContain('href="https://www.stepmania.com/"');
+    expect(indexSrc).toMatch(/Play a live chart right here/i);
+  });
+
+  it("prevents narrow-viewport crushing on ChartControlsBar and DifficultySwitcherMenu", () => {
+    const controlsSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
+      "utf-8",
+    );
+    const diffMenuSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "DifficultySwitcherMenu.tsx"),
+      "utf-8",
+    );
+    // ChartControlsBar must give DifficultySwitcherMenu a readable floor and wrap cleanly on mobile
+    expect(controlsSrc).toContain("min-w-[136px]");
+    expect(controlsSrc).toContain("grid grid-cols-2 w-full sm:inline-flex sm:w-auto");
+    // DifficultySwitcherMenu must enforce readable floor + overflow-hidden so labels never bleed past pill borders
+    expect(diffMenuSrc).toContain("min-w-[124px]");
+    expect(diffMenuSrc).toContain("overflow-hidden");
+  });
+
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
     const figuresDir = path.resolve(WEB_SRC, "..", "..", "paper", "figures");
     const publicPaperDir = path.resolve(WEB_SRC, "..", "public", "paper");

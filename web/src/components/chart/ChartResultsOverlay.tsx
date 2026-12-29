@@ -1,7 +1,6 @@
 import {
   DIFFICULTY_STYLES,
   formatSignedOffsetMs,
-  formatSpeed,
 } from "./chartConstants";
 import type { GameSummary, LetterGrade } from "./GameEngine";
 import type { DifficultyName } from "./SmParser";
@@ -10,7 +9,6 @@ export interface ChartResultsOverlayProps {
   title: string;
   difficulty?: DifficultyName;
   meter?: number;
-  speed?: number;
   resultsSummary: GameSummary;
   downloading: boolean;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
@@ -74,7 +72,6 @@ export function ChartResultsOverlay({
   title,
   difficulty,
   meter,
-  speed = 1,
   resultsSummary,
   downloading,
   nextDifficulty,
@@ -229,11 +226,6 @@ export function ChartResultsOverlay({
                     {meter !== undefined && (
                       <span className="sc-mono opacity-85">Lv {meter}</span>
                     )}
-                  </span>
-                )}
-                {Math.abs(speed - 1) > 0.01 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.1] text-[11px] sc-mono text-[#CBD5E1] leading-tight">
-                    {formatSpeed(speed)}
                   </span>
                 )}
               </div>

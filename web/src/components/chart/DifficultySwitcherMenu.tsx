@@ -84,7 +84,7 @@ export function DifficultySwitcherMenu({
   const dotColor = DIFF_DOT_COLORS[activeChart.difficulty];
 
   return (
-    <div ref={rootRef} className="relative min-w-0 flex-1">
+    <div ref={rootRef} className="relative min-w-[124px] flex-1">
       <button
         ref={triggerRef}
         type="button"
@@ -96,9 +96,9 @@ export function DifficultySwitcherMenu({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
-        className={`w-full min-w-0 h-9 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer ${activeStyle.active}`}
+        className={`w-full min-w-0 overflow-hidden h-9 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer ${activeStyle.active}`}
       >
-        <span className="flex items-center gap-1.5 min-w-0">
+        <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`}
             aria-hidden="true"

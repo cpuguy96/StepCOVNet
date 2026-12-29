@@ -457,6 +457,7 @@ describe("Scroll direction toggle SSR rendering", () => {
     expect(controlsUp).toContain("Scroll direction: Upscroll. Switch to Downscroll");
     expect(controlsUp).toContain("min-h-[40px]");
     expect(controlsUp).toContain("sm:min-h-[36px]");
+    expect(controlsUp).toContain("w-[70px]");
 
     const controlsDown = renderToStaticMarkup(
       createElement(ChartControlsBar, {
@@ -478,6 +479,7 @@ describe("Scroll direction toggle SSR rendering", () => {
     expect(controlsDown).toContain('aria-pressed="true"');
     expect(controlsDown).toContain("Scroll direction: Downscroll. Switch to Upscroll");
     expect(controlsDown).toContain("Down");
+    expect(controlsDown).toContain("w-[70px]");
 
     const topBarDown = renderToStaticMarkup(
       createElement(MobilePlayTopBar, {
@@ -488,6 +490,38 @@ describe("Scroll direction toggle SSR rendering", () => {
         scrollDirection: "down",
         isPlaying: false,
         isMuted: false,
+        volume: 0.75,
+        volumeAdjustable: true,
+        currentTime: 0,
+        totalSec: 60,
+        onExit: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onToggleScrollDirection: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onRestart: () => {},
+        onTogglePlayback: () => {},
+      }),
+    );
+    expect(topBarDown).toContain('aria-pressed="true"');
+    expect(topBarDown).toContain("min-h-[40px]");
+    expect(topBarDown).toContain("min-h-[36px]");
+    expect(topBarDown).toContain("w-[70px]");
+    expect(topBarDown).toContain('aria-label="Audio volume"');
+    expect(topBarDown).toContain('aria-valuetext="75%"');
+
+    const topBarUp = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Scroll Test",
+        charts: sampleCharts,
+        activeDifficulty: "Hard",
+        speed: 1,
+        scrollDirection: "up",
+        isPlaying: false,
+        isMuted: false,
+        volume: 0.75,
+        volumeAdjustable: false,
         currentTime: 0,
         totalSec: 60,
         onExit: () => {},
@@ -499,9 +533,8 @@ describe("Scroll direction toggle SSR rendering", () => {
         onTogglePlayback: () => {},
       }),
     );
-    expect(topBarDown).toContain('aria-pressed="true"');
-    expect(topBarDown).toContain("min-h-[40px]");
-    expect(topBarDown).toContain("min-h-[36px]");
+    expect(topBarUp).toContain("w-[70px]");
+    expect(topBarUp).not.toContain('aria-label="Audio volume"');
 
     const previewerDown = renderToStaticMarkup(
       createElement(ChartPreviewer, {

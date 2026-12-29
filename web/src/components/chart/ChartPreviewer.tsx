@@ -2466,6 +2466,8 @@ export default function ChartPreviewer({
           scrollDirection={scrollDirection}
           isPlaying={isPlaying}
           isMuted={isMuted}
+          volume={volume}
+          volumeAdjustable={volumeAdjustable}
           currentTime={currentTime}
           totalSec={totalSec}
           progressFillRef={progressFillRef}
@@ -2475,6 +2477,7 @@ export default function ChartPreviewer({
           onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
           onToggleScrollDirection={handleToggleScrollDirection}
           onToggleMute={toggleMute}
+          onVolumeChange={handleVolumeChange}
           onRestart={() => void startFromBeginning()}
           onTogglePlayback={() => void togglePlayback()}
         />
@@ -2652,14 +2655,13 @@ export default function ChartPreviewer({
                 e.currentTarget.blur();
                 handleSelectPlayMode();
               }}
-              className="pointer-events-auto ml-auto max-w-full px-3 py-1.5 rounded-lg bg-[#0A1122]/90 backdrop-blur-sm border border-[#38BDF8]/65 hover:border-[#38BDF8] hover:bg-[#111D38] text-[#E0F2FE] hover:text-white text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+              className="btn-accent pointer-events-auto ml-auto max-w-full px-3.5 py-2 rounded-xl text-xs font-semibold shadow-[0_8px_24px_rgba(37,99,235,0.4)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <svg
                 width="13"
                 height="13"
                 viewBox="0 0 24 24"
                 fill="currentColor"
-                className="text-[#38BDF8]"
                 aria-hidden="true"
               >
                 <polygon points="12 2 16.5 7.5 7.5 7.5" />
@@ -2667,7 +2669,10 @@ export default function ChartPreviewer({
                 <polygon points="2 12 7.5 7.5 7.5 16.5" />
                 <polygon points="22 12 16.5 7.5 16.5 16.5" />
               </svg>
-              <span>Play Along</span>
+              <span>Play This Song</span>
+              <kbd className="hidden sm:inline-block ml-0.5 px-1.5 py-0.5 rounded bg-black/25 border border-white/20 text-[10px] sc-mono text-white/95 leading-none">
+                D F J K
+              </kbd>
             </button>
           </div>
         )}
@@ -2712,7 +2717,9 @@ export default function ChartPreviewer({
             <span>
               {mode === "play" && currentTime <= 0.25
                 ? "Start Play Along"
-                : "Paused"}
+                : currentTime <= 0.25
+                  ? "Preview"
+                  : "Paused"}
             </span>
             <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/12 border border-white/20 text-[10px] sc-mono text-[#E2E8F0] leading-none">
               Space
@@ -2728,7 +2735,6 @@ export default function ChartPreviewer({
             title={title}
             difficulty={activeChart?.difficulty}
             meter={activeChart?.meter}
-            speed={speed}
             resultsSummary={resultsSummary}
             downloading={downloading}
             nextDifficulty={nextHigherChart}

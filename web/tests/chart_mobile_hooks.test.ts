@@ -277,12 +277,11 @@ describe("createFinishResultReporter", () => {
 });
 
 describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
-  it("keeps ChartResultsOverlay timing strictly read-only with no global calibration-apply button even on large meanOffsetMs", () => {
+  it("keeps ChartResultsOverlay timing strictly read-only with no global calibration-apply button and omits scroll speed", () => {
     const baseProps = {
       title: "Offset Test",
       difficulty: "Hard" as const,
       meter: 5,
-      speed: 1,
       resultsSummary: makeSummary({ meanOffsetMs: 45 }),
       downloading: false,
       onPlayAgain: () => {},
@@ -294,6 +293,7 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
     );
     expect(positiveHtml).toContain("+45 ms");
     expect(positiveHtml).not.toMatch(/calibrat|apply/i);
+    expect(positiveHtml).not.toMatch(/\b\d+(?:\.\d+)?x\b/);
 
     const negativeHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
@@ -317,6 +317,7 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
       createElement(ChartPreviewer, baseProps),
     );
     expect(watchHtml).toContain("Play Along");
+    expect(watchHtml).toContain("Play This Song");
 
     const playHtml = renderToStaticMarkup(
       createElement(ChartPreviewer, {

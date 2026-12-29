@@ -1,10 +1,11 @@
-import type { RefObject } from "react";
+import type { ChangeEvent, RefObject } from "react";
 import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { ControlsHelpButton } from "./ControlsHelpButton";
 import { DifficultySwitcherMenu } from "./DifficultySwitcherMenu";
 import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
 import {
   type ChartTrackOption,
+  DEFAULT_VOLUME,
   DIFFICULTY_STYLES,
   formatSpeed,
   MAX_SPEED,
@@ -24,6 +25,8 @@ export interface MobilePlayTopBarProps {
   scrollDirection?: ScrollDirection;
   isPlaying: boolean;
   isMuted: boolean;
+  volume?: number;
+  volumeAdjustable?: boolean;
   currentTime: number;
   totalSec: number;
   progressFillRef?: RefObject<HTMLDivElement | null>;
@@ -33,6 +36,7 @@ export interface MobilePlayTopBarProps {
   onStepSpeed: (delta: number) => void;
   onToggleScrollDirection?: () => void;
   onToggleMute: () => void;
+  onVolumeChange?: (e: ChangeEvent<HTMLInputElement>) => void;
   onRestart: () => void;
   onTogglePlayback: () => void;
 }
@@ -56,6 +60,8 @@ export function MobilePlayTopBar({
   scrollDirection = "up",
   isPlaying,
   isMuted,
+  volume = DEFAULT_VOLUME,
+  volumeAdjustable = false,
   currentTime,
   totalSec,
   progressFillRef,
@@ -65,6 +71,7 @@ export function MobilePlayTopBar({
   onStepSpeed,
   onToggleScrollDirection,
   onToggleMute,
+  onVolumeChange,
   onRestart,
   onTogglePlayback,
 }: MobilePlayTopBarProps) {
@@ -75,39 +82,59 @@ export function MobilePlayTopBar({
   const canSwitchTrack = Boolean(tracks && tracks.length > 1 && onSelectTrack);
   const maxSec = Math.max(1, Math.round(totalSec));
   const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
+  const displayedVolume = isMuted ? 0 : volume;
+  const volumePct = Math.round(displayedVolume * 100);
+  const showVolumeSlider = Boolean(volumeAdjustable && onVolumeChange);
 
-  const muteIcon = isMuted ? (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-      <line x1="23" y1="9" x2="17" y2="15" />
-      <line x1="17" y1="9" x2="23" y2="15" />
-    </svg>
-  ) : (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-    </svg>
-  );
+  const muteIcon =
+    displayedVolume === 0 ? (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+        <line x1="23" y1="9" x2="17" y2="15" />
+        <line x1="17" y1="9" x2="23" y2="15" />
+      </svg>
+    ) : displayedVolume < 0.5 ? (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+      </svg>
+    ) : (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+      </svg>
+    );
 
   const restartIcon = (
     <svg
@@ -293,8 +320,8 @@ export function MobilePlayTopBar({
                 }}
                 className={
                   isDownscroll
-                    ? "min-w-[40px] min-h-[40px] [@media(max-height:460px)]:min-h-[32px] px-2 rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] text-xs font-semibold inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
-                    : "min-w-[40px] min-h-[40px] [@media(max-height:460px)]:min-h-[32px] px-2 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] text-xs font-medium inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
+                    ? "w-10 h-10 min-w-[40px] min-h-[40px] [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 [@media(max-height:460px)]:min-w-[32px] [@media(max-height:460px)]:min-h-[32px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] text-xs font-semibold inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    : "w-10 h-10 min-w-[40px] min-h-[40px] [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 [@media(max-height:460px)]:min-w-[32px] [@media(max-height:460px)]:min-h-[32px] rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] text-xs font-semibold inline-flex items-center justify-center shrink-0 cursor-pointer"
                 }
               >
                 <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
@@ -302,26 +329,48 @@ export function MobilePlayTopBar({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleMute();
-              }}
-              aria-label={isMuted ? "Unmute audio" : "Mute audio"}
-              aria-pressed={isMuted}
-              aria-keyshortcuts="Shift+M"
-              title={
-                isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
-              }
-              className={
-                isMuted
-                  ? "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  : "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
-              }
-            >
-              {muteIcon}
-            </button>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleMute();
+                }}
+                aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                aria-pressed={isMuted}
+                aria-keyshortcuts="Shift+M"
+                title={
+                  isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
+                }
+                className={
+                  isMuted
+                    ? "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    : "w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                }
+              >
+                {muteIcon}
+              </button>
+              {showVolumeSlider && (
+                <div className="hidden min-[440px]:flex items-center w-14 min-w-0">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={displayedVolume}
+                    onChange={onVolumeChange}
+                    onPointerUp={(e) => e.currentTarget.blur()}
+                    aria-label="Audio volume"
+                    aria-valuetext={`${volumePct}%`}
+                    title={`Volume: ${volumePct}%`}
+                    style={{
+                      background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.14) ${volumePct}%, rgba(255,255,255,0.14) 100%)`,
+                    }}
+                    className="sc-volume-range w-full min-w-0 h-1 rounded-full cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -431,8 +480,8 @@ export function MobilePlayTopBar({
                 }}
                 className={
                   isDownscroll
-                    ? "min-h-[36px] min-w-[36px] px-2.5 rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
-                    : "min-h-[36px] min-w-[36px] px-2.5 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-medium whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    ? "w-[70px] h-9 min-h-[36px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    : "w-[70px] h-9 min-h-[36px] rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
                 }
               >
                 <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
@@ -440,26 +489,69 @@ export function MobilePlayTopBar({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleMute();
-              }}
-              aria-label={isMuted ? "Unmute audio" : "Mute audio"}
-              aria-pressed={isMuted}
-              aria-keyshortcuts="Shift+M"
-              title={
-                isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
-              }
-              className={
-                isMuted
-                  ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  : "w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-              }
-            >
-              {muteIcon}
-            </button>
+            {showVolumeSlider ? (
+              <div className="inline-flex items-center h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] pr-2 gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleMute();
+                  }}
+                  aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                  aria-pressed={isMuted}
+                  aria-keyshortcuts="Shift+M"
+                  title={
+                    isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
+                  }
+                  className={
+                    isMuted
+                      ? "w-8 h-full rounded-l-lg bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      : "w-8 h-full rounded-l-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  }
+                >
+                  {muteIcon}
+                </button>
+                <div className="flex items-center w-14 md:w-16 min-w-0">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={displayedVolume}
+                    onChange={onVolumeChange}
+                    onPointerUp={(e) => e.currentTarget.blur()}
+                    aria-label="Audio volume"
+                    aria-valuetext={`${volumePct}%`}
+                    title={`Volume: ${volumePct}%`}
+                    style={{
+                      background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${volumePct}%, rgba(255,255,255,0.14) ${volumePct}%, rgba(255,255,255,0.14) 100%)`,
+                    }}
+                    className="sc-volume-range w-full min-w-0 h-1 rounded-full cursor-pointer"
+                  />
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleMute();
+                }}
+                aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                aria-pressed={isMuted}
+                aria-keyshortcuts="Shift+M"
+                title={
+                  isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
+                }
+                className={
+                  isMuted
+                    ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    : "w-8 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                }
+              >
+                {muteIcon}
+              </button>
+            )}
 
             {currentTime > 0.25 && (
               <button

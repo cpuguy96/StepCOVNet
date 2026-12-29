@@ -48,8 +48,8 @@ export function ChartTransportRail({
   const volumePct = Math.round(displayedVolume * 100);
 
   return (
-    <div className="space-y-2 pt-0.5">
-      <div className="flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl bg-[#090D16] border border-white/[0.08]">
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-lg bg-[#090D16]/75 border border-white/[0.06]">
         <button
           type="button"
           onClick={(e) => {
@@ -71,7 +71,7 @@ export function ChartTransportRail({
                 ? "Start (Space)"
                 : "Play (Space)"
           }
-          className="btn-accent w-8 h-8 sm:w-9 sm:h-9 rounded-lg shrink-0 inline-flex items-center justify-center cursor-pointer"
+          className="btn-accent w-7 h-7 sm:w-8 sm:h-8 rounded-md shrink-0 inline-flex items-center justify-center cursor-pointer"
         >
           {isPlaying ? (
             <svg
