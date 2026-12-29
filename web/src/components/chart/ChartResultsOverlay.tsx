@@ -1,6 +1,9 @@
 import {
+  DIFF_DOT_COLORS,
   DIFFICULTY_STYLES,
   formatSignedOffsetMs,
+  pickSuggestedDifficulty,
+  type DifficultyChoice,
 } from "./chartConstants";
 import type { GameSummary, LetterGrade } from "./GameEngine";
 import type { DifficultyName } from "./SmParser";
@@ -11,6 +14,7 @@ export interface ChartResultsOverlayProps {
   meter?: number;
   resultsSummary: GameSummary;
   downloading: boolean;
+  availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
   nextTrackTitle?: string | null;
   onPlayAgain: () => void;
@@ -60,20 +64,13 @@ const GRADE_THEME: Record<
   },
 };
 
-const DIFF_DOT_COLORS: Record<DifficultyName, string> = {
-  Beginner: "bg-[#38BDF8]",
-  Easy: "bg-[#4ADE80]",
-  Medium: "bg-[#FBBF24]",
-  Hard: "bg-[#FF5C77]",
-  Challenge: "bg-[#C084FC]",
-};
-
 export function ChartResultsOverlay({
   title,
   difficulty,
   meter,
   resultsSummary,
   downloading,
+  availableDifficulties,
   nextDifficulty,
   nextTrackTitle,
   onPlayAgain,
@@ -182,26 +179,42 @@ export function ChartResultsOverlay({
     },
   ] as const;
 
-  const showNextDiff = Boolean(nextDifficulty && onSelectNextDifficulty);
+  const otherDifficulties = (availableDifficulties ?? []).filter(
+    (c) => c.difficulty !== difficulty,
+  );
+  const suggestedDifficulty =
+    otherDifficulties.length > 0
+      ? pickSuggestedDifficulty(
+          availableDifficulties ?? [],
+          difficulty,
+          resultsSummary.accuracyPct,
+        )
+      : null;
+  const showDifficultyPicker = Boolean(
+    otherDifficulties.length > 0 && onSelectNextDifficulty,
+  );
+  const showNextDiff = Boolean(
+    !showDifficultyPicker && nextDifficulty && onSelectNextDifficulty,
+  );
   const showNextTrack = Boolean(nextTrackTitle && onSelectNextTrack);
 
   return (
     <div
       role="region"
       aria-label="Chart completion results"
-      className="absolute inset-0 z-20 bg-[#06080C]/88 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
+      className="absolute inset-0 z-20 bg-[#06080C] flex items-center justify-center p-2.5 overflow-y-auto"
     >
-      <div className="my-auto w-full max-w-[432px] rounded-2xl bg-gradient-to-b from-[#111726] to-[#0B0F19] border border-white/[0.12] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)] overflow-hidden">
+      <div className="my-auto w-full max-w-[432px] sm:max-w-[480px] rounded-2xl bg-gradient-to-b from-[#111726] to-[#0B0F19] border border-white/[0.12] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)] overflow-hidden">
         {/* Grade-accented machined top hairline */}
         <div
           aria-hidden="true"
           className={`h-[2px] w-full bg-gradient-to-r ${theme.topBar}`}
         />
 
-        <div className="p-3.5 sm:p-4 space-y-3">
+        <div className="p-3 sm:py-2.5 sm:px-3.5 space-y-2.5 sm:space-y-2">
           {/* Header: Status + Song + Difficulty | Circular Accuracy Ring & Grade */}
           <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 {clearBadge ? (
                   <span
@@ -224,7 +237,7 @@ export function ChartResultsOverlay({
                     />
                     <span>{difficulty}</span>
                     {meter !== undefined && (
-                      <span className="sc-mono opacity-85">Lv {meter}</span>
+                      <span className="sc-mono">Lv {meter}</span>
                     )}
                   </span>
                 )}
@@ -238,7 +251,7 @@ export function ChartResultsOverlay({
             {/* Machined Circular SVG Accuracy Dial + Grade */}
             <div
               role="img"
-              className="relative w-[66px] h-[66px] sm:w-[72px] sm:h-[72px] shrink-0 flex items-center justify-center"
+              className="relative w-[60px] h-[60px] shrink-0 flex items-center justify-center"
               aria-label={`Grade ${resultsSummary.grade}, ${clampedAcc.toFixed(1)} percent accuracy`}
             >
               <svg
@@ -268,7 +281,7 @@ export function ChartResultsOverlay({
               </svg>
               <span
                 aria-hidden="true"
-                className={`absolute inset-0 flex items-center justify-center text-2xl sm:text-[28px] font-black sc-mono leading-none ${theme.text} ${theme.glow}`}
+                className={`absolute inset-0 flex items-center justify-center text-2xl sm:text-[26px] font-black sc-mono leading-none ${theme.text} ${theme.glow}`}
               >
                 {resultsSummary.grade}
               </span>
@@ -277,7 +290,7 @@ export function ChartResultsOverlay({
 
           {/* 3-Column Headline Telemetry Strip */}
           <div className="grid grid-cols-3 rounded-xl bg-[#080B13]/90 border border-white/[0.07] divide-x divide-white/[0.07]">
-            <div className="px-2.5 py-2 text-center">
+            <div className="px-2.5 py-1.5 text-center">
               <div className="text-[11px] font-medium text-[#94A3B8]">
                 Accuracy
               </div>
@@ -285,7 +298,7 @@ export function ChartResultsOverlay({
                 {clampedAcc.toFixed(1)}%
               </div>
             </div>
-            <div className="px-2.5 py-2 text-center">
+            <div className="px-2.5 py-1.5 text-center">
               <div className="text-[11px] font-medium text-[#94A3B8]">
                 Max Combo
               </div>
@@ -298,7 +311,7 @@ export function ChartResultsOverlay({
                 )}
               </div>
             </div>
-            <div className="px-2.5 py-2 text-center">
+            <div className="px-2.5 py-1.5 text-center">
               <div className="text-[11px] font-medium text-[#94A3B8]">
                 {timingReadout.label}
               </div>
@@ -311,7 +324,7 @@ export function ChartResultsOverlay({
           </div>
 
           {/* Stacked Proportional Judgment Distribution Bar + 2x3 Crisp Grid */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {tapTotal > 0 && (
               <div
                 aria-hidden="true"
@@ -333,7 +346,7 @@ export function ChartResultsOverlay({
               {judgmentRows.map((row) => (
                 <div
                   key={row.label}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1.5"
+                  className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1"
                 >
                   <span className="flex items-center gap-2 text-[#CBD5E1] font-medium">
                     <span
@@ -351,7 +364,7 @@ export function ChartResultsOverlay({
               ))}
 
               {/* 6th Balanced Cell: Holds (when present) or Notes Hit */}
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1.5">
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1">
                 {holdTotal > 0 ? (
                   <>
                     <span className="flex items-center gap-2 text-[#CBD5E1] font-medium">
@@ -395,7 +408,7 @@ export function ChartResultsOverlay({
 
           {/* Early / Late Visual Timing Balance */}
           {earlyLateTotal > 0 && (
-            <div className="rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1.5 space-y-1">
+            <div className="rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1 space-y-1">
               <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums">
                 <span className="text-[#7DD3FC] font-semibold">
                   Early {resultsSummary.earlyCount}
@@ -430,7 +443,7 @@ export function ChartResultsOverlay({
               <button
                 type="button"
                 onClick={onPlayAgain}
-                className="btn-accent h-10 rounded-xl font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="btn-accent h-10 sm:h-9 rounded-xl font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <svg
                   width="14"
@@ -453,7 +466,7 @@ export function ChartResultsOverlay({
                 disabled={downloading}
                 onClick={onDownloadZip}
                 title="Export this song & chart folder (.zip) for StepMania"
-                className="h-10 rounded-xl sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                className="h-10 sm:h-9 rounded-xl sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
               >
                 <svg
                   width="14"
@@ -474,6 +487,55 @@ export function ChartResultsOverlay({
               </button>
             </div>
 
+            {/* Try a new difficulty selector (always shown when song has multiple charts) */}
+            {showDifficultyPicker && onSelectNextDifficulty && (
+              <div className="rounded-xl bg-[#080B13]/85 border border-white/[0.08] p-2.5 sm:p-2 space-y-2 sm:space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs font-semibold text-[#CBD5E1]">
+                  <span>Try a new difficulty</span>
+                  {suggestedDifficulty && (
+                    <span className="text-xs text-[#94A3B8] font-normal">
+                      Suggested: {suggestedDifficulty.difficulty}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={
+                    otherDifficulties.length > 1
+                      ? "grid grid-cols-1 min-[360px]:grid-cols-2 gap-1.5"
+                      : "grid grid-cols-1 gap-1.5"
+                  }
+                >
+                  {otherDifficulties.map((opt) => {
+                    const isSuggested =
+                      suggestedDifficulty?.difficulty === opt.difficulty;
+                    return (
+                      <button
+                        key={opt.difficulty}
+                        type="button"
+                        onClick={() => onSelectNextDifficulty(opt.difficulty)}
+                        className={`min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer transition ${
+                          isSuggested
+                            ? DIFFICULTY_STYLES[opt.difficulty].active
+                            : "border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-[#E2E8F0]"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[opt.difficulty]}`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{opt.difficulty}</span>
+                        </span>
+                        <span className="sc-mono text-xs shrink-0">
+                          Lv {opt.meter}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Smart Contextual Next Step */}
             {(showNextDiff || showNextTrack) && (
               <div
@@ -489,7 +551,7 @@ export function ChartResultsOverlay({
                     onClick={() =>
                       onSelectNextDifficulty(nextDifficulty.difficulty)
                     }
-                    className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 truncate cursor-pointer transition"
+                    className="flex-1 min-w-0 h-9 sm:h-8 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 truncate cursor-pointer transition"
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[nextDifficulty.difficulty]}`}
@@ -506,7 +568,7 @@ export function ChartResultsOverlay({
                     onClick={onSelectNextTrack}
                     aria-label={`Next song: ${nextTrackTitle}`}
                     title={`Next song: ${nextTrackTitle}`}
-                    className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition"
+                    className="flex-1 min-w-0 h-9 sm:h-8 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition"
                   >
                     <span>Next Song</span>
                     <svg

@@ -507,14 +507,18 @@ describe("Customer-facing website copy hygiene", () => {
       desktopSection.indexOf("<ControlsHelpButton"),
     );
 
-    // Parked Start Play Along CTA uses layered primary btn-accent at >=48px without duplicated mobile text,
-    // and layered .sc-seek-range uses height: 100% so mobile h-10 scrubber thumbs stay centered on the rail
+    // Parked Start Play Along CTA uses layered primary btn-accent at >=48px inside a unified centered flex overlay
+    // (avoiding clipping with the parked Select difficulty bar), and layered .sc-seek-range uses height: 100%
     expect(globalCss).toMatch(/@layer\s+components\s*\{[\s\S]*?\.btn-accent\s*\{/);
     expect(globalCss).toMatch(
       /@layer\s+components\s*\{[\s\S]*?input\[type="range"\]\.sc-seek-range\s*\{[^}]*height:\s*100%/,
     );
     expect(previewerSrc).toContain(
-      '"btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[48px] sm:min-h-[56px]',
+      '"btn-accent min-h-[48px] sm:min-h-[56px]',
+    );
+    expect(previewerSrc).toContain("[@media(max-height:520px)]:hidden");
+    expect(previewerSrc).toMatch(
+      /mode\s*===\s*"play"\s*&&\s*!resultsSummary\s*&&\s*\(\s*<ChartTouchPads\b/,
     );
     expect(previewerSrc).toContain('"Preview song"');
     expect(previewerSrc).not.toContain("bg-[#0A1122]/95");

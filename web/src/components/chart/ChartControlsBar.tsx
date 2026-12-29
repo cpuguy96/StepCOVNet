@@ -118,8 +118,11 @@ export function ChartControlsBar({
         </button>
       </div>
 
-      {/* Compact color-coded Difficulty selector: uniform h-8 on desktop, h-10 on mobile */}
-      <div className="min-w-[136px] flex-1 sm:flex-initial sm:min-w-[144px] sm:w-[144px] xl:w-[152px] shrink-0">
+      {/* Compact color-coded Difficulty selector: uniform h-8 on desktop, labeled row on mobile */}
+      <div className="w-full min-[480px]:w-auto min-w-[136px] min-[480px]:flex-1 sm:flex-initial sm:min-w-[144px] sm:w-[144px] xl:w-[152px] shrink-0 flex items-center gap-2 sm:block">
+        <span className="sm:hidden text-xs font-medium text-[#94A3B8] shrink-0">
+          Difficulty
+        </span>
         <DifficultySwitcherMenu
           charts={charts}
           activeDifficulty={activeDifficulty}

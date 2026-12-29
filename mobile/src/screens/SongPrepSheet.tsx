@@ -264,10 +264,10 @@ export function SongPrepSheet({
         <section aria-label="Select difficulty" className="space-y-2.5">
           <div className="flex items-center justify-between px-0.5">
             <h2 className="text-[14px] font-semibold text-[#E2E8F0]">
-              Difficulty
+              Select Difficulty
             </h2>
-            <span className="text-[12px] text-[#94A3B8] sc-mono tabular-nums">
-              {options.length} chart{options.length === 1 ? "" : "s"}
+            <span className="text-[12px] text-[#94A3B8]">
+              Tap to choose
             </span>
           </div>
 

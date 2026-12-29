@@ -73,9 +73,19 @@ export function normalizeScrollDirection(value: unknown): ScrollDirection {
 
 export class SettingsStore {
   private readonly prefs: PreferencesAdapter;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(prefs: PreferencesAdapter = createDefaultPreferencesAdapter()) {
     this.prefs = prefs;
+  }
+
+  private enqueue<T>(op: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(op, op);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async load(): Promise<AppSettings> {
@@ -101,7 +111,7 @@ export class SettingsStore {
     }
   }
 
-  async save(next: AppSettings): Promise<AppSettings> {
+  private async writeNormalized(next: AppSettings): Promise<AppSettings> {
     const normalized: AppSettings = {
       audioOffsetMs: clampAudioOffsetMs(next.audioOffsetMs),
       hapticsEnabled: Boolean(next.hapticsEnabled),
@@ -112,24 +122,36 @@ export class SettingsStore {
     return normalized;
   }
 
-  async setAudioOffsetMs(value: number): Promise<AppSettings> {
-    const cur = await this.load();
-    return this.save({ ...cur, audioOffsetMs: value });
+  save(next: AppSettings): Promise<AppSettings> {
+    return this.enqueue(() => this.writeNormalized(next));
   }
 
-  async setHapticsEnabled(enabled: boolean): Promise<AppSettings> {
-    const cur = await this.load();
-    return this.save({ ...cur, hapticsEnabled: enabled });
+  setAudioOffsetMs(value: number): Promise<AppSettings> {
+    return this.enqueue(async () => {
+      const cur = await this.load();
+      return this.writeNormalized({ ...cur, audioOffsetMs: value });
+    });
   }
 
-  async setScrollDirection(direction: ScrollDirection): Promise<AppSettings> {
-    const cur = await this.load();
-    return this.save({ ...cur, scrollDirection: direction });
+  setHapticsEnabled(enabled: boolean): Promise<AppSettings> {
+    return this.enqueue(async () => {
+      const cur = await this.load();
+      return this.writeNormalized({ ...cur, hapticsEnabled: enabled });
+    });
   }
 
-  async setScrollSpeed(speed: number): Promise<AppSettings> {
-    const cur = await this.load();
-    return this.save({ ...cur, scrollSpeed: speed });
+  setScrollDirection(direction: ScrollDirection): Promise<AppSettings> {
+    return this.enqueue(async () => {
+      const cur = await this.load();
+      return this.writeNormalized({ ...cur, scrollDirection: direction });
+    });
+  }
+
+  setScrollSpeed(speed: number): Promise<AppSettings> {
+    return this.enqueue(async () => {
+      const cur = await this.load();
+      return this.writeNormalized({ ...cur, scrollSpeed: speed });
+    });
   }
 }
 

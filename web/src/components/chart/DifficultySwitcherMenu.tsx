@@ -1,14 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { DIFFICULTY_STYLES } from "./chartConstants";
+import { DIFF_DOT_COLORS, DIFFICULTY_STYLES } from "./chartConstants";
 import type { DifficultyName, ParsedChart } from "./SmParser";
-
-const DIFF_DOT_COLORS: Record<DifficultyName, string> = {
-  Beginner: "bg-[#38BDF8]",
-  Easy: "bg-[#4ADE80]",
-  Medium: "bg-[#FBBF24]",
-  Hard: "bg-[#FF5C77]",
-  Challenge: "bg-[#C084FC]",
-};
 
 export interface DifficultySwitcherMenuProps {
   charts: ReadonlyArray<ParsedChart>;
@@ -100,7 +92,8 @@ export function DifficultySwitcherMenu({
           if (e.detail > 0) e.currentTarget.blur();
           setOpen((v) => !v);
         }}
-        aria-label={`Difficulty: ${activeChart.difficulty} level ${activeChart.meter}`}
+        aria-label={`Change difficulty: ${activeChart.difficulty} level ${activeChart.meter}`}
+        title="Change difficulty"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
@@ -113,7 +106,7 @@ export function DifficultySwitcherMenu({
           />
           <span className="inline-flex items-baseline gap-1.5 min-w-0 overflow-hidden leading-none">
             <span className="truncate">{activeChart.difficulty}</span>
-            <span className="sc-mono text-[11px] opacity-80 shrink-0">
+            <span className="sc-mono text-[11px] shrink-0">
               Lv {activeChart.meter}
             </span>
           </span>
@@ -128,7 +121,7 @@ export function DifficultySwitcherMenu({
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          className={`shrink-0 opacity-80 transition-transform duration-150 ${
+          className={`shrink-0 opacity-95 transition-transform duration-150 ${
             open ? "rotate-180" : ""
           }`}
         >
@@ -143,6 +136,12 @@ export function DifficultySwitcherMenu({
           aria-label="Select difficulty"
           className="absolute left-0 top-full mt-1.5 z-40 w-52 max-w-[calc(100vw-1.5rem)] max-h-[60vh] overflow-y-auto rounded-xl bg-[#0D121F]/98 backdrop-blur-md border border-white/[0.14] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.85)] p-1.5 space-y-0.5"
         >
+          <li
+            role="presentation"
+            className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-[#94A3B8] border-b border-white/[0.07] mb-1"
+          >
+            Select difficulty
+          </li>
           {charts.map((chart) => {
             const selected = chart.difficulty === activeChart.difficulty;
             return (
@@ -171,7 +170,7 @@ export function DifficultySwitcherMenu({
                       {chart.difficulty}
                     </span>
                   </span>
-                  <span className="sc-mono text-[11px] opacity-80 shrink-0">
+                  <span className="sc-mono text-[11px] shrink-0">
                     Lv {chart.meter}
                   </span>
                 </button>

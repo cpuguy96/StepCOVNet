@@ -9,6 +9,7 @@ import {
   RESUME_COUNTDOWN_SEC,
   START_COUNTDOWN_SEC,
   computeCountdownStep,
+  shouldReleaseAudioOnUnmount,
 } from "../src/screens/PlayAlongScreen";
 import { PlayResultsView } from "../src/screens/PlayResultsView";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
@@ -400,7 +401,14 @@ describe("mobile screen smoke renders", () => {
         audioOffsetMs: 10,
         autoplay: false,
         isNewBest: true,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 8 },
+          { difficulty: "Challenge", meter: 10 },
+        ],
         onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
         onOpenSongSetup: () => {},
         onExportSm: () => {},
         onExitLibrary: () => {},
@@ -418,10 +426,14 @@ describe("mobile screen smoke renders", () => {
     // Regression guard: ending screen must never expose a one-tap global calibration mutator
     expect(html).not.toMatch(/calibrat|apply/i);
     expect(html).toContain("Play Again");
+    expect(html).toContain("Try a new difficulty");
+    expect(html).toContain("Suggested: Challenge");
     expect(html).toContain("Song Setup");
     expect(html).toContain("Export");
     expect(html).toContain("Library");
     expect(html).toContain("my-auto");
+    expect(html).toContain("bg-[#06080C] flex flex-col");
+    expect(html).not.toContain("bg-[#06080C]/95");
     expect(html).not.toContain("<footer");
   });
 
@@ -460,6 +472,83 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("#FF3B5C");
     expect(html).toContain("-48 ms");
     expect(html).not.toMatch(/calibrat|apply/i);
+    // Omitted onSelectDifficulty hides "Try a new difficulty"
+    expect(html).not.toContain("Try a new difficulty");
+  });
+
+  it("recommends stepping down on PlayResultsView when accuracy < 70%, hides picker on single-chart songs, and clamps non-finite accuracy", () => {
+    const baseSummary = {
+      counts: { marvelous: 5, perfect: 5, great: 5, good: 5, miss: 30 },
+      okCount: 0,
+      ngCount: 0,
+      holdOkCount: 0,
+      holdNgCount: 0,
+      earlyCount: 10,
+      lateCount: 10,
+      meanOffsetMs: 0,
+      fullCombo: false,
+      combo: 4,
+      maxCombo: 4,
+      judgedCount: 50,
+      totalNotes: 50,
+      accuracyPct: 49.0,
+      grade: "D" as const,
+    };
+
+    const stepDownHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Fight for Better Future",
+        difficulty: "Hard",
+        meter: 8,
+        summary: baseSummary,
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 8 },
+          { difficulty: "Challenge", meter: 10 },
+        ],
+        onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(stepDownHtml).toContain("Try a new difficulty");
+    expect(stepDownHtml).toContain("Suggested: Medium");
+
+    const singleChartHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Solo Track",
+        difficulty: "Hard",
+        meter: 8,
+        summary: { ...baseSummary, accuracyPct: Number.NaN },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        availableDifficulties: [{ difficulty: "Hard", meter: 8 }],
+        onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(singleChartHtml).not.toContain("Try a new difficulty");
+    expect(singleChartHtml).toContain("0.0%");
+    expect(singleChartHtml).not.toContain("NaN%");
+  });
+
+  it("preserves newer sibling audio unlock token during same-song difficulty switch while releasing on normal exit", () => {
+    // Same-song difficulty switch bumped scUnlockToken from "1" to "2" on shared audio -> preserve it
+    expect(shouldReleaseAudioOnUnmount(false, "2", "1")).toBe(false);
+    // Normal exit (token unchanged) -> release audio
+    expect(shouldReleaseAudioOnUnmount(false, "1", "1")).toBe(true);
+    // Shared audio with no token -> release audio
+    expect(shouldReleaseAudioOnUnmount(false, undefined, undefined)).toBe(true);
+    // Privately owned audio element -> always release
+    expect(shouldReleaseAudioOnUnmount(true, "2", "1")).toBe(true);
   });
 
   it("renders GenerateScreen pre-generate studio with audio preview, title/artist inputs, and cover picker", () => {

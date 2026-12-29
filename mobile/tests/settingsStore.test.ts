@@ -101,4 +101,34 @@ describe("settingsStore", () => {
       scrollSpeed: 3.0,
     });
   });
+
+  it("serializes concurrent partial updates so rapid taps never overwrite each other", async () => {
+    const map = new Map<string, string>();
+    const slowPrefs: PreferencesAdapter = {
+      async get(key) {
+        await new Promise((r) => setTimeout(r, 5));
+        return map.get(key) ?? null;
+      },
+      async set(key, value) {
+        await new Promise((r) => setTimeout(r, 5));
+        map.set(key, value);
+      },
+      async remove(key) {
+        map.delete(key);
+      },
+    };
+    const store = new SettingsStore(slowPrefs);
+    await Promise.all([
+      store.setScrollSpeed(2.25),
+      store.setAudioOffsetMs(-35),
+      store.setScrollDirection("up"),
+      store.setHapticsEnabled(false),
+    ]);
+    expect(await store.load()).toEqual({
+      audioOffsetMs: -35,
+      hapticsEnabled: false,
+      scrollDirection: "up",
+      scrollSpeed: 2.25,
+    });
+  });
 });

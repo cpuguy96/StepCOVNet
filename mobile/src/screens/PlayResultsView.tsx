@@ -1,7 +1,10 @@
 import {
+  DIFF_DOT_COLORS,
   DIFFICULTY_STYLES,
   GRADE_COLORS,
   formatSignedOffsetMs,
+  pickSuggestedDifficulty,
+  type DifficultyChoice,
 } from "@chart/chartConstants";
 import { JUDGMENT_META, type GameSummary, type Judgment } from "@chart/GameEngine";
 import type { DifficultyName } from "@chart/SmParser";
@@ -16,7 +19,9 @@ export interface PlayResultsViewProps {
   autoplay: boolean;
   isNewBest: boolean;
   exporting?: boolean;
+  availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   onPlayAgain: () => void;
+  onSelectDifficulty?: (difficulty: DifficultyName) => void;
   onOpenSongSetup?: () => void;
   onExportSm: () => void;
   onExitLibrary: () => void;
@@ -39,7 +44,9 @@ export function PlayResultsView({
   autoplay,
   isNewBest,
   exporting = false,
+  availableDifficulties,
   onPlayAgain,
+  onSelectDifficulty,
   onOpenSongSetup,
   onExportSm,
   onExitLibrary,
@@ -53,11 +60,23 @@ export function PlayResultsView({
     summary.counts.miss,
   );
 
+  const otherDifficulties = (availableDifficulties ?? []).filter(
+    (c) => c.difficulty !== difficulty,
+  );
+  const suggestedDifficulty =
+    otherDifficulties.length > 0
+      ? pickSuggestedDifficulty(
+          availableDifficulties ?? [],
+          difficulty,
+          summary.accuracyPct,
+        )
+      : null;
+
   return (
     <div
       role="dialog"
       aria-label="Play results"
-      className="absolute inset-0 z-30 bg-[#06080C]/95 backdrop-blur-md flex flex-col overflow-hidden"
+      className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden"
     >
       {/* Top navigation bar matching SongPrepSheet */}
       <header className="px-4 pt-safe-top pb-2 shrink-0">
@@ -118,7 +137,11 @@ export function PlayResultsView({
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[34px] font-black text-[#F8FAFC] sc-mono tabular-nums leading-none">
-                {summary.accuracyPct.toFixed(1)}%
+                {(Number.isFinite(summary.accuracyPct)
+                  ? Math.max(0, Math.min(100, summary.accuracyPct))
+                  : 0
+                ).toFixed(1)}
+                %
               </div>
               <div className="text-[12px] text-[#94A3B8] mt-1 sc-mono tabular-nums">
                 Max Combo {summary.maxCombo}
@@ -207,7 +230,7 @@ export function PlayResultsView({
           )}
 
           {/* Grounded inline actions directly below results (no tall-screen dead void) */}
-          <div className="pt-1 space-y-2.5">
+          <div className="pt-1 space-y-3">
             <button
               type="button"
               onClick={onPlayAgain}
@@ -216,6 +239,59 @@ export function PlayResultsView({
               <RestartIcon />
               <span>Play Again</span>
             </button>
+
+            {otherDifficulties.length > 0 && onSelectDifficulty && (
+              <section
+                aria-label="Try a new difficulty"
+                className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-3.5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[13px]">
+                  <span className="font-semibold text-[#E2E8F0]">
+                    Try a new difficulty
+                  </span>
+                  {suggestedDifficulty && (
+                    <span className="text-[12px] text-[#94A3B8]">
+                      Suggested: {suggestedDifficulty.difficulty}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={
+                    otherDifficulties.length > 1
+                      ? "grid grid-cols-1 min-[360px]:grid-cols-2 gap-2"
+                      : "grid grid-cols-1 gap-2"
+                  }
+                >
+                  {otherDifficulties.map((opt) => {
+                    const isSuggested =
+                      suggestedDifficulty?.difficulty === opt.difficulty;
+                    return (
+                      <button
+                        key={opt.difficulty}
+                        type="button"
+                        onClick={() => onSelectDifficulty(opt.difficulty)}
+                        className={`min-h-[44px] px-2.5 rounded-xl border text-[12px] font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer active:scale-[0.985] transition ${
+                          isSuggested
+                            ? DIFFICULTY_STYLES[opt.difficulty].active
+                            : "bg-[#131927] border-white/[0.12] text-[#E2E8F0]"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[opt.difficulty]}`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{opt.difficulty}</span>
+                        </span>
+                        <span className="sc-mono text-[12px] shrink-0">
+                          Lv {opt.meter}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             <div
               className={

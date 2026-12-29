@@ -651,9 +651,22 @@ export default function App() {
           }
           preUnlockedAudio={sharedAudioRef.current}
           onChangeAudioOffset={(val) => void handleChangeOffset(val)}
-          onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
+          onChangeScrollSpeed={(speed) => {
+            void handleChangeScrollSpeed(speed);
+            setActivePlay((prev) =>
+              prev
+                ? { ...prev, config: { ...prev.config, scrollSpeed: speed } }
+                : prev,
+            );
+          }}
           onRecordResult={handleRecordResult}
           onStatusToast={showToast}
+          onSelectDifficulty={(nextDiff) =>
+            handleLaunchPlay(activePlay.song, {
+              ...activePlay.config,
+              difficulty: nextDiff,
+            })
+          }
           onOpenSongSetup={() => {
             const song = activePlay.song;
             const prevDiff = activePlay.config.difficulty;

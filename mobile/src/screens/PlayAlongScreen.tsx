@@ -74,6 +74,7 @@ export interface PlayAlongScreenProps {
     meta: FinishResultMeta,
   ) => void;
   onStatusToast: (msg: string) => void;
+  onSelectDifficulty?: (difficulty: DifficultyName) => void;
   onOpenSongSetup: () => void;
   onExit: () => void;
 }
@@ -88,6 +89,24 @@ type StagePhase =
 
 export const START_COUNTDOWN_SEC = 1.8;
 export const RESUME_COUNTDOWN_SEC = 1.8;
+
+/**
+ * Decide whether an unmounting PlayAlongScreen effect should pause/reset the
+ * audio element. When switching difficulties directly on the same song, the
+ * sibling launch bumps `scUnlockToken` synchronously inside the tap gesture so
+ * the outgoing instance must preserve the new unlock state.
+ */
+export function shouldReleaseAudioOnUnmount(
+  ownsAudio: boolean,
+  currentUnlockToken: string | undefined,
+  ownedUnlockToken: string | undefined,
+): boolean {
+  return (
+    ownsAudio ||
+    !currentUnlockToken ||
+    currentUnlockToken === ownedUnlockToken
+  );
+}
 
 export function computeCountdownStep(
   remainingSec: number,
@@ -158,6 +177,7 @@ export function PlayAlongScreen({
   onChangeScrollSpeed,
   onRecordResult,
   onStatusToast,
+  onSelectDifficulty,
   onOpenSongSetup,
   onExit,
 }: PlayAlongScreenProps) {
@@ -492,6 +512,7 @@ export function PlayAlongScreen({
   // Initialize audio element (reusing pre-unlocked element when provided) and launch run
   useEffect(() => {
     const audio = preUnlockedAudio ?? new Audio();
+    const ownedUnlockToken = audio.dataset.scUnlockToken;
     ownsAudioRef.current = !preUnlockedAudio;
     audioRef.current = audio;
     audio.setAttribute("playsinline", "true");
@@ -516,9 +537,18 @@ export function PlayAlongScreen({
       audioUnlockGenRef.current += 1;
       releaseAllInputs();
       audio.removeEventListener("ended", onEnded);
-      delete audio.dataset.scUnlockState;
-      audio.muted = false;
-      audio.pause();
+      // Preserve a newer sibling launch's synchronous gesture priming on the shared audio element
+      if (
+        shouldReleaseAudioOnUnmount(
+          ownsAudioRef.current,
+          audio.dataset.scUnlockToken,
+          ownedUnlockToken,
+        )
+      ) {
+        delete audio.dataset.scUnlockState;
+        audio.muted = false;
+        audio.pause();
+      }
       if (ownsAudioRef.current) {
         audio.src = "";
       }
@@ -1136,7 +1166,7 @@ export function PlayAlongScreen({
                 onClick={onOpenSongSetup}
                 className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#E2E8F0] cursor-pointer"
               >
-                Song Setup
+                Change Difficulty
               </button>
               <button
                 type="button"
@@ -1161,7 +1191,12 @@ export function PlayAlongScreen({
           autoplay={autoplay}
           isNewBest={isNewBest}
           exporting={exporting}
+          availableDifficulties={parsed.charts.map((c) => ({
+            difficulty: c.difficulty,
+            meter: c.meter,
+          }))}
           onPlayAgain={() => startPlaybackRun(false)}
+          onSelectDifficulty={onSelectDifficulty}
           onOpenSongSetup={onOpenSongSetup}
           onExportSm={() => void handleExportSm()}
           onExitLibrary={onExit}

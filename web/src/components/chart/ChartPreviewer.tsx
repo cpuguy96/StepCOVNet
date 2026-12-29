@@ -29,6 +29,8 @@ import {
   createFinishResultReporter,
   DEFAULT_SPEED,
   DEFAULT_VOLUME,
+  DIFF_DOT_COLORS,
+  DIFFICULTY_STYLES,
   formatSpeed,
   MAX_SPEED,
   MIN_SPEED,
@@ -2823,46 +2825,101 @@ export default function ChartPreviewer({
           )}
 
         {!isPlaying && !resultsSummary && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              void togglePlayback();
-            }}
-            aria-label={
-              mode === "play" && currentTime <= 0.25
-                ? "Start Play Along"
-                : currentTime <= 0.25
-                  ? "Preview song"
-                  : "Resume song"
-            }
-            className={
-              mode === "play" && currentTime <= 0.25
-                ? "btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[48px] sm:min-h-[56px] px-6 sm:px-8 py-3 rounded-2xl ring-1 ring-[#7DD3FC]/45 shadow-[0_14px_38px_rgba(37,99,235,0.55)] text-white text-sm sm:text-base font-bold inline-flex items-center gap-2.5 sm:gap-3 cursor-pointer whitespace-nowrap transition"
-                : "btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[44px] sm:min-h-[48px] px-5 sm:px-6 py-2.5 rounded-full ring-1 ring-[#7DD3FC]/40 shadow-[0_10px_30px_rgba(37,99,235,0.45)] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
-            }
+          <div
+            className={`pointer-events-none absolute inset-x-0 top-9 ${
+              mode === "watch" ? "bottom-14" : "bottom-2"
+            } z-10 flex flex-col items-center justify-center px-3 overflow-y-auto`}
           >
-            <svg
-              width={mode === "play" && currentTime <= 0.25 ? 16 : 14}
-              height={mode === "play" && currentTime <= 0.25 ? 16 : 14}
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <polygon points="6 4 20 12 6 20 6 4" />
-            </svg>
-            <span>
-              {mode === "play" && currentTime <= 0.25
-                ? "Start Play Along"
-                : currentTime <= 0.25
-                  ? "Preview"
-                  : "Resume"}
-            </span>
-            <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-black/25 border border-white/25 text-[11px] sc-mono text-white/95 font-semibold leading-none">
-              Space
-            </kbd>
-          </button>
+            <div className="pointer-events-auto my-auto flex flex-col items-center gap-3 w-full max-w-[468px] py-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void togglePlayback();
+                }}
+                aria-label={
+                  mode === "play" && currentTime <= 0.25
+                    ? "Start Play Along"
+                    : currentTime <= 0.25
+                      ? "Preview song"
+                      : "Resume song"
+                }
+                className={
+                  mode === "play" && currentTime <= 0.25
+                    ? "btn-accent min-h-[48px] sm:min-h-[56px] px-6 sm:px-8 py-3 rounded-2xl ring-1 ring-[#7DD3FC]/45 shadow-[0_14px_38px_rgba(37,99,235,0.55)] text-white text-sm sm:text-base font-bold inline-flex items-center gap-2.5 sm:gap-3 cursor-pointer whitespace-nowrap transition shrink-0"
+                    : "btn-accent min-h-[44px] sm:min-h-[48px] px-5 sm:px-6 py-2.5 rounded-full ring-1 ring-[#7DD3FC]/40 shadow-[0_10px_30px_rgba(37,99,235,0.45)] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition shrink-0"
+                }
+              >
+                <svg
+                  width={mode === "play" && currentTime <= 0.25 ? 16 : 14}
+                  height={mode === "play" && currentTime <= 0.25 ? 16 : 14}
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <polygon points="6 4 20 12 6 20 6 4" />
+                </svg>
+                <span>
+                  {mode === "play" && currentTime <= 0.25
+                    ? "Start Play Along"
+                    : currentTime <= 0.25
+                      ? "Preview"
+                      : "Resume"}
+                </span>
+                <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-black/25 border border-white/25 text-[11px] sc-mono text-white/95 font-semibold leading-none">
+                  Space
+                </kbd>
+              </button>
+
+              {mode === "play" &&
+                currentTime <= 0.25 &&
+                simfile.charts.length > 1 && (
+                  <div
+                    role="group"
+                    aria-label="Select difficulty"
+                    className={`${
+                      fullStageActive ? "block" : "hidden sm:block"
+                    } [@media(max-height:520px)]:hidden w-full rounded-xl bg-[#090D16]/94 backdrop-blur-md border border-white/[0.12] px-2.5 py-2 space-y-1.5 shadow-xl`}
+                  >
+                    <div className="text-xs font-medium text-[#94A3B8] text-center leading-tight">
+                      Select difficulty
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {simfile.charts.map((chart) => {
+                        const active =
+                          chart.difficulty === activeChart?.difficulty;
+                        return (
+                          <button
+                            key={chart.difficulty}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              handleSelectDifficulty(chart.difficulty);
+                            }}
+                            className={`min-h-[44px] sm:min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                              active
+                                ? DIFFICULTY_STYLES[chart.difficulty].active
+                                : "border-white/[0.1] bg-white/[0.03] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/[0.2]"
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[chart.difficulty]}`}
+                              aria-hidden="true"
+                            />
+                            <span>{chart.difficulty}</span>
+                            <span className="sc-mono text-xs">
+                              {chart.meter}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+            </div>
+          </div>
         )}
 
         {resultsSummary && mode === "play" && (
@@ -2872,6 +2929,10 @@ export default function ChartPreviewer({
             meter={activeChart?.meter}
             resultsSummary={resultsSummary}
             downloading={downloading}
+            availableDifficulties={simfile.charts.map((c) => ({
+              difficulty: c.difficulty,
+              meter: c.meter,
+            }))}
             nextDifficulty={nextHigherChart}
             nextTrackTitle={nextTrackOption?.title ?? null}
             onPlayAgain={() => void startFromBeginning()}
@@ -2886,7 +2947,7 @@ export default function ChartPreviewer({
         )}
       </div>
 
-      {mode === "play" && (
+      {mode === "play" && !resultsSummary && (
         <ChartTouchPads
           padBtnRefs={padBtnRefs}
           padTouchesRef={padTouchesRef}

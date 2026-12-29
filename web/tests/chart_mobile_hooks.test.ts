@@ -9,6 +9,7 @@ import {
   isExportCancelledError,
   MAX_AUDIO_OFFSET_MS,
   MIN_AUDIO_OFFSET_MS,
+  pickSuggestedDifficulty,
   runCustomExportZip,
   SUGGESTED_OFFSET_THRESHOLD_MS,
   triggerTapHaptic,
@@ -24,6 +25,7 @@ import ChartPreviewer, {
   type FinishResultMeta,
   type GameResultsSummary,
 } from "../src/components/chart/ChartPreviewer";
+import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { ChartResultsOverlay } from "../src/components/chart/ChartResultsOverlay";
 import {
   createGameState,
@@ -303,6 +305,175 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
     );
     expect(negativeHtml).toContain("-55 ms");
     expect(negativeHtml).not.toMatch(/calibrat|apply/i);
+  });
+
+  it("renders Try a new difficulty selector on ChartResultsOverlay and recommends step-down when accuracy < 70%", () => {
+    const charts = [
+      { difficulty: "Beginner" as const, meter: 1 },
+      { difficulty: "Easy" as const, meter: 3 },
+      { difficulty: "Medium" as const, meter: 6 },
+      { difficulty: "Hard" as const, meter: 8 },
+      { difficulty: "Challenge" as const, meter: 10 },
+    ];
+
+    // Struggled on Hard -> recommends Medium (exact 69.9 vs 70.0 boundary)
+    expect(pickSuggestedDifficulty(charts, "Hard", 49.0)).toEqual({
+      difficulty: "Medium",
+      meter: 6,
+    });
+    expect(pickSuggestedDifficulty(charts, "Hard", 69.9)).toEqual({
+      difficulty: "Medium",
+      meter: 6,
+    });
+    expect(pickSuggestedDifficulty(charts, "Hard", 70.0)).toEqual({
+      difficulty: "Challenge",
+      meter: 10,
+    });
+    // Cleared Hard cleanly -> recommends Challenge
+    expect(pickSuggestedDifficulty(charts, "Hard", 92.5)).toEqual({
+      difficulty: "Challenge",
+      meter: 10,
+    });
+    // Already on top difficulty (Challenge) -> recommends Hard so a next option always exists
+    expect(pickSuggestedDifficulty(charts, "Challenge", 96.0)).toEqual({
+      difficulty: "Hard",
+      meter: 8,
+    });
+    // Struggled on Beginner (lowest chart) -> never suggest stepping UP
+    expect(pickSuggestedDifficulty(charts, "Beginner", 45.0)).toBeNull();
+    // Non-finite accuracy falls back to step-up
+    expect(pickSuggestedDifficulty(charts, "Hard", Number.NaN)).toEqual({
+      difficulty: "Challenge",
+      meter: 10,
+    });
+    // Empty / single-difficulty songs -> null
+    expect(pickSuggestedDifficulty([], "Hard", 90)).toBeNull();
+    expect(pickSuggestedDifficulty([charts[3]], "Hard", 90)).toBeNull();
+
+    const html = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Fight for Better Future",
+        difficulty: "Hard",
+        meter: 8,
+        resultsSummary: makeSummary({ accuracyPct: 49.0, grade: "D" }),
+        downloading: false,
+        availableDifficulties: charts,
+        nextDifficulty: { difficulty: "Challenge", meter: 10 },
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(html).toContain("Try a new difficulty");
+    expect(html).toContain("Suggested: Medium");
+    expect(html).toContain("Beginner");
+    expect(html).toContain("Easy");
+    expect(html).toContain("Medium");
+    expect(html).toContain("Challenge");
+    // Suppress redundant single-button "Try Challenge Lv 10" when full picker is shown
+    expect(html).not.toContain("Try Challenge Lv 10");
+    // Opaque backdrop completely hides canvas arrows
+    expect(html).toContain("bg-[#06080C] flex");
+    expect(html).not.toContain("bg-[#06080C]/96");
+
+    // Struggled on Beginner -> shows picker without a "Suggested:" nudge
+    const beginnerStruggleHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Fight for Better Future",
+        difficulty: "Beginner",
+        meter: 1,
+        resultsSummary: makeSummary({ accuracyPct: 55.0, grade: "D" }),
+        downloading: false,
+        availableDifficulties: charts,
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(beginnerStruggleHtml).toContain("Try a new difficulty");
+    expect(beginnerStruggleHtml).not.toContain("Suggested:");
+
+    // Single-chart song hides "Try a new difficulty"
+    const singleChartHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Solo Chart",
+        difficulty: "Hard",
+        meter: 8,
+        resultsSummary: makeSummary({ accuracyPct: 90.0, grade: "A" }),
+        downloading: false,
+        availableDifficulties: [{ difficulty: "Hard", meter: 8 }],
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(singleChartHtml).not.toContain("Try a new difficulty");
+  });
+
+  it("renders parked Select difficulty bar in multi-chart Play Along and labeled mobile Difficulty control in ChartControlsBar", () => {
+    const multiChartSm = `${MINIMAL_SM}
+#NOTES:
+     dance-single:
+     :
+     Challenge:
+     10:
+     0,0,0,0,0:
+1000
+0000
+0000
+0000
+;`;
+    const playHtml = renderToStaticMarkup(
+      createElement(ChartPreviewer, {
+        title: "Multi Chart",
+        smText: multiChartSm,
+        audioUrl: "https://example.com/audio.mp3",
+        audioFilename: "audio.mp3",
+        initialPlayMode: "play",
+      }),
+    );
+    expect(playHtml).toContain("Select difficulty");
+    expect(playHtml).toContain("Challenge");
+
+    const controlsHtml = renderToStaticMarkup(
+      createElement(ChartControlsBar, {
+        mode: "play",
+        isPlaying: false,
+        currentTime: 0,
+        charts: [
+          {
+            stepType: "dance-single",
+            difficulty: "Hard",
+            meter: 8,
+            notes: [],
+            description: "",
+            stepRows: 0,
+            durationSec: 60,
+          },
+          {
+            stepType: "dance-single",
+            difficulty: "Challenge",
+            meter: 10,
+            notes: [],
+            description: "",
+            stepRows: 0,
+            durationSec: 60,
+          },
+        ],
+        activeDifficulty: "Hard",
+        speed: 1.0,
+        scrollDirection: "down",
+        onSelectWatchMode: () => {},
+        onSelectPlayMode: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onToggleScrollDirection: () => {},
+        onRestart: () => {},
+        onEnterFullStage: () => {},
+      }),
+    );
+    expect(controlsHtml).toContain(">Difficulty<");
+    expect(controlsHtml).toContain("Change difficulty: Hard level 8");
   });
 
   it("renders ChartPreviewer with default watch mode and with initialPlayMode='play' + optional mobile hooks", () => {

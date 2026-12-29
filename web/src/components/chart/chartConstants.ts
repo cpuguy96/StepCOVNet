@@ -460,6 +460,41 @@ export function formatSignedOffsetMs(ms: number): string {
   return "0 ms";
 }
 
+export interface DifficultyChoice {
+  difficulty: DifficultyName;
+  meter: number;
+}
+
+/**
+ * Pick the most helpful next difficulty to recommend on a results screen:
+ * - If the player struggled (< 70% accuracy) and an easier chart exists, suggest one step down.
+ * - Otherwise suggest one step harder when available.
+ * - If already at the top difficulty, suggest the adjacent lower difficulty so there is always a next option.
+ */
+export function pickSuggestedDifficulty(
+  charts: ReadonlyArray<DifficultyChoice>,
+  currentDifficulty: DifficultyName | undefined,
+  accuracyPct?: number,
+): DifficultyChoice | null {
+  if (charts.length <= 1 || !currentDifficulty) return null;
+  const idx = charts.findIndex((c) => c.difficulty === currentDifficulty);
+  if (idx < 0) return charts[0] ?? null;
+  const struggled =
+    typeof accuracyPct === "number" &&
+    Number.isFinite(accuracyPct) &&
+    accuracyPct < 70;
+  if (struggled) {
+    return idx > 0 ? charts[idx - 1] : null;
+  }
+  if (idx + 1 < charts.length) {
+    return charts[idx + 1];
+  }
+  if (idx > 0) {
+    return charts[idx - 1];
+  }
+  return null;
+}
+
 export function formatSec(sec: number): string {
   const clamped = Math.max(0, Math.floor(sec));
   const mm = Math.floor(clamped / 60);
@@ -505,6 +540,14 @@ export const MOBILE_DIFF_LABELS: Record<DifficultyName, string> = {
   Medium: "Med",
   Hard: "Hard",
   Challenge: "Chal",
+};
+
+export const DIFF_DOT_COLORS: Record<DifficultyName, string> = {
+  Beginner: "bg-[#38BDF8]",
+  Easy: "bg-[#4ADE80]",
+  Medium: "bg-[#FBBF24]",
+  Hard: "bg-[#FF5C77]",
+  Challenge: "bg-[#C084FC]",
 };
 
 export const DIFFICULTY_STYLES: Record<
