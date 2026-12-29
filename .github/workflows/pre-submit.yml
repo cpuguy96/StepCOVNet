@@ -73,7 +73,7 @@ jobs:
       # Run notebook checks in the already-provisioned Python 3.14 static-checks
       # runner to avoid ~29s of queue + duplicate uv/PyTorch setup while keeping
       # combined initial push-to-master concurrency at <= 20 jobs
-      # (1 static + 9 py314 + 7 py313 + 2 CodeQL + 1 Web Checks = 20).
+      # (1 static + 9 py314 + 6 py313 + 2 CodeQL + 1 Web Checks + 1 Mobile Checks = 20).
       - name: Test Jupyter Notebooks
         id: nbmake
         env:
@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v7
@@ -189,7 +189,7 @@ jobs:
           path: ${{ runner.temp }}/numba_seed
           key: numba-v1-${{ runner.os }}-${{ runner.arch }}-py3.13-${{ hashFiles('pyproject.toml', 'tools/ci/warm_numba_cache.py') }}
 
-      - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/7)
+      - name: Run Unit Tests (3.13, shard ${{ matrix.shard }}/6)
         id: unit_tests
         env:
           OMP_NUM_THREADS: "1"
@@ -200,7 +200,7 @@ jobs:
           STEPCOVNET_NUMBA_CACHE_SEED: "${{ runner.temp }}/numba_seed"
         run: |
           python -m tools.ci.warm_numba_cache --cache-dir "${RUNNER_TEMP}/numba_seed"
-          pytest -n auto --dist=load --maxschedchunk=1 --no-cov --shard-index=${{ matrix.shard }} --shard-count=7 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          pytest -n auto --dist=load --maxschedchunk=1 --no-cov --shard-index=${{ matrix.shard }} --shard-count=6 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
 
       - name: Emit Unit Test Failure Annotations
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}

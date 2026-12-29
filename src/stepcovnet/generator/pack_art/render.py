@@ -488,10 +488,10 @@ def _draw_jacket_ring_wave(
     cx, cy = center
     nb = int(envelope.size)
     # Mirror half-samples so the ring wraps seamlessly with zero seam jump.
+    # len(envelope[::2]) == ceil(nb / 2), so concatenating with its reverse always
+    # yields >= nb samples for every nb >= 0.
     half = envelope[::2]
     ring_env = np.concatenate([half, half[::-1]])[:nb]
-    if ring_env.size < nb:
-        ring_env = np.resize(ring_env, nb)
     max_len = inner_radius * 0.20
     lw = max(3, int(round(size[0] * 0.0064)))
     for idx in range(nb):

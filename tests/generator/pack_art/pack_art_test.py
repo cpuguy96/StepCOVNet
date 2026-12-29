@@ -449,13 +449,14 @@ class PackArtTest(unittest.TestCase):
         # Deterministic for identical inputs.
         jk_a2 = pack_art.render_jacket("Fight for Better Future", bpm=155.0)
         self.assertEqual(jk_a.tobytes(), jk_a2.tobytes())
-        # Odd-length envelope guard inside circular waveform renderer.
-        odd_env = np.linspace(0.2, 0.9, 9, dtype=np.float32)
+        # Odd-length and empty envelopes render cleanly without error.
         pal = fx.pick_palette("OddEnv|")
-        ring = pack_art.render._draw_jacket_ring_wave(
-            (256, 256), (128.0, 128.0), 64.0, odd_env, pal, phase_rad=0.0
-        )
-        self.assertEqual(ring.size, (256, 256))
+        for n_bars in (9, 0):
+            env = np.linspace(0.2, 0.9, n_bars, dtype=np.float32)
+            ring = pack_art.render._draw_jacket_ring_wave(
+                (256, 256), (128.0, 128.0), 64.0, env, pal, phase_rad=0.0
+            )
+            self.assertEqual(ring.size, (256, 256))
 
         # Invalid/out-of-range BPMs omit badge cleanly without error.
         for bpm_val in (0.0, -42.0, 100000.0, float("inf"), None):
