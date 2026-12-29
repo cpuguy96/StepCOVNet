@@ -146,8 +146,7 @@ class TransientSubBeatEncoder(nn.Module):
             batch_size, n_beats * n_frames, self.sub_width
         )
         t_in = t_in * active_f
-        t_conv = common.depthwise_conv1d(dw_conv, t_in.transpose(1, 2)).transpose(1, 2)
-        t_conv = t_conv * active_f
+        t_conv = common.depthwise_conv_last_channel(dw_conv, t_in) * active_f
         t_flat = norm(t_in + nn_func.gelu(pw_proj(t_conv))) * active_f
         return t_flat.reshape(batch_size, n_beats, n_frames, self.sub_width)
 
@@ -487,11 +486,13 @@ class SubBeatSkipHead(nn.Module):
             fused = fused + self.transient_proj(transient_feat.to(h_sub24.dtype))
         fused = fused * m_sub
         fused_flat = fused.reshape(batch_size, n_beats * n_frames, self.d_skip)
-        conv_in = (fused_flat * vf_dtype).transpose(1, 2)
-        conv_sum = common.depthwise_conv1d(self.dw_conv, conv_in)
+        conv_in = fused_flat * vf_dtype
+        conv_sum = common.depthwise_conv_last_channel(self.dw_conv, conv_in)
         if self.dw_conv_d2 is not None:
-            conv_sum = conv_sum + common.depthwise_conv1d(self.dw_conv_d2, conv_in)
-        conv_out = conv_sum.transpose(1, 2) * vf_dtype
+            conv_sum = conv_sum + common.depthwise_conv_last_channel(
+                self.dw_conv_d2, conv_in
+            )
+        conv_out = conv_sum * vf_dtype
         skip_feat = (fused_flat + conv_out) * vf_dtype
         if self.transient_film is not None and transient_feat is not None:
             t_flat = (

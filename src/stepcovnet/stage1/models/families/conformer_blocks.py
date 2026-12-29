@@ -136,7 +136,7 @@ class ConformerConvModule(nn.Module):
         m = mask.to(x.dtype)
         val, gate = self.pw_in(x).chunk(2, dim=-1)
         h = (val * torch.sigmoid(gate)) * m
-        h = common.depthwise_conv1d(self.dw, h.transpose(1, 2)).transpose(1, 2) * m
+        h = common.depthwise_conv_last_channel(self.dw, h) * m
         h = nn_func.silu(self.norm(h)) * m
         return self.drop(self.pw_out(h)) * m
 

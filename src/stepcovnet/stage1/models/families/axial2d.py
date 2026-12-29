@@ -7,6 +7,7 @@ from collections.abc import Callable
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
+from torch.utils import checkpoint as torch_ckpt
 
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.stage1 import constants
@@ -17,6 +18,19 @@ from stepcovnet.stage1.models.families import (
     conformer_blocks,
     subbeat_encoder,
 )
+
+_LOW_VRAM_CKPT_THRESHOLD_GIB = 16.5
+_LOW_VRAM_CKPT_MIN_BEATS = 512
+
+
+def _should_checkpoint_subbeat_axial(h_2d: torch.Tensor, n_beats: int) -> bool:
+    """Return True to checkpoint Axial2D sub-beat compute on <=16.5 GiB CUDA long seqs."""
+    if not (h_2d.is_cuda and n_beats > _LOW_VRAM_CKPT_MIN_BEATS):
+        return False
+    vram_gib = float(
+        torch.cuda.get_device_properties(h_2d.device).total_memory
+    ) / float(1024**3)
+    return vram_gib <= _LOW_VRAM_CKPT_THRESHOLD_GIB
 
 
 class LocalGridWindowAttention(nn.Module):
@@ -460,25 +474,55 @@ class Axial2DBlock(nn.Module):
             common.mark_dynamic_dims(m_2d, (0, 1))
             common.mark_dynamic_dims(m_24, (0, 1))
             common.mark_dynamic_dims(m_1, (0, 1))
-            h_2d, h_beat = self._compiled_subbeat_axial_and_pool(
+            subbeat_fn = self._compiled_subbeat_axial_and_pool
+        else:
+            subbeat_fn = self._forward_subbeat_axial_and_pool
+        if (
+            self.training
+            and torch.is_grad_enabled()
+            and _should_checkpoint_subbeat_axial(h_2d, n_beats)
+        ):
+
+            def _ckpt_fn(
+                h_in: torch.Tensor,
+                cond_in: torch.Tensor,
+                bm_in: torch.Tensor,
+                wm_in: torch.Tensor,
+                m2d_in: torch.Tensor,
+                m24_in: torch.Tensor,
+                m1_in: torch.Tensor,
+            ) -> tuple[torch.Tensor, torch.Tensor]:
+                return subbeat_fn(
+                    h_in,
+                    cond_in,
+                    beat_mask=bm_in,
+                    win_attn_mask=wm_in,
+                    m_2d=m2d_in,
+                    m_24=m24_in,
+                    m_bt=None,
+                    m_1=m1_in,
+                )
+
+            h_2d, h_beat = torch_ckpt.checkpoint(  # type: ignore[misc]
+                _ckpt_fn,
                 h_2d,
                 joint_cond,
-                beat_mask=beat_mask,
-                win_attn_mask=win_attn_mask,
-                m_2d=m_2d,
-                m_24=m_24,
-                m_bt=m_bt,
-                m_1=m_1,
+                beat_mask,
+                win_attn_mask,
+                m_2d,
+                m_24,
+                m_1,
+                use_reentrant=False,
             )
         else:
-            h_2d, h_beat = self._forward_subbeat_axial_and_pool(
+            h_2d, h_beat = subbeat_fn(
                 h_2d,
                 joint_cond,
                 beat_mask=beat_mask,
                 win_attn_mask=win_attn_mask,
                 m_2d=m_2d,
                 m_24=m_24,
-                m_bt=m_bt,
+                m_bt=None,
                 m_1=m_1,
             )
 
@@ -711,18 +755,26 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             use_hierarchical_cascade=use_hierarchical_cascade,
         )
 
-    def _build_window_attn_mask(self, beat_mask: torch.Tensor) -> torch.Tensor:
-        """Build ``(B * T, 1, 1, 3*F)`` boolean mask for ``±1`` beat windows.
+    def _build_window_attn_mask(
+        self,
+        beat_mask: torch.Tensor,
+        *,
+        dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        """Build ``(B * T, 1, 1, 3*F)`` mask for ``±1`` beat windows.
 
         Unmasks the center beat for padded query beats so softmax stays finite
         (their inputs and outputs are zeroed by ``m_2d``), shrinking the mask
-        by ``F``x (e.g. ``48``x) versus ``(B * T, 1, F, 3*F)``.
+        by ``F``x (e.g. ``48``x) versus ``(B * T, 1, F, 3*F)``. When a floating
+        ``dtype`` is given, returns an aligned additive bias (``0`` / ``-inf``)
+        eligible for CUTLASS ``mem_efficient_sdp`` on Turing SM 7.5.
 
         Args:
             beat_mask: Boolean valid-beat mask ``(B, T)``.
+            dtype: Optional query floating dtype for additive SDPA bias.
 
         Returns:
-            Boolean attention mask preventing padded-key leakage and NaNs.
+            Boolean or additive floating attention mask preventing leakage and NaNs.
         """
         batch_size, n_beats = beat_mask.shape
         n_f = self.subbeat_frames_out
@@ -731,11 +783,16 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         win_valid = torch.stack(
             [m_pad[:, :-2], m_pad[:, 1:-1] | (~m_b), m_pad[:, 2:]], dim=2
         )
-        return (
+        mask_bool = (
             win_valid.unsqueeze(-1)
             .expand(batch_size, n_beats, 3, n_f)
             .reshape(batch_size * n_beats, 1, 1, 3 * n_f)
         )
+        if dtype is not None and dtype.is_floating_point:
+            zeros = torch.zeros((), dtype=dtype, device=m_b.device)
+            neg_inf = torch.full((), float("-inf"), dtype=dtype, device=m_b.device)
+            return torch.where(mask_bool, zeros, neg_inf)
+        return mask_bool
 
     def encode_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
@@ -859,7 +916,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         h_2d = (h24_4d + beat_inject_cond.unsqueeze(2)) * m_2d
 
         beat_attn_mask = common.build_sdpa_mask(beat_mask)
-        win_attn_mask = self._build_window_attn_mask(beat_mask)
+        win_attn_mask = self._build_window_attn_mask(beat_mask, dtype=h_2d.dtype)
         common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))

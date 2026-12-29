@@ -112,6 +112,20 @@ class CommonTest(unittest.TestCase):
         self.assertLess(float((oh_fast - oh_ref).abs().max().item()), 1e-6)
         self.assertEqual(float(oh_fast[0, 3].abs().sum().item()), 0.0)
 
+        # Causal even-kernel (k=4, d=1) parity matching ssm_ops.py Mamba dw_conv.
+        dw4 = torch.nn.Conv1d(8, 8, kernel_size=4, padding=3, groups=8, bias=False)
+        xc = torch.randn(2, 13, 8, requires_grad=True)
+        xc_ref = xc.detach().clone().requires_grad_(True)
+        yc_fast = common.depthwise_conv_last_channel(dw4, xc, causal=True)
+        yc_ref = dw4(xc_ref.transpose(1, 2))[:, :, :13].transpose(1, 2)
+        self.assertLess(float((yc_fast - yc_ref).abs().max().item()), 1e-6)
+        yc_fast.sum().backward()
+        gc_fast = dw4.weight.grad.clone()
+        dw4.zero_grad(set_to_none=True)
+        yc_ref.sum().backward()
+        self.assertLess(float((xc.grad - xc_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((gc_fast - dw4.weight.grad).abs().max().item()), 1e-5)
+
     def test_depthwise_conv1d_fp16_autocast_guard_with_fp32_input(self) -> None:
         dw = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
         x = torch.randn(1, 8, 12, dtype=torch.float32)

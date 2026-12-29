@@ -148,6 +148,118 @@ class Axial2dTest(unittest.TestCase):
         self.assertTrue(hb.grad is not None and torch.isfinite(hb.grad).all())
         self.assertEqual(float(hb.grad[0, -3:].abs().sum().item()), 0.0)
 
+        # Additive float bias mask parity vs bool mask (CUTLASS mem_efficient_sdp SM 7.5).
+        win_bool = mdl._build_window_attn_mask(bm_bar)
+        win_fp32 = mdl._build_window_attn_mask(bm_bar, dtype=torch.float32)
+        self.assertEqual(win_bool.dtype, torch.bool)
+        self.assertEqual(win_fp32.dtype, torch.float32)
+        self.assertEqual(
+            tuple(win_fp32.shape), (24, 1, 1, 3 * constants.CNN_FRAMES_OUT)
+        )
+        hn = torch.randn(2, 12, constants.CNN_FRAMES_OUT, 16)
+        with torch.no_grad():
+            o_bool = blk.local_grid_attn.forward_beat_grid(hn, attn_mask=win_bool)
+            o_fp32 = blk.local_grid_attn.forward_beat_grid(hn, attn_mask=win_fp32)
+        self.assertLess(float((o_bool - o_fp32).abs().max().item()), 1e-6)
+        self.assertTrue(torch.isfinite(o_fp32).all())
+
+        # Selective <=16.5 GiB CUDA long-seq activation checkpointing guard & parity.
+        import types
+        from unittest import mock
+
+        props_16g = types.SimpleNamespace(total_memory=16 * (1024**3))
+        props_24g = types.SimpleNamespace(total_memory=24 * (1024**3))
+        self.assertFalse(axial2d._should_checkpoint_subbeat_axial(hn, 600))
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_16g,
+                autospec=True,
+            ),
+        ):
+            self.assertFalse(axial2d._should_checkpoint_subbeat_axial(hn, 512))
+            self.assertTrue(axial2d._should_checkpoint_subbeat_axial(hn, 513))
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_24g,
+                autospec=True,
+            ),
+        ):
+            self.assertFalse(axial2d._should_checkpoint_subbeat_axial(hn, 1024))
+
+        # Verify checkpointed Axial2DBlock forward+backward exact parity via public CUDA props.
+        blk.train()
+        jc = torch.randn(1, 8)
+        t_ck = 513
+        bm_ck = torch.ones(1, t_ck, dtype=torch.bool)
+        ba_mask = torch.ones(1, 1, t_ck, t_ck, dtype=torch.bool)
+        wm_ck = mdl._build_window_attn_mask(bm_ck, dtype=torch.float32)
+        h_ref = torch.randn(1, t_ck, constants.CNN_FRAMES_OUT, 16, requires_grad=True)
+        h_ck = h_ref.detach().clone().requires_grad_(True)
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_24g,
+                autospec=True,
+            ),
+        ):
+            y_ref = blk(
+                h_ref,
+                jc,
+                beat_mask=bm_ck,
+                beat_attn_mask=ba_mask,
+                win_attn_mask=wm_ck,
+            )
+            y_ref.sum().backward()
+        g_ref = h_ref.grad.clone()
+        blk.zero_grad(set_to_none=True)
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_16g,
+                autospec=True,
+            ),
+        ):
+            y_ck = blk(
+                h_ck,
+                jc,
+                beat_mask=bm_ck,
+                beat_attn_mask=ba_mask,
+                win_attn_mask=wm_ck,
+            )
+            y_ck.sum().backward()
+        self.assertLess(float((y_ck - y_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((h_ck.grad - g_ref).abs().max().item()), 1e-5)
+
     def test_axial2d_subbeat_factoring_and_selective_compile(self) -> None:
         torch.manual_seed(13)
         mdl = axial2d.Stage1Axial2DNet(

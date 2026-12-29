@@ -119,8 +119,10 @@ def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
 def depthwise_conv_last_channel(
     conv: nn.Conv1d,
     x: torch.Tensor,
+    *,
+    causal: bool = False,
 ) -> torch.Tensor:
-    """Apply odd-kernel dilated depthwise ``Conv1d`` along ``dim=1`` with channels last.
+    """Apply dilated depthwise ``Conv1d`` along ``dim=1`` with channels last.
 
     Avoids NLC-to-NCHW transposes, PyTorch/cuDNN ``float16`` long-sequence
     ``cudaErrorIllegalAddress`` bugs, and ``depthwise_conv1d`` ``float32``
@@ -128,8 +130,9 @@ def depthwise_conv_last_channel(
 
     Args:
         conv: Depthwise ``nn.Conv1d`` with ``groups == in_channels == out_channels``,
-            ``bias is None``, ``stride == (1,)``, and odd ``kernel_size``.
+            ``bias is None``, and ``stride == (1,)``.
         x: Channel-last tensor ``(B, L, C)`` or ``(B, L, F, C)``.
+        causal: If ``True``, apply left-only padding matching ``conv(x)[:, :L]``.
 
     Returns:
         Convolved tensor matching ``x`` shape and dtype.
@@ -137,8 +140,9 @@ def depthwise_conv_last_channel(
     k = int(conv.kernel_size[0])
     d = int(conv.dilation[0])
     pad = int(conv.padding[0])
+    pad_right = 0 if causal else pad
     seq_len = int(x.shape[1])
-    pad_spec = (0, 0, 0, 0, pad, pad) if x.ndim == 4 else (0, 0, pad, pad)
+    pad_spec = (0, 0, 0, 0, pad, pad_right) if x.ndim == 4 else (0, 0, pad, pad_right)
     xp = nn_func.pad(x, pad_spec)
     w = conv.weight.squeeze(1).to(dtype=x.dtype)
     acc = xp[:, :seq_len] * w[:, 0]

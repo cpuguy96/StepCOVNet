@@ -273,15 +273,12 @@ class SelectiveSSM(nn.Module):
         torch.Tensor,
     ]:
         """Project input sequence into ``(u, z_gate, delta, b_in, c_out)``."""
-        _, seq_len, _ = x.shape
         x_ssm, z_gate = self.in_proj(x).chunk(2, dim=-1)
         if valid_mask is not None:
             vm = valid_mask.to(dtype=x.dtype).unsqueeze(-1)
             x_ssm = x_ssm * vm
             z_gate = z_gate * vm
-        conv_out = common.depthwise_conv1d(self.dw_conv, x_ssm.transpose(1, 2))[
-            :, :, :seq_len
-        ].transpose(1, 2)
+        conv_out = common.depthwise_conv_last_channel(self.dw_conv, x_ssm, causal=True)
         u = nn_func.silu(conv_out)
         if valid_mask is not None:
             u = u * valid_mask.to(dtype=u.dtype).unsqueeze(-1)
