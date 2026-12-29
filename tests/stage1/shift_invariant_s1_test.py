@@ -1,5 +1,3 @@
-"""Unit tests for Stage-1 shift-invariant song-progress dropout & cross-family KD."""
-
 from __future__ import annotations
 
 import math
@@ -79,6 +77,11 @@ def test_neutral_and_dropout_song_progress_contract() -> None:
     mixed = audio_context.apply_song_progress_dropout(
         base, beat_mask, prob=0.5, training=True, generator=gen
     )
+    # Also exercise generator=None branch.
+    mixed_no_gen = audio_context.apply_song_progress_dropout(
+        base, beat_mask, prob=0.5, training=True, generator=None
+    )
+    assert mixed_no_gen.shape == base.shape
     n_neutral = 0
     for b_idx in range(4):
         if torch.equal(mixed[b_idx], neutral[b_idx]):

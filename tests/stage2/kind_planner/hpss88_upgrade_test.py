@@ -860,3 +860,292 @@ def test_shipped_release_stage2a_checkpoints_load_strict_and_infer(
     assert p_hs.shape == (3,) and p_he.shape == (3,) and p_jmp.shape == (3,)
     assert post.shape == (3, kp.STAGE2A_POSTERIOR_DIM)
     assert bool(np.all(np.isfinite(post)))
+
+
+def test_hpss88_remaining_runtime_batch_model_and_rate_control_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    # 1. kind_planner_runtime.resolve_beat_synced_spectral48_44k with real audio file
+    #    (both active phase1 cache miss+hit and phase1_cache=None).
+    wav_path = tmp_path / "tone.wav"
+    wav_path.write_bytes(b"fake")
+    grid = _make_grid(n_beats=4)
+    fake_y = np.zeros(44100, dtype=np.float32)
+    fake_frames = (
+        np.zeros((10, kpf.SPECTRAL48_44K_DIM), dtype=np.float32),
+        np.linspace(0.0, 1.0, 10, dtype=np.float64),
+    )
+    fake_aligned = np.zeros((4, 48, kpf.SPECTRAL48_44K_DIM), dtype=np.float32)
+    p1_cache: dict[str, object] = {}
+    with (
+        mock.patch.object(
+            kind_planner_runtime.beat_grid_mod,
+            "load_mono_audio_cached",
+            return_value=(fake_y, 44100),
+            autospec=True,
+        ) as m_load,
+        mock.patch.object(
+            spectral48,
+            "extract_spectral48_44k_frame_features",
+            return_value=fake_frames,
+            autospec=True,
+        ) as m_ext,
+        mock.patch.object(
+            spectral48,
+            "align_spectral48_features_to_beats",
+            return_value=fake_aligned,
+            autospec=True,
+        ),
+        mock.patch.object(
+            stage1_inference,
+            "get_active_phase1_audio_cache",
+            return_value=p1_cache,
+            autospec=True,
+        ),
+    ):
+        r1 = kind_planner_runtime.resolve_beat_synced_spectral48_44k(
+            str(wav_path), grid
+        )
+        r2 = kind_planner_runtime.resolve_beat_synced_spectral48_44k(
+            str(wav_path), grid
+        )
+        assert r1.dtype == np.float16 and r2.dtype == np.float16
+        assert m_load.call_count == 1 and m_ext.call_count == 1
+    with (
+        mock.patch.object(
+            kind_planner_runtime.beat_grid_mod,
+            "load_mono_audio_cached",
+            return_value=(fake_y, 44100),
+            autospec=True,
+        ) as m_load2,
+        mock.patch.object(
+            stage1_inference,
+            "get_active_phase1_audio_cache",
+            return_value=None,
+            autospec=True,
+        ),
+        mock.patch.object(
+            spectral48,
+            "compute_beat_synced_spectral48_features",
+            return_value=fake_aligned,
+            autospec=True,
+        ) as m_comp2,
+    ):
+        r3 = kind_planner_runtime.resolve_beat_synced_spectral48_44k(
+            str(wav_path), grid
+        )
+        assert r3.dtype == np.float16
+        assert m_load2.call_count == 1 and m_comp2.call_count == 1
+
+    # 2. model flags helpers + missing spectral48_44k / accomp_hpss48 guards in
+    #    batch.py, predict_chart_kind_priors_and_posteriors, and GT-chart helper.
+    cfg_full = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        ffn_mult=2,
+        conv_kernel=3,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_stems48=True,
+        use_accomp_hpss48=True,
+        use_spectral48_44k=True,
+        muq_dim=32,
+    )
+    ckpt_full = tmp_path / "full_flags.pt"
+    torch.save(
+        {
+            "model_cfg": dataclasses.asdict(cfg_full),
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg_full).state_dict(),
+        },
+        ckpt_full,
+    )
+    assert kp.kind_planner_requires_accomp_hpss48(ckpt_full) is True
+    assert kp.kind_planner_requires_spectral48_44k(ckpt_full) is True
+
+    stems = np.full((4, 48, kpf.STEMS48_44K_DIM), 0.1, dtype=np.float16)
+    hpss = np.full((4, 48, kpf.ACCOMP_HPSS48_DIM), 0.2, dtype=np.float16)
+    spec = np.full((4, 48, kpf.SPECTRAL48_44K_DIM), 0.3, dtype=np.float16)
+    muq = np.ones((200, 16), dtype=np.float32) * 0.2
+    times = np.array([0.25, 0.5, 1.0], dtype=np.float64)
+    beats = grid.times_to_beats(times)
+
+    with pytest.raises(ValueError, match="accomp_hpss48"):
+        kp_batch.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt_full,
+            [
+                kp_batch.KindPlannerChartInput(
+                    times_sec=times,
+                    beat_grid=grid,
+                    audio_path="song.ogg",
+                    difficulty="easy",
+                    meter=4,
+                    target_density=1.0,
+                    stems48=stems,
+                    spectral48_44k=spec,
+                    song_muq=muq,
+                )
+            ],
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="spectral48_44k"):
+        kp_batch.predict_charts_kind_priors_and_posteriors_batched(
+            ckpt_full,
+            [
+                kp_batch.KindPlannerChartInput(
+                    times_sec=times,
+                    beat_grid=grid,
+                    audio_path="song.ogg",
+                    difficulty="easy",
+                    meter=4,
+                    target_density=1.0,
+                    stems48=stems,
+                    accomp_hpss48=hpss,
+                    song_muq=muq,
+                )
+            ],
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="spectral48_44k"):
+        kp.predict_chart_kind_priors_and_posteriors(
+            ckpt_full,
+            times_sec=times,
+            beat_grid=grid,
+            audio_path="song.ogg",
+            difficulty="easy",
+            meter=4,
+            target_density=1.0,
+            device="cpu",
+            stems48=stems,
+            accomp_hpss48=hpss,
+            song_muq=muq,
+        )
+
+    # Non-batched runtime fallback passing accomp_hpss48 + spectral48_44k kwargs (348, 350),
+    # and omitting them for a MuQ-only checkpoint (347->349, 349->351).
+    seen_kw: dict[str, object] = {}
+
+    def _custom_pred(*_a: object, **kw: object) -> tuple[np.ndarray, ...]:
+        seen_kw.clear()
+        seen_kw.update(kw)
+        z = np.zeros(len(times), dtype=np.float32)
+        return (
+            z,
+            z,
+            z,
+            np.zeros((len(times), kp.STAGE2A_POSTERIOR_DIM), dtype=np.float32),
+        )
+
+    pre = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(nn.Linear(4, 4), _make_exp()),
+        sel_ens=None,
+        song_audio=muq,
+        song_audio_map=None,
+    )
+    with mock.patch.object(
+        kp,
+        "predict_chart_kind_priors_and_posteriors",
+        side_effect=_custom_pred,
+        autospec=True,
+    ):
+        kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+            ckpt_full,
+            chart_specs=[("Easy", times, 4, 1.0)],
+            beat_grid=grid,
+            audio_path="song.ogg",
+            preloaded=pre,
+            device="cpu",
+            stems48=stems,
+            accomp_hpss48=hpss,
+            spectral48_44k=spec,
+        )
+    assert "accomp_hpss48" in seen_kw and "spectral48_44k" in seen_kw
+
+    cfg_muq = kp.KindPlannerConfig(
+        d_model=16, n_heads=2, n_layers=1, ffn_mult=2, conv_kernel=3, muq_dim=32
+    )
+    ckpt_muq = tmp_path / "muq_only_fb.pt"
+    torch.save(
+        {
+            "model_cfg": dataclasses.asdict(cfg_muq),
+            "model_state_dict": kp.BidirectionalNoteKindPlanner(cfg_muq).state_dict(),
+        },
+        ckpt_muq,
+    )
+    with mock.patch.object(
+        kp,
+        "predict_chart_kind_priors_and_posteriors",
+        side_effect=_custom_pred,
+        autospec=True,
+    ):
+        kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+            ckpt_muq,
+            chart_specs=[("Easy", times, 4, 1.0)],
+            beat_grid=grid,
+            audio_path="song.ogg",
+            preloaded=pre,
+            device="cpu",
+        )
+    assert "accomp_hpss48" not in seen_kw and "spectral48_44k" not in seen_kw
+
+    # GT-chart helper: missing/present .accomp_hpss48.npy & .spectral48_44k.npy (1106-1115).
+    gt_audio = tmp_path / "gt_song.ogg"
+    gt_audio.write_bytes(b"fake")
+    np.save(tmp_path / "gt_song.stems48_44k.npy", stems)
+    with pytest.raises(FileNotFoundError, match="accomp_hpss48"):
+        kp.predict_chart_kind_posteriors_for_gt_chart(
+            ckpt_full,
+            times_sec=times,
+            beats=beats,
+            bpm=120.0,
+            audio_path=gt_audio,
+            difficulty="easy",
+            meter=4.0,
+            target_density=1.0,
+            device="cpu",
+            song_muq=muq,
+        )
+    np.save(tmp_path / "gt_song.accomp_hpss48.npy", hpss)
+    with pytest.raises(FileNotFoundError, match="spectral48_44k"):
+        kp.predict_chart_kind_posteriors_for_gt_chart(
+            ckpt_full,
+            times_sec=times,
+            beats=beats,
+            bpm=120.0,
+            audio_path=gt_audio,
+            difficulty="easy",
+            meter=4.0,
+            target_density=1.0,
+            device="cpu",
+            song_muq=muq,
+        )
+    np.save(tmp_path / "gt_song.spectral48_44k.npy", spec)
+    gt_post = kp.predict_chart_kind_posteriors_for_gt_chart(
+        ckpt_full,
+        times_sec=times,
+        beats=beats,
+        bpm=120.0,
+        audio_path=gt_audio,
+        difficulty="easy",
+        meter=4.0,
+        target_density=1.0,
+        device="cpu",
+        song_muq=muq,
+    )
+    assert gt_post.shape == (len(times), kp.STAGE2A_POSTERIOR_DIM)
+
+    # 3. rate_control branches: 439, 487->489, 531.
+    post = np.tile(np.log(np.array([[0.75, 0.05, 0.15, 0.05]])), (8, 1))
+    assert rate_control.resolve_s2a_chart_rate_adaptive_bands(
+        "easy", None, stage2a_posteriors=post
+    ) == rate_control.resolve_s2a_adaptive_bands("easy", post)
+    assert rate_control.resolve_s2a_jump_adaptive_bands(
+        "medium", post, predicted_chart_rates=(float("nan"), 0.1)
+    ) == rate_control.resolve_s2a_jump_adaptive_bands("medium", post)
+    with rate_control.rate_control_bands_scope(rate_control.S2A_ADAPTIVE_BANDS_NAME):
+        h_s, j_s, _ = rate_control.resolve_pad_rate_control_spec(
+            "easy", stage2a_posteriors=post, predicted_chart_rates=(0.06, 0.10)
+        )
+    assert (h_s, j_s) == rate_control.resolve_s2a_chart_rate_adaptive_bands(
+        "easy", (0.06, 0.10), stage2a_posteriors=post
+    )

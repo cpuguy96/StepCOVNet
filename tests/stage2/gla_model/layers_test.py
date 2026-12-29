@@ -190,6 +190,19 @@ class SelectionGlaLayersTest(unittest.TestCase):
                 torch.testing.assert_close(y_eval, y_ref.detach(), atol=2e-5, rtol=2e-5)
                 assert lin._eval_cache_val is not None
                 self.assertEqual(lin._eval_cache_val[0].ndim, 3)
+                # Second _resolve_fwht_params hits cache; grad-enabled skips caching.
+                cached_pair = lin._resolve_fwht_params(torch.float32)
+                self.assertIs(cached_pair[0], lin._eval_cache_val[0])
+            with torch.enable_grad():
+                wh_g, _ = lin._resolve_fwht_params(torch.float32)
+                self.assertEqual(wh_g.ndim, 3)
+            # Legacy 2D dense _eval_cache_val forward branch.
+            with torch.no_grad():
+                w_t, b_flat = lin._resolve_linear_params(torch.float32)
+                lin._eval_cache_key = lin._eval_param_key(torch.float32)
+                lin._eval_cache_val = (w_t, b_flat)
+                y_2d = lin(x.detach())
+                torch.testing.assert_close(y_2d, y_ref.detach(), atol=2e-5, rtol=2e-5)
 
     def test_chunked_gla_kogge_stone_multichunk_parity_and_grads(self) -> None:
         torch.manual_seed(37)

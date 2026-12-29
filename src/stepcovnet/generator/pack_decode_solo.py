@@ -423,6 +423,7 @@ def decode_pack_solo_chunks(
             preloaded_audios[orig_idx] if preloaded_audios is not None else loaded
         )
         song_aud = item_loaded.song_audio
+        chroma_arr = getattr(item_loaded, "chroma", None)
         hp_arr = cal_s1_holds[orig_idx]
         he_arr = norm_s1_hold_ends[orig_idx]
         jp_arr = norm_s1_jumps[orig_idx] if norm_s1_jumps is not None else None
@@ -452,7 +453,7 @@ def decode_pack_solo_chunks(
             id(post_arr) if post_arr is not None else 0,
             id(stems_arr) if stems_arr is not None else 0,
             dis_sib,
-            id(item_loaded.chroma) if item_loaded.chroma is not None else 0,
+            id(chroma_arr) if chroma_arr is not None else 0,
             round(float(motif_alpha), 6),
         )
         ch = chart_obj_cache.get(ckey)
@@ -472,7 +473,7 @@ def decode_pack_solo_chunks(
                 motif_prior_alpha=float(motif_alpha),
                 stems48_44k=stems_arr,
                 disallow_sibling_stems48=dis_sib,
-                chroma=item_loaded.chroma,
+                chroma=chroma_arr,
             )
             ch.s1_slot_probs = sp_arr
             if post_arr is not None:

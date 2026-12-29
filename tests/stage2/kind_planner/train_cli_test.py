@@ -518,3 +518,181 @@ def test_kind_planner_train_cli_preload_and_cuda_branches(
             ]
         )
     assert rc_err == 0
+
+
+def test_kind_planner_train_cli_aux_slot48_and_validation_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    import io
+
+    import pytest
+
+    # _safe_pearson constant and non-constant branches (202-203).
+    assert kind_planner_train_cli._safe_pearson([1.0, 1.0], [0.0, 1.0]) == 0.0
+    assert kind_planner_train_cli._safe_pearson([1.0, 2.0], [1.0, 2.0]) > 0.99
+
+    # Pool missing accomp_hpss / spectral guards (84, 86).
+    base_pool = _write_tiny_pool(tmp_path / "pool_missing")
+    with pytest.raises(ValueError, match="accomp_hpss.npy"):
+        kind_planner_train_cli._collate_charts(
+            base_pool,
+            [0],
+            max_len=8,
+            use_stems48=False,
+            use_accomp_hpss48=True,
+            training=False,
+        )
+    with pytest.raises(ValueError, match="spectral.npy"):
+        kind_planner_train_cli._collate_charts(
+            base_pool,
+            [0],
+            max_len=8,
+            use_stems48=False,
+            use_spectral48_44k=True,
+            training=False,
+        )
+
+    # Build pool containing both accomp_hpss.npy and spectral.npy.
+    full_dir = tmp_path / "pool_full"
+    full_pool = _write_tiny_pool(full_dir)
+    total = 16
+    np.save(
+        full_dir / "accomp_hpss.npy",
+        np.zeros((total, kpf.ACCOMP_HPSS_POOLED_DIM), dtype=np.float16),
+    )
+    np.save(
+        full_dir / "spectral.npy",
+        np.zeros((total, kpf.SPECTRAL48_44K_POOLED_DIM), dtype=np.float16),
+    )
+    full_pool = kpf.Stage2AChartPool(full_dir)
+
+    # Augmentation packing with stems=False + accomp_hpss/spectral permutations (124->126, 150->163, 152->156).
+    rng = np.random.default_rng(0)
+    b_none = kind_planner_train_cli._collate_charts(
+        full_pool,
+        [0],
+        max_len=8,
+        use_stems48=False,
+        use_accomp_hpss48=False,
+        use_spectral48_44k=False,
+        training=True,
+        rng=rng,
+        s1_grid_drop_prob=0.1,
+    )
+    b_hp = kind_planner_train_cli._collate_charts(
+        full_pool,
+        [0],
+        max_len=8,
+        use_stems48=False,
+        use_accomp_hpss48=True,
+        use_spectral48_44k=False,
+        training=True,
+        rng=rng,
+        s1_grid_drop_prob=0.1,
+    )
+    b_sp = kind_planner_train_cli._collate_charts(
+        full_pool,
+        [0],
+        max_len=8,
+        use_stems48=False,
+        use_accomp_hpss48=False,
+        use_spectral48_44k=True,
+        training=True,
+        rng=rng,
+        s1_grid_drop_prob=0.1,
+    )
+    assert "stems" not in b_none and "accomp_hpss" in b_hp and "spectral" in b_sp
+
+    # _maybe_preload_train_pool preloads accomp_hpss and spectral when RAM >= 20 GiB (596, 598).
+    orig_open = pathlib.Path.open
+
+    def _meminfo_high(self_p: pathlib.Path, *a: object, **kw: object) -> object:
+        if str(self_p) == "/proc/meminfo":
+            return io.StringIO("MemAvailable: 32000000 kB\n")
+        return orig_open(self_p, *a, **kw)  # type: ignore[arg-type]
+
+    with mock.patch.object(pathlib.Path, "open", new=_meminfo_high):
+        kind_planner_train_cli._maybe_preload_train_pool(
+            full_pool,
+            use_stems48=False,
+            use_accomp_hpss48=True,
+            use_spectral48_44k=True,
+        )
+
+    # Validation guard for chart_rate_weight < 0 (678).
+    exp = s2_cfg.SelectionExperimentConfig(
+        dataset=s2_cfg.SelectionDatasetConfig(
+            training_index_path="data/final_data/training_index.json",
+            data_root="data/final_data",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=s2_cfg.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+        run=s2_cfg.SelectionRunConfig(),
+    )
+    base_cfg = tmp_path / "base_aux.json"
+    base_cfg.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+    with pytest.raises(ValueError, match="chart_rate_weight"):
+        kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "bad_cr"),
+                "--chart_rate_weight",
+                "-0.1",
+            ]
+        )
+
+    # R-Drop with only accomp_hpss48 and only spectral48_44k (444->446, 446->448),
+    # plus non-R-Drop with both + chart_rate_weight > 0 (528-533, 568).
+    for tag, extra_flags in (
+        ("rdrop_hp", ["--use_accomp_hpss48", "--rdrop_weight", "0.2"]),
+        ("rdrop_sp", ["--use_spectral48_44k", "--rdrop_weight", "0.2"]),
+        ("plain_hp", ["--use_accomp_hpss48", "--rdrop_weight", "0.0"]),
+        ("plain_sp", ["--use_spectral48_44k", "--rdrop_weight", "0.0"]),
+        (
+            "plain_both_cr",
+            [
+                "--use_accomp_hpss48",
+                "--use_spectral48_44k",
+                "--use_chart_rate_head",
+                "--chart_rate_weight",
+                "0.2",
+                "--rdrop_weight",
+                "0.0",
+            ],
+        ),
+    ):
+        with (
+            mock.patch.object(
+                s2_loader, "load_selection_split", return_value=[], autospec=True
+            ),
+            mock.patch.object(
+                kpf, "build_or_load_chart_pool", return_value=full_pool, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=False, autospec=True
+            ),
+        ):
+            rc = kind_planner_train_cli.main(
+                [
+                    "--base_config",
+                    str(base_cfg),
+                    "--output_dir",
+                    str(tmp_path / tag),
+                    "--d_model",
+                    "16",
+                    "--n_heads",
+                    "4",
+                    "--n_layers",
+                    "1",
+                    "--epochs",
+                    "1",
+                    "--batch_size",
+                    "2",
+                    "--device",
+                    "cpu",
+                    *extra_flags,
+                ]
+            )
+        assert rc == 0

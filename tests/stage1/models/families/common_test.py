@@ -157,6 +157,16 @@ class CommonTest(unittest.TestCase):
             ):
                 torch.testing.assert_close(gf, gr, atol=1e-6, rtol=1e-6)
 
+            # Cover unmasked (m_sub=None / mask=None) fast paths.
+            y_unmasked = common.unpool_subbeat_conv_transpose1d(x, ct, m_sub=None)
+            torch.testing.assert_close(
+                y_unmasked, ct(x.transpose(1, 2)).transpose(1, 2), atol=1e-6, rtol=1e-6
+            )
+            yc_unmasked = common.fused_cat_linear(a, b, fc, mask=None)
+            torch.testing.assert_close(
+                yc_unmasked, fc(torch.cat([a, b], dim=-1)), atol=1e-6, rtol=1e-6
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
