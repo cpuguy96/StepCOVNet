@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-04](journal/2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 | [JRN-20261228-03](journal/2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
 | [JRN-20261228-02](journal/2026-12-28/JRN-20261228-02.md) | 2026-12-28 11:25:00 | ui-ux | Overhaul Microsoft Store public copy pipeline, add release copy hygiene guards, and ship fast in-place desktop updates |
 | [JRN-20261228-01](journal/2026-12-28/JRN-20261228-01.md) | 2026-12-28 09:45:00 | tooling | Close clean-checkout CI parity gap for gitignored web/public/paper assets and pre-push web triggers |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261226-04](journal/2026-12-26/JRN-20261226-04.md) | 2026-12-26 16:12:55 | steering | Enforce generalization-first pre-OOD candidate selection gate (tools/research/candidate_gate.py) to prevent user-reported song overfitting and adaptive Blind OOD fallback |
 | [JRN-20261226-03](journal/2026-12-26/JRN-20261226-03.md) | 2026-12-26 13:39:54 | steering | Eliminate Stage1Axial2DNet 28.6% conv1D_NCHW_wgrad_general bottleneck (1.50x speedup) and enforce automatic op-level CUDA profiling on saturated-util slow epochs |
 | [JRN-20261226-02](journal/2026-12-26/JRN-20261226-02.md) | 2026-12-26 07:13:35 | bugfix | Fix multi-suite Phase-2 -> Phase-1 CUDA OOM via Stage-2A planner release, pre-STFT SSL offload, and cuFFT/cuDNN CUDA->CPU OOM fallback |
-| [JRN-20261226-01](journal/2026-12-26/JRN-20261226-01.md) | 2026-12-26 15:37:30 | steering | Fix Windows MSIX WindowsApps uv.exe Access Denied in v2.1.1 and promote branded Microsoft Store download button rule |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -21,12 +21,18 @@ import pathlib
 import re
 from typing import Any
 
+from tools.agent import rsi_swarm_guard
+
 DEFAULT_BRAIN_ROOT = pathlib.Path(
     os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
     or (pathlib.Path.home() / ".gemini" / "antigravity" / "brain")
 )
 DEFAULT_MAX_WATCHER_SHARE_PCT = 3.5
 DEFAULT_MIN_WATCHER_EQ_PER_HR = 500_000.0
+DEFAULT_MAX_NEON_WORKER_SHARE_PCT = 35.0
+DEFAULT_MIN_NEON_WORKER_EQ_PER_HR = 1_500_000.0
+DEFAULT_MAX_NEON_WORKER_AVG_CTX = 150_000
+DEFAULT_MAX_NEON_WORKER_COLD_MISS = 100_000
 _HARNESS_CONFIG_PATH = (
     pathlib.Path(__file__).resolve().parents[2] / "configs" / "rsi_harness.json"
 )
@@ -48,6 +54,30 @@ def _watcher_burn_thresholds(
     except (OSError, ValueError, TypeError):
         pass
     return share_cap, eq_floor
+
+
+def _neon_worker_burn_thresholds(
+    harness_path: pathlib.Path = _HARNESS_CONFIG_PATH,
+) -> tuple[float, float, int, int]:
+    """Read adaptive Neon-worker share, floor, and context caps from rsi_harness.json."""
+    share_cap = DEFAULT_MAX_NEON_WORKER_SHARE_PCT
+    eq_floor = DEFAULT_MIN_NEON_WORKER_EQ_PER_HR
+    avg_ctx = DEFAULT_MAX_NEON_WORKER_AVG_CTX
+    cold_miss = DEFAULT_MAX_NEON_WORKER_COLD_MISS
+    try:
+        data = json.loads(harness_path.read_text(encoding="utf-8"))
+        inv = data.get("meta_invariants") or {}
+        if "max_neon_worker_burn_share_pct" in inv:
+            share_cap = float(inv["max_neon_worker_burn_share_pct"])
+        if "min_neon_worker_eq_per_hr" in inv:
+            eq_floor = float(inv["min_neon_worker_eq_per_hr"])
+        if "max_neon_worker_avg_ctx" in inv:
+            avg_ctx = int(inv["max_neon_worker_avg_ctx"])
+        if "max_neon_worker_cold_miss" in inv:
+            cold_miss = int(inv["max_neon_worker_cold_miss"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return share_cap, eq_floor, avg_ctx, cold_miss
 
 
 def _parse_iso(ts: str | None) -> datetime.datetime | None:
@@ -168,11 +198,17 @@ def _discover_swarm_cids(
         if mtime < margin:
             continue
         head_txt = "\n".join(tp.read_text(errors="ignore").splitlines()[:8])
-        if "Swarm" in head_txt or "swarm" in head_txt or "StepCOVNet" in head_txt:
-            m_name = re.search(
-                r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)",
-                head_txt,
-            )
+        # Never swallow unrelated top-level user chats or subagents of other sessions.
+        if '"type": "USER_INPUT"' in head_txt or '"type":"USER_INPUT"' in head_txt:
+            continue
+        m_sender = re.search(r"sender=([0-9a-f-]{36})", head_txt)
+        if m_sender and m_sender.group(1) not in cid_map:
+            continue
+        m_name = re.search(
+            r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)",
+            head_txt,
+        )
+        if m_name or (m_sender and m_sender.group(1) in cid_map):
             label = (
                 (m_name.group(1) or m_name.group(2) or m_name.group(3))
                 if m_name
@@ -220,9 +256,19 @@ def audit_window(
     *,
     max_watcher_share_pct: float | None = None,
     min_watcher_eq_per_hr: float | None = None,
+    max_neon_worker_share_pct: float | None = None,
+    min_neon_worker_eq_per_hr: float | None = None,
+    max_neon_worker_avg_ctx: int | None = None,
+    max_neon_worker_cold_miss: int | None = None,
 ) -> dict[str, Any]:
     """Aggregate token burn telemetry and `[BURN-WARN]` checks across a time window."""
     default_share, default_eq_floor = _watcher_burn_thresholds()
+    (
+        default_neon_share,
+        default_neon_eq_floor,
+        default_neon_ctx,
+        default_neon_cold,
+    ) = _neon_worker_burn_thresholds()
     watcher_share_cap = (
         default_share if max_watcher_share_pct is None else float(max_watcher_share_pct)
     )
@@ -231,6 +277,26 @@ def audit_window(
         if min_watcher_eq_per_hr is None
         else float(min_watcher_eq_per_hr)
     )
+    neon_share_cap = (
+        default_neon_share
+        if max_neon_worker_share_pct is None
+        else float(max_neon_worker_share_pct)
+    )
+    neon_eq_floor = (
+        default_neon_eq_floor
+        if min_neon_worker_eq_per_hr is None
+        else float(min_neon_worker_eq_per_hr)
+    )
+    neon_ctx_cap = (
+        default_neon_ctx
+        if max_neon_worker_avg_ctx is None
+        else int(max_neon_worker_avg_ctx)
+    )
+    neon_cold_cap = (
+        default_neon_cold
+        if max_neon_worker_cold_miss is None
+        else int(max_neon_worker_cold_miss)
+    )
     elapsed_sec = max(1.0, (until_dt - since_dt).total_seconds())
     scale_to_hr = 3600.0 / elapsed_sec
     cid_map, killed_cids = _discover_swarm_cids(brain_root, coordinator_id, since_dt)
@@ -238,6 +304,7 @@ def audit_window(
     by_agent: dict[str, dict[str, Any]] = {}
     by_model: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0, 0, 0])
     tot = [0, 0, 0, 0]
+    neon_worker_tot = [0, 0, 0]
     warnings: list[str] = []
 
     for cid, name in sorted(cid_map.items(), key=lambda kv: kv[1]):
@@ -245,6 +312,9 @@ def audit_window(
         if not tp.exists():
             continue
         c = fi = cr = out = misses = max_single_fi = poll_calls = 0
+        neon_fi = neon_cr = neon_out = 0
+        last_model = "unknown"
+        disallowed_models: set[str] = set()
         models: dict[str, int] = collections.defaultdict(int)
         for line in tp.read_text(errors="ignore").splitlines():
             try:
@@ -260,6 +330,7 @@ def audit_window(
             cache = int(o.get("cache_read_tokens") or 0)
             out_t = int(o.get("output_tokens") or 0)
             m = str(o.get("model") or "unknown")
+            last_model = m
             c += 1
             fi += inp
             cr += cache
@@ -274,6 +345,18 @@ def audit_window(
                         "manage_task",
                     ):
                         poll_calls += 1
+            fam, eff = rsi_swarm_guard.classify_swarm_model(m)
+            if fam in {"carbon", "third_party"}:
+                disallowed_models.add(m)
+            elif name != "coordinator" and fam == "neon":
+                neon_fi += inp
+                neon_cr += cache
+                neon_out += out_t
+                neon_worker_tot[0] += inp
+                neon_worker_tot[1] += cache
+                neon_worker_tot[2] += out_t
+                if eff == "xhigh" or rsi_swarm_guard.is_helium_locked_role(name):
+                    disallowed_models.add(m)
             models[m] += 1
             by_model[m][0] += 1
             by_model[m][1] += inp
@@ -285,6 +368,7 @@ def audit_window(
             tot[3] += out_t
         if c:
             eq_w = _eq(fi, cr, out)
+            neon_eq_w = _eq(neon_fi, neon_cr, neon_out)
             avg_ctx = round((fi + cr) / c)
             by_agent[name] = {
                 "cid": cid,
@@ -299,22 +383,52 @@ def audit_window(
                 "cold_misses_gt25k": misses,
                 "poll_calls": poll_calls,
                 "eq_per_hr": round(eq_w * scale_to_hr),
+                "neon_eq_per_hr": round(neon_eq_w * scale_to_hr),
+                "last_model": last_model,
+                "disallowed_models": sorted(disallowed_models),
                 "models": dict(models),
             }
 
     tot_eq = max(1.0, _eq(tot[1], tot[2], tot[3]))
     tot_eq_hr = tot_eq * scale_to_hr
+    neon_worker_eq_hr = (
+        _eq(neon_worker_tot[0], neon_worker_tot[1], neon_worker_tot[2]) * scale_to_hr
+    )
+    neon_worker_share_pct = 100.0 * neon_worker_eq_hr / max(1.0, tot_eq_hr)
+    active_neon_workers: list[str] = []
     killed_by_family: collections.Counter[str] = collections.Counter()
     for name, a in by_agent.items():
         share = 100.0 * a["eq_per_hr"] / max(1.0, tot_eq_hr)
         a["eq_share_pct"] = round(share, 1)
         limits = _role_thresholds(name)
-        a["ctx_limit"] = limits[0] if limits is not None else None
+        last_fam, _ = rsi_swarm_guard.classify_swarm_model(
+            str(a.get("last_model") or "")
+        )
+        is_active_neon = (
+            not a.get("killed") and name != "coordinator" and last_fam == "neon"
+        )
+        if is_active_neon:
+            active_neon_workers.append(name)
+        if limits is not None and is_active_neon:
+            ctx_limit = min(limits[0], neon_ctx_cap)
+            cold_limit = min(limits[1], neon_cold_cap)
+            hint = "down-tier/retire Neon worker after deliverable"
+        elif limits is not None:
+            ctx_limit, cold_limit, hint = limits
+        else:
+            ctx_limit = cold_limit = 0
+            hint = ""
+        a["ctx_limit"] = ctx_limit if limits is not None else None
         if a.get("killed"):
             killed_by_family[_role_family(name)] += 1
             continue
+        if a.get("disallowed_models"):
+            bad = ", ".join(a["disallowed_models"])
+            warnings.append(
+                f"[BURN-WARN] {name} used disallowed model(s) [{bad}] "
+                "(violates Gemini Neon/Helium policy)"
+            )
         if limits is not None:
-            ctx_limit, cold_limit, hint = limits
             if a["avg_ctx"] > ctx_limit:
                 warnings.append(
                     f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > "
@@ -344,6 +458,14 @@ def audit_window(
             warnings.append(
                 f"[BURN-WARN] {name} used {a['poll_calls']} schedule/manage_task polling call(s)"
             )
+    if neon_worker_share_pct > neon_share_cap and neon_worker_eq_hr >= neon_eq_floor:
+        active_str = ",".join(sorted(active_neon_workers)) or "none"
+        warnings.append(
+            f"[BURN-WARN] neon_workers share={neon_worker_share_pct:.1f}% > "
+            f"{neon_share_cap:.1f}% (eq={neon_worker_eq_hr / 1e6:.2f}M/h >= "
+            f"{neon_eq_floor / 1e6:.2f}M/h, active={active_str} — down-tier "
+            "lingering Neon workers or recalibrate configs/rsi_harness.json)"
+        )
     for fam, count in sorted(killed_by_family.items()):
         if count >= 3 and fam not in ("verifier",):
             warnings.append(
@@ -365,6 +487,9 @@ def audit_window(
             "output_per_hr": round(tot[3] * scale_to_hr),
             "cache_hit_pct": round(hit_pct, 2),
             "eq_per_hr": round(tot_eq_hr),
+            "neon_worker_eq_per_hr": round(neon_worker_eq_hr),
+            "neon_worker_share_pct": round(neon_worker_share_pct, 2),
+            "active_neon_workers": sorted(active_neon_workers),
         },
         "warnings": warnings,
         "by_agent": dict(sorted(by_agent.items(), key=lambda kv: -kv[1]["eq_per_hr"])),
@@ -426,6 +551,12 @@ def main() -> int:
             f"  {name:14s} calls={a['calls_per_hr']:5.1f}/h | fi={a['fresh_in_per_hr'] / 1e6:4.2f}M/h | "
             f"cr={a['cache_read_per_hr'] / 1e6:5.1f}M/h | out={a['output_per_hr'] / 1e3:5.1f}K/h | "
             f"avgCtx={a['avg_ctx'] / 1e3:5.1f}K | eq={a['eq_per_hr'] / 1e6:4.2f}M/h ({a['eq_share_pct']:4.1f}%)"
+        )
+    if t["neon_worker_eq_per_hr"] > 0:
+        active_str = ",".join(t["active_neon_workers"]) or "none"
+        print(
+            f"  [neon-workers] eq={t['neon_worker_eq_per_hr'] / 1e6:.2f}M/h "
+            f"({t['neon_worker_share_pct']:.1f}% of swarm) | active={active_str}"
         )
     for w in rep["warnings"]:
         print(w)

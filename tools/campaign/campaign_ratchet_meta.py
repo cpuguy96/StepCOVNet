@@ -542,6 +542,39 @@ def audit_meta_invariants(
             )
         )
 
+    neon_share = (burn or {}).get("neon_worker_share_pct")
+    raw_neon_eq = (burn or {}).get("neon_worker_eq_per_hr")
+    neon_eq_per_hr = (
+        float(raw_neon_eq)
+        if not isinstance(raw_neon_eq, bool) and isinstance(raw_neon_eq, (int, float))
+        else None
+    )
+    if (
+        isinstance(neon_share, (int, float))
+        and float(neon_share) > inv.max_neon_worker_burn_share_pct
+        and (neon_eq_per_hr is None or neon_eq_per_hr >= inv.min_neon_worker_eq_per_hr)
+    ):
+        eq_note = (
+            f" ({neon_eq_per_hr / 1e6:.2f}M eq/hr >= {inv.min_neon_worker_eq_per_hr / 1e6:.2f}M floor)"
+            if neon_eq_per_hr is not None
+            else ""
+        )
+        warnings.append(
+            MetaWarning(
+                code="neon_worker_burn_high",
+                tag="[META-WARN: neon_worker_burn_high]",
+                message=(
+                    f"Neon worker burn share {float(neon_share):.1f}% exceeds "
+                    f"{inv.max_neon_worker_burn_share_pct:.1f}%{eq_note}"
+                ),
+                details={
+                    "neon_worker_share_pct": float(neon_share),
+                    "neon_worker_eq_per_hr": neon_eq_per_hr,
+                    "active_neon_workers": (burn or {}).get("active_neon_workers", []),
+                },
+            )
+        )
+
     if isinstance(pareto_diff, dict) and pareto_diff.get("verdict") == "REGRESSION":
         warnings.append(
             MetaWarning(
@@ -619,6 +652,9 @@ def audit_meta_invariants(
             "plateau_axes": [p["axis"] for p in plateau_axes],
             "watcher_share_pct": watcher_share,
             "watcher_eq_per_hr": watcher_eq_per_hr,
+            "neon_worker_share_pct": neon_share,
+            "neon_worker_eq_per_hr": neon_eq_per_hr,
+            "active_neon_workers": (burn or {}).get("active_neon_workers", []),
             "pareto_verdict": (pareto_diff or {}).get("verdict"),
             "thresholds": dataclasses.asdict(inv),
         },

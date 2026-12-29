@@ -16,6 +16,10 @@
     "max_train_log_age_hours": 4.0,
     "max_watcher_burn_share_pct": 3.5,
     "min_watcher_eq_per_hr": 500000.0,
+    "max_neon_worker_burn_share_pct": 35.0,
+    "min_neon_worker_eq_per_hr": 1500000.0,
+    "max_neon_worker_avg_ctx": 150000,
+    "max_neon_worker_cold_miss": 100000,
     "plateau_pivot_runs": 3
   },
   "immutable_anchors": {
@@ -37,6 +41,10 @@
       "max_ood_audit_age_hours": 8.0,
       "max_watcher_burn_share_pct": 5.0,
       "min_watcher_eq_per_hr": 1000000.0,
+      "max_neon_worker_burn_share_pct": 60.0,
+      "min_neon_worker_eq_per_hr": 5000000.0,
+      "max_neon_worker_avg_ctx": 250000.0,
+      "max_neon_worker_cold_miss": 180000.0,
       "plateau_pivot_runs": 6.0
     }
   },

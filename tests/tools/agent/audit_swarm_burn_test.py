@@ -6,6 +6,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from tools.agent import audit_swarm_burn
 
@@ -569,6 +570,349 @@ class AuditSwarmBurnTest(unittest.TestCase):
                 datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
                 datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
             )
+
+    def test_neon_worker_ctx_cap_share_floor_downtier_and_disallowed_models(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir)
+            coord = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            neon_coder = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            downtiered = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+            bad_lane = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+            ts = "2026-12-07T23:50:00Z"
+
+            coord_log = brain / coord / ".system_generated/logs/transcript.jsonl"
+            coord_log.parent.mkdir(parents=True)
+            coord_log.write_text(
+                "\n".join(
+                    json.dumps(e)
+                    for e in [
+                        {
+                            "created_at": ts,
+                            "input_tokens": 500_000,
+                            "cache_read_tokens": 500_000,
+                            "output_tokens": 20_000,
+                            "model": "gemini-4-neon-high",
+                            "tool_calls": [
+                                {
+                                    "name": "swarm",
+                                    "arguments": {
+                                        "action": "add",
+                                        "name": "coder-math",
+                                    },
+                                },
+                                {
+                                    "name": "swarm",
+                                    "arguments": {
+                                        "action": "add",
+                                        "name": "researcher",
+                                    },
+                                },
+                                {
+                                    "name": "swarm",
+                                    "arguments": {"action": "add", "name": "lane-l4"},
+                                },
+                            ],
+                        },
+                        {
+                            "content": json.dumps(
+                                {
+                                    "name": "coder-math",
+                                    "conversation_id": neon_coder,
+                                }
+                            )
+                        },
+                        {
+                            "content": json.dumps(
+                                {
+                                    "name": "researcher",
+                                    "conversation_id": downtiered,
+                                }
+                            )
+                        },
+                        {
+                            "content": json.dumps(
+                                {"name": "lane-l4", "conversation_id": bad_lane}
+                            )
+                        },
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Active Neon coder exceeding 150K avg_ctx / 100K cold_miss (below Helium 220K/150K).
+            nc_log = brain / neon_coder / ".system_generated/logs/transcript.jsonl"
+            nc_log.parent.mkdir(parents=True)
+            nc_log.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "created_at": ts,
+                            "input_tokens": 115_000,
+                            "cache_read_tokens": 60_000,
+                            "output_tokens": 10_000,
+                            "model": "gemini-4-neon-medium",
+                        }
+                    )
+                    for _ in range(10)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Researcher used Neon once then down-tiered to Helium (avg_ctx=180K ok for Helium).
+            dt_log = brain / downtiered / ".system_generated/logs/transcript.jsonl"
+            dt_log.parent.mkdir(parents=True)
+            dt_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 20_000,
+                                "cache_read_tokens": 160_000,
+                                "output_tokens": 500,
+                                "model": "gemini-4-neon-high",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 20_000,
+                                "cache_read_tokens": 160_000,
+                                "output_tokens": 500,
+                                "model": "gemini-helium-high",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Locked lane using Carbon and Neon (should emit disallowed model warning).
+            bl_log = brain / bad_lane / ".system_generated/logs/transcript.jsonl"
+            bl_log.parent.mkdir(parents=True)
+            bl_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 1_000,
+                                "cache_read_tokens": 5_000,
+                                "output_tokens": 100,
+                                "model": "gemini-4-carbon-high",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 1_000,
+                                "cache_read_tokens": 5_000,
+                                "output_tokens": 100,
+                                "model": "gemini-4-neon-high",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            rep = audit_swarm_burn.audit_window(
+                brain,
+                coord,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
+            )
+            warns = rep["warnings"]
+            self.assertEqual(
+                rep["totals"]["active_neon_workers"], ["coder-math", "lane-l4"]
+            )
+            self.assertGreater(rep["totals"]["neon_worker_eq_per_hr"], 1_500_000)
+            self.assertGreater(rep["totals"]["neon_worker_share_pct"], 35.0)
+            self.assertTrue(any("coder-math avg_ctx=175K > 150K" in w for w in warns))
+            self.assertTrue(any("coder-math cold_miss=115K > 100K" in w for w in warns))
+            self.assertFalse(any("researcher avg_ctx" in w for w in warns))
+            self.assertTrue(any("neon_workers share=" in w for w in warns))
+            self.assertTrue(any("lane-l4 used disallowed model(s)" in w for w in warns))
+
+            # Cruise floor suppression when min_neon_worker_eq_per_hr is raised above burn.
+            rep_suppressed = audit_swarm_burn.audit_window(
+                brain,
+                coord,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
+                min_neon_worker_eq_per_hr=10_000_000.0,
+                max_neon_worker_avg_ctx=200_000,
+                max_neon_worker_cold_miss=150_000,
+                max_neon_worker_share_pct=35.0,
+            )
+            self.assertFalse(
+                any("neon_workers share=" in w for w in rep_suppressed["warnings"])
+            )
+
+            # Fallback when harness path is missing/corrupt or omits neon keys.
+            missing_thr = audit_swarm_burn._neon_worker_burn_thresholds(
+                brain / "missing.json"
+            )
+            empty_harness = brain / "empty_harness.json"
+            empty_harness.write_text('{"meta_invariants": {}}\n', encoding="utf-8")
+            empty_thr = audit_swarm_burn._neon_worker_burn_thresholds(empty_harness)
+            expected_defaults = (
+                audit_swarm_burn.DEFAULT_MAX_NEON_WORKER_SHARE_PCT,
+                audit_swarm_burn.DEFAULT_MIN_NEON_WORKER_EQ_PER_HR,
+                audit_swarm_burn.DEFAULT_MAX_NEON_WORKER_AVG_CTX,
+                audit_swarm_burn.DEFAULT_MAX_NEON_WORKER_COLD_MISS,
+            )
+            self.assertEqual(missing_thr, expected_defaults)
+            self.assertEqual(empty_thr, expected_defaults)
+
+            # CLI print path exercises the [neon-workers] summary line.
+            with mock.patch(
+                "sys.argv",
+                [
+                    "audit_swarm_burn.py",
+                    "--brain-root",
+                    str(brain),
+                    "--coordinator-id",
+                    coord,
+                    "--since_iso",
+                    "2026-12-07T23:00:00Z",
+                    "--until_iso",
+                    "2026-12-08T00:00:00Z",
+                ],
+            ):
+                self.assertEqual(audit_swarm_burn.main(), 0)
+
+    def test_discover_swarm_cids_excludes_unrelated_user_chats_and_foreign_subagents(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir)
+            coord = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            other_chat = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+            foreign_sub = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+            own_sub = "12121212-1212-1212-1212-121212121212"
+            ts = "2026-12-07T23:50:00Z"
+            fresh_epoch = datetime.datetime(
+                2026, 12, 7, 23, 50, tzinfo=datetime.UTC
+            ).timestamp()
+
+            coord_log = brain / coord / ".system_generated/logs/transcript.jsonl"
+            coord_log.parent.mkdir(parents=True)
+            coord_log.write_text(
+                json.dumps(
+                    {
+                        "created_at": ts,
+                        "input_tokens": 1000,
+                        "cache_read_tokens": 5000,
+                        "output_tokens": 100,
+                        "model": "gemini-4-neon-xhigh",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Unrelated top-level user chat mentioning StepCOVNet/swarm on neon-xhigh.
+            other_log = brain / other_chat / ".system_generated/logs/transcript.jsonl"
+            other_log.parent.mkdir(parents=True)
+            other_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "USER_INPUT",
+                                "content": "StepCOVNet swarm question",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 200_000,
+                                "cache_read_tokens": 200_000,
+                                "output_tokens": 5_000,
+                                "model": "gemini-4-neon-xhigh",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(other_log, (fresh_epoch, fresh_epoch))
+
+            # Subagent spawned by other_chat (foreign sender).
+            fsub_log = brain / foreign_sub / ".system_generated/logs/transcript.jsonl"
+            fsub_log.parent.mkdir(parents=True)
+            fsub_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "SYSTEM_MESSAGE",
+                                "content": f"sender={other_chat} StepCOVNet audit",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 100_000,
+                                "cache_read_tokens": 100_000,
+                                "output_tokens": 2_000,
+                                "model": "gemini-4-neon-high",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(fsub_log, (fresh_epoch, fresh_epoch))
+
+            # Direct subagent spawned by coord itself (should be discovered).
+            osub_log = brain / own_sub / ".system_generated/logs/transcript.jsonl"
+            osub_log.parent.mkdir(parents=True)
+            osub_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "SYSTEM_MESSAGE",
+                                "content": f"sender={coord} StepCOVNet task",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 5_000,
+                                "cache_read_tokens": 10_000,
+                                "output_tokens": 200,
+                                "model": "gemini-helium-high",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(osub_log, (fresh_epoch, fresh_epoch))
+
+            rep = audit_swarm_burn.audit_window(
+                brain,
+                coord,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+                datetime.datetime(2026, 12, 8, 0, 0, tzinfo=datetime.UTC),
+            )
+            self.assertNotIn(f"worker-{other_chat[:8]}", rep["by_agent"])
+            self.assertNotIn(f"worker-{foreign_sub[:8]}", rep["by_agent"])
+            self.assertIn(f"worker-{own_sub[:8]}", rep["by_agent"])
+            self.assertEqual(rep["totals"]["neon_worker_eq_per_hr"], 0)
+            self.assertEqual(rep["warnings"], [])
 
 
 if __name__ == "__main__":

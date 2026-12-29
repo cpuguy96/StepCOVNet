@@ -312,6 +312,92 @@ class CampaignRatchetSelfImproveTest(unittest.TestCase):
             )
             self.assertIn("min_watcher_eq_per_hr", anchor_warns[0].message)
 
+            # (d) Neon worker share alert respects cruise floor & Goedel anchor.
+            self.assertEqual(spec.meta_invariants.max_neon_worker_burn_share_pct, 35.0)
+            self.assertEqual(
+                spec.meta_invariants.min_neon_worker_eq_per_hr, 1_500_000.0
+            )
+            burn_neon_cruise = root / "burn_neon_cruise.json"
+            burn_neon_cruise.write_text(
+                json.dumps(
+                    {
+                        "totals": {
+                            "eq_per_hr": 2_000_000,
+                            "neon_worker_share_pct": 45.0,
+                            "neon_worker_eq_per_hr": 900_000,
+                            "active_neon_workers": ["verifier-math"],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            neon_cruise = campaign_ratchet.build_campaign_ledger(
+                e2e_roots=[e2e_d],
+                colab_roots=[col_d],
+                burn_json=burn_neon_cruise,
+                git_state=None,
+            )
+            self.assertNotIn(
+                "neon_worker_burn_high",
+                [w["code"] for w in neon_cruise["meta_warnings"]],
+            )
+            self.assertEqual(neon_cruise["meta_audit"]["neon_worker_share_pct"], 45.0)
+            self.assertEqual(
+                neon_cruise["meta_audit"]["neon_worker_eq_per_hr"], 900_000.0
+            )
+            self.assertEqual(
+                neon_cruise["meta_audit"]["active_neon_workers"], ["verifier-math"]
+            )
+
+            burn_neon_heavy = root / "burn_neon_heavy.json"
+            burn_neon_heavy.write_text(
+                json.dumps(
+                    {
+                        "totals": {
+                            "eq_per_hr": 6_000_000,
+                            "neon_worker_share_pct": 42.0,
+                            "neon_worker_eq_per_hr": 2_520_000,
+                            "active_neon_workers": ["coder-math", "verifier-math"],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            neon_heavy = campaign_ratchet.build_campaign_ledger(
+                e2e_roots=[e2e_d],
+                colab_roots=[col_d],
+                burn_json=burn_neon_heavy,
+                git_state=None,
+            )
+            neon_warns = [
+                w
+                for w in neon_heavy["meta_warnings"]
+                if w["code"] == "neon_worker_burn_high"
+            ]
+            self.assertEqual(len(neon_warns), 1)
+            self.assertEqual(
+                neon_warns[0]["details"]["active_neon_workers"],
+                ["coder-math", "verifier-math"],
+            )
+
+            bad_neon_spec_p = root / "bad_neon_spec.json"
+            bad_neon_spec_p.write_text(
+                json.dumps(
+                    {
+                        "domain": "stepcovnet",
+                        "meta_invariants": {"max_neon_worker_burn_share_pct": 75.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_neon_warns = campaign_ratchet.verify_harness_integrity(
+                campaign_ratchet.load_harness_spec(bad_neon_spec_p)
+            )
+            self.assertEqual(
+                [w.code for w in bad_neon_warns], ["immutable_anchor_violated"]
+            )
+            self.assertIn("max_neon_worker_burn_share_pct", bad_neon_warns[0].message)
+
             ok_bound_p = root / "ok_watcher_spec.json"
             ok_bound_p.write_text(
                 json.dumps(

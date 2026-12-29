@@ -21,6 +21,18 @@ DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = (
     campaign_ratchet_defaults.DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
 )
 DEFAULT_MIN_WATCHER_EQ_PER_HR = campaign_ratchet_defaults.DEFAULT_MIN_WATCHER_EQ_PER_HR
+DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT = (
+    campaign_ratchet_defaults.DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT
+)
+DEFAULT_MIN_NEON_WORKER_EQ_PER_HR = (
+    campaign_ratchet_defaults.DEFAULT_MIN_NEON_WORKER_EQ_PER_HR
+)
+DEFAULT_MAX_NEON_WORKER_AVG_CTX = (
+    campaign_ratchet_defaults.DEFAULT_MAX_NEON_WORKER_AVG_CTX
+)
+DEFAULT_MAX_NEON_WORKER_COLD_MISS = (
+    campaign_ratchet_defaults.DEFAULT_MAX_NEON_WORKER_COLD_MISS
+)
 DEFAULT_PARETO_NOISE_TOL = campaign_ratchet_defaults.DEFAULT_PARETO_NOISE_TOL
 DEFAULT_PLATEAU_PIVOT_RUNS = campaign_ratchet_defaults.DEFAULT_PLATEAU_PIVOT_RUNS
 DEFAULT_RATCHET_FACTOR = campaign_ratchet_defaults.DEFAULT_RATCHET_FACTOR
@@ -39,9 +51,13 @@ __all__ = [
     "DEFAULT_CAMPAIGN_WINDOW_HOURS",
     "DEFAULT_MAX_COMMITS_AHEAD",
     "DEFAULT_MAX_HOURS_SINCE_PUSH",
+    "DEFAULT_MAX_NEON_WORKER_AVG_CTX",
+    "DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT",
+    "DEFAULT_MAX_NEON_WORKER_COLD_MISS",
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
     "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
+    "DEFAULT_MIN_NEON_WORKER_EQ_PER_HR",
     "DEFAULT_MIN_WATCHER_EQ_PER_HR",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_RATCHET_FACTOR",
@@ -183,6 +199,21 @@ def load_harness_spec(
         ),
         min_watcher_eq_per_hr=float(
             m.get("min_watcher_eq_per_hr", DEFAULT_MIN_WATCHER_EQ_PER_HR)
+        ),
+        max_neon_worker_burn_share_pct=float(
+            m.get(
+                "max_neon_worker_burn_share_pct",
+                DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT,
+            )
+        ),
+        min_neon_worker_eq_per_hr=float(
+            m.get("min_neon_worker_eq_per_hr", DEFAULT_MIN_NEON_WORKER_EQ_PER_HR)
+        ),
+        max_neon_worker_avg_ctx=int(
+            m.get("max_neon_worker_avg_ctx", DEFAULT_MAX_NEON_WORKER_AVG_CTX)
+        ),
+        max_neon_worker_cold_miss=int(
+            m.get("max_neon_worker_cold_miss", DEFAULT_MAX_NEON_WORKER_COLD_MISS)
         ),
         plateau_pivot_runs=int(m.get("plateau_pivot_runs", DEFAULT_PLATEAU_PIVOT_RUNS)),
     )

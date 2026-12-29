@@ -165,7 +165,7 @@ def _append_meta_sections(lines: list[str], ledger: dict[str, Any]) -> None:
         lines.append(
             "- `OK` — all process-drift invariants clean (`git_push_overdue`, "
             "`ood_audit_stale`, `train_log_stale`, `unowned_stale_axis`, "
-            "`watcher_burn_high`, `pareto_regression`)."
+            "`watcher_burn_high`, `neon_worker_burn_high`, `pareto_regression`)."
         )
 
     msi = ledger.get("meta_self_improve")

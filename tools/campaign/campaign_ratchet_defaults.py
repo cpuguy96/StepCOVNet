@@ -20,15 +20,23 @@ DEFAULT_MAX_OOD_AUDIT_AGE_HOURS = 4.0
 DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = 4.0
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = 3.5
 DEFAULT_MIN_WATCHER_EQ_PER_HR = 500_000.0
+DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT = 35.0
+DEFAULT_MIN_NEON_WORKER_EQ_PER_HR = 1_500_000.0
+DEFAULT_MAX_NEON_WORKER_AVG_CTX = 150_000
+DEFAULT_MAX_NEON_WORKER_COLD_MISS = 100_000
 DEFAULT_PLATEAU_PIVOT_RUNS = 3
 
 __all__ = [
     "DEFAULT_CAMPAIGN_WINDOW_HOURS",
     "DEFAULT_MAX_COMMITS_AHEAD",
     "DEFAULT_MAX_HOURS_SINCE_PUSH",
+    "DEFAULT_MAX_NEON_WORKER_AVG_CTX",
+    "DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT",
+    "DEFAULT_MAX_NEON_WORKER_COLD_MISS",
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
     "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
+    "DEFAULT_MIN_NEON_WORKER_EQ_PER_HR",
     "DEFAULT_MIN_WATCHER_EQ_PER_HR",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_PLATEAU_PIVOT_RUNS",
@@ -106,6 +114,10 @@ class MetaInvariantsSpec:
         max_train_log_age_hours: Maximum train.log lag behind newest E2E run (0 disables).
         max_watcher_burn_share_pct: Maximum active watcher token-burn percentage.
         min_watcher_eq_per_hr: Minimum absolute watcher burn (eq/hr) before share alarms.
+        max_neon_worker_burn_share_pct: Maximum non-coordinator Neon worker burn percentage.
+        min_neon_worker_eq_per_hr: Minimum Neon worker burn (eq/hr) before share alarms.
+        max_neon_worker_avg_ctx: Maximum average context size for active Neon workers.
+        max_neon_worker_cold_miss: Maximum single cold-miss fresh input for active Neon workers.
         plateau_pivot_runs: Consecutive sub-noise runs on primary axes before auto-pivot alarm.
     """
 
@@ -115,6 +127,10 @@ class MetaInvariantsSpec:
     max_watcher_burn_share_pct: float = DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
     max_train_log_age_hours: float = DEFAULT_MAX_TRAIN_LOG_AGE_HOURS
     min_watcher_eq_per_hr: float = DEFAULT_MIN_WATCHER_EQ_PER_HR
+    max_neon_worker_burn_share_pct: float = DEFAULT_MAX_NEON_WORKER_BURN_SHARE_PCT
+    min_neon_worker_eq_per_hr: float = DEFAULT_MIN_NEON_WORKER_EQ_PER_HR
+    max_neon_worker_avg_ctx: int = DEFAULT_MAX_NEON_WORKER_AVG_CTX
+    max_neon_worker_cold_miss: int = DEFAULT_MAX_NEON_WORKER_COLD_MISS
     plateau_pivot_runs: int = DEFAULT_PLATEAU_PIVOT_RUNS
 
 
@@ -213,6 +229,10 @@ def default_immutable_anchors() -> ImmutableAnchorsSpec:
             ("max_ood_audit_age_hours", 8.0),
             ("max_watcher_burn_share_pct", 5.0),
             ("min_watcher_eq_per_hr", 1_000_000.0),
+            ("max_neon_worker_burn_share_pct", 60.0),
+            ("min_neon_worker_eq_per_hr", 5_000_000.0),
+            ("max_neon_worker_avg_ctx", 250_000.0),
+            ("max_neon_worker_cold_miss", 180_000.0),
             ("plateau_pivot_runs", 6.0),
         ),
     )

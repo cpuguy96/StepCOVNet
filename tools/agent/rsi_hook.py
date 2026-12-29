@@ -12,7 +12,7 @@ import re
 import sys
 from typing import Any
 
-from tools.agent import rsi_hang_guard
+from tools.agent import rsi_hang_guard, rsi_swarm_guard
 from tools.agent import rsi_hook_helpers as _h
 
 # Re-exported for compatibility with tests and downstream threshold checks.
@@ -190,12 +190,19 @@ _PASSIVE_TOOLS = frozenset({"schedule", "manage_task", "update_focus", "update_s
 
 
 def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
-    """Enforce blind-audit before ``git push``, ``pipefail`` on ``| tee``, and ``timeout`` on ``colab exec``."""
+    """Enforce swarm/subagent model bans, blind-audit before ``git push``, ``pipefail`` on ``| tee``, and ``timeout`` on ``colab exec``."""
     tool_call = payload.get("toolCall")
-    if not isinstance(tool_call, dict) or tool_call.get("name") != "run_command":
+    if not isinstance(tool_call, dict):
         return {"decision": "allow"}
+    tool_name = str(tool_call.get("name", ""))
     args = tool_call.get("args")
     if not isinstance(args, dict):
+        return {"decision": "allow"}
+    if tool_name == "swarm":
+        return rsi_swarm_guard.check_swarm_tool_use(args)
+    if tool_name == "invoke_subagent":
+        return rsi_swarm_guard.check_subagent_tool_use(args)
+    if tool_name != "run_command":
         return {"decision": "allow"}
     cmd = str(args.get("CommandLine", ""))
     if not cmd:

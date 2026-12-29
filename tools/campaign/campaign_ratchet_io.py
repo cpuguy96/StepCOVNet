@@ -390,6 +390,25 @@ def extract_burn_summary(burn_json_path: str | pathlib.Path) -> dict[str, Any] |
         and isinstance(raw_tot_weq, (int, float))
     ):
         watcher_eq_per_hr = round(float(raw_tot_weq), 2)
+    raw_neon_share = totals.get("neon_worker_share_pct")
+    neon_worker_share_pct = (
+        round(float(raw_neon_share), 2)
+        if not isinstance(raw_neon_share, bool)
+        and isinstance(raw_neon_share, (int, float))
+        else None
+    )
+    raw_neon_eq = totals.get("neon_worker_eq_per_hr")
+    neon_worker_eq_per_hr = (
+        round(float(raw_neon_eq), 2)
+        if not isinstance(raw_neon_eq, bool) and isinstance(raw_neon_eq, (int, float))
+        else None
+    )
+    raw_active_neon = totals.get("active_neon_workers")
+    active_neon_workers = (
+        [str(x) for x in raw_active_neon if str(x).strip()]
+        if isinstance(raw_active_neon, list)
+        else []
+    )
     return {
         "eq_per_hr": float(eq_hr) if eq_hr is not None else None,
         "calls_per_hr": float(calls_hr) if calls_hr is not None else None,
@@ -398,6 +417,9 @@ def extract_burn_summary(burn_json_path: str | pathlib.Path) -> dict[str, Any] |
         "watcher_share_pct": watcher_share_pct,
         "watcher_eq_per_hr": watcher_eq_per_hr,
         "watcher_agents": watcher_agents,
+        "neon_worker_share_pct": neon_worker_share_pct,
+        "neon_worker_eq_per_hr": neon_worker_eq_per_hr,
+        "active_neon_workers": active_neon_workers,
     }
 
 
