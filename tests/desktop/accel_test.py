@@ -608,16 +608,23 @@ class TorchBackendManagerTest(unittest.TestCase):
                     )
 
                     # Post-upgrade stale .venv (older stamp_id prefix) must trigger fresh overlay rebuild.
+                    # Also verify on_finish executes BEFORE the SSE "done" event is delivered.
                     stamp.write_text("1.9.0_py3.13_old_old_auto\n", encoding="ascii")
                     observed_cmds.clear()
                     overlay_finishes: list[dict[str, object]] = []
-                    snap_upg = mgr.start(
-                        "offline_cuda", on_finish=overlay_finishes.append
-                    )
+                    cb_done_event = threading.Event()
+
+                    def _on_overlay_done(payload: dict[str, object]) -> None:
+                        overlay_finishes.append(payload)
+                        cb_done_event.set()
+
+                    snap_upg = mgr.start("offline_cuda", on_finish=_on_overlay_done)
                     q_upg = mgr.subscribe(snap_upg["op_id"])
                     assert q_upg is not None
                     upg_evs = []
                     while (ev := q_upg.get(timeout=5.0)) is not None:
+                        if ev["status"] == "done":
+                            self.assertTrue(cb_done_event.is_set())
                         upg_evs.append(ev)
                     self.assertEqual(upg_evs[-1]["status"], "done")
                     self.assertTrue(upg_evs[-1]["restart_required"])

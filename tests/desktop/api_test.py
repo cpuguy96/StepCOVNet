@@ -1538,6 +1538,23 @@ class DesktopApiIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(st_win3, 202)
 
+            # Even if update_prefs raises during relaunch, op_token is still released.
+            with mock.patch.object(
+                self.state,
+                "update_prefs",
+                side_effect=RuntimeError("prefs write failed"),
+                autospec=True,
+            ):
+                st_win_err, _, _ = _request(
+                    self.port,
+                    "POST",
+                    "/api/models/acceleration",
+                    headers=self.tok_hdr,
+                    body={"backend": "offline_cpu", "download_preset": "fast"},
+                )
+                self.assertEqual(st_win_err, 503)
+            self.assertFalse(self.state.is_model_op_active())
+
         # POSIX async finish commits run_mode/preset only on status="done" and sets
         # pending_offline_preset only when restart_required=True; error leaves prefs intact.
         self.state.update_prefs(

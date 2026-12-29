@@ -860,6 +860,18 @@ export default function DesktopApp() {
         pushToast("Pick a song first", "warning");
         return;
       }
+      if (
+        effectiveRunMode === "online" &&
+        track !== null &&
+        track.audio_path === chart.audio_path &&
+        track.duration_sec > 360
+      ) {
+        pushToast(
+          "Online mode supports tracks up to 6 minutes. Switch to Offline mode for longer tracks.",
+          "warning",
+        );
+        return;
+      }
       const payload = {
         audio_path: chart.audio_path,
         output_dir: targetOut,
@@ -888,6 +900,7 @@ export default function DesktopApp() {
       outputDir,
       prefs.settings,
       pushToast,
+      track,
     ],
   );
 
@@ -1220,12 +1233,23 @@ export default function DesktopApp() {
               accelUnsubRef.current?.();
               accelUnsubRef.current = null;
               void refreshModels().catch(() => {});
-              updateSettings({
-                run_mode: "offline",
-                ...(downloadPreset ? { preset: downloadPreset } : {}),
-              });
               if (downloadPreset && !ev.restart_required) {
-                void savePrefs({ pending_offline_preset: "" })
+                setPrefs((prev) => ({
+                  ...prev,
+                  pending_offline_preset: "",
+                  settings: {
+                    ...prev.settings,
+                    run_mode: "offline",
+                    preset: downloadPreset,
+                  },
+                }));
+                void savePrefs({
+                  pending_offline_preset: "",
+                  settings: {
+                    run_mode: "offline",
+                    preset: downloadPreset,
+                  },
+                })
                   .then(setPrefs)
                   .catch(() => {});
                 pushToast(
@@ -1234,6 +1258,10 @@ export default function DesktopApp() {
                 );
                 void handleDownloadPreset(downloadPreset);
               } else {
+                updateSettings({
+                  run_mode: "offline",
+                  ...(downloadPreset ? { preset: downloadPreset } : {}),
+                });
                 pushToast(
                   ev.restart_required
                     ? "Offline engine installed; restart StepCOVNet to apply"

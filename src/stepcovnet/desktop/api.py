@@ -1275,18 +1275,20 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     _release_accel_op()
                     raise
                 if snap.get("relaunching"):
-                    if raw_backend.startswith("offline_"):
-                        relaunch_settings: dict[str, typing.Any] = {
-                            "run_mode": "offline"
-                        }
-                        relaunch_patch: dict[str, typing.Any] = {
-                            "settings": relaunch_settings
-                        }
-                        if dl_preset:
-                            relaunch_patch["pending_offline_preset"] = dl_preset
-                            relaunch_settings["preset"] = dl_preset
-                        state.update_prefs(relaunch_patch)
-                    _release_accel_op()
+                    try:
+                        if raw_backend.startswith("offline_"):
+                            relaunch_settings: dict[str, typing.Any] = {
+                                "run_mode": "offline"
+                            }
+                            relaunch_patch: dict[str, typing.Any] = {
+                                "settings": relaunch_settings
+                            }
+                            if dl_preset:
+                                relaunch_patch["pending_offline_preset"] = dl_preset
+                                relaunch_settings["preset"] = dl_preset
+                            state.update_prefs(relaunch_patch)
+                    finally:
+                        _release_accel_op()
                 elif snap.get("status") != "running":
                     _release_accel_op()
                 self._send_json(202, snap)

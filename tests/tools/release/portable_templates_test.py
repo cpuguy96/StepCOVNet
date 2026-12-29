@@ -58,12 +58,12 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn('if /I "%~1"=="--offline"', launcher.content)
         self.assertIn("requirements-desktop-online.txt", launcher.content)
         self.assertIn(
-            'if /I not "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" goto parse_prev_stamp',
+            'if "%OLD_BACKEND%"=="" if /I "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" (',
             launcher.content,
         )
-        self.assertIn('set "SAVED_BACKEND=%CURRENT_STAMP:~27%"', launcher.content)
+        self.assertIn('set "OLD_BACKEND=%CURRENT_STAMP:~27%"', launcher.content)
         self.assertIn(
-            'if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"',
+            'if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" set "TORCH_BACKEND=%OLD_BACKEND%"',
             launcher.content,
         )
         self.assertIn('set "EXPECTED_REQ=def456"', launcher.content)
@@ -201,6 +201,11 @@ class PortableTemplatesTest(unittest.TestCase):
             ps1.content,
         )
         self.assertIn("Fast update failed (exit $rc)", ps1.content)
+        self.assertIn('set "OFFLINE_REQUESTED=1"', launcher.content)
+        self.assertLess(
+            launcher.content.index('for /f "tokens=1-6 delims=_"'),
+            launcher.content.index('if "%OFFLINE_REQUESTED%"=="1"'),
+        )
         self.assertIn("$script:ForceFullSetup = $true", ps1.content)
         self.assertIn(sha, ps1.content)
         self.assertEqual(

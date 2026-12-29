@@ -501,11 +501,13 @@ class TorchBackendManager:
             subs = list(self._subscribers.get(op_id, []))
             self._subscribers[op_id] = []
             finish_cb = self._finish_cbs.pop(op_id, None)
-        for q in subs:
-            q.put(payload)
-            q.put(None)
-        if finish_cb is not None:
-            finish_cb(payload)
+        try:
+            if finish_cb is not None:
+                finish_cb(payload)
+        finally:
+            for q in subs:
+                q.put(payload)
+                q.put(None)
 
     def _launch_windows_updater(
         self,

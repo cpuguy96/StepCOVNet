@@ -354,6 +354,22 @@ class OnlineJobsTest(unittest.TestCase):
                     cloud_api_url="http://127.0.0.1:9",
                 )
 
+            # Audio track longer than 6 minutes is rejected before upload.
+            with (
+                mock.patch.object(online_jobs, "ONLINE_MAX_DURATION_SEC", 0.01),
+                self.assertRaisesRegex(ValueError, "6-minute"),
+            ):
+                online_jobs.execute_online_generation(
+                    audio_path=str(audio),
+                    output_dir=str(tmp_p),
+                    settings={"run_mode": "online"},
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=str,
+                    turnstile_token="tok",
+                    cloud_api_url="http://127.0.0.1:9",
+                )
+
             # Missing turnstile token & missing output_dir/preview_dir.
             with self.assertRaisesRegex(ValueError, "verification"):
                 online_jobs.execute_online_generation(

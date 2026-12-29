@@ -329,6 +329,12 @@ def execute_online_generation(
             "Audio file exceeds the 25 MB online limit. "
             "Switch to Offline mode to generate larger tracks locally."
         )
+    probed_duration = desktop_sm.probe_audio_info(src_audio)[0]
+    if probed_duration > ONLINE_MAX_DURATION_SEC:
+        raise ValueError(
+            "Audio track exceeds the 6-minute online limit. "
+            "Switch to Offline mode to generate longer tracks locally."
+        )
     _check_cancel()
     on_stage("audio", 0.08, "Uploading audio to cloud GPU", None)
 

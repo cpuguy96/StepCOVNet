@@ -965,13 +965,6 @@ set "OLD_REQ="
 set "OLD_BACKEND="
 if exist "%STAMP_FILE%" set /p CURRENT_STAMP=<"%STAMP_FILE%"
 if "%CURRENT_STAMP%"=="" goto backend_resolved
-if /I not "%CURRENT_STAMP:~0,{len(stamp) + 1}%"=="{stamp}_" goto parse_prev_stamp
-set "SAVED_BACKEND=%CURRENT_STAMP:~{len(stamp) + 1}%"
-set "OLD_BACKEND=%SAVED_BACKEND%"
-if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%SAVED_BACKEND%"=="" set "TORCH_BACKEND=%SAVED_BACKEND%"
-goto backend_resolved
-
-:parse_prev_stamp
 for /f "tokens=1-6 delims=_" %%A in ("%CURRENT_STAMP%") do (
     if "%%F"=="" if not "%%E"=="" (
         set "OLD_PY=%%B"
@@ -979,12 +972,13 @@ for /f "tokens=1-6 delims=_" %%A in ("%CURRENT_STAMP%") do (
         set "OLD_BACKEND=%%E"
     )
 )
-if "%OLD_PY%"=="" goto backend_resolved
-if /I not "%OLD_PY:~0,2%"=="py" (
+if not "%OLD_PY%"=="" if /I not "%OLD_PY:~0,2%"=="py" (
     set "OLD_PY="
     set "OLD_REQ="
     set "OLD_BACKEND="
-    goto backend_resolved
+)
+if "%OLD_BACKEND%"=="" if /I "%CURRENT_STAMP:~0,{len(stamp) + 1}%"=="{stamp}_" (
+    set "OLD_BACKEND=%CURRENT_STAMP:~{len(stamp) + 1}%"
 )
 if "%OFFLINE_REQUESTED%"=="1" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" if /I not "%OLD_BACKEND%"=="online" set "TORCH_BACKEND=%OLD_BACKEND%"
 if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" set "TORCH_BACKEND=%OLD_BACKEND%"
