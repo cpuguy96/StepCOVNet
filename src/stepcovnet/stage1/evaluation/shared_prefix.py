@@ -12,9 +12,12 @@ from stepcovnet import runtime
 from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants, datasets, losses
-from stepcovnet.stage1.evaluation import forward
+from stepcovnet.stage1.evaluation import forward, song_cache
+
+SongEvalTensorCache = song_cache.SongEvalTensorCache
 
 __all__ = [
+    "SongEvalTensorCache",
     "array_buffer_identity",
     "can_share_song_audio_prefix",
     "chart_audio_identity",
@@ -83,13 +86,7 @@ def select_eval_prefetch_charts(
 
 def chart_audio_identity(chart: ddcl_datasets.DdclChart) -> tuple[typing.Any, ...]:
     """Return an audio identity key without triggering lazy SSD loads."""
-    if datasets.is_lazy_chart(chart):
-        loader = object.__getattribute__(chart, "_beat_audio_loader")
-        defaults = getattr(loader, "__defaults__", None)
-        if defaults:
-            return ("lazy", id(defaults[0]))
-        return ("lazy_song", chart.song_key, round(float(chart.offset_sec), 6))
-    return ("eager", id(chart.beat_audio))
+    return song_cache.chart_audio_identity(chart)
 
 
 def _same_audio_buffer(a: np.ndarray, b: np.ndarray) -> bool:
@@ -335,6 +332,7 @@ def score_shared_prefix_charts(
         ]
         | None
     ) = None,
+    song_tensor_cache: SongEvalTensorCache | None = None,
 ) -> typing.Iterator[
     tuple[
         int,
@@ -375,27 +373,37 @@ def score_shared_prefix_charts(
     if cached_entry is not None:
         tensor_inputs_1, mask_1, _pinned_refs = cached_entry
     else:
-        inputs_1, _, mask_1 = datasets.pack_charts_tensors(
-            [c0],
-            max_beats=max_beats,
-            padded_beats=padded_len,
-            difficulty_source=diff_src,
-        )
-        tensor_inputs_1 = forward.prepare_eval_tensor_inputs(
-            inputs_1, target_device, amp_dtype
-        )
-        del inputs_1
-        if shared_inputs_cache is not None and cache_key is not None:
-            tr = getattr(c0, "transient_features", None)
-            ba = c0.beat_activations
-            sb = getattr(c0, "struct_bar", None)
-            # Keep strong references to source NumPy buffers while cached so
-            # ephemeral TTA arrays cannot be freed and suffer an id() ABA collision.
-            shared_inputs_cache[cache_key] = (
-                tensor_inputs_1,
-                mask_1,
-                (c0.beat_audio, tr, ba, sb),
+        reused = (
+            song_tensor_cache.pack_single_chart_inputs(
+                c0, padded_len=padded_len, diff_src=diff_src
             )
+            if song_tensor_cache is not None
+            else None
+        )
+        if reused is not None:
+            tensor_inputs_1, mask_1 = reused
+        else:
+            inputs_1, _, mask_1 = datasets.pack_charts_tensors(
+                [c0],
+                max_beats=max_beats,
+                padded_beats=padded_len,
+                difficulty_source=diff_src,
+            )
+            tensor_inputs_1 = forward.prepare_eval_tensor_inputs(
+                inputs_1, target_device, amp_dtype
+            )
+            del inputs_1
+            if shared_inputs_cache is not None and cache_key is not None:
+                tr = getattr(c0, "transient_features", None)
+                ba = c0.beat_activations
+                sb = getattr(c0, "struct_bar", None)
+                # Keep strong references to source NumPy buffers while cached so
+                # ephemeral TTA arrays cannot be freed and suffer an id() ABA collision.
+                shared_inputs_cache[cache_key] = (
+                    tensor_inputs_1,
+                    mask_1,
+                    (c0.beat_audio, tr, ba, sb),
+                )
     with runtime.autocast_context(target_device, amp_dtype):
         prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
     if cached_entry is None and shared_inputs_cache is None:
@@ -506,6 +514,7 @@ def score_bucket_chunk(
     sc_passes: int,
     sc_mask_ratio: float,
     sc_blend: float,
+    song_tensor_cache: SongEvalTensorCache | None = None,
 ) -> tuple[
     torch.Tensor,
     np.ndarray,
@@ -525,16 +534,26 @@ def score_bucket_chunk(
         resolved_hold_fn=resolved_hold_fn,
         sc_passes=sc_passes,
     ):
-        inputs_1, _, mask_1 = datasets.pack_charts_tensors(
-            [chunk_charts[0]],
-            max_beats=max_beats,
-            padded_beats=padded_len,
-            difficulty_source=diff_src,
+        reused = (
+            song_tensor_cache.pack_single_chart_inputs(
+                chunk_charts[0], padded_len=padded_len, diff_src=diff_src
+            )
+            if song_tensor_cache is not None
+            else None
         )
-        tensor_inputs_1 = forward.prepare_eval_tensor_inputs(
-            inputs_1, target_device, amp_dtype
-        )
-        del inputs_1
+        if reused is not None:
+            tensor_inputs_1, mask_1 = reused
+        else:
+            inputs_1, _, mask_1 = datasets.pack_charts_tensors(
+                [chunk_charts[0]],
+                max_beats=max_beats,
+                padded_beats=padded_len,
+                difficulty_source=diff_src,
+            )
+            tensor_inputs_1 = forward.prepare_eval_tensor_inputs(
+                inputs_1, target_device, amp_dtype
+            )
+            del inputs_1
         bpm_t, diff_t, same_bpm = pack_scalar_cond_tensors(
             chunk_charts,
             padded_len=padded_len,
@@ -608,16 +627,26 @@ def score_bucket_chunk(
             hdur_np,
         )
 
-    inputs_t, _, mask_t = datasets.pack_charts_tensors(
-        chunk_charts,
-        max_beats=max_beats,
-        padded_beats=padded_len,
-        difficulty_source=diff_src,
+    reused_single = (
+        song_tensor_cache.pack_single_chart_inputs(
+            chunk_charts[0], padded_len=padded_len, diff_src=diff_src
+        )
+        if song_tensor_cache is not None and len(chunk_charts) == 1
+        else None
     )
-    tensor_inputs = forward.prepare_eval_tensor_inputs(
-        inputs_t, target_device, amp_dtype
-    )
-    del inputs_t
+    if reused_single is not None:
+        tensor_inputs, mask_t = reused_single
+    else:
+        inputs_t, _, mask_t = datasets.pack_charts_tensors(
+            chunk_charts,
+            max_beats=max_beats,
+            padded_beats=padded_len,
+            difficulty_source=diff_src,
+        )
+        tensor_inputs = forward.prepare_eval_tensor_inputs(
+            inputs_t, target_device, amp_dtype
+        )
+        del inputs_t
     with runtime.autocast_context(target_device, amp_dtype):
         if need_aux and callable(forward_aux_fn):
             logits, aux = forward.forward_aux_with_self_cond(

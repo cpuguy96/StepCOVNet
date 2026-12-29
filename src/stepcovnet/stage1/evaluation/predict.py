@@ -372,13 +372,14 @@ def predict_charts_slots_and_holds(
         if has_lazy_blocks
         else None
     )
-    pending_prefetch: concurrent.futures.Future[None] | None = None
+    pending_prefetches: list[concurrent.futures.Future[None]] = []
     try:
         with torch.inference_mode():
             for block_idx, block_chart_indices in enumerate(index_blocks):
-                if pending_prefetch is not None:
-                    pending_prefetch.result()
-                    pending_prefetch = None
+                if pending_prefetches:
+                    for fut in pending_prefetches:
+                        fut.result()
+                    pending_prefetches.clear()
                 if eval_executor is not None and block_idx + 1 < len(index_blocks):
                     protected_keys, next_warm_charts = (
                         shared_prefix.select_eval_prefetch_charts(
@@ -387,161 +388,252 @@ def predict_charts_slots_and_holds(
                             index_blocks[block_idx + 1],
                         )
                     )
-                    if next_warm_charts:
-                        pending_prefetch = eval_executor.submit(
-                            shared_prefix.warm_eval_charts,
-                            next_warm_charts,
-                            protected_keys=protected_keys,
+                    for warm_ch in next_warm_charts:
+                        pending_prefetches.append(
+                            eval_executor.submit(
+                                shared_prefix.warm_eval_charts,
+                                [warm_ch],
+                                protected_keys=protected_keys,
+                            )
                         )
-                buckets: dict[tuple[int, bool], list[int]] = {}
-                for idx in block_chart_indices:
-                    chart = charts[idx]
-                    padded = datasets.pad_length(
-                        chart.n_beats, max_beats, pad_buckets=pad_buckets
+                block_charts_all = [charts[i] for i in block_chart_indices]
+                song_tensor_cache: shared_prefix.SongEvalTensorCache | None = (
+                    shared_prefix.SongEvalTensorCache(
+                        block_charts_all,
+                        max_beats=max_beats,
+                        target_device=target_device,
+                        amp_dtype=amp_dtype,
                     )
-                    has_act = chart.beat_activations is not None
-                    buckets.setdefault((padded, has_act), []).append(idx)
-                for (padded_len, _has_act), bucket_indices in sorted(
-                    buckets.items(), key=lambda kv: kv[0], reverse=True
-                ):
-                    if target_device.type == "cuda" and len(bucket_indices) > 1:
-                        audio_groups: dict[tuple[typing.Any, ...], list[int]] = {}
-                        for chart_i in bucket_indices:
-                            ch = charts[chart_i]
-                            ak = (
-                                int(ch.n_beats),
-                                shared_prefix.chart_audio_identity(ch),
-                                shared_prefix.array_buffer_identity(
-                                    getattr(ch, "transient_features", None)
-                                ),
-                                shared_prefix.array_buffer_identity(
-                                    ch.beat_activations
-                                ),
-                                shared_prefix.array_buffer_identity(
-                                    getattr(ch, "struct_bar", None)
-                                ),
-                            )
-                            audio_groups.setdefault(ak, []).append(chart_i)
-                        shared_groups = [
-                            grp for grp in audio_groups.values() if len(grp) > 1
-                        ]
-                        singleton_indices = [
-                            grp[0] for grp in audio_groups.values() if len(grp) == 1
-                        ]
-                        sub_batches = shared_groups
-                        if singleton_indices:
-                            sub_batches.append(singleton_indices)
-                    else:
-                        sub_batches = [bucket_indices]
-
-                    for sub_indices in sub_batches:
-                        sub_charts_all = [charts[i] for i in sub_indices]
-                        shares_prefix = shared_prefix.can_share_song_audio_prefix(
-                            model,
-                            sub_charts_all,
-                            forward_aux_fn=forward_aux_fn,
-                            has_hold=has_hold,
-                            resolved_hold_fn=resolved_hold_fn,
-                            sc_passes=sc_passes,
+                    if target_device.type != "xla"
+                    and len(block_chart_indices) > 1
+                    and shared_inputs_cache is None
+                    else None
+                )
+                try:
+                    buckets: dict[tuple[int, bool], list[int]] = {}
+                    for idx in block_chart_indices:
+                        chart = charts[idx]
+                        padded = datasets.pad_length(
+                            chart.n_beats, max_beats, pad_buckets=pad_buckets
                         )
+                        has_act = chart.beat_activations is not None
+                        buckets.setdefault((padded, has_act), []).append(idx)
+                    for (padded_len, _has_act), bucket_indices in sorted(
+                        buckets.items(), key=lambda kv: kv[0], reverse=True
+                    ):
+                        if target_device.type != "xla" and len(bucket_indices) > 1:
+                            audio_groups: dict[tuple[typing.Any, ...], list[int]] = {}
+                            for chart_i in bucket_indices:
+                                ch = charts[chart_i]
+                                ak = (
+                                    int(ch.n_beats),
+                                    shared_prefix.chart_audio_identity(ch),
+                                    shared_prefix.array_buffer_identity(
+                                        getattr(ch, "transient_features", None)
+                                    ),
+                                    shared_prefix.array_buffer_identity(
+                                        ch.beat_activations
+                                    ),
+                                    shared_prefix.array_buffer_identity(
+                                        getattr(ch, "struct_bar", None)
+                                    ),
+                                )
+                                audio_groups.setdefault(ak, []).append(chart_i)
+                            shared_groups = [
+                                grp for grp in audio_groups.values() if len(grp) > 1
+                            ]
+                            singleton_indices = [
+                                grp[0] for grp in audio_groups.values() if len(grp) == 1
+                            ]
+                            sub_batches = list(shared_groups)
+                            unshared_singletons: list[int] = []
+                            for s_idx in singleton_indices:
+                                if (
+                                    song_tensor_cache is not None
+                                    and song_tensor_cache.is_shared_audio(charts[s_idx])
+                                ):
+                                    sub_batches.append([s_idx])
+                                else:
+                                    unshared_singletons.append(s_idx)
+                            if unshared_singletons:
+                                sub_batches.append(unshared_singletons)
+                        else:
+                            sub_batches = [bucket_indices]
 
-                        def _store_slice(
-                            chunk_indices: list[int],
-                            mask_t: torch.Tensor,
-                            probs_np: np.ndarray,
-                            hs_np: np.ndarray | None,
-                            he_np: np.ndarray | None,
-                            trans_np: np.ndarray | None,
-                            subslot_np: np.ndarray | None,
-                            card_np: np.ndarray | None,
-                            hdur_np: np.ndarray | None = None,
-                            jump_np: np.ndarray | None = None,
-                        ) -> None:
-                            nonlocal \
-                                hs_out, \
-                                he_out, \
-                                trans_out, \
-                                subslot_out, \
-                                card_out, \
-                                hdur_out, \
-                                jump_out
-                            if hs_np is None or he_np is None:
-                                hs_out = None
-                                he_out = None
-                            if trans_np is None:
-                                trans_out = None
-                            if subslot_np is None:
-                                subslot_out = None
-                            if card_np is None:
-                                card_out = None
-                            if hdur_np is None:
-                                hdur_out = None
-                            if jump_np is None:
-                                jump_out = None
-                            for row_idx, chart_idx in enumerate(chunk_indices):
-                                n_real = int(mask_t[row_idx].sum().item())
-                                onset_out[chart_idx] = probs_np[row_idx, :n_real]
-                                if hs_out is not None and hs_np is not None:
-                                    hs_out[chart_idx] = hs_np[row_idx, :n_real]
-                                if he_out is not None and he_np is not None:
-                                    he_out[chart_idx] = he_np[row_idx, :n_real]
-                                if trans_out is not None and trans_np is not None:
-                                    trans_out[chart_idx] = trans_np[row_idx, :n_real]
-                                if subslot_out is not None and subslot_np is not None:
-                                    subslot_out[chart_idx] = subslot_np[
-                                        row_idx, :n_real
-                                    ]
-                                if card_out is not None and card_np is not None:
-                                    card_out[chart_idx] = card_np[row_idx, :n_real]
-                                if hdur_out is not None and hdur_np is not None:
-                                    hdur_out[chart_idx] = hdur_np[row_idx, :n_real]
-                                if jump_out is not None and jump_np is not None:
-                                    jump_out[chart_idx] = jump_np[row_idx, :n_real]
-
-                        if shares_prefix:
-                            suffix_bs = (
-                                max(1, min(eff_bs, 2560 // padded_len))
-                                if target_device.type == "cuda" and padded_len >= 512
-                                else eff_bs
-                            )
-                            extra_aux_buf: dict[str, np.ndarray] = {}
-                            for (
-                                s_start,
-                                s_end,
-                                mask_t,
-                                probs_np,
-                                hs_np,
-                                he_np,
-                                trans_np,
-                                subslot_np,
-                                card_np,
-                                hdur_np,
-                            ) in shared_prefix.score_shared_prefix_charts(
+                        for sub_indices in sub_batches:
+                            sub_charts_all = [charts[i] for i in sub_indices]
+                            shares_prefix = shared_prefix.can_share_song_audio_prefix(
                                 model,
                                 sub_charts_all,
-                                max_beats=max_beats,
-                                padded_len=padded_len,
-                                diff_src=diff_src,
-                                target_device=target_device,
-                                amp_dtype=amp_dtype,
+                                forward_aux_fn=forward_aux_fn,
                                 has_hold=has_hold,
-                                want_trans_probs=trans_out is not None,
-                                want_subslot_offsets=subslot_out is not None,
-                                want_card_logits=card_out is not None,
-                                want_hold_dur_logits=hdur_out is not None,
-                                want_jump_probs=jump_out is not None,
-                                extra_aux_out=extra_aux_buf,
-                                blend_w=blend_w,
-                                blend_temp=blend_temp,
-                                vocab_patterns=vocab_patterns,
+                                resolved_hold_fn=resolved_hold_fn,
                                 sc_passes=sc_passes,
-                                sc_mask_ratio=sc_mask_ratio,
-                                sc_blend=sc_blend,
-                                suffix_chunk_bs=suffix_bs,
-                                shared_inputs_cache=shared_inputs_cache,
-                            ):
+                            )
+
+                            def _store_slice(
+                                chunk_indices: list[int],
+                                mask_t: torch.Tensor,
+                                probs_np: np.ndarray,
+                                hs_np: np.ndarray | None,
+                                he_np: np.ndarray | None,
+                                trans_np: np.ndarray | None,
+                                subslot_np: np.ndarray | None,
+                                card_np: np.ndarray | None,
+                                hdur_np: np.ndarray | None = None,
+                                jump_np: np.ndarray | None = None,
+                            ) -> None:
+                                nonlocal \
+                                    hs_out, \
+                                    he_out, \
+                                    trans_out, \
+                                    subslot_out, \
+                                    card_out, \
+                                    hdur_out, \
+                                    jump_out
+                                if hs_np is None or he_np is None:
+                                    hs_out = None
+                                    he_out = None
+                                if trans_np is None:
+                                    trans_out = None
+                                if subslot_np is None:
+                                    subslot_out = None
+                                if card_np is None:
+                                    card_out = None
+                                if hdur_np is None:
+                                    hdur_out = None
+                                if jump_np is None:
+                                    jump_out = None
+                                for row_idx, chart_idx in enumerate(chunk_indices):
+                                    n_real = int(mask_t[row_idx].sum().item())
+                                    onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                                    if hs_out is not None and hs_np is not None:
+                                        hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                                    if he_out is not None and he_np is not None:
+                                        he_out[chart_idx] = he_np[row_idx, :n_real]
+                                    if trans_out is not None and trans_np is not None:
+                                        trans_out[chart_idx] = trans_np[
+                                            row_idx, :n_real
+                                        ]
+                                    if (
+                                        subslot_out is not None
+                                        and subslot_np is not None
+                                    ):
+                                        subslot_out[chart_idx] = subslot_np[
+                                            row_idx, :n_real
+                                        ]
+                                    if card_out is not None and card_np is not None:
+                                        card_out[chart_idx] = card_np[row_idx, :n_real]
+                                    if hdur_out is not None and hdur_np is not None:
+                                        hdur_out[chart_idx] = hdur_np[row_idx, :n_real]
+                                    if jump_out is not None and jump_np is not None:
+                                        jump_out[chart_idx] = jump_np[row_idx, :n_real]
+
+                            if shares_prefix:
+                                suffix_bs = (
+                                    max(1, min(eff_bs, 2560 // padded_len))
+                                    if target_device.type == "cuda"
+                                    and padded_len >= 512
+                                    else eff_bs
+                                )
+                                extra_aux_buf: dict[str, np.ndarray] = {}
+                                for (
+                                    s_start,
+                                    s_end,
+                                    mask_t,
+                                    probs_np,
+                                    hs_np,
+                                    he_np,
+                                    trans_np,
+                                    subslot_np,
+                                    card_np,
+                                    hdur_np,
+                                ) in shared_prefix.score_shared_prefix_charts(
+                                    model,
+                                    sub_charts_all,
+                                    max_beats=max_beats,
+                                    padded_len=padded_len,
+                                    diff_src=diff_src,
+                                    target_device=target_device,
+                                    amp_dtype=amp_dtype,
+                                    has_hold=has_hold,
+                                    want_trans_probs=trans_out is not None,
+                                    want_subslot_offsets=subslot_out is not None,
+                                    want_card_logits=card_out is not None,
+                                    want_hold_dur_logits=hdur_out is not None,
+                                    want_jump_probs=jump_out is not None,
+                                    extra_aux_out=extra_aux_buf,
+                                    blend_w=blend_w,
+                                    blend_temp=blend_temp,
+                                    vocab_patterns=vocab_patterns,
+                                    sc_passes=sc_passes,
+                                    sc_mask_ratio=sc_mask_ratio,
+                                    sc_blend=sc_blend,
+                                    suffix_chunk_bs=suffix_bs,
+                                    shared_inputs_cache=shared_inputs_cache,
+                                    song_tensor_cache=song_tensor_cache,
+                                ):
+                                    _store_slice(
+                                        sub_indices[s_start:s_end],
+                                        mask_t,
+                                        probs_np,
+                                        hs_np,
+                                        he_np,
+                                        trans_np,
+                                        subslot_np,
+                                        card_np,
+                                        hdur_np,
+                                        extra_aux_buf.pop("jump_probs", None),
+                                    )
+                                if song_tensor_cache is not None:
+                                    song_tensor_cache.release_charts(sub_charts_all)
+                                continue
+
+                            if target_device.type == "cuda" and padded_len >= 512:
+                                chunk_bs = max(1, min(eff_bs, 1024 // padded_len))
+                            else:
+                                chunk_bs = eff_bs
+                            for start in range(0, len(sub_indices), chunk_bs):
+                                chunk_indices = sub_indices[start : start + chunk_bs]
+                                chunk_charts = [charts[i] for i in chunk_indices]
+                                extra_aux_buf = {}
+                                (
+                                    mask_t,
+                                    probs_np,
+                                    hs_np,
+                                    he_np,
+                                    trans_np,
+                                    subslot_np,
+                                    card_np,
+                                    hdur_np,
+                                ) = shared_prefix.score_bucket_chunk(
+                                    model,
+                                    chunk_charts,
+                                    max_beats=max_beats,
+                                    padded_len=padded_len,
+                                    diff_src=diff_src,
+                                    target_device=target_device,
+                                    amp_dtype=amp_dtype,
+                                    need_aux=need_aux,
+                                    forward_aux_fn=forward_aux_fn,
+                                    has_hold=has_hold,
+                                    resolved_hold_fn=resolved_hold_fn,
+                                    want_trans_probs=trans_out is not None,
+                                    want_subslot_offsets=subslot_out is not None,
+                                    want_card_logits=card_out is not None,
+                                    want_hold_dur_logits=hdur_out is not None,
+                                    want_jump_probs=jump_out is not None,
+                                    extra_aux_out=extra_aux_buf,
+                                    blend_w=blend_w,
+                                    blend_temp=blend_temp,
+                                    vocab_patterns=vocab_patterns,
+                                    sc_passes=sc_passes,
+                                    sc_mask_ratio=sc_mask_ratio,
+                                    sc_blend=sc_blend,
+                                    song_tensor_cache=song_tensor_cache,
+                                )
                                 _store_slice(
-                                    sub_indices[s_start:s_end],
+                                    chunk_indices,
                                     mask_t,
                                     probs_np,
                                     hs_np,
@@ -552,74 +644,21 @@ def predict_charts_slots_and_holds(
                                     hdur_np,
                                     extra_aux_buf.pop("jump_probs", None),
                                 )
-                            continue
-
-                        if target_device.type == "cuda" and padded_len >= 512:
-                            chunk_bs = max(1, min(eff_bs, 1024 // padded_len))
-                        else:
-                            chunk_bs = eff_bs
-                        for start in range(0, len(sub_indices), chunk_bs):
-                            chunk_indices = sub_indices[start : start + chunk_bs]
-                            chunk_charts = [charts[i] for i in chunk_indices]
-                            extra_aux_buf: dict[str, np.ndarray] = {}
-                            (
-                                mask_t,
-                                probs_np,
-                                hs_np,
-                                he_np,
-                                trans_np,
-                                subslot_np,
-                                card_np,
-                                hdur_np,
-                            ) = shared_prefix.score_bucket_chunk(
-                                model,
-                                chunk_charts,
-                                max_beats=max_beats,
-                                padded_len=padded_len,
-                                diff_src=diff_src,
-                                target_device=target_device,
-                                amp_dtype=amp_dtype,
-                                need_aux=need_aux,
-                                forward_aux_fn=forward_aux_fn,
-                                has_hold=has_hold,
-                                resolved_hold_fn=resolved_hold_fn,
-                                want_trans_probs=trans_out is not None,
-                                want_subslot_offsets=subslot_out is not None,
-                                want_card_logits=card_out is not None,
-                                want_hold_dur_logits=hdur_out is not None,
-                                want_jump_probs=jump_out is not None,
-                                extra_aux_out=extra_aux_buf,
-                                blend_w=blend_w,
-                                blend_temp=blend_temp,
-                                vocab_patterns=vocab_patterns,
-                                sc_passes=sc_passes,
-                                sc_mask_ratio=sc_mask_ratio,
-                                sc_blend=sc_blend,
-                            )
-                            _store_slice(
-                                chunk_indices,
-                                mask_t,
-                                probs_np,
-                                hs_np,
-                                he_np,
-                                trans_np,
-                                subslot_np,
-                                card_np,
-                                hdur_np,
-                                extra_aux_buf.pop("jump_probs", None),
-                            )
+                                if song_tensor_cache is not None:
+                                    song_tensor_cache.release_charts(chunk_charts)
+                finally:
+                    if song_tensor_cache is not None:
+                        song_tensor_cache.clear()
                 if should_drop_eval_page_cache(
                     target_device.type,
                     n_unique_songs,
                     host_ram_gib,
                     lazy_cache_max_songs=lazy_cache_max_songs,
                 ):
-                    ddcl_dataset_cache.advise_charts_dontneed(
-                        [charts[i] for i in block_chart_indices]
-                    )
+                    ddcl_dataset_cache.advise_charts_dontneed(block_charts_all)
     finally:
-        if pending_prefetch is not None:
-            pending_prefetch.cancel()
+        for fut in pending_prefetches:
+            fut.cancel()
         if eval_executor is not None:
             eval_executor.shutdown(wait=True, cancel_futures=True)
         if was_training:

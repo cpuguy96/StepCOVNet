@@ -94,6 +94,25 @@ def counts_at_threshold(
     return _counts_from_bool(pred_bin, tgt_bin, n_pos)
 
 
+_SWEEP_CHUNK_ELEMS = 1 << 20
+
+
+def _exact_threshold_edges(
+    sorted_thresholds: list[float],
+    pred_dtype: np.dtype,
+) -> np.ndarray:
+    """Return comparison edges matching ``pred.astype(float64) >= t`` exactly."""
+    if pred_dtype == np.float32:
+        edges = np.empty(len(sorted_thresholds), dtype=np.float32)
+        for idx, tau in enumerate(sorted_thresholds):
+            tf = np.float32(tau)
+            if float(tf) < tau:
+                tf = np.nextafter(tf, np.float32(np.inf))
+            edges[idx] = tf
+        return edges
+    return np.asarray(sorted_thresholds, dtype=np.float64)
+
+
 def sweep_slot_counts(
     pred_all: np.ndarray,
     tgt_all: np.ndarray,
@@ -102,6 +121,11 @@ def sweep_slot_counts(
     thresholds: tuple[float, ...] = DEFAULT_THRESHOLDS,
 ) -> tuple[Slot48Counts, float, float]:
     """Compute counts at ``threshold`` and max-F1 across ``thresholds``.
+
+    Uses a single chunked ``searchsorted`` + ``bincount`` pass with exact
+    threshold rounding so ``float32`` predictions match ``float64`` comparisons
+    bit-for-bit without allocating a full ``float64`` copy or rescanning per
+    threshold.
 
     Args:
         pred_all: Concatenated predicted probabilities ``(total_beats, 48)``.
@@ -113,15 +137,48 @@ def sweep_slot_counts(
         Tuple ``(counts_primary, best_f1, best_threshold)``.
     """
     primary = float(threshold)
-    pred_f64 = np.asarray(pred_all, dtype=np.float64)
-    tgt_bin = np.asarray(tgt_all, dtype=np.float64) >= 0.5
+    pred = np.asarray(pred_all).reshape(-1)
+    tgt_bin = (np.asarray(tgt_all) >= 0.5).reshape(-1)
     n_pos = int(np.count_nonzero(tgt_bin))
-    counts_primary = _counts_from_bool(pred_f64 >= primary, tgt_bin, n_pos)
+    all_th = sorted({primary, *(float(tau) for tau in thresholds)})
+    if pred.dtype != np.float32 and pred.dtype != np.float64:
+        pred = pred.astype(np.float64, copy=False)
+    edges = _exact_threshold_edges(all_th, pred.dtype)
+    n_bins = len(all_th) + 1
+    all_hist = np.zeros(n_bins, dtype=np.int64)
+    pos_hist = np.zeros(n_bins, dtype=np.int64)
+    for start in range(0, pred.size, _SWEEP_CHUNK_ELEMS):
+        p_chunk = pred[start : start + _SWEEP_CHUNK_ELEMS]
+        t_chunk = tgt_bin[start : start + _SWEEP_CHUNK_ELEMS]
+        if np.isnan(p_chunk).any():
+            valid = ~np.isnan(p_chunk)
+            p_chunk = p_chunk[valid]
+            t_chunk = t_chunk[valid]
+        bins = np.searchsorted(edges, p_chunk, side="right")
+        all_hist += np.bincount(bins, minlength=n_bins)
+        if np.any(t_chunk):
+            pos_hist += np.bincount(bins[t_chunk], minlength=n_bins)
+    pred_ge = np.cumsum(all_hist[::-1])[::-1][1:]
+    tp_ge = np.cumsum(pos_hist[::-1])[::-1][1:]
+    th_to_idx = {tau: idx for idx, tau in enumerate(all_th)}
+    p_idx = th_to_idx[primary]
+    tp0 = int(tp_ge[p_idx])
+    counts_primary = Slot48Counts(
+        true_positives=tp0,
+        false_positives=int(pred_ge[p_idx]) - tp0,
+        false_negatives=n_pos - tp0,
+    )
     best_threshold = primary
     best_f1 = counts_primary.f_score
     for tau in thresholds:
         tau_f = float(tau)
-        score = _counts_from_bool(pred_f64 >= tau_f, tgt_bin, n_pos).f_score
+        j = th_to_idx[tau_f]
+        tp = int(tp_ge[j])
+        score = Slot48Counts(
+            true_positives=tp,
+            false_positives=int(pred_ge[j]) - tp,
+            false_negatives=n_pos - tp,
+        ).f_score
         if score > best_f1:
             best_f1 = score
             best_threshold = tau_f
@@ -246,8 +303,13 @@ def score_slot48_predictions(
         threshold=threshold_primary,
         thresholds=thresholds,
     )
-    null_pred = shuffle_slot_null(tgt_all, rng)
-    null_counts = counts_at_threshold(null_pred, tgt_all, threshold_primary)
+    order = rng.permutation(tgt_all.shape[0])
+    if 0.0 < float(threshold_primary) <= 1.0:
+        tgt_bin = np.asarray(tgt_all) >= 0.5
+        n_pos = int(np.count_nonzero(tgt_bin))
+        null_counts = _counts_from_bool(tgt_bin[order], tgt_bin, n_pos)
+    else:
+        null_counts = counts_at_threshold(tgt_all[order], tgt_all, threshold_primary)
     return Slot48EvalReport(
         f1_at_05=counts_05.f_score,
         f1_max=best_f1,

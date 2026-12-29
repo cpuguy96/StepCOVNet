@@ -235,14 +235,14 @@ def _predict_eval_charts(
     )
 
 
-def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
-    """Compute tie-aware Mann-Whitney U AUROC (``NaN`` if single-class)."""
-    y = np.asarray(labels, dtype=np.bool_).reshape(-1)
-    s = np.asarray(scores).reshape(-1)
-    n_pos = int(np.count_nonzero(y))
-    n_neg = int(y.size - n_pos)
-    if n_pos == 0 or n_neg == 0:
-        return float("nan")
+_AUROC_DIRECT_SORT_MAX = 65536
+_AUROC_CHUNK_ELEMS = 1 << 20
+
+
+def _binary_auroc_argsort(
+    s: np.ndarray, y: np.ndarray, n_pos: int, n_neg: int
+) -> float:
+    """Compute exact tie-aware Mann-Whitney U AUROC via full argsort."""
     order = np.argsort(s, kind="quicksort")
     s_sorted = s[order]
     y_sorted = y[order]
@@ -257,6 +257,48 @@ def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
     pos_counts = np.add.reduceat(y_sorted.astype(np.int64), starts)
     rank_sum_pos = float(np.dot(midranks, pos_counts))
     u_pos = rank_sum_pos - 0.5 * float(n_pos * (n_pos + 1))
+    return float(u_pos / float(n_pos * n_neg))
+
+
+def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
+    """Compute exact tie-aware Mann-Whitney U AUROC (``NaN`` if single-class).
+
+    For large imbalanced arrays (e.g. hold-event scoring over ``~18M`` slots),
+    sorts only the minority class and accumulates ranks over chunked majority
+    slices, skipping values strictly outside ``[min(minority), max(minority)]``.
+    """
+    y = np.asarray(labels, dtype=np.bool_).reshape(-1)
+    s = np.asarray(scores).reshape(-1)
+    n_pos = int(np.count_nonzero(y))
+    n_neg = int(y.size - n_pos)
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    if y.size <= _AUROC_DIRECT_SORT_MAX:
+        return _binary_auroc_argsort(s, y, n_pos, n_neg)
+    pos_is_small = n_pos <= n_neg
+    small = np.sort(s[y] if pos_is_small else s[~y])
+    large = s[~y] if pos_is_small else s[y]
+    s_min = small[0]
+    s_max = small[-1]
+    if np.isnan(s_max) or np.isnan(s_min):
+        return _binary_auroc_argsort(s, y, n_pos, n_neg)
+    n_small = int(small.size)
+    n_above = 0
+    sum_ranks = 0.0
+    for start in range(0, large.size, _AUROC_CHUNK_ELEMS):
+        part = large[start : start + _AUROC_CHUNK_ELEMS]
+        above = (part > s_max) | np.isnan(part)
+        n_above += int(np.count_nonzero(above))
+        mid_mask = (part >= s_min) & (~above)
+        if np.any(mid_mask):
+            mid = part[mid_mask]
+            lo = np.searchsorted(small, mid, side="left")
+            hi = np.searchsorted(small, mid, side="right")
+            sum_ranks += float(np.sum(lo, dtype=np.int64) + np.sum(hi, dtype=np.int64))
+    if pos_is_small:
+        u_pos = float(n_pos * n_neg) - (float(n_above * n_pos) + 0.5 * sum_ranks)
+    else:
+        u_pos = float(n_above * n_small) + 0.5 * sum_ranks
     return float(u_pos / float(n_pos * n_neg))
 
 

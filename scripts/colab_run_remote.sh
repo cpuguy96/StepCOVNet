@@ -1308,6 +1308,10 @@ else:
     env.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     env.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
     env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/content/torchinductor_cache")
+    if not env.get("PYTORCH_CUDA_ALLOC_CONF", "").strip():
+        env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+    if not env.get("PYTORCH_ALLOC_CONF", "").strip():
+        env.pop("PYTORCH_ALLOC_CONF", None)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
