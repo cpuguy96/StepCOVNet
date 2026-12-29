@@ -1222,11 +1222,21 @@ export default function ChartPreviewer({
         gameStateRef.current,
         applyAudioOffsetSec(getEffectiveResetTime(), audioOffsetMsRef.current),
       );
-    } else if (userMutePrefRef.current === null) {
-      applyMuted(true);
+    } else {
+      clearPreRoll();
+      if (userMutePrefRef.current === null) {
+        applyMuted(true);
+      }
     }
     renderFrameRef.current();
-  }, [mode, applyMuted, getEffectiveResetTime, parkAtStart, releaseAllInputs]);
+  }, [
+    mode,
+    applyMuted,
+    clearPreRoll,
+    getEffectiveResetTime,
+    parkAtStart,
+    releaseAllInputs,
+  ]);
 
   useEffect(() => {
     const audio = audioRef.current;

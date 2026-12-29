@@ -133,7 +133,7 @@ jobs:
           ver_code="${INPUT_VERSION_CODE:-}"
           if [[ -z "$ver_code" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
             tag_ver="${GITHUB_REF_STR#refs/tags/mobile-v}"
-            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[A-Za-z0-9.]+)?$ ]]; then
+            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               major=$((10#${BASH_REMATCH[1]}))
               minor=$((10#${BASH_REMATCH[2]}))
               patch=$((10#${BASH_REMATCH[3]}))
@@ -143,7 +143,7 @@ jobs:
               fi
               ver_code=$(( major * 10000 + minor * 100 + patch ))
             else
-              echo "::error::Cannot derive versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH." >&2
+              echo "::error::Cannot derive unique versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH (use workflow_dispatch with explicit version_code for prereleases)." >&2
               exit 1
             fi
           fi
@@ -249,7 +249,7 @@ jobs:
             fi
           done
           keystore_path="${RUNNER_TEMP}/android-upload.jks"
-          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path")
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$keystore_path")
           test -s "$keystore_path"
 
       - name: Build signed Android App Bundle (.aab)
@@ -281,7 +281,7 @@ jobs:
           ver_code="${INPUT_VERSION_CODE:-}"
           if [[ -z "$ver_code" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
             tag_ver="${GITHUB_REF_STR#refs/tags/mobile-v}"
-            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[A-Za-z0-9.]+)?$ ]]; then
+            if [[ "$tag_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               major=$((10#${BASH_REMATCH[1]}))
               minor=$((10#${BASH_REMATCH[2]}))
               patch=$((10#${BASH_REMATCH[3]}))
@@ -291,7 +291,7 @@ jobs:
               fi
               ver_code=$(( major * 10000 + minor * 100 + patch ))
             else
-              echo "::error::Cannot derive versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH." >&2
+              echo "::error::Cannot derive unique versionCode from tag ${GITHUB_REF_STR}. Expected mobile-vMAJOR.MINOR.PATCH (use workflow_dispatch with explicit version_code for prereleases)." >&2
               exit 1
             fi
           fi
