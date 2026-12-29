@@ -545,4 +545,12 @@ def format_quota_dashboard(dashboard: QuotaDashboard) -> str:
             "Canonical 8-feature parity: "
             + ("100% complete" if not gaps else f"missing={gaps}")
         )
+    if dashboard.target_songs > 0 and dashboard.train_songs < dashboard.target_songs:
+        deficit = dashboard.target_songs - dashboard.train_songs
+        est_raw = math.ceil(deficit / 0.60)
+        lines.append(
+            f"[QUOTA SHORTFALL] Train is {deficit:,} songs short of target "
+            f"({dashboard.train_songs:,} / {dashboard.target_songs:,}; "
+            f"~{est_raw:,}+ raw songs needed at ~60% post-audit/val yield)."
+        )
     return "\n".join(lines)

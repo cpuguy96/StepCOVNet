@@ -36,7 +36,7 @@ Excluding `mizuki_s_simfiles`, `edit` charts, and permanent holdouts:
 
 **Protected zero-leakage corpora (never admitted into train):**
 - Legacy ID Val: `AllPAD 94v` (`38` songs / `94` charts) + `ID MG` (`29` songs / `134` charts)
-- Legacy Blind OOD: `fraxtil_s_cute_charts` (`18` songs), `sweet_arrows_and_hella_steps_vol_3` (`27` songs), `data/ood_multigenre` (`86` songs / `5` packs)
+- Legacy Blind OOD: `fraxtil_s_cute_charts` (`18` songs), `sweet_arrows_and_hella_steps_vol_3` (`27` songs; `vol_1` and `vol_2` under `data/literature_fraxtil_exp/` are also excluded from training), `data/ood_multigenre` (`86` songs / `5` packs)
 - Playtest benchmark: `Vocaloid Party` (`26` songs, `10` permanent holdout IDs excluded in configs)
 
 ---
@@ -140,7 +140,7 @@ Every Wave-1/2 song extracts exactly **8 canonical streams** (`~85–95 MB/song`
    ```bash
    python scripts/audit_and_ingest_packs.py \
      --data_root data/multigenre_v2 \
-     --protected_roots data/final_data data/literature_fraxtil_orig data/literature_fraxtil_exp data/pad_expansion data/multigenre data/ood_multigenre \
+     --protected_roots data/final_data data/literature_fraxtil_orig data/literature_fraxtil_exp data/pad_expansion data/multigenre data/ood_multigenre data/blind_ood_v2 \
      --exclude_normalized_ids hold_release_rakshasa_and_carcasses news_39 pantomime splatter_party the_daughter_of_evil the_rampage_of_hatsune_miku the_servant_of_evil toluthin_antenna viva_happy vrosteroid zombie_maker \
      --apply_sync_shift \
      --max_song_sync_outlier_ms 15.0 \
@@ -148,7 +148,7 @@ Every Wave-1/2 song extracts exactly **8 canonical streams** (`~85–95 MB/song`
      --output_clean_index data/multigenre_v2/training_index_clean.json \
      --report_json logs/audit_multigenre_v2.json
    ```
-3. **Build unified clean manifest + pack/charter caps + live quota dashboard:**
+3. **Build unified clean manifest + pack/charter caps + strict target gate + live quota dashboard:**
    ```bash
    python scripts/build_unified_corpus_manifest.py \
      --sources final_data=data/final_data/training_index.json \
@@ -156,12 +156,18 @@ Every Wave-1/2 song extracts exactly **8 canonical streams** (`~85–95 MB/song`
                pad_expansion=data/pad_expansion/training_index_clean.json \
                multigenre=data/multigenre/training_index_clean.json \
                multigenre_v2=data/multigenre_v2/training_index_clean.json \
-     --protected_roots data/ood_multigenre data/literature_fraxtil_exp \
+     --protected_roots data/ood_multigenre data/blind_ood_v2 \
+                       data/literature_fraxtil_exp/fraxtil_s_cute_charts \
+                       data/literature_fraxtil_exp/sweet_arrows_and_hella_steps_vol_1 \
+                       data/literature_fraxtil_exp/sweet_arrows_and_hella_steps_vol_2 \
+                       data/literature_fraxtil_exp/sweet_arrows_and_hella_steps_vol_3 \
      --exclude_bundles mizuki_s_simfiles \
      --exclude_normalized_ids hold_release_rakshasa_and_carcasses news_39 pantomime splatter_party the_daughter_of_evil the_rampage_of_hatsune_miku the_servant_of_evil toluthin_antenna viva_happy vrosteroid zombie_maker \
      --max_pack_share 0.05 \
      --max_charter_share 0.08 \
+     --strict_caps \
      --target_songs 4000 \
+     --strict_target \
      --output_manifest data/unified_v2_manifest.json \
      --report_json logs/corpus_v2_quota_dashboard.json
    ```

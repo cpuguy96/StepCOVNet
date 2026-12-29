@@ -147,7 +147,10 @@ def test_cli_main_writes_manifest_and_validates_genre_map(
         )
 
 
-def test_launcher_script_unmocked_subprocess_full_flags(tmp_path: pathlib.Path) -> None:
+def test_launcher_script_unmocked_subprocess_full_flags(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     idx_p = _create_min_corpus(tmp_path / "c2", "pack_y", "song_y")
     prot_root = tmp_path / "prot"
     _create_min_corpus(prot_root, "ood", "other_ood", title="Protected Song")
@@ -180,3 +183,80 @@ def test_launcher_script_unmocked_subprocess_full_flags(tmp_path: pathlib.Path) 
     assert "Unified Corpus Quota Dashboard" in proc.stdout
     assert "Canonical 8-feature parity: missing=" in proc.stdout
     assert out_m.is_file() and out_r.is_file()
+
+    # --strict_target fails non-zero (code 2) on shortfall, writes report only, skips manifest
+    fail_m = tmp_path / "strict_fail" / "manifest.json"
+    fail_r = tmp_path / "strict_fail" / "report.json"
+    proc_fail = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--sources",
+            f"c2={idx_p}",
+            "--target_songs",
+            "5",
+            "--strict_target",
+            "--output_manifest",
+            str(fail_m),
+            "--report_json",
+            str(fail_r),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_fail.returncode == 2
+    assert "[QUOTA SHORTFALL] Train is 4 songs short of target" in proc_fail.stdout
+    assert (
+        "[ERROR] --strict_target failed: train_songs=1 < target_songs=5"
+        in proc_fail.stderr
+    )
+    assert "may be stale" not in proc_fail.stderr
+    assert fail_r.is_file()
+    assert not fail_m.exists()
+
+    # In-process --strict_target shortfall with a pre-existing sentinel manifest leaves
+    # the sentinel untouched and warns that it may be stale.
+    sentinel_m = tmp_path / "strict_stale" / "manifest.json"
+    sentinel_m.parent.mkdir(parents=True, exist_ok=True)
+    sentinel_m.write_text('{"sentinel": true}', encoding="utf-8")
+    assert (
+        corpus_manifest_cli.main(
+            [
+                "--sources",
+                f"c2={idx_p}",
+                "--target_songs",
+                "5",
+                "--strict_target",
+                "--output_manifest",
+                str(sentinel_m),
+            ]
+        )
+        == 2
+    )
+    assert "may be stale" in capsys.readouterr().err
+    assert sentinel_m.read_text(encoding="utf-8") == '{"sentinel": true}'
+
+    # --strict_target succeeds when target is met and writes manifest
+    ok_m = tmp_path / "strict_ok" / "manifest.json"
+    assert (
+        corpus_manifest_cli.main(
+            [
+                "--sources",
+                f"c2={idx_p}",
+                "--target_songs",
+                "1",
+                "--strict_target",
+                "--output_manifest",
+                str(ok_m),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(ok_m.read_text(encoding="utf-8"))["counts"]["train_songs"] == 1
+
+    # --strict_target rejects non-positive --target_songs
+    with pytest.raises(ValueError, match="target_songs must be > 0"):
+        corpus_manifest_cli.main(
+            ["--sources", f"c2={idx_p}", "--target_songs", "0", "--strict_target"]
+        )

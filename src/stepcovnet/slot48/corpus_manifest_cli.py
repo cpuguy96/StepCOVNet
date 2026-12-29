@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import json
 import pathlib
+import sys
 from collections.abc import Sequence
 
 from stepcovnet.slot48 import corpus_manifest
@@ -60,6 +61,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--balance_genres", action="store_true")
     parser.add_argument("--target_songs", type=int, default=4000)
+    parser.add_argument(
+        "--strict_target",
+        action="store_true",
+        help=(
+            "Exit non-zero (code 2) and skip writing --output_manifest when "
+            "train_songs < target_songs."
+        ),
+    )
     parser.add_argument("--check_features", action="store_true")
     parser.add_argument("--output_manifest", type=str, default="")
     parser.add_argument("--report_json", type=str, default="")
@@ -67,8 +76,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for unified corpus manifest building and quota reporting."""
+    """CLI entrypoint for unified corpus manifest building and quota reporting.
+
+    Args:
+        argv: Optional CLI argument sequence (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Exit code ``0`` on success, or ``2`` when ``--strict_target`` is set
+        and ``train_songs < target_songs``.
+
+    Raises:
+        ValueError: When ``--strict_target`` is paired with non-positive
+            ``--target_songs``, or ``--pack_genre_map`` is malformed/invalid.
+    """
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    if args.strict_target and int(args.target_songs) <= 0:
+        raise ValueError("--target_songs must be > 0 when --strict_target is set")
     sources = corpus_manifest.parse_source_specs(args.sources)
     genre_map: dict[str, str] | None = None
     if str(args.pack_genre_map).strip():
@@ -96,14 +119,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(corpus_manifest.format_quota_dashboard(dashboard))
 
-    if str(args.output_manifest).strip():
-        out_p = pathlib.Path(args.output_manifest)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     if str(args.report_json).strip():
         rep_p = pathlib.Path(args.report_json)
         rep_p.parent.mkdir(parents=True, exist_ok=True)
         rep_p.write_text(
             json.dumps(dataclasses.asdict(dashboard), indent=2), encoding="utf-8"
         )
+    if args.strict_target and dashboard.train_songs < dashboard.target_songs:
+        deficit = dashboard.target_songs - dashboard.train_songs
+        out_str = str(args.output_manifest).strip()
+        stale_note = (
+            f" Existing file at {out_str} was left untouched and may be stale."
+            if out_str and pathlib.Path(out_str).exists()
+            else ""
+        )
+        print(
+            f"[ERROR] --strict_target failed: train_songs={dashboard.train_songs:,} "
+            f"< target_songs={dashboard.target_songs:,} (deficit={deficit:,}). "
+            f"Skipping --output_manifest write.{stale_note}",
+            file=sys.stderr,
+        )
+        return 2
+    if str(args.output_manifest).strip():
+        out_p = pathlib.Path(args.output_manifest)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return 0

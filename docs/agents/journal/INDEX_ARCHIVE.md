@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-05](2026-12-27/JRN-20261227-05.md) | 2026-12-27 15:52:00 | steering | Fix Desktop Studio walkthrough state awareness, Models false affordances, plain-English copy, header version/update check, and web-ui-design preview gate |
 | [JRN-20261227-04](2026-12-27/JRN-20261227-04.md) | 2026-12-27 13:31:00 | steering | Audit and close Modal GPU image, OTA sync, and backbone preloading gaps with mechanical pyproject desktop-dep parity test |
 | [JRN-20261227-03](2026-12-27/JRN-20261227-03.md) | 2026-12-27 13:06:04 | steering | Block vacuous 0-activation and noise-sculpted post-processing heuristics via candidate_gate.py --postproc-heuristic and research-session-workflow anti-rule-creep ban |
 | [JRN-20261227-02](2026-12-27/JRN-20261227-02.md) | 2026-12-27 12:17:00 | steering | Auto-publish public GitHub weights on preset promotion, auto-pull verified presets/weights in Desktop & CLI, and fix WHATS_NEXT_QUERY_RE stop-hook double response |

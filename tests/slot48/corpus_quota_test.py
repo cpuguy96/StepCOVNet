@@ -259,6 +259,13 @@ def test_compute_and_format_quota_dashboard_all_branches() -> None:
     assert "unassigned=1(50.0%)" in formatted
     assert "Top charters (raw->weighted): alice:" in formatted
     assert "Canonical 8-feature parity: missing=" in formatted
+    assert "[QUOTA SHORTFALL] Train is 8 songs short of target (2 / 10;" in formatted
+
+    met_dash = corpus_quota.compute_quota_dashboard(recs, target_songs=2)
+    assert "[QUOTA SHORTFALL]" not in corpus_quota.format_quota_dashboard(met_dash)
+
+    no_tgt_dash = corpus_quota.compute_quota_dashboard(recs, target_songs=0)
+    assert "[QUOTA SHORTFALL]" not in corpus_quota.format_quota_dashboard(no_tgt_dash)
 
     empty_dash = corpus_quota.compute_quota_dashboard([], checked_features=True)
     assert empty_dash.train_songs == 0
