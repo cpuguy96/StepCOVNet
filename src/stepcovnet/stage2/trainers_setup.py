@@ -20,6 +20,7 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.core import ood_firewall
 from stepcovnet.stage2 import aleatoric_kd, config, constants, datasets, models
+from stepcovnet.stage2.models import factory as model_factory
 
 
 def iter_prefetched_batches(
@@ -504,7 +505,7 @@ def save_resume_checkpoint(
         if use_dual_ema:
             resume_payload["best_ema_val_loss"] = best_ema_val_loss
             resume_payload["best_ema_val_acc"] = best_ema_val_acc
-    torch.save(resume_payload, resume_path)
+    model_factory.atomic_torch_save(resume_payload, resume_path)
     del resume_payload
     gc.collect()
 

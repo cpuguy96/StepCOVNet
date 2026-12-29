@@ -153,6 +153,30 @@ class SelectionModelsFactoryCheckpointTest(unittest.TestCase):
             )
             self.assertEqual(extra_empty, {})
 
+    def test_atomic_torch_save_cleans_tmp_on_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            dst = root / "nested" / "ckpt.pt"
+            factory.atomic_torch_save({"k": 1}, dst)
+            self.assertEqual(torch.load(dst, weights_only=True), {"k": 1})
+            self.assertEqual(list(dst.parent.glob("*.tmp")), [])
+
+            with (
+                mock.patch.object(
+                    pathlib.Path,
+                    "replace",
+                    side_effect=OSError("disk full"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                factory.atomic_torch_save({"k": 2}, dst)
+            # Original intact and temp file removed cleanly.
+            self.assertEqual(torch.load(dst, weights_only=True), {"k": 1})
+            self.assertEqual(list(dst.parent.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
+import threading
 from typing import Any
 
 import torch
@@ -286,6 +288,24 @@ def build_selection_model(
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")
 
 
+def atomic_torch_save(payload: Any, path: str | pathlib.Path) -> None:
+    """Atomically save a PyTorch payload via same-directory temp file + ``os.replace``.
+
+    Args:
+        payload: Object accepted by ``torch.save``.
+        path: Destination checkpoint path.
+    """
+    out = pathlib.Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        torch.save(payload, tmp)
+        tmp.replace(out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def save_selection_checkpoint(
     model: nn.Module,
     experiment: config.SelectionExperimentConfig,
@@ -311,7 +331,7 @@ def save_selection_checkpoint(
     }
     if extra:
         payload["extra"] = dict(extra)
-    torch.save(payload, out)
+    atomic_torch_save(payload, out)
 
 
 def is_selection_checkpoint(path: str | pathlib.Path) -> bool:

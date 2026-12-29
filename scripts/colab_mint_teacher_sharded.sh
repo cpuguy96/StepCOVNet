@@ -42,6 +42,9 @@ DDCL_TARGET_STEPS="0"
 TOP_K="64"
 SESSION_PREFIX="kdshard"
 LOG_DIR=""
+SHARD_DIR=""
+RESUME_SHARDS="0"
+KEEP_SHARDS="0"
 KEEP_SESSIONS="0"
 REUSE_SESSIONS="0"
 REMOTE="${COLAB_RCLONE_REMOTE:-gdrive}"
@@ -66,6 +69,7 @@ Usage:
     [--lanes L4,T4] \
     [--batch-size 32] [--ddcl-batch-size 1024] [--ddcl-target-steps 0] \
     [--top-k 64] [--session-prefix kdshard] [--log-dir <dir>] \
+    [--shard-dir <dir>] [--resume] [--keep-shards] \
     [--keep] [--reuse-session]
 
 Manifest JSON schema:
@@ -91,6 +95,9 @@ while [[ $# -gt 0 ]]; do
     --top-k) TOP_K="$2"; shift 2 ;;
     --session-prefix) SESSION_PREFIX="$2"; shift 2 ;;
     --log-dir) LOG_DIR="$2"; shift 2 ;;
+    --shard-dir) SHARD_DIR="$2"; shift 2 ;;
+    --resume) RESUME_SHARDS="1"; shift ;;
+    --keep-shards) KEEP_SHARDS="1"; shift ;;
     --keep) KEEP_SESSIONS="1"; shift ;;
     --reuse-session) REUSE_SESSIONS="1"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -116,6 +123,34 @@ RCLONE="$(find_bin rclone)"
 if [[ -n "$LOG_DIR" ]]; then
   mkdir -p "$LOG_DIR"
 fi
+if [[ -z "$SHARD_DIR" ]]; then
+  SHARD_DIR="${OUTPUT%.npz}_shards"
+fi
+"$PYTHON_BIN" - "$SHARD_DIR" "$OUTPUT" "$OUTPUT_JSON" "$HOME" "$REPO_ROOT" <<'PYEOF'
+import os, pathlib, sys
+
+shard_raw, out_raw, out_json_raw, home_raw, repo_raw = sys.argv[1:6]
+if not shard_raw or shard_raw in {".", "..", "/"}:
+    raise SystemExit(f"ERROR: unsafe --shard-dir '{shard_raw}'.")
+shard_p = pathlib.Path(os.path.realpath(shard_raw))
+if shard_p == pathlib.Path(shard_p.anchor):
+    raise SystemExit(f"ERROR: --shard-dir cannot be filesystem root '{shard_raw}'.")
+for label, forbidden in (
+    ("HOME", pathlib.Path(os.path.realpath(home_raw))),
+    ("REPO_ROOT", pathlib.Path(os.path.realpath(repo_raw))),
+):
+    if shard_p == forbidden:
+        raise SystemExit(f"ERROR: --shard-dir cannot be {label} ('{shard_p}').")
+for target_raw, label in ((out_raw, "--output"), (out_json_raw, "--output-json")):
+    if not target_raw:
+        continue
+    target_p = pathlib.Path(os.path.realpath(target_raw))
+    if shard_p == target_p or shard_p in target_p.parents:
+        raise SystemExit(
+            f"ERROR: --shard-dir ('{shard_p}') cannot equal or be an ancestor of {label} ('{target_p}')."
+        )
+PYEOF
+mkdir -p "$SHARD_DIR"
 
 T_ALL_START="$(date +%s)"
 PIDS=()
@@ -289,15 +324,28 @@ PYEOF
 run_lane_shard() {
   local shard_idx="$1"
   local lane="$2"
+  local shard_hash="$3"
+  local shard_npz="${SHARD_DIR}/shard_${shard_idx}.npz"
+  local shard_json="${SHARD_DIR}/shard_${shard_idx}.json"
+  local shard_meta="${SHARD_DIR}/shard_${shard_idx}.meta.json"
   local session="${SESSION_PREFIX}-${lane,,}"
   mkdir -p "$COLAB_STATE_DIR_NORM"
   local state_cfg="${COLAB_STATE_DIR_NORM}/${session}.json"
   local colab_cmd=("$COLAB" --auth oauth2 --config "$state_cfg")
   local lane_manifest="$TMPD/manifest_${shard_idx}.json"
 
+  local tmp_npz="${shard_npz}.tmp.${BASHPID:-$$}"
+  local tmp_json="${shard_json}.tmp.${BASHPID:-$$}"
+  local tmp_meta="${shard_meta}.tmp.${BASHPID:-$$}"
+  local lane_ok=0
+
   cleanup_lane() {
     local rc=$?
     trap - EXIT INT TERM
+    if [[ "$rc" -eq 0 && "$lane_ok" != "1" ]]; then
+      rc=1
+    fi
+    rm -f "$tmp_npz" "$tmp_json" "$tmp_meta"
     if [[ "$KEEP_SESSIONS" != "1" ]]; then
       "${colab_cmd[@]}" stop -s "$session" >/dev/null 2>&1 || true
       rm -f "$state_cfg"
@@ -720,11 +768,143 @@ PYEOF
   done
   t_compute_end="$(date +%s)"
 
-  timeout 900 "${colab_cmd[@]}" download -s "$session" /content/shard.npz "$TMPD/shard_${shard_idx}.npz"
-  timeout 60 "${colab_cmd[@]}" download -s "$session" /content/shard.json "$TMPD/shard_${shard_idx}.json"
+  rm -f "$tmp_npz" "$tmp_json" "$tmp_meta"
+  if ! timeout 900 "${colab_cmd[@]}" download -s "$session" /content/shard.npz "$tmp_npz"; then
+    rm -f "$tmp_npz" "$tmp_json" "$tmp_meta"
+    return 1
+  fi
+  if ! timeout 60 "${colab_cmd[@]}" download -s "$session" /content/shard.json "$tmp_json"; then
+    rm -f "$tmp_npz" "$tmp_json" "$tmp_meta"
+    return 1
+  fi
+  if ! validate_shard_files "$tmp_npz" "$tmp_json" "" "$shard_hash" "0" "$tmp_meta"; then
+    echo "[sharded-kd][$lane] ERROR: downloaded shard_${shard_idx} failed integrity validation; removing temp files." >&2
+    rm -f "$tmp_npz" "$tmp_json" "$tmp_meta"
+    return 1
+  fi
+  mv -f "$tmp_npz" "$shard_npz"
+  mv -f "$tmp_json" "$shard_json"
+  mv -f "$tmp_meta" "$shard_meta"
+  lane_ok=1
   t_dl_end="$(date +%s)"
   echo "[sharded-kd][$lane] Timing: setup=$((t_setup_end - t_lane_start))s, compute=$((t_compute_end - t_setup_end))s, download=$((t_dl_end - t_compute_end))s, total=$((t_dl_end - t_lane_start))s"
-  echo "[sharded-kd][$lane] Downloaded shard_${shard_idx}.npz"
+  echo "[sharded-kd][$lane] Downloaded & verified ${shard_npz}"
+}
+
+validate_shard_files() {
+  local npz_path="$1"
+  local json_path="$2"
+  local meta_path="$3"
+  local expected_hash="$4"
+  local require_meta="$5"
+  local write_meta_path="${6:-}"
+  "$PYTHON_BIN" - "$npz_path" "$json_path" "$meta_path" "$expected_hash" "$require_meta" "$write_meta_path" <<'PYEOF'
+import hashlib, json, pathlib, sys, zipfile
+import numpy as np
+
+npz_p = pathlib.Path(sys.argv[1])
+json_p = pathlib.Path(sys.argv[2])
+meta_p = pathlib.Path(sys.argv[3]) if sys.argv[3] else None
+expected_hash = sys.argv[4]
+require_meta = sys.argv[5] == "1"
+write_meta_p = pathlib.Path(sys.argv[6]) if sys.argv[6] else None
+
+if not npz_p.is_file() or npz_p.stat().st_size == 0:
+    print(f"missing or empty npz: {npz_p}", file=sys.stderr)
+    raise SystemExit(1)
+if not json_p.is_file() or json_p.stat().st_size == 0:
+    print(f"missing or empty json: {json_p}", file=sys.stderr)
+    raise SystemExit(1)
+if require_meta:
+    if meta_p is None or not meta_p.is_file():
+        print(f"missing shard meta sidecar: {meta_p}", file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        side = json.loads(meta_p.read_text(encoding="utf-8"))
+        if not isinstance(side, dict):
+            raise ValueError("shard meta JSON is not an object")
+    except Exception as exc:
+        print(f"invalid shard meta json: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    if str(side.get("shard_hash", "")) != expected_hash:
+        print(
+            f"shard_hash mismatch (cached={side.get('shard_hash', '')[:12]}, expected={expected_hash[:12]})",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+else:
+    side = None
+
+try:
+    summary = json.loads(json_p.read_text(encoding="utf-8"))
+    if not isinstance(summary, dict):
+        raise ValueError("summary JSON is not an object")
+except Exception as exc:
+    print(f"invalid shard summary json: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+try:
+    with zipfile.ZipFile(npz_p, "r") as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            print(f"corrupt zip member in {npz_p}: {bad}", file=sys.stderr)
+            raise SystemExit(1)
+    with np.load(npz_p, allow_pickle=False) as z:
+        files = set(z.files)
+        if "__meta__" not in files:
+            print(f"missing __meta__ key in {npz_p}", file=sys.stderr)
+            raise SystemExit(1)
+        meta = json.loads(str(z["__meta__"].item()))
+        if not isinstance(meta, dict) or meta.get("format") != "stepcovnet_teacher_kd_v1":
+            print(f"unexpected teacher bundle format in {npz_p}", file=sys.stderr)
+            raise SystemExit(1)
+        keys = meta.get("keys")
+        if not isinstance(keys, list) or not keys:
+            print(f"missing or empty keys list in {npz_p}", file=sys.stderr)
+            raise SystemExit(1)
+        n_charts = len(keys)
+        top_k = int(meta.get("top_k", 0))
+        n_classes = int(meta.get("n_classes", 256))
+        need_idx = 0 < top_k < n_classes
+        for i in range(n_charts):
+            if f"prob_{i}" not in files:
+                print(f"missing prob_{i} in {npz_p}", file=sys.stderr)
+                raise SystemExit(1)
+            if need_idx and f"idx_{i}" not in files:
+                print(f"missing idx_{i} in {npz_p}", file=sys.stderr)
+                raise SystemExit(1)
+        if "n_charts" in summary and int(summary["n_charts"]) != n_charts:
+            print(
+                f"summary n_charts mismatch ({summary['n_charts']} != {n_charts})",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if side is not None and "n_charts" in side and int(side["n_charts"]) != n_charts:
+            print(
+                f"meta n_charts mismatch ({side['n_charts']} != {n_charts})",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        keys_sha = hashlib.sha256(
+            json.dumps(keys, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if side is not None and side.get("keys_sha256") != keys_sha:
+            print("meta keys_sha256 missing or mismatch", file=sys.stderr)
+            raise SystemExit(1)
+except Exception as exc:
+    print(f"failed reading shard npz {npz_p}: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+if write_meta_p is not None:
+    payload = {
+        "shard_hash": expected_hash,
+        "n_charts": n_charts,
+        "keys_sha256": keys_sha,
+        "top_k": top_k,
+    }
+    write_meta_p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+print(f"{n_charts}")
+PYEOF
 }
 
 N_SHARDS="$("$PYTHON_BIN" - "$PLAN_JSON" <<'PYEOF'
@@ -737,17 +917,102 @@ if [[ "$N_SHARDS" -eq 1 ]]; then
   SHARD_TOP_K="$TOP_K"
 fi
 
+# Compute deterministic per-shard hashes (excluding runtime-only batch sizes) and persist plan.json.
+SHARD_HASHES_STR="$("$PYTHON_BIN" - "$PLAN_JSON" "$SHARD_TOP_K" "$SHARD_DIR/plan.json" "$REPO_ROOT" <<'PYEOF'
+import hashlib, json, os, pathlib, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+shard_top_k = int(sys.argv[2])
+out_path = pathlib.Path(sys.argv[3])
+repo_root = pathlib.Path(sys.argv[4])
+ds_cfg_raw = str(plan["dataset_config"])
+ds_cfg_sha256 = ""
+ds_cfg_path = pathlib.Path(ds_cfg_raw)
+candidates = (
+    (ds_cfg_path,)
+    if ds_cfg_path.is_absolute()
+    else (repo_root / ds_cfg_path, ds_cfg_path)
+)
+for cand in candidates:
+    if cand.is_file():
+        ds_cfg_sha256 = hashlib.sha256(cand.read_bytes()).hexdigest()
+        break
+hashes = []
+for idx, shard in enumerate(plan["shards"]):
+    canonical = {
+        "dataset_config": ds_cfg_raw,
+        "dataset_config_sha256": ds_cfg_sha256,
+        "archives": [
+            {
+                "name": str(a["name"]),
+                "id": str(a["id"]),
+                "size": int(a["size"]),
+                "mtime": str(a.get("mtime", "")),
+            }
+            for a in plan["archives"]
+        ],
+        "shard_idx": idx,
+        "lane": str(shard["lane"]),
+        "shard_top_k": shard_top_k,
+        "checkpoints": [
+            {
+                "rel_path": str(c["rel_path"]),
+                "weight": float(c["weight"]),
+                "id": str(c["id"]),
+                "size": int(c["size"]),
+            }
+            for c in shard["checkpoints"]
+        ],
+    }
+    digest = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    hashes.append(digest)
+plan_persisted = dict(plan)
+plan_persisted["dataset_config_sha256"] = ds_cfg_sha256
+plan_persisted["shard_top_k"] = shard_top_k
+plan_persisted["shard_hashes"] = hashes
+tmp = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+tmp.write_text(json.dumps(plan_persisted, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp, out_path)
+print(" ".join(hashes))
+PYEOF
+)"
+read -r -a SHARD_HASHES <<< "$SHARD_HASHES_STR"
+
 PIDS=()
+LAUNCHED_INDICES=()
+SKIPPED_COUNT=0
 for ((i=0; i<N_SHARDS; i++)); do
   LANE_I="$("$PYTHON_BIN" - "$PLAN_JSON" "$i" <<'PYEOF'
 import json, sys
 print(json.load(open(sys.argv[1]))["shards"][int(sys.argv[2])]["lane"])
 PYEOF
 )"
+  SHARD_HASH_I="${SHARD_HASHES[$i]}"
+  SHARD_NPZ_I="${SHARD_DIR}/shard_${i}.npz"
+  SHARD_JSON_I="${SHARD_DIR}/shard_${i}.json"
+  SHARD_META_I="${SHARD_DIR}/shard_${i}.meta.json"
+  if [[ "$RESUME_SHARDS" == "1" ]]; then
+    VALID_N=""
+    if VALID_N="$(validate_shard_files "$SHARD_NPZ_I" "$SHARD_JSON_I" "$SHARD_META_I" "$SHARD_HASH_I" "1" 2>"$TMPD/val_${i}.err")"; then
+      echo "[sharded-kd][$LANE_I] Reusing validated ${SHARD_NPZ_I} (${VALID_N} charts, hash=${SHARD_HASH_I:0:12}) — skipping VM launch."
+      SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+      continue
+    elif [[ -f "$SHARD_NPZ_I" || -f "$SHARD_JSON_I" || -f "$SHARD_META_I" ]]; then
+      echo "[sharded-kd][$LANE_I] Cached shard_${i} invalid ($(tr '\n' ' ' < "$TMPD/val_${i}.err")); re-running shard." >&2
+    fi
+  elif [[ -f "$SHARD_NPZ_I" || -f "$SHARD_JSON_I" || -f "$SHARD_META_I" ]]; then
+    echo "[sharded-kd][$LANE_I] Existing shard_${i} found in ${SHARD_DIR}; re-minting (pass --resume to reuse validated shards)."
+  fi
   printf '%s\n' "${SESSION_PREFIX}-${LANE_I,,}" >> "$SPAWNED_SESSIONS_FILE"
-  run_lane_shard "$i" "$LANE_I" &
+  run_lane_shard "$i" "$LANE_I" "$SHARD_HASH_I" &
   PIDS+=("$!")
+  LAUNCHED_INDICES+=("$i")
 done
+
+if [[ "$SKIPPED_COUNT" -gt 0 ]]; then
+  echo "[sharded-kd] Reused ${SKIPPED_COUNT}/${N_SHARDS} completed shard(s) from ${SHARD_DIR}"
+fi
 
 FAIL_COUNT=0
 for pid in "${PIDS[@]}"; do
@@ -756,7 +1021,46 @@ for pid in "${PIDS[@]}"; do
   fi
 done
 if [[ "$FAIL_COUNT" -gt 0 ]]; then
+  PRESERVED=0
+  for ((i=0; i<N_SHARDS; i++)); do
+    if validate_shard_files "${SHARD_DIR}/shard_${i}.npz" "${SHARD_DIR}/shard_${i}.json" "${SHARD_DIR}/shard_${i}.meta.json" "${SHARD_HASHES[$i]}" "1" >/dev/null 2>&1; then
+      PRESERVED=$((PRESERVED + 1))
+    fi
+  done
+  RESUME_CMD="bash scripts/colab_mint_teacher_sharded.sh --manifest $(printf '%q' "$MANIFEST") --output $(printf '%q' "$OUTPUT") --lanes $(printf '%q' "$LANES") --shard-dir $(printf '%q' "$SHARD_DIR") --resume"
+  if [[ -n "$OUTPUT_JSON" ]]; then
+    RESUME_CMD+=" --output-json $(printf '%q' "$OUTPUT_JSON")"
+  fi
+  if [[ "$BATCH_SIZE" != "32" ]]; then
+    RESUME_CMD+=" --batch-size $(printf '%q' "$BATCH_SIZE")"
+  fi
+  if [[ "$DDCL_BATCH_SIZE" != "1024" ]]; then
+    RESUME_CMD+=" --ddcl-batch-size $(printf '%q' "$DDCL_BATCH_SIZE")"
+  fi
+  if [[ "$DDCL_TARGET_STEPS" != "0" ]]; then
+    RESUME_CMD+=" --ddcl-target-steps $(printf '%q' "$DDCL_TARGET_STEPS")"
+  fi
+  if [[ "$TOP_K" != "64" ]]; then
+    RESUME_CMD+=" --top-k $(printf '%q' "$TOP_K")"
+  fi
+  if [[ "$SESSION_PREFIX" != "kdshard" ]]; then
+    RESUME_CMD+=" --session-prefix $(printf '%q' "$SESSION_PREFIX")"
+  fi
+  if [[ -n "$LOG_DIR" ]]; then
+    RESUME_CMD+=" --log-dir $(printf '%q' "$LOG_DIR")"
+  fi
+  if [[ "$KEEP_SHARDS" == "1" ]]; then
+    RESUME_CMD+=" --keep-shards"
+  fi
+  if [[ "$KEEP_SESSIONS" == "1" ]]; then
+    RESUME_CMD+=" --keep"
+  fi
+  if [[ "$REUSE_SESSIONS" == "1" ]]; then
+    RESUME_CMD+=" --reuse-session"
+  fi
   echo "[sharded-kd] ERROR: ${FAIL_COUNT}/${N_SHARDS} shard(s) failed; aborting before copy/merge." >&2
+  echo "[sharded-kd] Preserved ${PRESERVED}/${N_SHARDS} completed shard(s) in: ${SHARD_DIR}" >&2
+  echo "[sharded-kd] Resume with: ${RESUME_CMD}" >&2
   exit 1
 fi
 
@@ -766,9 +1070,11 @@ if [[ -n "$OUTPUT_JSON" ]]; then
 fi
 
 if [[ "$N_SHARDS" -eq 1 ]]; then
-  cp "$TMPD/shard_0.npz" "$OUTPUT"
+  cp "${SHARD_DIR}/shard_0.npz" "${OUTPUT}.tmp.$$" || { rm -f "${OUTPUT}.tmp.$$"; exit 1; }
+  mv -f "${OUTPUT}.tmp.$$" "$OUTPUT" || { rm -f "${OUTPUT}.tmp.$$"; exit 1; }
   if [[ -n "$OUTPUT_JSON" ]]; then
-    cp "$TMPD/shard_0.json" "$OUTPUT_JSON"
+    cp "${SHARD_DIR}/shard_0.json" "${OUTPUT_JSON}.tmp.$$" || { rm -f "${OUTPUT_JSON}.tmp.$$"; exit 1; }
+    mv -f "${OUTPUT_JSON}.tmp.$$" "$OUTPUT_JSON" || { rm -f "${OUTPUT_JSON}.tmp.$$"; exit 1; }
   fi
   T_ALL_END="$(date +%s)"
   echo "[sharded-kd] Single-shard direct copy -> $OUTPUT (total elapsed=$((T_ALL_END - T_ALL_START))s)"
@@ -778,18 +1084,12 @@ import json, sys
 print(json.load(open(sys.argv[1]))["dataset_config"])
 PYEOF
 )"
-  read -r -a SHARD_NPZS <<< "$("$PYTHON_BIN" - "$N_SHARDS" "$TMPD" <<'PYEOF'
-import sys
-n, d = int(sys.argv[1]), sys.argv[2]
-print(" ".join(f"{d}/shard_{i}.npz" for i in range(n)))
-PYEOF
-)"
-  read -r -a SHARD_JSONS <<< "$("$PYTHON_BIN" - "$N_SHARDS" "$TMPD" <<'PYEOF'
-import sys
-n, d = int(sys.argv[1]), sys.argv[2]
-print(" ".join(f"{d}/shard_{i}.json" for i in range(n)))
-PYEOF
-)"
+  SHARD_NPZS=()
+  SHARD_JSONS=()
+  for ((i=0; i<N_SHARDS; i++)); do
+    SHARD_NPZS+=("${SHARD_DIR}/shard_${i}.npz")
+    SHARD_JSONS+=("${SHARD_DIR}/shard_${i}.json")
+  done
   read -r -a SHARD_WTS <<< "$("$PYTHON_BIN" - "$PLAN_JSON" <<'PYEOF'
 import json, sys
 plan = json.load(open(sys.argv[1]))
@@ -813,6 +1113,26 @@ PYEOF
   "$PYTHON_BIN" -u "$REPO_ROOT/scripts/cache_selection_teacher_logits.py" "${MERGE_ARGS[@]}"
   T_MERGE_END="$(date +%s)"
   echo "[sharded-kd] Merge done in $((T_MERGE_END - T_MERGE_START))s; total end-to-end elapsed=$((T_MERGE_END - T_ALL_START))s"
+fi
+if [[ "$KEEP_SHARDS" == "1" ]]; then
+  echo "[sharded-kd] Keeping shards in ${SHARD_DIR} (--keep-shards)."
+else
+  (
+    shopt -s nullglob
+    owned=(
+      "${SHARD_DIR}"/shard_*.npz
+      "${SHARD_DIR}"/shard_*.json
+      "${SHARD_DIR}"/shard_*.meta.json
+      "${SHARD_DIR}"/shard_*.tmp.*
+      "${SHARD_DIR}"/plan.json
+      "${SHARD_DIR}"/.plan.json.*.tmp
+    )
+    if (( ${#owned[@]} > 0 )); then
+      rm -f "${owned[@]}"
+    fi
+  )
+  rmdir "$SHARD_DIR" 2>/dev/null || true
+  echo "[sharded-kd] Cleaned up owned shard artifacts in: ${SHARD_DIR}"
 fi
 "$COLAB" --auth oauth2 sessions || true
 

@@ -25,6 +25,7 @@ from stepcovnet.stage2 import kind_planner as kp
 from stepcovnet.stage2.datasets import loader as s2_loader
 from stepcovnet.stage2.kind_planner import aug as kpa
 from stepcovnet.stage2.kind_planner import features as kpf
+from stepcovnet.stage2.models import factory as s2_factory
 
 DEFAULT_BASE_CONFIG = "configs/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleatoric_kd_jumpdrop_multigenre_l4.json"
 _LOW_VRAM_THRESHOLD_GIB = 10.0
@@ -1542,10 +1543,10 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         if cur_nll < best_val_nll:
             best_val_nll = cur_nll
             best_val_nll_ep = ep
-            torch.save(payload, out_dir / "best_ema.pt")
+            s2_factory.atomic_torch_save(payload, out_dir / "best_ema.pt")
         if v_all["kind_acc"] > best_val_kind:
             best_val_kind = v_all["kind_acc"]
-            torch.save(payload, out_dir / "best_kind_ema.pt")
+            s2_factory.atomic_torch_save(payload, out_dir / "best_kind_ema.pt")
         if early_stop_patience > 0:
             if cur_nll < es_best_nll - early_stop_min_delta:
                 es_best_nll = cur_nll

@@ -12,6 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
+#     [--sync-checkpoints-every N] [--resume-from-drive] \
 #     [--provision-timeout SEC] [--decimate-ssl N] [--standard-mem] [--fallback-standard-mem] [--no-compile] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
 #
 # Notes:
@@ -21,6 +22,10 @@
 #     NEVER leave this machine).
 #   - Training runs detached inside the Colab VM and is polled with automatic WebSocket retries,
 #     so transient network/WebSocket drops never abort training.
+#   - During training, resume/best checkpoints + train.log sync periodically Colab -> Drive
+#     (--sync-checkpoints-every N, default 1; 0 disables; COLAB_SYNC_CHECKPOINTS_INTERVAL_S=600)
+#     and --resume-from-drive (or --resume in --extra-args) hydrates existing Drive checkpoints
+#     before launch on a fresh VM.
 #   - Best checkpoints + logs are archived automatically to MyDrive/StepCOVNet/runs/<run-name>/
 #     before the VM stops (--archive-models=best by default; pull locally anytime with
 #     `bash scripts/colab_sync.sh pull-runs <run-name>`).
@@ -66,6 +71,9 @@ KEEP_SESSION="0"
 IDLE_TIMEOUT_MIN="${COLAB_IDLE_TIMEOUT_MIN:-0}"
 DOWNLOAD_ALL="0"
 ARCHIVE_MODELS="best"
+SYNC_CHECKPOINTS_EVERY="${COLAB_SYNC_CHECKPOINTS_EVERY:-1}"
+SYNC_CHECKPOINTS_INTERVAL_S="${COLAB_SYNC_CHECKPOINTS_INTERVAL_S:-600}"
+RESUME_FROM_DRIVE="${COLAB_RESUME_FROM_DRIVE:-0}"
 HIGH_MEM="${COLAB_HIGH_MEM:-1}"
 HIGH_MEM_EXPLICIT="0"
 FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"
@@ -98,6 +106,8 @@ while [[ $# -gt 0 ]]; do
     --extra-args) EXTRA_ARGS="$2"; shift 2 ;;
     --eval-cmd) EVAL_CMD="$2"; shift 2 ;;
     --archive-models) ARCHIVE_MODELS="$2"; shift 2 ;;
+    --sync-checkpoints-every) SYNC_CHECKPOINTS_EVERY="$2"; shift 2 ;;
+    --resume-from-drive) RESUME_FROM_DRIVE="1"; shift ;;
     --provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;
     --decimate-ssl) DECIMATE_SSL="$2"; shift 2 ;;
     --reuse-session) REUSE_SESSION="1"; shift ;;
@@ -111,7 +121,7 @@ while [[ $# -gt 0 ]]; do
     --attach) ATTACH_ONLY="1"; shift ;;
     --max-poll-seconds) MAX_POLL_SECONDS="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,28p' "$0"
+      sed -n '2,33p' "$0"
       exit 0
       ;;
     *)
@@ -134,6 +144,16 @@ if ! [[ "$IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
   echo "ERROR: --idle-timeout must be a non-negative integer in minutes (got: $IDLE_TIMEOUT_MIN)" >&2
   exit 1
 fi
+if ! [[ "$SYNC_CHECKPOINTS_EVERY" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --sync-checkpoints-every must be a non-negative integer (got: $SYNC_CHECKPOINTS_EVERY)" >&2
+  exit 1
+fi
+SYNC_CHECKPOINTS_EVERY="$(( 10#$SYNC_CHECKPOINTS_EVERY ))"
+if ! [[ "$SYNC_CHECKPOINTS_INTERVAL_S" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: COLAB_SYNC_CHECKPOINTS_INTERVAL_S must be a non-negative integer in seconds (got: $SYNC_CHECKPOINTS_INTERVAL_S)" >&2
+  exit 1
+fi
+SYNC_CHECKPOINTS_INTERVAL_S="$(( 10#$SYNC_CHECKPOINTS_INTERVAL_S ))"
 if [[ ! "$DECIMATE_SSL" =~ ^[1-9][0-9]*$ ]]; then
   echo "ERROR: --decimate-ssl / COLAB_DECIMATE_SSL must be a positive integer (got '$DECIMATE_SSL')." >&2
   exit 2
@@ -352,9 +372,14 @@ COLAB_GLOBAL=(--auth "${COLAB_AUTH:-oauth2}" --config "$COLAB_STATE_CONFIG")
 SESSION_SLUG="$(printf '%s' "$SESSION" | tr -c 'A-Za-z0-9_-' '_')"
 STATE_HASH="$(printf '%s|%s' "${COLAB_STATE_CONFIG:-default}" "$SESSION" | cksum | awk '{print $1}')"
 REAPER_KEY="${SESSION_SLUG}_${STATE_HASH}"
-REAPER_PID_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.pid"
-REAPER_TOKEN_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.token"
-REAPER_LOG_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.log"
+if [[ "$COLAB_STATE_CONFIG_EXPLICIT" == "1" ]]; then
+  REAPER_DIR="$(dirname -- "$COLAB_STATE_CONFIG")/reapers"
+else
+  REAPER_DIR="${COLAB_STATE_DIR_NORM}/reapers"
+fi
+REAPER_PID_FILE="${REAPER_DIR}/colab_idle_reaper_${REAPER_KEY}.pid"
+REAPER_TOKEN_FILE="${REAPER_DIR}/colab_idle_reaper_${REAPER_KEY}.token"
+REAPER_LOG_FILE="${REAPER_DIR}/colab_idle_reaper_${REAPER_KEY}.log"
 
 cancel_idle_reaper() {
   rm -f "$REAPER_TOKEN_FILE"
@@ -473,6 +498,9 @@ PYEOF
       echo "[colab-remote] ERROR: non-retryable preflight failure (rc=2)." >&2
       return 2
     fi
+    if [[ "$rc" -eq 41 || "$rc" -eq 42 ]]; then
+      return "$rc"
+    fi
     if [[ "$attempt" -ge "$max_attempts" ]]; then
       echo "[colab-remote] ERROR: colab exec failed after ${max_attempts} attempts (rc=${rc})." >&2
       return "$rc"
@@ -529,6 +557,67 @@ on_signal() {
 trap cleanup EXIT
 trap on_signal TERM INT
 
+# Shared OAuth access token reader (used by dataset streaming, resume hydration, and Drive sync).
+read_rclone_access_token() {
+  local min_ttl_sec="${1:-${COLAB_MIN_TOKEN_TTL_SEC:-1800}}"
+  local force_refresh="${2:-0}"
+  python3 - "$REMOTE" "$RCLONE" "$TMPD" "$min_ttl_sec" "$force_refresh" <<'PYEOF'
+import configparser, datetime, json, os, pathlib, re, subprocess, sys
+remote, rclone_bin, tmpd, min_ttl_sec, force_refresh = (
+    sys.argv[1],
+    sys.argv[2],
+    sys.argv[3],
+    int(sys.argv[4]),
+    sys.argv[5] == "1",
+)
+conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
+c = configparser.ConfigParser()
+c.read(conf)
+tok = json.loads(c[remote]["token"])
+access_token = str(tok.get("access_token", ""))
+expiry_raw = str(tok.get("expiry", "")).strip()
+needs_refresh = force_refresh
+if not needs_refresh and expiry_raw:
+    try:
+        # Go's RFC3339Nano emits 7-9 fractional digits (e.g. .14685147-06:00),
+        # which raises ValueError in Python's datetime.fromisoformat.
+        norm_exp = re.sub(r"(\.\d{6})\d+", r"\1", expiry_raw.replace("Z", "+00:00"))
+        exp_dt = datetime.datetime.fromisoformat(norm_exp)
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+        remaining = (exp_dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        if remaining < min_ttl_sec:
+            needs_refresh = True
+    except ValueError:
+        needs_refresh = True
+if needs_refresh:
+    tmp_conf = pathlib.Path(tmpd) / "rclone_refresh.conf"
+    tok_expired = dict(tok)
+    tok_expired["expiry"] = "2000-01-01T00:00:00Z"
+    c[remote]["token"] = json.dumps(tok_expired)
+    with tmp_conf.open("w", encoding="utf-8") as handle:
+        c.write(handle)
+    os.chmod(tmp_conf, 0o600)
+    try:
+        res = subprocess.run(
+            [rclone_bin, "--config", str(tmp_conf), "lsd", f"{remote}:"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+        if res.returncode == 0:
+            c2 = configparser.ConfigParser()
+            c2.read(tmp_conf)
+            refreshed = str(json.loads(c2[remote]["token"]).get("access_token", ""))
+            if refreshed:
+                access_token = refreshed
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+print(access_token, end="")
+PYEOF
+}
+
 if [[ "$ATTACH_ONLY" == "0" ]]; then
 if [[ -n "$CONFIG_PATH" && -f "$REPO_ROOT/$CONFIG_PATH" && -f "$REPO_ROOT/scripts/audit_config_vs_champion.py" ]]; then
   _audit_args=("$REPO_ROOT/scripts/audit_config_vs_champion.py" "$REPO_ROOT/$CONFIG_PATH")
@@ -543,7 +632,7 @@ LSJSON_OUT="$TMPD/rclone_lsjson.json"
 LSJSON_ERR="$TMPD/rclone_lsjson.err"
 if [[ -n "$DATASETS" ]]; then
   (
-    "$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives" >"$LSJSON_OUT" 2>"$LSJSON_ERR"
+    timeout 30 "$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives" >"$LSJSON_OUT" 2>"$LSJSON_ERR"
   ) &
   LSJSON_PID=$!
 fi
@@ -684,59 +773,9 @@ tar -czf "$CODE_TAR" -C "$REPO_ROOT" \
 timeout 60 "$COLAB" "${COLAB_GLOBAL[@]}" upload -s "$SESSION" "$CODE_TAR" /content/code.tar.gz
 
 # 3. Resolve dataset archive IDs (overlapping with VM setup above) & bootstrap + launch in 1 exec
-read_rclone_access_token() {
-  local min_ttl_sec="${1:-${COLAB_MIN_TOKEN_TTL_SEC:-1800}}"
-  python3 - "$REMOTE" "$RCLONE" "$TMPD" "$min_ttl_sec" <<'PYEOF'
-import configparser, datetime, json, os, pathlib, re, subprocess, sys
-remote, rclone_bin, tmpd, min_ttl_sec = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
-c = configparser.ConfigParser()
-c.read(conf)
-tok = json.loads(c[remote]["token"])
-access_token = str(tok.get("access_token", ""))
-expiry_raw = str(tok.get("expiry", "")).strip()
-needs_refresh = False
-if expiry_raw:
-    try:
-        # Go's RFC3339Nano emits 7-9 fractional digits (e.g. .14685147-06:00),
-        # which raises ValueError in Python's datetime.fromisoformat.
-        norm_exp = re.sub(r"(\.\d{6})\d+", r"\1", expiry_raw.replace("Z", "+00:00"))
-        exp_dt = datetime.datetime.fromisoformat(norm_exp)
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
-        remaining = (exp_dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
-        if remaining < min_ttl_sec:
-            needs_refresh = True
-    except ValueError:
-        needs_refresh = True
-if needs_refresh:
-    tmp_conf = pathlib.Path(tmpd) / "rclone_refresh.conf"
-    tok_expired = dict(tok)
-    tok_expired["expiry"] = "2000-01-01T00:00:00Z"
-    c[remote]["token"] = json.dumps(tok_expired)
-    with tmp_conf.open("w", encoding="utf-8") as handle:
-        c.write(handle)
-    os.chmod(tmp_conf, 0o600)
-    try:
-        res = subprocess.run(
-            [rclone_bin, "--config", str(tmp_conf), "lsd", f"{remote}:"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if res.returncode == 0:
-            c2 = configparser.ConfigParser()
-            c2.read(tmp_conf)
-            refreshed = str(json.loads(c2[remote]["token"]).get("access_token", ""))
-            if refreshed:
-                access_token = refreshed
-    except OSError:
-        pass
-print(access_token, end="")
-PYEOF
-}
 ACCESS_TOKEN=""
 ARCHIVE_SPECS="[]"
+RESUME_SPECS="[]"
 BOOTSTRAP_HARD_TIMEOUT="780"
 if [[ -n "$DATASETS" ]]; then
   local lsjson_rc=0
@@ -807,6 +846,58 @@ est = int(total_bytes / (15 * 1024 * 1024)) + 600
 print(max(780, min(7200, est)))
 PYEOF
 )"
+fi
+
+# Discover existing Drive checkpoints when --resume-from-drive or --resume is requested.
+SHOULD_CHECK_DRIVE_RESUME="$RESUME_FROM_DRIVE"
+if [[ "$SHOULD_CHECK_DRIVE_RESUME" == "0" && " $EXTRA_ARGS " =~ [[:space:]]--resume([[:space:]]|$) ]]; then
+  SHOULD_CHECK_DRIVE_RESUME="1"
+fi
+if [[ "$SHOULD_CHECK_DRIVE_RESUME" == "1" ]]; then
+  RESUME_LSJSON_OUT="$TMPD/rclone_resume_lsjson.json"
+  RESUME_LSJSON_ERR="$TMPD/rclone_resume_lsjson.err"
+  if timeout 30 "$RCLONE" lsjson --files-only -R "${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}" >"$RESUME_LSJSON_OUT" 2>"$RESUME_LSJSON_ERR"; then
+    RESUME_SPECS="$(python3 - "$RESUME_LSJSON_OUT" <<'PYEOF'
+import json, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+items = json.loads(raw) if raw else []
+exact = {"resume_state.pt", "backup_state.pt", "backup/resume.pt", "train.log"}
+model_exts = {".pt", ".pth", ".ckpt", ".safetensors"}
+selected = []
+for it in items:
+    rel = str(it.get("Path") or it.get("Name") or "").replace("\\", "/")
+    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        continue
+    name_l = pathlib.PurePosixPath(rel).name.lower()
+    if ".tmp" in name_l or name_l.endswith(".part"):
+        continue
+    ext = pathlib.PurePosixPath(rel).suffix.lower()
+    if rel in exact or ("/" not in rel and ext in model_exts and name_l.startswith("best")):
+        selected.append({
+            "rel_path": rel,
+            "id": str(it["ID"]),
+            "size": int(it.get("Size") or -1),
+            "mtime": str(it.get("ModTime") or ""),
+        })
+print(json.dumps(selected))
+PYEOF
+)"
+    if [[ "$RESUME_SPECS" != "[]" ]]; then
+      echo "[colab-remote] Found Drive checkpoint(s) for runs/${RUN_NAME}/; will hydrate before launch."
+      if [[ -z "$ACCESS_TOKEN" ]]; then
+        ACCESS_TOKEN="$(read_rclone_access_token)"
+      fi
+    else
+      echo "[colab-remote] No existing Drive resume checkpoints found for runs/${RUN_NAME}/; starting fresh."
+    fi
+  else
+    if grep -Eqi "directory not found|not found|doesn't exist|object not found" "$RESUME_LSJSON_ERR" 2>/dev/null; then
+      echo "[colab-remote] No existing Drive folder runs/${RUN_NAME}/ found for resume hydration; starting fresh."
+    else
+      err_summary="$(tr '\n' ' ' < "$RESUME_LSJSON_ERR" 2>/dev/null | head -c 240)"
+      echo "[colab-remote] WARNING: Drive resume lookup failed for runs/${RUN_NAME}/ (${err_summary:-unknown error}); starting fresh." >&2
+    fi
+  fi
 fi
 
 # 4. Extract code, install editable package if needed, stream missing datasets, and launch detached training in a single round-trip
@@ -1426,20 +1517,11 @@ config_path = os.environ["STEPCOVNET_CONFIG_PATH"]
 extra_args = os.environ.get("STEPCOVNET_EXTRA_ARGS", "")
 eval_cmd = os.environ.get("STEPCOVNET_EVAL_CMD", "")
 pack_all = os.environ.get("STEPCOVNET_DOWNLOAD_ALL", "0") == "1"
+resume_from_drive = os.environ.get("STEPCOVNET_RESUME_FROM_DRIVE", "0") == "1"
+resume_specs = json.loads(os.environ.get("STEPCOVNET_RESUME_SPECS", "[]"))
 
 run_dir = pathlib.Path("/content/runs") / run_name
 run_dir.mkdir(parents=True, exist_ok=True)
-shutil.copy2(work / config_path, run_dir / "config.json")
-
-cmd = [
-    sys.executable,
-    train_script,
-    f"--config={config_path}",
-    f"--model_output_dir={run_dir}",
-]
-if extra_args.strip():
-    cmd.extend(shlex.split(extra_args))
-
 gpu = accel or "CPU"
 pid_file = run_dir / "train.pid"
 done_file = run_dir / "train.done"
@@ -1457,6 +1539,140 @@ if pid_file.exists() and not done_file.exists():
             sys.exit(0)
     except Exception:
         pass
+
+
+def _parse_rfc3339_epoch(raw: str) -> float | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        norm = re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00"))
+        dt = datetime.datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _hydrate_resume_from_drive(
+    items: list[dict[str, object]],
+    target_dir: pathlib.Path,
+    bearer_token: str,
+) -> list[str]:
+    if not items:
+        return []
+    if not bearer_token:
+        raise RuntimeError("GDRIVE_ACCESS_TOKEN missing for Drive resume hydration")
+    root = target_dir.resolve()
+    hydrated: list[str] = []
+    for it in items:
+        rel_raw = str(it.get("rel_path", "")).replace("\\", "/")
+        if not rel_raw:
+            continue
+        if rel_raw.startswith("/") or ".." in rel_raw.split("/"):
+            raise RuntimeError(f"Unsafe Drive resume path: {rel_raw!r}")
+        dst = (root / rel_raw).resolve()
+        if dst == root or root not in dst.parents:
+            raise RuntimeError(f"Unsafe Drive resume path: {rel_raw!r}")
+        expected_size = int(it.get("size", -1))
+        drive_mtime = _parse_rfc3339_epoch(str(it.get("mtime", "")))
+        if dst.is_file():
+            dst_stat = dst.stat()
+            if drive_mtime is not None and dst_stat.st_mtime >= drive_mtime:
+                print(
+                    f"[remote] Skipping Drive resume overwrite (local file is newer or equal mtime): {rel_raw}",
+                    flush=True,
+                )
+                hydrated.append(rel_raw)
+                continue
+            if drive_mtime is None and expected_size >= 0 and dst_stat.st_size == expected_size:
+                print(f"[remote] Resume file already present locally: {rel_raw} ({expected_size} bytes)", flush=True)
+                hydrated.append(rel_raw)
+                continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fid = str(it["id"])
+        url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
+        tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                req = urllib.request.Request(
+                    url, headers={"Authorization": f"Bearer {bearer_token}"}
+                )
+                total = 0
+                with urllib.request.urlopen(req, timeout=180) as resp, tmp_dst.open("wb") as out_fh:
+                    while True:
+                        chunk = resp.read(4 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        out_fh.write(chunk)
+                        total += len(chunk)
+                    out_fh.flush()
+                if expected_size >= 0 and total != expected_size:
+                    raise RuntimeError(
+                        f"Short Drive resume download for {rel_raw}: got {total} of {expected_size} bytes"
+                    )
+                os.replace(tmp_dst, dst)
+                hydrated.append(rel_raw)
+                print(
+                    f"[remote] Hydrated from Drive: {rel_raw} ({total / (1024 * 1024):.1f} MiB)",
+                    flush=True,
+                )
+                last_err = None
+                break
+            except urllib.error.HTTPError as exc:
+                tmp_dst.unlink(missing_ok=True)
+                if exc.code == 401:
+                    print(
+                        f"[remote] ERROR: Drive OAuth token expired/unauthorized (HTTP 401) downloading {rel_raw}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    raise SystemExit(41) from exc
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    raise
+                last_err = exc
+            except Exception as exc:
+                tmp_dst.unlink(missing_ok=True)
+                last_err = exc
+            if attempt < 3:
+                time.sleep(2 * (attempt + 1))
+        if last_err is not None:
+            raise RuntimeError(
+                f"Failed hydrating {rel_raw} from Drive after 4 attempts: {last_err}"
+            ) from last_err
+    return hydrated
+
+
+hydrated_files = _hydrate_resume_from_drive(resume_specs, run_dir, token)
+_RESUME_CKPT_NAMES = {"resume_state.pt", "backup/resume.pt", "backup_state.pt"}
+resumed_from_drive = any(rel in _RESUME_CKPT_NAMES for rel in hydrated_files)
+if hydrated_files:
+    print(
+        f"[remote] Hydrated {len(hydrated_files)} file(s) from Drive into {run_dir}: "
+        + ", ".join(hydrated_files),
+        flush=True,
+    )
+
+shutil.copy2(work / config_path, run_dir / "config.json")
+
+cmd = [
+    sys.executable,
+    train_script,
+    f"--config={config_path}",
+    f"--model_output_dir={run_dir}",
+]
+if extra_args.strip():
+    cmd.extend(shlex.split(extra_args))
+if (
+    resume_from_drive
+    and (run_dir / "backup" / "resume.pt").is_file()
+    and pathlib.Path(train_script).name == "train_itgpt_placement.py"
+    and "--resume" not in cmd
+):
+    cmd.append("--resume")
+    print("[remote] Auto-appended --resume for hydrated Stage-1 backup/resume.pt", flush=True)
 
 # Guard --reuse-session against interrupted unpacks or silent SSL stride mismatch.
 _check_data_dir = work / "data"
@@ -1622,9 +1838,12 @@ else:
     env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 log_path = run_dir / "train.log"
+log_mode = "a" if ({resumed_from_drive!r} and log_path.is_file() and log_path.stat().st_size > 0) else "w"
 rc = 1
 try:
-    with log_path.open("w", encoding="utf-8") as lf:
+    with log_path.open(log_mode, encoding="utf-8") as lf:
+        if log_mode == "a":
+            lf.write("\\n[remote] === Resumed run from Drive checkpoint ===\\n")
         lf.write("[remote] Running: " + " ".join(shlex.quote(c) for c in cmd) + "\\n")
         lf.flush()
         p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env)
@@ -1682,19 +1901,21 @@ print(f"[remote] Detached training launched (pid={proc.pid}) | GPU: {gpu}", flus
 PYEOF
 
 echo "[colab-remote] Bootstrapping code, datasets & detached training on '$SESSION' (timeout=${BOOTSTRAP_HARD_TIMEOUT}s)..."
-if [[ -n "$DATASETS" ]]; then
+if [[ -n "$DATASETS" || "$RESUME_SPECS" != "[]" ]]; then
   boot_rc=0
   for boot_attempt in 1 2 3; do
     if (( boot_attempt > 1 )); then
       echo "[colab-remote] Retrying bootstrap (${boot_attempt}/3) with refreshed Drive OAuth token..." >&2
-      "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
-      ACCESS_TOKEN="$(read_rclone_access_token 99999)"
+      timeout 30 "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
+      ACCESS_TOKEN="$(read_rclone_access_token 0 1)"
     fi
     boot_rc=0
     exec_timeout="$(( BOOTSTRAP_HARD_TIMEOUT > 60 ? BOOTSTRAP_HARD_TIMEOUT - 30 : BOOTSTRAP_HARD_TIMEOUT ))"
     colab_exec_retry 1 "$BOOTSTRAP_HARD_TIMEOUT" --timeout "$exec_timeout" \
       --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
       --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
+      --env "STEPCOVNET_RESUME_SPECS=${RESUME_SPECS}" \
+      --env "STEPCOVNET_RESUME_FROM_DRIVE=${RESUME_FROM_DRIVE}" \
       --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
       --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
       --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
@@ -1725,6 +1946,8 @@ if [[ -n "$DATASETS" ]]; then
 else
   colab_exec_retry 3 240 --timeout 180 \
     --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
+    --env "STEPCOVNET_RESUME_SPECS=${RESUME_SPECS}" \
+    --env "STEPCOVNET_RESUME_FROM_DRIVE=${RESUME_FROM_DRIVE}" \
     --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
     --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
     --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
@@ -1751,6 +1974,377 @@ else
   echo "[colab-remote] Attaching to running job '${RUN_NAME}' on session '${SESSION}'..."
   REMOTE_RUNNING="1"
 fi
+
+# Shared resumable Drive upload helper (reused by mid-run checkpoint sync and final Step 6 archive).
+cat > "$TMPD/upload_drive.py" <<'PYEOF'
+import concurrent.futures, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
+
+token = os.environ.pop("GDRIVE_ACCESS_TOKEN")
+folder_id = os.environ["STEPCOVNET_DRIVE_FOLDER_ID"]
+run_name = os.environ["STEPCOVNET_RUN_NAME"]
+mode = os.environ["STEPCOVNET_ARCHIVE_MODE"]
+only_files_raw = os.environ.get("STEPCOVNET_ONLY_FILES", "").strip()
+only_files = set(json.loads(only_files_raw)) if only_files_raw else None
+
+run_dir = pathlib.Path("/content/runs") / run_name
+LOG_EXTS = {".log", ".txt", ".json", ".csv", ".md"}
+MODEL_EXTS = {".pt", ".pth", ".ckpt", ".safetensors", ".npz"}
+MAX_SMALL_NPZ_BYTES = 25 * 1024 * 1024
+CHECKPOINT_SYNC_NAMES = {
+    "resume_state.pt",
+    "backup_state.pt",
+    "backup/resume.pt",
+    "best_ema.pt",
+    "best.pt",
+    "best_slot_f1.pt",
+    "train.log",
+    "eval.log",
+    "run_meta.json",
+    "config.json",
+}
+
+
+def should_upload(p: pathlib.Path, rel: str | None = None) -> bool:
+    if not p.is_file():
+        return False
+    if rel is None:
+        rel = p.name
+    name_l = p.name.lower()
+    if ".tmp" in name_l or name_l.endswith(".part"):
+        return False
+    active_only = globals().get("only_files")
+    if active_only is not None and rel not in active_only:
+        return False
+    if mode == "all":
+        return True
+    if mode == "checkpoints":
+        if rel in CHECKPOINT_SYNC_NAMES:
+            return True
+        if "/" not in rel and p.suffix.lower() in MODEL_EXTS and name_l.startswith("best"):
+            return True
+        if "/" not in rel and name_l.startswith("eval_val_") and p.suffix.lower() == ".json":
+            return True
+        return False
+    ext = p.suffix.lower()
+    if ext in LOG_EXTS:
+        return True
+    if ext == ".npz" and p.stat().st_size <= MAX_SMALL_NPZ_BYTES:
+        return True
+    if "/" not in rel and ext in MODEL_EXTS and name_l.startswith("best"):
+        return True
+    return False
+
+
+candidates: list[tuple[pathlib.Path, str]] = []
+if run_dir.is_dir():
+    for p in sorted(run_dir.iterdir()):
+        rel = p.name
+        if should_upload(p, rel):
+            candidates.append((p, rel))
+    backup_dir = run_dir / "backup"
+    if backup_dir.is_dir():
+        for p in sorted(backup_dir.iterdir()):
+            rel = f"backup/{p.name}"
+            if should_upload(p, rel):
+                candidates.append((p, rel))
+
+if not candidates:
+    print(f"[remote] No matching files to archive in {run_dir}", flush=True)
+    raise SystemExit(0)
+
+
+def _check_401(exc: urllib.error.HTTPError, context: str = "") -> None:
+    if exc.code == 401:
+        suffix = f" {context}" if context else ""
+        print(
+            f"[remote] ERROR: Drive OAuth token expired/unauthorized (HTTP 401){suffix}",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(41) from exc
+
+
+def _list_folder(parent_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    q = urllib.parse.quote(f"'{parent_id}' in parents and trashed=false")
+    list_req = urllib.request.Request(
+        f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,name,mimeType)&pageSize=1000",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(list_req, timeout=60) as resp:
+            items = json.loads(resp.read().decode()).get("files", [])
+    except urllib.error.HTTPError as exc:
+        _check_401(exc, "listing folder")
+        raise
+    files_map: dict[str, str] = {}
+    dirs_map: dict[str, str] = {}
+    for it in items:
+        if it.get("mimeType") == "application/vnd.google-apps.folder":
+            dirs_map[it["name"]] = it["id"]
+        else:
+            files_map[it["name"]] = it["id"]
+    return files_map, dirs_map
+
+
+def _ensure_subfolder(parent_id: str, name: str, dirs_map: dict[str, str]) -> str:
+    if name in dirs_map:
+        return dirs_map[name]
+    body = json.dumps(
+        {
+            "name": name,
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": [parent_id],
+        }
+    ).encode()
+    req = urllib.request.Request(
+        "https://www.googleapis.com/drive/v3/files?fields=id",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=UTF-8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            fid = str(json.loads(resp.read().decode())["id"])
+    except urllib.error.HTTPError as exc:
+        _check_401(exc, f"creating folder {name}")
+        raise
+    dirs_map[name] = fid
+    return fid
+
+
+root_files, root_dirs = _list_folder(folder_id)
+sub_cache: dict[str, tuple[str, dict[str, str]]] = {}
+if any("/" in rel for _, rel in candidates):
+    for _, rel in candidates:
+        if "/" in rel:
+            sub = rel.split("/", 1)[0]
+            if sub not in sub_cache:
+                sub_id = _ensure_subfolder(folder_id, sub, root_dirs)
+                s_files, _ = _list_folder(sub_id)
+                sub_cache[sub] = (sub_id, s_files)
+
+CHUNK = 32 * 1024 * 1024
+
+
+def _abort_resumable_session(session_uri: str) -> None:
+    try:
+        del_req = urllib.request.Request(session_uri, method="DELETE")
+        with urllib.request.urlopen(del_req, timeout=15):
+            pass
+    except Exception:
+        pass
+
+
+def _upload_one(item: tuple[pathlib.Path, str]) -> bool:
+    path, rel = item
+    is_model = path.suffix.lower() in MODEL_EXTS
+    if "/" in rel:
+        sub, fname = rel.split("/", 1)
+        parent_id, existing_map = sub_cache[sub]
+    else:
+        fname = rel
+        parent_id, existing_map = folder_id, root_files
+    t0 = time.time()
+    with path.open("rb") as f:
+        st_before = os.fstat(f.fileno())
+        size = st_before.st_size
+        fid = existing_map.get(fname)
+        if fid:
+            init_url = f"https://www.googleapis.com/upload/drive/v3/files/{fid}?uploadType=resumable"
+            init_method = "PATCH"
+            meta_body = json.dumps({"name": fname}).encode()
+        else:
+            init_url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
+            init_method = "POST"
+            meta_body = json.dumps({"name": fname, "parents": [parent_id]}).encode()
+
+        init_req = urllib.request.Request(
+            init_url,
+            data=meta_body,
+            method=init_method,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Length": str(size),
+            },
+        )
+        try:
+            with urllib.request.urlopen(init_req, timeout=60) as resp:
+                session_uri = resp.headers["Location"]
+        except urllib.error.HTTPError as exc:
+            _check_401(exc, f"initializing upload for {rel}")
+            raise
+
+        if size == 0:
+            if is_model:
+                st_after = os.fstat(f.fileno())
+                if (st_after.st_mtime_ns, st_after.st_size) != (st_before.st_mtime_ns, st_before.st_size):
+                    _abort_resumable_session(session_uri)
+                    if mode == "checkpoints":
+                        print(
+                            f"[remote] WARNING: {rel} mutated mid-read; skipping upload to avoid torn Drive backup",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return False
+                    raise RuntimeError(f"{rel} mutated mid-read during final archive upload")
+            put_req = urllib.request.Request(session_uri, data=b"", method="PUT", headers={"Content-Length": "0"})
+            try:
+                with urllib.request.urlopen(put_req, timeout=60):
+                    pass
+            except urllib.error.HTTPError as exc:
+                _check_401(exc, f"uploading {rel}")
+                raise
+        else:
+            offset = 0
+            while offset < size:
+                chunk = f.read(min(CHUNK, size - offset))
+                if not chunk:
+                    _abort_resumable_session(session_uri)
+                    if mode == "checkpoints":
+                        print(
+                            f"[remote] WARNING: {rel} shrank mid-read ({offset}/{size} bytes); skipping upload to avoid torn Drive backup",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        return False
+                    raise RuntimeError(f"Short read while uploading {rel}: {offset}/{size} bytes")
+                end = offset + len(chunk) - 1
+                if is_model and end + 1 >= size:
+                    st_after = os.fstat(f.fileno())
+                    if (st_after.st_mtime_ns, st_after.st_size) != (st_before.st_mtime_ns, st_before.st_size):
+                        _abort_resumable_session(session_uri)
+                        if mode == "checkpoints":
+                            print(
+                                f"[remote] WARNING: {rel} mutated mid-read; skipping upload to avoid torn Drive backup",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            return False
+                        raise RuntimeError(f"{rel} mutated mid-read during final archive upload")
+                put_req = urllib.request.Request(
+                    session_uri,
+                    data=chunk,
+                    method="PUT",
+                    headers={
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {offset}-{end}/{size}",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(put_req, timeout=120):
+                        pass
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 401:
+                        print(
+                            f"[remote] ERROR: Drive OAuth token expired/unauthorized (HTTP 401) uploading {rel}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        raise SystemExit(41) from exc
+                    if exc.code != 308:
+                        raise
+                offset += len(chunk)
+
+    dt = time.time() - t0
+    mb = size / (1024 * 1024)
+    print(f"[remote] Archived to Drive: {rel} ({mb:.1f} MiB in {dt:.1f}s)", flush=True)
+    return True
+
+
+skipped_mutated = False
+with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(candidates))) as pool:
+    for fut in [pool.submit(_upload_one, item) for item in candidates]:
+        if not fut.result():
+            skipped_mutated = True
+if skipped_mutated:
+    raise SystemExit(42)
+PYEOF
+
+DRIVE_RUN_FOLDER_ID=""
+ensure_drive_run_folder_id() {
+  if [[ -n "$DRIVE_RUN_FOLDER_ID" ]]; then
+    return 0
+  fi
+  if ! timeout 30 "$RCLONE" mkdir "${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}"; then
+    return 1
+  fi
+  local RUNS_JSON_FILE="$TMPD/runs_lsjson.json"
+  if ! timeout 30 "$RCLONE" lsjson --dirs-only "${REMOTE}:${DRIVE_ROOT}/runs" > "$RUNS_JSON_FILE"; then
+    return 1
+  fi
+  DRIVE_RUN_FOLDER_ID="$(python3 - "$RUN_NAME" "$RUNS_JSON_FILE" <<'PYEOF'
+import json, pathlib, sys
+target = sys.argv[1]
+data = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+for it in data:
+    if it.get("Name") == target:
+        print(it["ID"], end="")
+        raise SystemExit(0)
+raise SystemExit(f"ERROR: Drive folder runs/{target} not found after mkdir")
+PYEOF
+)"
+}
+
+sync_run_to_drive() {
+  local mode="$1"
+  local only_files_json="${2:-}"
+  local non_fatal="${3:-0}"
+  if ! ensure_drive_run_folder_id; then
+    if [[ "$non_fatal" == "1" ]]; then
+      echo "[colab-remote] WARNING: Drive folder lookup failed during mid-run sync (non-fatal; training continues)." >&2
+      return 1
+    fi
+    return 1
+  fi
+  local upload_token=""
+  upload_token="$(read_rclone_access_token 1800)" || true
+  if [[ -z "$upload_token" ]]; then
+    echo "[colab-remote] WARNING: Empty Drive access token; refreshing..." >&2
+    timeout 30 "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
+    upload_token="$(read_rclone_access_token 0 1)" || true
+  fi
+  local attempt rc
+  for attempt in 1 2; do
+    local -a env_args=(
+      --env "GDRIVE_ACCESS_TOKEN=${upload_token}"
+      --env "STEPCOVNET_DRIVE_FOLDER_ID=${DRIVE_RUN_FOLDER_ID}"
+      --env "STEPCOVNET_RUN_NAME=${RUN_NAME}"
+      --env "STEPCOVNET_ARCHIVE_MODE=${mode}"
+    )
+    if [[ -n "$only_files_json" ]]; then
+      env_args+=(--env "STEPCOVNET_ONLY_FILES=${only_files_json}")
+    fi
+    local max_tries=3
+    if [[ "$non_fatal" == "1" ]]; then
+      max_tries=1
+    fi
+    rc=0
+    colab_exec_retry "$max_tries" 660 --timeout 600 "${env_args[@]}" -f "$TMPD/upload_drive.py" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      return 0
+    fi
+    if [[ "$rc" -eq 41 && "$attempt" -eq 1 ]]; then
+      echo "[colab-remote] Drive OAuth token returned 401; refreshing token and retrying upload..." >&2
+      timeout 30 "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
+      upload_token="$(read_rclone_access_token 0 1)" || true
+      continue
+    fi
+    if [[ "$rc" -eq 42 && "$non_fatal" == "1" ]]; then
+      echo "[colab-remote] WARNING: Mid-run sync skipped mutated checkpoint file(s); will retry next interval." >&2
+      return "$rc"
+    fi
+    if [[ "$non_fatal" == "1" ]]; then
+      echo "[colab-remote] WARNING: Mid-run Drive checkpoint sync failed (rc=${rc}, non-fatal; training continues)." >&2
+      return "$rc"
+    fi
+    return "$rc"
+  done
+  return 1
+}
 
 # Poll remote detached process, streaming concise epoch/eval lines (filtering \r progress-bar spam).
 # TensorBoard tfevents sync to experiments/colab/<RUN_NAME>/tb/ (+ MyDrive live_tb/) only with --live-tb; final tfevents are always pulled once at completion.
@@ -1807,7 +2401,37 @@ if sync_tb or state == "done":
                 tf.add(f, arcname=arc)
         tb_count = len(tb_files)
 
-print("__POLL_HEADER__" + json.dumps({"state": state, "rc": rc, "offset": new_offset, "tb": tb_count}))
+ckpt_snap = {}
+if run_dir.is_dir():
+    tracked_rels = [
+        "resume_state.pt",
+        "backup/resume.pt",
+        "backup_state.pt",
+        "best_ema.pt",
+        "best.pt",
+        "best_slot_f1.pt",
+        "train.log",
+        "config.json",
+        "run_meta.json",
+    ]
+    for rel in tracked_rels:
+        p = run_dir / rel
+        if p.is_file():
+            st = p.stat()
+            ckpt_snap[rel] = [int(st.st_mtime_ns), int(st.st_size)]
+    for p in run_dir.iterdir():
+        if not p.is_file():
+            continue
+        nl = p.name.lower()
+        if ".tmp" in nl or nl.endswith(".part"):
+            continue
+        if (nl.startswith("best") and p.suffix.lower() in {".pt", ".pth", ".ckpt", ".safetensors"}) or (
+            nl.startswith("eval_val_") and p.suffix.lower() == ".json"
+        ):
+            st = p.stat()
+            ckpt_snap[p.name] = [int(st.st_mtime_ns), int(st.st_size)]
+
+print("__POLL_HEADER__" + json.dumps({"state": state, "rc": rc, "offset": new_offset, "tb": tb_count, "ckpts": ckpt_snap}))
 ep2_marker = run_dir / ".ep2_perf_audited"
 if state == "running" and log_path.is_file() and not ep2_marker.is_file():
     try:
@@ -1839,6 +2463,14 @@ TRAIN_RC="1"
 CONSEC_ERR="0"
 POLL_TICK="0"
 TB_DRIVE_ANNOUNCED="0"
+LAST_SYNCED_CKPT_SNAP="{}"
+LAST_SEEN_PT_SNAP="{}"
+PT_ADVANCE_COUNT="0"
+LAST_SYNC_ATTEMPT_TS="0"
+SYNC_MIN_GAP_S="$SYNC_CHECKPOINTS_INTERVAL_S"
+if (( 10#$SYNC_MIN_GAP_S > 60 )); then
+  SYNC_MIN_GAP_S="60"
+fi
 while true; do
   if [[ "$MAX_POLL_SECONDS" -gt 0 ]]; then
     NOW_TS="$(date +%s)"
@@ -1929,6 +2561,56 @@ PYEOF
         echo "[colab-remote] ERROR: Remote runner process exited unexpectedly without train.done." >&2
         break
       fi
+      if [[ "$SYNC_CHECKPOINTS_EVERY" -gt 0 && "$ARCHIVE_MODELS" != "none" ]]; then
+        NOW_SYNC_TS="$(date +%s)"
+        SYNC_FIELDS="$(python3 - "$HEADER_LINE" "$LAST_SYNCED_CKPT_SNAP" "$LAST_SEEN_PT_SNAP" "$PT_ADVANCE_COUNT" "$LAST_SYNC_ATTEMPT_TS" "$NOW_SYNC_TS" "$SYNC_CHECKPOINTS_EVERY" "$SYNC_CHECKPOINTS_INTERVAL_S" "$SYNC_MIN_GAP_S" <<'PYEOF'
+import json, sys
+hdr = json.loads(sys.argv[1].removeprefix("__POLL_HEADER__"))
+cur = hdr.get("ckpts") or {}
+synced = json.loads(sys.argv[2])
+seen_pt = json.loads(sys.argv[3])
+adv = int(sys.argv[4])
+last_ts = int(sys.argv[5])
+now_ts = int(sys.argv[6])
+every = int(sys.argv[7])
+interval_s = int(sys.argv[8])
+min_gap_s = int(sys.argv[9])
+pt_exts = (".pt", ".pth", ".ckpt", ".safetensors")
+cur_pt = {k: v for k, v in cur.items() if k.lower().endswith(pt_exts)}
+if cur_pt != seen_pt:
+    if any(cur_pt.get(k) != seen_pt.get(k) for k in cur_pt):
+        adv += 1
+    seen_pt = cur_pt
+changed = sorted(k for k, v in cur.items() if synced.get(k) != v)
+has_pt_change = any(k.lower().endswith(pt_exts) for k in changed)
+elapsed = now_ts - last_ts
+do_sync = bool(changed) and (
+    elapsed >= interval_s
+    or (has_pt_change and adv >= every and elapsed >= min_gap_s)
+)
+print("1" if do_sync else "0")
+print(json.dumps(seen_pt, separators=(",", ":")))
+print(adv)
+print(json.dumps(changed, separators=(",", ":")))
+print(json.dumps(cur, separators=(",", ":")))
+PYEOF
+)"
+        {
+          read -r DO_CKPT_SYNC
+          read -r LAST_SEEN_PT_SNAP
+          read -r PT_ADVANCE_COUNT
+          read -r CHANGED_JSON
+          read -r CUR_CKPT_SNAP
+        } <<< "$SYNC_FIELDS"
+        if [[ "$DO_CKPT_SYNC" == "1" ]]; then
+          LAST_SYNC_ATTEMPT_TS="$NOW_SYNC_TS"
+          echo "[colab-remote] Mid-run Drive checkpoint sync: ${CHANGED_JSON}"
+          if sync_run_to_drive "checkpoints" "$CHANGED_JSON" "1"; then
+            LAST_SYNCED_CKPT_SNAP="$CUR_CKPT_SNAP"
+            PT_ADVANCE_COUNT="0"
+          fi
+        fi
+      fi
     fi
   else
     CONSEC_ERR=$((CONSEC_ERR + 1))
@@ -1943,143 +2625,7 @@ done
 # 6. Archive best checkpoints + logs directly from Colab -> Google Drive (inside Google's network)
 if [[ "$ARCHIVE_MODELS" != "none" ]]; then
   echo "[colab-remote] Archiving outputs (mode=${ARCHIVE_MODELS}) -> ${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}/ ..."
-  "$RCLONE" mkdir "${REMOTE}:${DRIVE_ROOT}/runs/${RUN_NAME}"
-  RUNS_JSON_FILE="$TMPD/runs_lsjson.json"
-  "$RCLONE" lsjson --dirs-only "${REMOTE}:${DRIVE_ROOT}/runs" > "$RUNS_JSON_FILE"
-  FOLDER_ID="$(python3 - "$RUN_NAME" "$RUNS_JSON_FILE" <<'PYEOF'
-import json, pathlib, sys
-target = sys.argv[1]
-data = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
-for it in data:
-    if it.get("Name") == target:
-        print(it["ID"], end="")
-        raise SystemExit(0)
-raise SystemExit(f"ERROR: Drive folder runs/{target} not found after mkdir")
-PYEOF
-)"
-  UPLOAD_TOKEN="$(python3 - "$REMOTE" <<'PYEOF'
-import configparser, json, pathlib, sys
-remote = sys.argv[1]
-conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
-c = configparser.ConfigParser()
-c.read(conf)
-tok = json.loads(c[remote]["token"])
-print(tok["access_token"], end="")
-PYEOF
-)"
-
-  cat > "$TMPD/upload_drive.py" <<'PYEOF'
-import json, os, pathlib, time, urllib.error, urllib.parse, urllib.request
-
-token = os.environ.pop("GDRIVE_ACCESS_TOKEN")
-folder_id = os.environ["STEPCOVNET_DRIVE_FOLDER_ID"]
-run_name = os.environ["STEPCOVNET_RUN_NAME"]
-mode = os.environ["STEPCOVNET_ARCHIVE_MODE"]
-
-run_dir = pathlib.Path("/content/runs") / run_name
-LOG_EXTS = {".log", ".txt", ".json", ".csv", ".md"}
-MODEL_EXTS = {".pt", ".pth", ".ckpt", ".safetensors", ".npz"}
-MAX_SMALL_NPZ_BYTES = 25 * 1024 * 1024
-
-def should_upload(p: pathlib.Path) -> bool:
-    if not p.is_file():
-        return False
-    if mode == "all":
-        return True
-    ext = p.suffix.lower()
-    if ext in LOG_EXTS:
-        return True
-    if ext == ".npz" and p.stat().st_size <= MAX_SMALL_NPZ_BYTES:
-        return True
-    if ext in MODEL_EXTS and p.name.lower().startswith("best"):
-        return True
-    return False
-
-files = sorted(p for p in run_dir.iterdir() if should_upload(p))
-if not files:
-    print(f"[remote] No matching files to archive in {run_dir}", flush=True)
-    raise SystemExit(0)
-
-q = urllib.parse.quote(f"'{folder_id}' in parents and trashed=false")
-list_req = urllib.request.Request(
-    f"https://www.googleapis.com/drive/v3/files?q={q}&fields=files(id,name)&pageSize=1000",
-    headers={"Authorization": f"Bearer {token}"},
-)
-with urllib.request.urlopen(list_req, timeout=60) as resp:
-    existing = {f["name"]: f["id"] for f in json.loads(resp.read().decode()).get("files", [])}
-
-CHUNK = 32 * 1024 * 1024
-
-def _upload_one(path: pathlib.Path) -> None:
-    size = path.stat().st_size
-    t0 = time.time()
-    fid = existing.get(path.name)
-    if fid:
-        init_url = f"https://www.googleapis.com/upload/drive/v3/files/{fid}?uploadType=resumable"
-        init_method = "PATCH"
-        meta_body = json.dumps({"name": path.name}).encode()
-    else:
-        init_url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
-        init_method = "POST"
-        meta_body = json.dumps({"name": path.name, "parents": [folder_id]}).encode()
-
-    init_req = urllib.request.Request(
-        init_url,
-        data=meta_body,
-        method=init_method,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Length": str(size),
-        },
-    )
-    with urllib.request.urlopen(init_req, timeout=60) as resp:
-        session_uri = resp.headers["Location"]
-
-    if size == 0:
-        put_req = urllib.request.Request(session_uri, data=b"", method="PUT", headers={"Content-Length": "0"})
-        with urllib.request.urlopen(put_req, timeout=60):
-            pass
-    else:
-        with path.open("rb") as f:
-            offset = 0
-            while offset < size:
-                chunk = f.read(CHUNK)
-                end = offset + len(chunk) - 1
-                put_req = urllib.request.Request(
-                    session_uri,
-                    data=chunk,
-                    method="PUT",
-                    headers={
-                        "Content-Length": str(len(chunk)),
-                        "Content-Range": f"bytes {offset}-{end}/{size}",
-                    },
-                )
-                try:
-                    with urllib.request.urlopen(put_req, timeout=120):
-                        pass
-                except urllib.error.HTTPError as exc:
-                    if exc.code != 308:
-                        raise
-                offset += len(chunk)
-
-    dt = time.time() - t0
-    mb = size / (1024 * 1024)
-    print(f"[remote] Archived to Drive: {path.name} ({mb:.1f} MiB in {dt:.1f}s)", flush=True)
-
-if files:
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(files))) as pool:
-        for fut in [pool.submit(_upload_one, p) for p in files]:
-            fut.result()
-PYEOF
-
-  colab_exec_retry 3 660 --timeout 600 \
-    --env "GDRIVE_ACCESS_TOKEN=${UPLOAD_TOKEN}" \
-    --env "STEPCOVNET_DRIVE_FOLDER_ID=${FOLDER_ID}" \
-    --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
-    --env "STEPCOVNET_ARCHIVE_MODE=${ARCHIVE_MODELS}" \
-    -f "$TMPD/upload_drive.py"
+  sync_run_to_drive "$ARCHIVE_MODELS" "" "0"
   ARCHIVE_DONE="1"
 else
   ARCHIVE_DONE="1"
@@ -2105,6 +2651,7 @@ if [[ "$KEEP_SESSION" == "0" ]]; then
   STOPPED="1"
 elif (( IDLE_TIMEOUT_MIN > 0 )); then
   cancel_idle_reaper
+  mkdir -p "$REAPER_DIR"
   REAPER_TOKEN="$(date +%s)_$$_${RANDOM}"
   printf '%s' "$REAPER_TOKEN" > "$REAPER_TOKEN_FILE"
   REAPER_PID="$(python3 - "$IDLE_TIMEOUT_MIN" "$REAPER_TOKEN" "$REAPER_TOKEN_FILE" "$REAPER_PID_FILE" "$REAPER_LOG_FILE" "$COLAB" "${COLAB_GLOBAL[@]}" stop -s "$SESSION" <<'PYEOF'
