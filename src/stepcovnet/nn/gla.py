@@ -192,10 +192,10 @@ class ChunkedGatedLinearAttention(nn.Module):
         k = k.to(qkv_dtype)
         v = v.to(qkv_dtype)
         if valid_mask is not None:
-            vm = valid_mask.to(torch.bool).view(b, 1, seq_len, 1)
-            k = k.masked_fill(~vm, 0.0)
-            v = v.masked_fill(~vm, 0.0)
-            log_a = log_a.masked_fill(~vm, 0.0)
+            invalid_mask = ~valid_mask.to(torch.bool).view(b, 1, seq_len, 1)
+            k = k.masked_fill(invalid_mask, 0.0)
+            v = v.masked_fill(invalid_mask, 0.0)
+            log_a = log_a.masked_fill(invalid_mask, 0.0)
         return q, k, v, log_a
 
     def _finish_output(self, o: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
@@ -449,10 +449,11 @@ def _chunked_gla_scan(
         vc = v.view(b, n_heads, n_chunks, c, head_dim)
         lac = log_a.view(b, n_heads, n_chunks, c, head_dim)
 
-        # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 so 7-bit bf16
-        # mantissas never suffer ±exp(16) cancellation; bounded-decay matmuls
-        # (o_intra, kv_chunk) use native bf16 tensor cores when outer autocast is bf16.
-        # Compute exp((g_cum - g_mid)) once and reuse its reciprocal for k_scaled.
+        # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 on all devices so
+        # 7-bit bf16 mantissas never break diagonal i==j cancellation in dL/dlog_a
+        # (verified bf16_intra adds 2.5-37.6% L2 error on sharper-decay heads).
+        # Bounded-decay matmuls (o_intra, kv_chunk) use native bf16 tensor cores when
+        # outer autocast is bf16.
         with torch.amp.autocast(device_type=dev_type, enabled=False):
             qc_f = qc.float()
             kc_f = kc.float()

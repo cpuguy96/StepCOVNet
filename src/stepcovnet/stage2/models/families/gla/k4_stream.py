@@ -370,8 +370,13 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                 )
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
+        vm_flat = (
+            valid_mask.unsqueeze(1).expand(b, 4, seq_len).reshape(b * 4, seq_len)
+            if valid_mask is not None
+            else None
+        )
         for li, block in enumerate(self.layers):
-            h = block(h, aux_cond, valid_mask=valid_mask)
+            h = block(h, aux_cond, valid_mask=valid_mask, valid_mask_flat=vm_flat)
             cross_idx = self._layer_to_cross_idx.get(li)
             if cross_idx is not None and audio_kv is not None:
                 h = self.cross_layers[cross_idx](

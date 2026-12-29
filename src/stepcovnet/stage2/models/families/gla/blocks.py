@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.nn import deltanet
 from stepcovnet.nn import transformer as itgpt_tx
 from stepcovnet.stage2 import constants, models
@@ -73,35 +74,57 @@ class _LocalCausalAttention(nn.Module):
         )
         w = self.window_size
         if seq_len > 2 * w:
-            pad_r = (w - (seq_len % w)) % w
+            on_tpu = runtime.is_tpu_device(x.device)
+            # On TPU v5e-1 (128x128 MXU), tile queries at 128 when seq_len >= 128
+            # and w <= 64 to cut padded FLOPs ~4x and K/V unfold overlap by 37.5%.
+            blk = 128 if (on_tpu and seq_len >= 128 and w <= 64) else w
+            kw_len = blk + w
+            pad_r = (blk - (seq_len % blk)) % blk
             padded_len = seq_len + pad_r
-            n_chunks = padded_len // w
+            n_chunks = padded_len // blk
             q_pad = nn_func.pad(q, (0, 0, 0, pad_r)) if pad_r > 0 else q
-            q_c = q_pad.view(b, self.n_heads, n_chunks, w, self.head_dim)
-            k_w = nn_func.pad(k, (0, 0, w, pad_r)).unfold(2, 2 * w, w).transpose(-2, -1)
-            v_w = nn_func.pad(v, (0, 0, w, pad_r)).unfold(2, 2 * w, w).transpose(-2, -1)
-            key_pos = (torch.arange(n_chunks, device=x.device) * w)[
-                :, None
-            ] + torch.arange(2 * w, device=x.device)[None, :]
-            key_in_bounds = ((key_pos >= w) & (key_pos < (w + seq_len))).view(
-                1, 1, n_chunks, 1, 2 * w
+            q_c = q_pad.view(b, self.n_heads, n_chunks, blk, self.head_dim)
+            k_w = (
+                nn_func.pad(k, (0, 0, w, pad_r))
+                .unfold(2, kw_len, blk)
+                .transpose(-2, -1)
             )
-            mask_c = self._win_mask & key_in_bounds
+            v_w = (
+                nn_func.pad(v, (0, 0, w, pad_r))
+                .unfold(2, kw_len, blk)
+                .transpose(-2, -1)
+            )
+            if blk == w:
+                win_mask = self._win_mask
+                win_self_mask = self._win_self_mask
+            else:
+                qi = torch.arange(blk, device=x.device)[:, None]
+                kj = torch.arange(kw_len, device=x.device)[None, :]
+                diff_blk = w + qi - kj
+                win_mask = ((diff_blk >= 0) & (diff_blk < w)).view(1, 1, 1, blk, kw_len)
+                win_self_mask = (diff_blk == 0).view(1, 1, 1, blk, kw_len)
+            key_pos = (torch.arange(n_chunks, device=x.device) * blk)[
+                :, None
+            ] + torch.arange(kw_len, device=x.device)[None, :]
+            key_in_bounds = ((key_pos >= w) & (key_pos < (w + seq_len))).view(
+                1, 1, n_chunks, 1, kw_len
+            )
+            mask_c = win_mask & key_in_bounds
             if valid_mask is not None:
                 vm_pad = nn_func.pad(valid_mask.to(torch.bool), (w, pad_r), value=False)
-                vm_k = vm_pad.unfold(1, 2 * w, w).view(b, 1, n_chunks, 1, 2 * w)
-                vm_q = vm_pad[:, w:].view(b, 1, n_chunks, w, 1)
-                mask_c = (mask_c & vm_k) | (self._win_self_mask & (~vm_q))
+                vm_k = vm_pad.unfold(1, kw_len, blk).view(b, 1, n_chunks, 1, kw_len)
+                vm_q = vm_pad[:, w:].view(b, 1, n_chunks, blk, 1)
+                mask_c = (mask_c & vm_k) | (win_self_mask & (~vm_q))
             elif pad_r > 0:
                 q_in_bounds = (
                     torch.arange(padded_len, device=x.device) < seq_len
-                ).view(1, 1, n_chunks, w, 1)
-                mask_c = mask_c | (self._win_self_mask & (~q_in_bounds))
+                ).view(1, 1, n_chunks, blk, 1)
+                mask_c = mask_c | (win_self_mask & (~q_in_bounds))
             scores = torch.matmul(q_c, k_w.transpose(-2, -1)) * (
                 float(self.head_dim) ** -0.5
             )
-            scores = scores.float().masked_fill(~mask_c, -1e9)
-            probs = nn_func.softmax(scores, dim=-1).to(q.dtype)
+            scores_s = scores.float().masked_fill(~mask_c, -1e9)
+            probs = nn_func.softmax(scores_s, dim=-1).to(q.dtype)
             if self.training and self.dropout > 0.0:
                 probs = nn_func.dropout(probs, p=self.dropout, training=True)
             out = torch.matmul(probs, v_w).reshape(
@@ -446,6 +469,7 @@ class _K4HybridBlock(nn.Module):
         cond: torch.Tensor | None = None,
         *,
         valid_mask: torch.Tensor | None = None,
+        valid_mask_flat: torch.Tensor | None = None,
         inter_tril: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Transform ``(B, L, 4, D_g)`` equivariantly and causally."""
@@ -456,11 +480,16 @@ class _K4HybridBlock(nn.Module):
             self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
         )
         h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
-        vm_flat = (
-            valid_mask.unsqueeze(1).expand(b, n_g, seq_len).reshape(b * n_g, seq_len)
-            if valid_mask is not None
-            else None
-        )
+        if valid_mask_flat is not None:
+            vm_flat: torch.Tensor | None = valid_mask_flat
+        elif valid_mask is not None:
+            vm_flat = (
+                valid_mask.unsqueeze(1)
+                .expand(b, n_g, seq_len)
+                .reshape(b * n_g, seq_len)
+            )
+        else:
+            vm_flat = None
         if isinstance(self.mixer, layers.ChunkedGatedLinearAttention):
             mix_flat = self.mixer(h_flat, valid_mask=vm_flat, inter_tril=inter_tril)
         else:

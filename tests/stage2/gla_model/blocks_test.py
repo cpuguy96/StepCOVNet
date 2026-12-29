@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import torch
 
@@ -112,6 +113,50 @@ class SelectionGlaBlocksTest(unittest.TestCase):
             dropout=0.0,
         ).eval()
         self.assertEqual(k4_blk_empty(torch.empty(2, 0, 4, 8)).shape, (2, 0, 4, 8))
+
+    def test_local_causal_attention_tpu_block128_and_vm_flat_parity(self) -> None:
+        torch.manual_seed(29)
+        for window_size, seq_len in ((32, 140), (64, 129), (32, 256)):
+            local = blocks._LocalCausalAttention(
+                d_model=16, n_heads=4, window_size=window_size, dropout=0.0
+            ).eval()
+            x = torch.randn(2, seq_len, 16)
+            vm = torch.ones((2, seq_len), dtype=torch.bool)
+            vm[0, :5] = False
+            vm[1, -10:] = False
+            ref_masked = local(x, valid_mask=vm)
+            ref_unmasked = local(x)
+            with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+                ref_bf16 = local(x, valid_mask=vm)
+
+            with mock.patch.object(
+                blocks.runtime, "is_tpu_device", return_value=True, autospec=True
+            ):
+                tpu_masked = local(x, valid_mask=vm)
+                tpu_unmasked = local(x)
+                with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+                    tpu_bf16 = local(x, valid_mask=vm)
+
+            torch.testing.assert_close(tpu_masked, ref_masked, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(tpu_unmasked, ref_unmasked, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(tpu_bf16, ref_bf16, atol=1e-2, rtol=1e-2)
+
+        # Cover valid_mask_flat fast path in _K4HybridBlock.forward.
+        k4_blk = blocks._K4HybridBlock(
+            stream_dim=8,
+            mixer=layers.ChunkedGatedLinearAttention(8, 2, chunk_size=4, dropout=0.0),
+            dropout=0.0,
+        ).eval()
+        xs = torch.randn(2, 8, 4, 8)
+        vm_s = torch.ones((2, 8), dtype=torch.bool)
+        vm_s[0, -2:] = False
+        vm_flat = vm_s.unsqueeze(1).expand(2, 4, 8).reshape(8, 8)
+        torch.testing.assert_close(
+            k4_blk(xs, valid_mask=vm_s),
+            k4_blk(xs, valid_mask=vm_s, valid_mask_flat=vm_flat),
+            atol=1e-6,
+            rtol=1e-6,
+        )
 
 
 if __name__ == "__main__":
