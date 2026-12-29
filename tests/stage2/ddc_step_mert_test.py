@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -574,13 +576,17 @@ class DdcStepMertTest(unittest.TestCase):
 
             ch._song_audio_loader = _counting_loader
 
-            datasets.precompute_selection_aux(
-                [ch],
-                ds_v3_f16,
-                include_motif_v3=True,
-                motif_v3_top_k=4,
-                include_ddcl_mert_pooled=True,
-            )
+            with mock.patch.dict(
+                os.environ,
+                {"STEPCOVNET_AUX_CACHE_DIR": str(root / "aux_cache")},
+            ):
+                datasets.precompute_selection_aux(
+                    [ch],
+                    ds_v3_f16,
+                    include_motif_v3=True,
+                    motif_v3_top_k=4,
+                    include_ddcl_mert_pooled=True,
+                )
             self.assertEqual(len(ch._aux_cache), 4)
             self.assertEqual(len(ch._motif_v3_cand_cache), 4)
             self.assertIsNotNone(ch._mert_accent_cache)
