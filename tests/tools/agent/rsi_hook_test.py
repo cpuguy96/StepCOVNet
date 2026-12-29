@@ -1611,3 +1611,12 @@ def test_rsi_hook_remaining_dispatch_and_edge_branches(
     ):
         assert rsi_hook.main() == 0
     assert buf2.getvalue().strip() == "{}"
+    # PreToolUse delegates invoke_subagent and allows non-gated tools (e.g. read_file).
+    sub_res = rsi_hook.handle_pre_tool_use(
+        {"toolCall": {"name": "invoke_subagent", "args": {"Model": "pro"}}}
+    )
+    assert sub_res["decision"] == "allow"
+    read_res = rsi_hook.handle_pre_tool_use(
+        {"toolCall": {"name": "read_file", "args": {"Path": "README.md"}}}
+    )
+    assert read_res["decision"] == "allow"
