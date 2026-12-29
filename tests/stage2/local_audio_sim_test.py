@@ -787,3 +787,104 @@ def test_motif_local_sim_chroma_resolver_and_short_edge_branches(
     )
     assert out2.shape == (2, constants.CHROMA_CONTOUR_SIM_DIM)
     assert np.all(out2[:, 2] == 0.0)
+
+
+def test_derive_local_oob_song_audio_cache_hit_and_miss(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Exercise both miss and hit branches of last_oob_song_key cache in Pass 1."""
+    rng = np.random.default_rng(19)
+    aud = rng.standard_normal((300, 8)).astype(np.float32)
+    wav = tmp_path / "song_oob.ogg"
+    wav.write_bytes(b"fake")
+    mert_dir = tmp_path / "mert_oob"
+    mert_dir.mkdir()
+    np.save(mert_dir / "song_oob.mert.npy", aud)
+    cache_dir = tmp_path / "oob_cache_dir"
+    cache_dir.mkdir()
+
+    ds_off = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(tmp_path),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_features_dir=str(mert_dir),
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_future_rhythm_lookahead=True,
+        use_local_audio_sim_input=False,
+        audio_radius=3,
+    )
+    ds_on = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(tmp_path),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_features_dir=str(mert_dir),
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_future_rhythm_lookahead=True,
+        use_local_audio_sim_input=True,
+        audio_radius=3,
+    )
+    times_oob = np.array([0.10, 0.35, 2.95, 2.99], dtype=np.float64)
+
+    def _clone_oob(diff: str, loader) -> chart_mod.SelectionChart:
+        base = _make_chart(aud, n_steps=4)
+        return chart_mod.SelectionChart(
+            **{
+                **{
+                    k: getattr(base, k)
+                    for k in base.__dataclass_fields__
+                    if not k.startswith("_")
+                },
+                "song_key": "s_oob_cache",
+                "difficulty": diff,
+                "times_sec": times_oob,
+                "audio_path": str(wav),
+                "_song_audio_loader": loader,
+            }
+        )
+
+    ref_charts = [_clone_oob("challenge", lambda: aud), _clone_oob("hard", lambda: aud)]
+    k_off = aux_disk_cache.build_cache_key(ref_charts, ds_off, motif_k=1)
+    assert k_off is not None
+    aux_features.precompute_selection_aux(
+        ref_charts, ds_off, include_ddcl_mert_pooled=True, num_workers=1
+    )
+    assert aux_disk_cache.save_cached_aux(
+        cache_dir, k_off, ref_charts, ds_off, motif_k=1, need_pooled=True
+    ) == (True, True)
+
+    load_calls = 0
+
+    def _counting_loader() -> np.ndarray:
+        nonlocal load_calls
+        load_calls += 1
+        return aud
+
+    test_charts = [
+        _clone_oob("challenge", _counting_loader),
+        _clone_oob("hard", _counting_loader),
+    ]
+    old_env = os.environ.get("STEPCOVNET_AUX_CACHE_DIR")
+    with aux_disk_cache._ACTIVE_MMAP_LOCK:
+        saved_mmaps = dict(aux_disk_cache._ACTIVE_POOLED_MMAPS)
+    try:
+        os.environ["STEPCOVNET_AUX_CACHE_DIR"] = str(cache_dir)
+        aux_features.precompute_selection_aux(
+            test_charts, ds_on, include_ddcl_mert_pooled=False, num_workers=1
+        )
+    finally:
+        with aux_disk_cache._ACTIVE_MMAP_LOCK:
+            aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
+            aux_disk_cache._ACTIVE_POOLED_MMAPS.update(saved_mmaps)
+        if old_env is None:
+            os.environ.pop("STEPCOVNET_AUX_CACHE_DIR", None)
+        else:
+            os.environ["STEPCOVNET_AUX_CACHE_DIR"] = old_env
+
+    # Two consecutive OOB charts with identical song_key: 1 miss + 1 hit.
+    assert load_calls == 1
+    expected = motif_audio.compute_local_audio_sim_features(aud, times_oob, radius=3)
+    for ch in test_charts:
+        assert ch._local_audio_sim_cache is not None
+        np.testing.assert_allclose(ch._local_audio_sim_cache[1], expected, atol=1e-3)
