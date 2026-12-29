@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import dataclasses
 import json
 import logging
@@ -13,11 +14,16 @@ from collections.abc import Sequence
 import librosa
 import numpy as np
 import soundfile as sf
+import torch
 
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import feature_extract, models, training_index
-from stepcovnet.slot48 import pack_audit_keys, pack_ergonomics, spectral48
-from stepcovnet.slot48 import slots as slot48_slots
+from stepcovnet.slot48 import (
+    pack_audit_audio,
+    pack_audit_keys,
+    pack_ergonomics,
+    spectral48,
+)
 
 # Public key/dedup/shift API re-exported from pack_audit_keys.
 ITG2_SHIFT_SEC = pack_audit_keys.ITG2_SHIFT_SEC
@@ -152,13 +158,12 @@ def audit_audio_bandwidth(
             offset=offset,
             duration=probe_duration_sec,
         )
-    except (OSError, RuntimeError, ValueError):
+    except Exception:
         return src_sr, -120.0, False
     if src_sr <= 0:
         src_sr = int(loaded_sr)
     if y.size < 2048 or src_sr < int(min_sr) or not bool(np.all(np.isfinite(y))):
         return src_sr, -120.0, False
-
     stft_pow = np.abs(librosa.stft(y, n_fft=2048, hop_length=512)) ** 2
     freqs = librosa.fft_frequencies(sr=int(loaded_sr), n_fft=2048)
     mid_mask = (freqs >= 1000.0) & (freqs <= 4000.0)
@@ -193,65 +198,26 @@ def estimate_song_flux_peak_ms(
     Returns:
         Estimated peak offset in milliseconds, or ``None`` if timing is unusable.
     """
-    ref_chart = next(
-        (
-            c
-            for c in pack.charts
-            if c.times_sec
-            and str(c.summary.difficulty or "").strip().lower()
-            in pack_ergonomics.STANDARD_DIFFICULTIES
-        ),
-        None,
-    ) or next((c for c in pack.charts if c.times_sec), None)
-    segments = models.resolve_timing_segments(pack.metadata, ref_chart)
-    if not segments or any(
-        not (math.isfinite(float(s.bpm)) and float(s.bpm) > 0.0) for s in segments
-    ):
+    beat_times = pack_audit_audio.extract_beat_times_for_flux(pack)
+    if beat_times is None:
         return None
-    max_time = max(
-        (float(ch.times_sec[-1]) for ch in pack.charts if ch.times_sec), default=0.0
-    )
-    if max_time <= 2.0:
+    try:
+        feats, f_times = spectral48.extract_spectral48_frame_features(
+            audio_path, sr=spectral48.SPECTRAL48_SR, hop_length=64, device="cpu"
+        )
+    except Exception:
         return None
-    n_beats = int(
-        slot48_slots.time_to_beat(max_time, pack.metadata.offset_sec, segments)
-    )
-    if n_beats < 8:
-        return None
-    beat_times = np.array(
-        [
-            slot48_slots.beat_to_time_sec(float(b), pack.metadata.offset_sec, segments)
-            for b in range(min(n_beats, 320))
-        ],
-        dtype=np.float64,
-    )
-    feats, f_times = spectral48.extract_spectral48_frame_features(
-        audio_path, sr=spectral48.SPECTRAL48_SR, hop_length=64, device="cpu"
-    )
     if feats.shape[0] < 16:
         return None
     flux = np.sum(feats[:, 8:16], axis=1).astype(np.float64)
     hop_sec = 64.0 / float(spectral48.SPECTRAL48_SR)
-    hop_ms = 1000.0 * hop_sec
-    radius = max(1, int(round(float(max_window_ms) / hop_ms)))
-    offsets_sec = np.arange(-radius, radius + 1, dtype=np.float64) * hop_sec
-    t_min = float(f_times[0]) + radius * hop_sec
-    t_max = float(f_times[-1]) - radius * hop_sec
-    acc = np.zeros((2 * radius + 1,), dtype=np.float64)
-    count = 0
-    for bt in beat_times:
-        if t_min <= float(bt) <= t_max:
-            acc += np.interp(float(bt) + offsets_sec, f_times, flux)
-            count += 1
-    if count < 8 or float(np.max(acc)) <= 1e-8:
-        return None
-    peak_i = int(np.argmax(acc))
-    frac = 0.0
-    if 0 < peak_i < acc.size - 1:
-        y0, y1, y2 = float(acc[peak_i - 1]), float(acc[peak_i]), float(acc[peak_i + 1])
-        denom = min(y0 - 2.0 * y1 + y2, -1e-12)
-        frac = float(np.clip(0.5 * (y0 - y2) / denom, -0.5, 0.5))
-    return float((peak_i - radius + frac) * hop_ms)
+    return pack_audit_audio.compute_peak_from_flux(
+        flux, f_times, beat_times, hop_sec=hop_sec, max_window_ms=max_window_ms
+    )
+
+
+_DEFAULT_BANDWIDTH_FN = audit_audio_bandwidth
+_DEFAULT_FLUX_FN = estimate_song_flux_peak_ms
 
 
 def audit_prepared_corpus_packs(
@@ -271,6 +237,7 @@ def audit_prepared_corpus_packs(
     max_single_diff_share: float | None = None,
     apply_sync_shift: bool = False,
     output_clean_index: pathlib.Path | None = None,
+    workers: int = 1,
 ) -> tuple[list[PackSyncStats], list[SongAuditResult]]:
     """Run quality, pad-ergonomics, bandwidth, sync, and dedup gates in 4 phases.
 
@@ -301,6 +268,8 @@ def audit_prepared_corpus_packs(
         max_single_diff_share: Optional cap in ``[0, 1)`` on single-diff share.
         apply_sync_shift: When True, shift surviving ITG2 songs to Null in place.
         output_clean_index: Optional path to write ``training_index_clean.json``.
+        workers: Thread worker count for parallel Phase-1 audio auditing and
+            protected-root hashing (``>= 1``).
 
     Returns:
         Tuple ``(pack_stats, song_results)``.
@@ -321,8 +290,9 @@ def audit_prepared_corpus_packs(
     idx_obj = training_index.load_training_index(idx_path, include_holdouts=True)
     out_root = training_index.resolve_output_dir(idx_obj, idx_path)
 
+    n_workers = max(1, int(workers))
     prot_ids, prot_titles, prot_hashes = collect_protected_song_keys(
-        protected_roots, strict=strict_protected_roots
+        protected_roots, strict=strict_protected_roots, workers=n_workers
     )
     prot_ids.update(
         str(s).strip().lower()
@@ -347,11 +317,23 @@ def audit_prepared_corpus_packs(
     audio_sha_by_key: dict[str, str] = {}
     kept_song_keys: set[str] = set()
 
-    # Phase 1: static file, protected-overlap, pad-ergonomics, and bandwidth gates.
-    for key, s_entries in sorted(entries_by_song.items()):
+    use_fast_audio = (
+        audit_audio_bandwidth is _DEFAULT_BANDWIDTH_FN
+        and estimate_song_flux_peak_ms is _DEFAULT_FLUX_FN
+    )
+
+    def _reject_early(
+        key: str, bundle: str, nid: str, reason: str
+    ) -> tuple[str, SongAuditResult, pathlib.Path | None, str | None]:
+        res = SongAuditResult(bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, (reason,))
+        return key, res, None, None
+
+    def _audit_phase1_song(
+        item: tuple[str, list[training_index.TrainingIndexEntry]],
+    ) -> tuple[str, SongAuditResult, pathlib.Path | None, str | None]:
+        key, s_entries = item
         first = s_entries[0]
-        bundle = first.normalized_bundle
-        nid = first.normalized_id
+        bundle, nid = first.normalized_bundle, first.normalized_id
         chart_path = (
             out_root / pathlib.Path(first.chart_relpath)
             if first.chart_relpath
@@ -361,18 +343,11 @@ def audit_prepared_corpus_packs(
         reasons: list[str] = []
 
         if not chart_path.is_file() or not audio_path.is_file():
-            results_by_key[key] = SongAuditResult(
-                bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, ("missing_files",)
-            )
-            continue
-
+            return _reject_early(key, bundle, nid, "missing_files")
         try:
             pack = feature_extract.load_parsed_chart_json(chart_path)
         except (OSError, ValueError, json.JSONDecodeError):
-            results_by_key[key] = SongAuditResult(
-                bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, ("corrupt_chart_json",)
-            )
-            continue
+            return _reject_early(key, bundle, nid, "corrupt_chart_json")
         title = pack.metadata.title
         artist = pack.metadata.artist
         audio_sha = compute_file_sha256(audio_path)
@@ -407,22 +382,33 @@ def audit_prepared_corpus_packs(
         elif div.n_standard_diffs == 1 and max(std_meters) > int(max_single_meter_only):
             reasons.append("extreme_single_meter")
 
-        src_sr, hf_db, bw_ok = audit_audio_bandwidth(
-            audio_path, min_sr=min_sr, min_hf_ratio_db=min_hf_ratio_db
+        fast_res = (
+            pack_audit_audio.audit_song_audio_fast(
+                audio_path,
+                pack,
+                need_flux=not reasons,
+                min_sr=min_sr,
+                min_hf_ratio_db=min_hf_ratio_db,
+            )
+            if use_fast_audio
+            else None
         )
-        if not bw_ok:
-            reasons.append("low_bandwidth_audio")
+        if fast_res is not None:
+            src_sr, hf_db, bw_ok, flux_ms = fast_res
+            if not bw_ok:
+                reasons.append("low_bandwidth_audio")
+                flux_ms = None
+        else:
+            src_sr, hf_db, bw_ok = audit_audio_bandwidth(
+                audio_path, min_sr=min_sr, min_hf_ratio_db=min_hf_ratio_db
+            )
+            if not bw_ok:
+                reasons.append("low_bandwidth_audio")
+            flux_ms = (
+                estimate_song_flux_peak_ms(audio_path, pack) if not reasons else None
+            )
 
-        flux_ms: float | None = None
-        if not reasons:
-            flux_ms = estimate_song_flux_peak_ms(audio_path, pack)
-            if flux_ms is not None:
-                flux_by_bundle[bundle].append(flux_ms)
-            kept_song_keys.add(key)
-            chart_path_by_key[key] = chart_path
-            audio_sha_by_key[key] = audio_sha
-
-        results_by_key[key] = SongAuditResult(
+        res = SongAuditResult(
             bundle=bundle,
             song_id=nid,
             title=title,
@@ -439,6 +425,34 @@ def audit_prepared_corpus_packs(
             max_dump_sub80ms_rate=div.max_dump_sub80ms_rate,
             diversity=div,
         )
+        return (
+            key,
+            res,
+            chart_path if not reasons else None,
+            audio_sha if not reasons else None,
+        )
+
+    # Phase 1: static file, protected-overlap, pad-ergonomics, and bandwidth gates.
+    sorted_items = sorted(entries_by_song.items())
+    if n_workers > 1 and len(sorted_items) > 1:
+        prev_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
+                phase1_rows = list(pool.map(_audit_phase1_song, sorted_items))
+        finally:
+            torch.set_num_threads(prev_threads)
+    else:
+        phase1_rows = [_audit_phase1_song(item) for item in sorted_items]
+
+    for key, res, chart_path, audio_sha in phase1_rows:
+        results_by_key[key] = res
+        if chart_path is not None and audio_sha is not None:
+            if res.flux_peak_ms is not None:
+                flux_by_bundle[res.bundle].append(res.flux_peak_ms)
+            kept_song_keys.add(key)
+            chart_path_by_key[key] = chart_path
+            audio_sha_by_key[key] = audio_sha
 
     keys_by_bundle: dict[str, list[str]] = collections.defaultdict(list)
     for key, res in results_by_key.items():
@@ -558,31 +572,8 @@ def audit_prepared_corpus_packs(
     song_results = [results_by_key[key] for key in sorted(results_by_key)]
 
     if output_clean_index is not None:
-        clean_entries = [
-            e
-            for e in idx_obj.entries
-            if training_index.song_key(e.normalized_bundle, e.normalized_id)
-            in kept_song_keys
-            and int(e.num_steps) > 0
-            and str(e.difficulty).strip().lower()
-            in pack_ergonomics.STANDARD_DIFFICULTIES
-        ]
-        if clean_entries:
-            clean_idx = training_index.TrainingIndex(
-                schema_version=prep_constants.SCHEMA_VERSION,
-                output_dir=idx_obj.output_dir,
-                split_policy=idx_obj.split_policy,
-                split_seed=idx_obj.split_seed,
-                val_fraction=idx_obj.val_fraction,
-                created_at=idx_obj.created_at,
-                counts=training_index.counts_from_entries(clean_entries),
-                entries=clean_entries,
-            )
-            training_index.save_training_index(clean_idx, output_clean_index)
-        else:
-            _LOGGER.warning(
-                "Skipping empty clean index write at %s (0 songs kept)",
-                output_clean_index,
-            )
+        pack_audit_keys.save_clean_training_index(
+            idx_obj, kept_song_keys, output_clean_index
+        )
 
     return pack_stats, song_results

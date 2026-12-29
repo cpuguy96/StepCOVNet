@@ -541,6 +541,32 @@ def test_pack_audit_val_before_train_dedup_nan_audio_and_unverified_flux_shift(
     assert sr_nan == 44100 and db_nan == -120.0 and not ok_nan
     monkeypatch.undo()
 
+    # Custom non-OSError decode exception (e.g. audioread.NoBackendError) must fail cleanly
+    class _BackendError(Exception):
+        pass
+
+    monkeypatch.setattr(
+        pack_audit.librosa,
+        "load",
+        lambda *_a, **_kw: (_ for _ in ()).throw(_BackendError("no backend")),
+    )
+    assert pack_audit.audit_audio_bandwidth(wav_p) == (44100, -120.0, False)
+    monkeypatch.undo()
+
+    monkeypatch.setattr(
+        pack_audit.spectral48,
+        "extract_spectral48_frame_features",
+        lambda *_a, **_kw: (_ for _ in ()).throw(_BackendError("no backend")),
+    )
+    e_probe = _write_prepared_song(tmp_path / "probe", "p", "s", title="Probe")
+    probe_pack = models.ParsedSongPack.from_dict(
+        json.loads(
+            (tmp_path / "probe" / e_probe.chart_relpath).read_text(encoding="utf-8")
+        )
+    )
+    assert pack_audit.estimate_song_flux_peak_ms(wav_p, probe_pack) is None
+    monkeypatch.undo()
+
     # val copy (1 chart) MUST beat train copy (2 charts) during Phase 3 dedup,
     # and kept song with flux_peak_ms=None in an ITG2 pack must NOT be shifted.
     cdir = tmp_path / "val_priority"
@@ -631,7 +657,9 @@ def test_pack_audit_val_before_train_dedup_nan_audio_and_unverified_flux_shift(
         return None if "itg_noflux" in str(audio_p) else 9.0
 
     monkeypatch.setattr(pack_audit, "estimate_song_flux_peak_ms", _flux_stub)
-    _, sres = pack_audit.audit_prepared_corpus_packs(cdir, apply_sync_shift=True)
+    _, sres = pack_audit.audit_prepared_corpus_packs(
+        cdir, apply_sync_shift=True, workers=2
+    )
     by_id = {r.song_id: r for r in sres}
     assert by_id["dup_song_val"].rejected_reasons == ()
     assert "internal_duplicate" in by_id["dup_song_tr"].rejected_reasons

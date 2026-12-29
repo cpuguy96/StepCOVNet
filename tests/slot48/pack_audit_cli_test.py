@@ -334,10 +334,13 @@ class PackAuditCliTest(unittest.TestCase):
                         str(clean_idx),
                         "--report_json",
                         str(report_p),
+                        "--workers",
+                        "4",
                     ]
                 )
             self.assertEqual(rc, 0)
             kwargs = mocked.call_args.kwargs
+            self.assertEqual(kwargs["workers"], 4)
             self.assertEqual(kwargs["exclude_normalized_ids"], ["news_39"])
             self.assertEqual(kwargs["min_sr"], 48000)
             self.assertEqual(kwargs["min_hf_ratio_db"], -42.5)
@@ -395,6 +398,8 @@ class PackAuditCliTest(unittest.TestCase):
                     str(clean_p),
                     "--report_json",
                     str(report_p),
+                    "--workers",
+                    "2",
                 ],
                 check=False,
                 capture_output=True,

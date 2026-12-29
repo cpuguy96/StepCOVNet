@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import logging
@@ -11,7 +12,9 @@ import re
 import unicodedata
 from collections.abc import Sequence
 
+from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import feature_extract, models, training_index
+from stepcovnet.slot48 import pack_ergonomics
 
 __all__ = [
     "ITG2_SHIFT_SEC",
@@ -22,6 +25,7 @@ __all__ = [
     "matches_title_keys",
     "normalize_title_key",
     "record_title_keys",
+    "save_clean_training_index",
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,10 +119,47 @@ def iter_protected_chart_paths(
     return sorted(scan_root.rglob("*.chart.json"))
 
 
+def _extract_chart_protected_keys(
+    chart_path: pathlib.Path,
+    *,
+    strict: bool,
+) -> tuple[str | None, tuple[str, str] | None, str | None]:
+    """Read one protected chart JSON and hash its audio file if present."""
+    try:
+        raw = json.loads(chart_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        if strict:
+            raise ValueError(
+                f"Unreadable protected chart JSON {chart_path}: {exc}"
+            ) from exc
+        _LOGGER.warning("Skipping unreadable protected chart %s", chart_path)
+        return None, None, None
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(f"Protected chart JSON {chart_path} is not a JSON object")
+        return None, None, None
+    nid = str(raw.get("normalized_id", "") or "").strip().lower() or None
+    meta = raw.get("metadata", {})
+    title_artist: tuple[str, str] | None = None
+    if isinstance(meta, dict):
+        title_artist = (
+            str(meta.get("title", "") or ""),
+            str(meta.get("artist", "") or ""),
+        )
+    audio_sha: str | None = None
+    audio_name = str(raw.get("audio_filename", "") or "")
+    if audio_name:
+        audio_p = chart_path.parent / pathlib.Path(audio_name).name
+        if audio_p.is_file():
+            audio_sha = compute_file_sha256(audio_p)
+    return nid, title_artist, audio_sha
+
+
 def collect_protected_song_keys(
     reference_roots: Sequence[str | pathlib.Path],
     *,
     strict: bool = False,
+    workers: int = 1,
 ) -> tuple[set[str], set[str], set[str]]:
     """Collect ``(normalized_ids, title_keys, audio_sha256s)`` from reference corpora.
 
@@ -130,6 +171,7 @@ def collect_protected_song_keys(
         strict: When True, fail loud with ``FileNotFoundError`` / ``ValueError``
             on missing roots or unreadable protected JSON files instead of
             skipping them with a warning.
+        workers: Thread worker count for parallel chart/audio hashing (``>= 1``).
 
     Returns:
         Tuple ``(protected_ids, protected_titles, protected_sha256s)``.
@@ -138,9 +180,7 @@ def collect_protected_song_keys(
         FileNotFoundError: When ``strict=True`` and a protected root is missing.
         ValueError: When ``strict=True`` and a protected JSON is unreadable.
     """
-    ids: set[str] = set()
-    titles: set[str] = set()
-    hashes: set[str] = set()
+    chart_paths: list[pathlib.Path] = []
     for ref in reference_roots:
         p = pathlib.Path(ref)
         if not p.exists():
@@ -148,37 +188,32 @@ def collect_protected_song_keys(
                 raise FileNotFoundError(f"Protected corpus root not found: {p}")
             _LOGGER.warning("Skipping missing protected corpus root: %s", p)
             continue
-        for chart_path in iter_protected_chart_paths(p, strict=strict):
-            try:
-                raw = json.loads(chart_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                if strict:
-                    raise ValueError(
-                        f"Unreadable protected chart JSON {chart_path}: {exc}"
-                    ) from exc
-                _LOGGER.warning("Skipping unreadable protected chart %s", chart_path)
-                continue
-            if not isinstance(raw, dict):
-                if strict:
-                    raise ValueError(
-                        f"Protected chart JSON {chart_path} is not a JSON object"
-                    )
-                continue
-            nid = str(raw.get("normalized_id", "") or "").strip().lower()
-            if nid:
-                ids.add(nid)
-            meta = raw.get("metadata", {})
-            if isinstance(meta, dict):
-                record_title_keys(
-                    str(meta.get("title", "") or ""),
-                    str(meta.get("artist", "") or ""),
-                    titles,
+        chart_paths.extend(iter_protected_chart_paths(p, strict=strict))
+
+    n_workers = max(1, int(workers))
+    if n_workers > 1 and len(chart_paths) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
+            extracted = list(
+                pool.map(
+                    lambda cp: _extract_chart_protected_keys(cp, strict=strict),
+                    chart_paths,
                 )
-            audio_name = str(raw.get("audio_filename", "") or "")
-            if audio_name:
-                audio_p = chart_path.parent / pathlib.Path(audio_name).name
-                if audio_p.is_file():
-                    hashes.add(compute_file_sha256(audio_p))
+            )
+    else:
+        extracted = [
+            _extract_chart_protected_keys(cp, strict=strict) for cp in chart_paths
+        ]
+
+    ids: set[str] = set()
+    titles: set[str] = set()
+    hashes: set[str] = set()
+    for nid, title_artist, audio_sha in extracted:
+        if nid:
+            ids.add(nid)
+        if title_artist is not None:
+            record_title_keys(title_artist[0], title_artist[1], titles)
+        if audio_sha:
+            hashes.add(audio_sha)
     return ids, titles, hashes
 
 
@@ -267,3 +302,46 @@ def apply_itg2_to_null_shift_pack(
         tmp_path.replace(chart_json_path)
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def save_clean_training_index(
+    idx_obj: training_index.TrainingIndex,
+    kept_song_keys: set[str],
+    output_clean_index: pathlib.Path,
+) -> bool:
+    """Write ``training_index_clean.json`` for ``kept_song_keys``, skipping if empty.
+
+    Args:
+        idx_obj: Source training index object.
+        kept_song_keys: Surviving ``song_key(bundle, id)`` identifiers.
+        output_clean_index: Destination clean manifest path.
+
+    Returns:
+        True if written, False if skipped because 0 clean entries survived.
+    """
+    clean_entries = [
+        e
+        for e in idx_obj.entries
+        if training_index.song_key(e.normalized_bundle, e.normalized_id)
+        in kept_song_keys
+        and int(e.num_steps) > 0
+        and str(e.difficulty).strip().lower() in pack_ergonomics.STANDARD_DIFFICULTIES
+    ]
+    if not clean_entries:
+        _LOGGER.warning(
+            "Skipping empty clean index write at %s (0 songs kept)",
+            output_clean_index,
+        )
+        return False
+    clean_idx = training_index.TrainingIndex(
+        schema_version=prep_constants.SCHEMA_VERSION,
+        output_dir=idx_obj.output_dir,
+        split_policy=idx_obj.split_policy,
+        split_seed=idx_obj.split_seed,
+        val_fraction=idx_obj.val_fraction,
+        created_at=idx_obj.created_at,
+        counts=training_index.counts_from_entries(clean_entries),
+        entries=clean_entries,
+    )
+    training_index.save_training_index(clean_idx, output_clean_index)
+    return True

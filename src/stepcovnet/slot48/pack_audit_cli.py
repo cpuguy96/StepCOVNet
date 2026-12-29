@@ -73,6 +73,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply_sync_shift", action="store_true")
     parser.add_argument("--output_clean_index", type=str, default="")
     parser.add_argument("--report_json", type=str, default="")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Thread worker count for parallel Phase-1 audio audit & hashing.",
+    )
     return parser
 
 
@@ -132,6 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_single_diff_share=args.max_single_diff_share,
         apply_sync_shift=bool(args.apply_sync_shift),
         output_clean_index=out_idx,
+        workers=max(1, int(args.workers)),
     )
     total = len(song_results)
     kept = sum(p.n_songs_kept for p in pack_stats)

@@ -144,7 +144,9 @@ def test_collect_protected_preserves_holdouts_and_matches_title_keys(
     _write_song(root_short, "p", "s_blank_en", title="Freedom", artist="")
     _write_song(root_short, "p", "s_blank_ja", title="千本桜", artist="")
     _write_song(root_short, "p", "s_blank_tiny", title="Yo", artist="")
-    _, short_titles, _ = pack_audit_keys.collect_protected_song_keys([root_short])
+    _, short_titles, _ = pack_audit_keys.collect_protected_song_keys(
+        [root_short], workers=2
+    )
     assert "m::hi" in short_titles
     assert "hi" not in short_titles
     # Blank-artist protected songs (4-7 ASCII or 1-3 CJK) block artist-tagged copies!
