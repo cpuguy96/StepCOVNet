@@ -48,7 +48,8 @@ _ASK_INSTEAD_OF_ACT_RE = re.compile(
     r"(?:\b(?:want me to|would you like me to|should i|do you want me to)\s+"
     r"(?:fix|patch|run|resume|restart|implement|add|update|clean|stop|kill|audit|"
     r"check|investigate|optimize|profile|apply|regenerate|switch|change|remove|"
-    r"replace|scrub|simplify|consolidate|rename|move|edit|revise)\b"
+    r"replace|scrub|simplify|consolidate|rename|move|edit|revise|"
+    r"monitor|watch|track|poll|verify)\b"
     r"|\b(?:tell me|let me know)\s+which\b[^\n]{0,60}\b(?:want|applied|apply|run|do)\b"
     r"|\bsay\s+['\"*]*do\s+(?:it|them|all|\d)[^\n]{0,40})",
     re.IGNORECASE,
@@ -498,6 +499,22 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                 "timers/status calls like schedule do not resolve anomalies). "
                 "Measure live state (vmstat/ps/nvidia-smi/1-item timing), fix "
                 "mechanically, and verify before stopping."
+            ),
+        }
+
+    unmonitored_workflows = rsi_hang_guard.find_unmonitored_workflow_dispatches(rows)
+    if unmonitored_workflows:
+        wf_list = ", ".join(unmonitored_workflows)
+        return {
+            "decision": "continue",
+            "reason": (
+                f"[RSI-HOOK:UNMONITORED-WORKFLOW] Dispatched GitHub Actions "
+                f"workflow(s) ({wf_list}) in this turn without monitoring them "
+                "to completion. Immediately run `python scripts/check_github_ci.py "
+                '--sha <sha> --workflow "<name>" --wait --logs --timeout 1800 '
+                "--warn-run-seconds 0 --warn-job-seconds 0` (or `--all-workflows "
+                "--wait`) to monitor to completion, fix any failure autonomously, "
+                "and verify published artifacts before stopping."
             ),
         }
 

@@ -31,6 +31,27 @@ _STILL_RUNNING_RE = re.compile(
 )
 _SENDER_RE = re.compile(r"\bsender=(\S+)")
 _WATCH_CMD_HINT = "watch_run_perf.py"
+_CI_WAIT_CMD_HINT = "check_github_ci.py"
+_READ_ONLY_EXES = frozenset(
+    {
+        "awk",
+        "cat",
+        "echo",
+        "egrep",
+        "fgrep",
+        "git",
+        "grep",
+        "head",
+        "printf",
+        "pytest",
+        "rg",
+        "sed",
+        "tail",
+    }
+)
+_WORKFLOW_DISPATCH_PATH_RE = re.compile(
+    r"/actions/workflows/([A-Za-z0-9_.-]+)/dispatches\b"
+)
 
 
 def _unquote(value: Any) -> str:
@@ -272,8 +293,172 @@ def find_unwatched_waits(
     return (uncovered_subs, uncovered_tasks)
 
 
+_GH_VALUE_FLAGS = frozenset(
+    {"-r", "--ref", "-R", "--repo", "-f", "--raw-field", "-F", "--field"}
+)
+_GH_HELP_FLAGS = frozenset({"-h", "--help"})
+_TIMEOUT_VALUE_FLAGS = frozenset({"-k", "--kill-after", "-s", "--signal"})
+
+
+def _unwrap_timeout_prefix(exe: str, rest: list[str]) -> tuple[str, list[str]]:
+    """Strip a leading ``timeout [opts] <duration>`` wrapper when present."""
+    if exe not in _TIMEOUT_EXES:
+        return (exe, rest)
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in _TIMEOUT_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    if i + 1 < len(rest):
+        return (rest[i + 1], rest[i + 2 :])
+    return (exe, rest)
+
+
+def _first_gh_workflow_arg(tokens: list[str]) -> str:
+    """Return the first positional workflow name in ``gh workflow run`` args."""
+    skip_next = False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in _GH_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if tok.startswith("-"):
+            continue
+        return tok
+    return "workflow_dispatch"
+
+
+def _extract_gh_workflow_run_target(rest: list[str]) -> str | None:
+    """Return the workflow name for ``gh [opts] workflow run ...``, or ``None``."""
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok in _GH_HELP_FLAGS:
+            return None
+        if tok in _GH_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx + 1 >= len(rest) or rest[idx] != "workflow" or rest[idx + 1] != "run":
+        return None
+    run_args = rest[idx + 2 :]
+    if rsi_shell_parse.has_skip_flag(
+        run_args, skip_flags=_GH_HELP_FLAGS, value_opts=_GH_VALUE_FLAGS
+    ):
+        return None
+    return _first_gh_workflow_arg(run_args)
+
+
+def _find_heredoc_spec(rest: list[str]) -> tuple[str, bool] | None:
+    """Return ``(delim, strip_tabs)`` when ``rest`` contains a shell heredoc token."""
+    for idx, tok in enumerate(rest):
+        if tok.startswith("<<<") or not tok.startswith("<<"):
+            continue
+        strip_tabs = tok.startswith("<<-")
+        tail = tok[3:] if strip_tabs else tok[2:]
+        if not tail and idx + 1 < len(rest):
+            tail = rest[idx + 1]
+        if tail:
+            return (tail, strip_tabs)
+    return None
+
+
+def _extract_heredoc_body(
+    cmd: str, seg: str, start_pos: int, delim: str, *, strip_tabs: bool
+) -> tuple[str, int]:
+    """Return the heredoc body attached to ``seg`` in ``cmd`` plus next offset."""
+    pos = cmd.find(seg, start_pos)
+    if pos < 0:
+        return ("", start_pos)
+    seg_end = pos + len(seg)
+    nl = cmd.find("\n", seg_end)
+    if nl < 0:
+        return ("", seg_end)
+    lines: list[str] = []
+    cur = nl + 1
+    while cur < len(cmd):
+        next_nl = cmd.find("\n", cur)
+        line = cmd[cur:] if next_nl < 0 else cmd[cur:next_nl]
+        cur = len(cmd) if next_nl < 0 else next_nl + 1
+        cmp_line = line.lstrip("\t") if strip_tabs else line
+        if cmp_line == delim:
+            break
+        lines.append(line)
+    return ("\n".join(lines), cur)
+
+
+def _apply_command_workflow_events(cmd: str, unmonitored: set[str]) -> None:
+    """Update ``unmonitored`` across shell segments of ``cmd`` in execution order."""
+    cursor = 0
+    for seg in rsi_shell_parse.split_shell_segments(cmd):
+        resolved = rsi_shell_parse.resolve_segment_executable(seg)
+        if resolved is None:
+            continue
+        _, exe, rest = resolved
+        exe, rest = _unwrap_timeout_prefix(exe, rest)
+        exe_base = exe.rsplit("/", 1)[-1].lower()
+        if exe_base in _READ_ONLY_EXES:
+            continue
+        if (
+            any(
+                tok.endswith(_CI_WAIT_CMD_HINT) or tok == "tools.ci.check_github_ci"
+                for tok in rest
+            )
+            and "--wait" in rest
+        ):
+            unmonitored.clear()
+            continue
+        if exe_base in {"gh", "gh.exe"}:
+            gh_target = _extract_gh_workflow_run_target(rest)
+            if gh_target is not None:
+                unmonitored.add(gh_target)
+                continue
+        heredoc_body = ""
+        spec = _find_heredoc_spec(rest)
+        if spec is not None:
+            heredoc_body, cursor = _extract_heredoc_body(
+                cmd, seg, cursor, spec[0], strip_tabs=spec[1]
+            )
+        scan_text = f"{seg}\n{heredoc_body}" if heredoc_body else seg
+        for match in _WORKFLOW_DISPATCH_PATH_RE.finditer(scan_text):
+            unmonitored.add(match.group(1))
+
+
+def find_unmonitored_workflow_dispatches(rows: list[dict[str, Any]]) -> list[str]:
+    """Return sorted workflow names dispatched in ``rows`` without a subsequent ``check_github_ci.py --wait``."""
+    unmonitored: set[str] = set()
+    for row in rows:
+        if row.get("type") != "PLANNER_RESPONSE":
+            continue
+        for call in row.get("tool_calls") or []:
+            if not isinstance(call, dict) or str(call.get("name", "")) != "run_command":
+                continue
+            args = call.get("args") or call.get("arguments") or {}
+            if not isinstance(args, dict):
+                continue
+            cmd = _unquote(args.get("CommandLine"))
+            if not cmd:
+                continue
+            _apply_command_workflow_events(cmd, unmonitored)
+    return sorted(unmonitored)
+
+
 __all__ = [
     "MAX_WATCHDOG_SECONDS",
+    "find_unmonitored_workflow_dispatches",
     "find_unwatched_waits",
     "has_unwrapped_wsl_exe",
 ]
