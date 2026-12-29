@@ -31,6 +31,79 @@ def _write_executable(path: pathlib.Path, content: str) -> None:
 class ColabRunRemoteTests(unittest.TestCase):
     """Tests for provisioning timeout and colab.log diagnostic output."""
 
+    def test_script_installs_fla_core_on_sm75_64kib_optin(self) -> None:
+        """Execute embedded fla-core probe against fake CUDA/importlib/pip stubs."""
+        import textwrap
+        import types
+
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        marker = (
+            '    if importlib.util.find_spec("fla") is None'
+            ' or importlib.util.find_spec("einops") is None:'
+        )
+        end_marker = "\nexcept (FileNotFoundError, subprocess.CalledProcessError):"
+        self.assertIn(marker, text)
+        start_idx = text.index(marker)
+        end_idx = text.index(end_marker, start_idx)
+        snippet = textwrap.dedent(text[start_idx:end_idx])
+
+        def _run_probe(
+            smem_bytes: int,
+            *,
+            has_fla: bool,
+            has_einops: bool,
+        ) -> list[list[str]]:
+            calls: list[list[str]] = []
+            present = {
+                name
+                for name, flag in (("fla", has_fla), ("einops", has_einops))
+                if flag
+            }
+            fake_importlib = types.SimpleNamespace(
+                util=types.SimpleNamespace(
+                    find_spec=lambda name: object() if name in present else None
+                )
+            )
+            fake_subprocess = types.SimpleNamespace(
+                run=lambda cmd, **_kw: calls.append(list(cmd))
+            )
+            fake_torch = types.SimpleNamespace(
+                cuda=types.SimpleNamespace(
+                    is_available=lambda: True,
+                    get_device_properties=lambda _idx: types.SimpleNamespace(
+                        shared_memory_per_block_optin=smem_bytes
+                    ),
+                )
+            )
+            orig_torch = sys.modules.get("torch")
+            sys.modules["torch"] = fake_torch  # type: ignore[assignment]
+            try:
+                exec(
+                    snippet,
+                    {"importlib": fake_importlib, "subprocess": fake_subprocess},
+                )
+            finally:
+                if orig_torch is None:
+                    sys.modules.pop("torch", None)
+                else:
+                    sys.modules["torch"] = orig_torch
+            return calls
+
+        self.assertEqual(
+            _run_probe(65536, has_fla=False, has_einops=True),
+            [["pip", "install", "-q", "--no-deps", "fla-core==0.6.1"]],
+        )
+        self.assertEqual(
+            _run_probe(65536, has_fla=False, has_einops=False),
+            [["pip", "install", "-q", "--no-deps", "fla-core==0.6.1", "einops"]],
+        )
+        self.assertEqual(_run_probe(49152, has_fla=False, has_einops=False), [])
+        self.assertEqual(
+            _run_probe(65536, has_fla=True, has_einops=False),
+            [["pip", "install", "-q", "--no-deps", "einops"]],
+        )
+        self.assertEqual(_run_probe(65536, has_fla=True, has_einops=True), [])
+
     def test_script_sets_default_provision_timeout_high_mem_and_redacts_tokens(
         self,
     ) -> None:

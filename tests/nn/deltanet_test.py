@@ -484,17 +484,26 @@ def test_deltanet_scan_bf16_and_xla_fallback_parity() -> None:
 def test_deltanet_fla_capability_gate_and_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify fla-core dispatch gates on CUDA + >=80 KiB shared mem and falls back cleanly."""
+    """Verify fla-core dispatch gates on head_dim/dtype-aware shared mem and falls back."""
+    monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET", raising=False)
     q = torch.randn((2, 4, 16, 32))
     k = torch.randn((2, 4, 16, 32))
     v = torch.randn((2, 4, 16, 32))
+    q_d64 = torch.randn((2, 4, 16, 64))
+    v_d64 = torch.randn((2, 4, 16, 64))
+    q_d15 = torch.randn((2, 4, 16, 15))
+    v_d15 = torch.randn((2, 4, 16, 15))
+    q_d16 = torch.randn((2, 4, 16, 16))
+    v_d16 = torch.randn((2, 4, 16, 16))
+    q_d31 = torch.randn((2, 4, 16, 31))
+    v_d31 = torch.randn((2, 4, 16, 31))
     la = -torch.rand((2, 4, 16))
     be = torch.rand((2, 4, 16))
 
     # CPU always stays on pure-PyTorch WY scan.
     assert deltanet._supports_fla_deltanet(q, v)[0] is False
 
-    # Simulate CUDA + bf16 with fake fla module across <80 KiB vs >=80 KiB GPUs.
+    # Simulate CUDA across fp16/bf16/fp32 and 48 / 64 / 80 KiB GPUs.
     calls: list[tuple[tuple[int, ...], float | None]] = []
 
     class _FakeFlaMod:
@@ -512,22 +521,93 @@ def test_deltanet_fla_capability_gate_and_fallback(
             calls.append((tuple(qt.shape), scale))
             return qt.float() * 2.0, None
 
+    tc_dtype_cell = [torch.float16]
+    shmem_limit = [48 * 1024]
     monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _FakeFlaMod)
     monkeypatch.setattr(deltanet, "_FLA_RUNTIME_DISABLED", False)
     monkeypatch.setattr(
-        deltanet, "_resolve_tc_dtype", lambda _q, _v: ("cuda", torch.bfloat16)
+        deltanet, "_resolve_tc_dtype", lambda _q, _v: ("cuda", tc_dtype_cell[0])
     )
-    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 65536)
+    monkeypatch.setattr(
+        deltanet, "_cuda_shared_memory_per_block", lambda _d: shmem_limit[0]
+    )
+
+    assert deltanet._min_fla_shared_mem_bytes(32, torch.float16) == 64 * 1024
+    assert deltanet._min_fla_shared_mem_bytes(33, torch.float16) == 80 * 1024
+    assert deltanet._min_fla_shared_mem_bytes(32, torch.bfloat16) == 80 * 1024
+    assert deltanet._min_fla_shared_mem_bytes(64, torch.float16) == 80 * 1024
+
+    # fp16 + Dh <= 32: enabled at SM 7.5 64 KiB opt-in, disabled below it.
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    shmem_limit[0] = 64 * 1024 - 1
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    shmem_limit[0] = 64 * 1024
+    assert deltanet._supports_fla_deltanet(q, v) == (True, torch.float16)
+    assert deltanet._supports_fla_deltanet(q_d16, v_d16) == (True, torch.float16)
+
+    # fp16 + Dh == 64 or asymmetric (q_d32, v_d64) / (q_d64, v_d32): gated at >= 80 KiB.
+    assert deltanet._supports_fla_deltanet(q_d64, v_d64)[0] is False
+    assert deltanet._supports_fla_deltanet(q, v_d64)[0] is False
+    assert deltanet._supports_fla_deltanet(q_d64, v)[0] is False
+    shmem_limit[0] = 80 * 1024 - 1
+    assert deltanet._supports_fla_deltanet(q_d64, v_d64)[0] is False
+    assert deltanet._supports_fla_deltanet(q, v_d64)[0] is False
+    assert deltanet._supports_fla_deltanet(q_d64, v)[0] is False
+    shmem_limit[0] = 80 * 1024
+    assert deltanet._supports_fla_deltanet(q, v_d64) == (True, torch.float16)
+    assert deltanet._supports_fla_deltanet(q_d64, v) == (True, torch.float16)
+    assert deltanet._supports_fla_deltanet(q_d64, v_d64) == (True, torch.float16)
+
+    # Guard checks: min(k_dim, v_dim) < 16, odd K/V dims, seq_len <= 1, and CUDA fp32.
+    assert deltanet._supports_fla_deltanet(q_d15, v)[0] is False
+    assert deltanet._supports_fla_deltanet(q, v_d15)[0] is False
+    assert deltanet._supports_fla_deltanet(q_d31, v)[0] is False
+    assert deltanet._supports_fla_deltanet(q, v_d31)[0] is False
+    assert deltanet._supports_fla_deltanet(q[:, :, :1, :], v[:, :, :1, :])[0] is False
+    tc_dtype_cell[0] = torch.float32
+    shmem_limit[0] = 101376
     assert deltanet._supports_fla_deltanet(q, v)[0] is False
 
-    monkeypatch.setattr(deltanet, "_cuda_shared_memory_per_block", lambda _d: 101376)
+    # bf16 stays gated at >= 80 KiB even for Dh <= 32 (SM 7.5 has no native BF16 TC).
+    tc_dtype_cell[0] = torch.bfloat16
+    shmem_limit[0] = 64 * 1024
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    shmem_limit[0] = 80 * 1024 - 1
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    shmem_limit[0] = 80 * 1024
+    assert deltanet._supports_fla_deltanet(q, v) == (True, torch.bfloat16)
+    shmem_limit[0] = 101376
     assert deltanet._supports_fla_deltanet(q, v) == (True, torch.bfloat16)
 
     monkeypatch.setenv("STEPCOVNET_DISABLE_FLA_DELTANET", "1")
     assert deltanet._supports_fla_deltanet(q, v)[0] is False
+    assert deltanet._supports_fla_deltanet(q_d64, v_d64)[0] is False
+    tc_dtype_cell[0] = torch.float16
+    shmem_limit[0] = 64 * 1024
+    assert deltanet._supports_fla_deltanet(q, v)[0] is False
     monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET")
 
+    # Verify actual _run_scan dispatch in fp16 at SM 7.5 64 KiB opt-in.
     layer = deltanet.ChunkedGatedDeltaNet(d_model=128, n_heads=4, chunk_size=16)
+    out_fla_fp16 = layer._run_scan(
+        q,
+        k,
+        v,
+        la,
+        be,
+        chunk_size=16,
+        strict_tril_mask=layer._strict_tril_mask,
+        causal_tril_mask=layer._causal_tril_mask,
+        eye_c=layer._eye_c,
+        eye_dh=layer._eye_dh,
+    )
+    assert calls == [((2, 16, 4, 32), 1.0)]
+    assert out_fla_fp16.dtype == torch.float32
+    torch.testing.assert_close(out_fla_fp16, q.to(torch.float16).float() * 2.0)
+
+    calls.clear()
+    tc_dtype_cell[0] = torch.bfloat16
+    shmem_limit[0] = 101376
     out_fla = layer._run_scan(
         q,
         k,
@@ -544,30 +624,79 @@ def test_deltanet_fla_capability_gate_and_fallback(
     assert out_fla.dtype == torch.float32
     torch.testing.assert_close(out_fla, q.to(torch.bfloat16).float() * 2.0)
 
-    # RuntimeError inside fla permanently falls back to WY without crashing.
-    class _BrokenFlaMod:
+    # RuntimeError and Triton OutOfResources/CompilationError fall back cleanly;
+    # unrelated exceptions propagate instead of silently disabling fla-core.
+    _FakeTritonError = type(
+        "TritonError", (Exception,), {"__module__": "triton.errors"}
+    )
+    _FakeOutOfResources = type(
+        "OutOfResources",
+        (_FakeTritonError,),
+        {"__module__": "triton.runtime.errors"},
+    )
+    _FakeCompilationError = type(
+        "CompilationError",
+        (_FakeTritonError,),
+        {"__module__": "triton.compiler.errors"},
+    )
+
+    for exc_to_raise in (
+        RuntimeError("simulated shared memory error"),
+        _FakeOutOfResources("out of resources: shared memory"),
+        _FakeCompilationError("failed to compile"),
+    ):
+        deltanet._FLA_RUNTIME_DISABLED = False
+
+        class _BrokenFlaMod:
+            @staticmethod
+            def chunk_gated_delta_rule(
+                *_a: object,
+                _exc: Exception = exc_to_raise,
+                **_kw: object,
+            ) -> tuple[torch.Tensor, None]:
+                raise _exc
+
+        monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _BrokenFlaMod)
+        out_fb = layer._run_scan(
+            q,
+            k,
+            v,
+            la,
+            be,
+            chunk_size=16,
+            strict_tril_mask=layer._strict_tril_mask,
+            causal_tril_mask=layer._causal_tril_mask,
+            eye_c=layer._eye_c,
+            eye_dh=layer._eye_dh,
+        )
+        assert deltanet._FLA_RUNTIME_DISABLED is True
+        assert out_fb.shape == q.shape
+        assert torch.isfinite(out_fb).all()
+
+    deltanet._FLA_RUNTIME_DISABLED = False
+
+    class _BugFlaMod:
         @staticmethod
         def chunk_gated_delta_rule(
             *_a: object, **_kw: object
         ) -> tuple[torch.Tensor, None]:
-            raise RuntimeError("simulated shared memory error")
+            raise ValueError("unexpected programmer bug")
 
-    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _BrokenFlaMod)
-    out_fb = layer._run_scan(
-        q,
-        k,
-        v,
-        la,
-        be,
-        chunk_size=16,
-        strict_tril_mask=layer._strict_tril_mask,
-        causal_tril_mask=layer._causal_tril_mask,
-        eye_c=layer._eye_c,
-        eye_dh=layer._eye_dh,
-    )
-    assert deltanet._FLA_RUNTIME_DISABLED is True
-    assert out_fb.shape == q.shape
-    assert torch.isfinite(out_fb).all()
+    monkeypatch.setattr(deltanet, "_fla_gated_delta_rule", _BugFlaMod)
+    with pytest.raises(ValueError, match="unexpected programmer bug"):
+        layer._run_scan(
+            q,
+            k,
+            v,
+            la,
+            be,
+            chunk_size=16,
+            strict_tril_mask=layer._strict_tril_mask,
+            causal_tril_mask=layer._causal_tril_mask,
+            eye_c=layer._eye_c,
+            eye_dh=layer._eye_dh,
+        )
+    assert deltanet._FLA_RUNTIME_DISABLED is False
 
 
 def test_deltanet_optional_fla_import_guard_and_edge_paths(
@@ -577,6 +706,8 @@ def test_deltanet_optional_fla_import_guard_and_edge_paths(
     import builtins
     import importlib.util
     import types
+
+    monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET", raising=False)
 
     # 1. Optional `fla` ImportError branch via scoped builtins.__import__ guard.
 
@@ -601,7 +732,9 @@ def test_deltanet_optional_fla_import_guard_and_edge_paths(
         # Second call returns cached None cleanly.
         assert probe_mod._get_fla_gated_delta_rule() is None
         # CUDA bf16 tensor with sufficient shared memory still disables FLA when unavailable.
-        probe_mod._CUDA_SHARED_MEM_CACHE[0] = probe_mod._MIN_FLA_SHARED_MEM_BYTES
+        probe_mod._CUDA_SHARED_MEM_CACHE[0] = (
+            probe_mod._MIN_FLA_SHARED_MEM_BYTES_DEFAULT
+        )
         fake_cuda_q = types.SimpleNamespace(
             device=torch.device("cuda", 0),
             dtype=torch.bfloat16,
@@ -675,3 +808,44 @@ def test_deltanet_optional_fla_import_guard_and_edge_paths(
         layer._compiled_prep = None
         layer._compiled_finish_output = None
         layer._compiled_scan = None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA + fla-core")
+def test_deltanet_cuda_fla_fp16_dh32_fwd_bwd_parity() -> None:
+    """Verify unmocked fla-core fp16 Dh=32 fwd+bwd matches chunked WY on CUDA."""
+    if deltanet._get_fla_gated_delta_rule() is None:
+        pytest.skip("fla-core is not installed")
+    torch.manual_seed(0)
+    shape = (2, 4, 64, 32)
+    q = torch.randn(shape, device="cuda", dtype=torch.float16, requires_grad=True)
+    k = torch.nn.functional.normalize(
+        torch.randn(shape, device="cuda", dtype=torch.float32), dim=-1
+    ).to(torch.float16)
+    k.requires_grad_(True)
+    v = torch.randn(shape, device="cuda", dtype=torch.float16, requires_grad=True)
+    la = -torch.rand((2, 4, 64), device="cuda", dtype=torch.float32) * 0.1
+    la.requires_grad_(True)
+    be = torch.rand((2, 4, 64), device="cuda", dtype=torch.float32)
+    be.requires_grad_(True)
+
+    enabled, tc_dtype = deltanet._supports_fla_deltanet(q, v)
+    assert enabled is True
+    assert tc_dtype == torch.float16
+    out_fla = deltanet._run_fla_deltanet_scan(q, k, v, la, be, tc_dtype)
+    grad_out = torch.randn_like(out_fla)
+    out_fla.backward(grad_out)
+    grads_fla = [
+        t.grad.detach().clone() for t in (q, k, v, la, be) if t.grad is not None
+    ]
+    assert len(grads_fla) == 5
+    for t in (q, k, v, la, be):
+        t.grad = None
+
+    out_wy = deltanet._chunked_wy_deltanet_scan(q, k, v, la, be, chunk_size=32)
+    out_wy.backward(grad_out)
+    grads_wy = [
+        t.grad.detach().clone() for t in (q, k, v, la, be) if t.grad is not None
+    ]
+    assert (out_fla.detach() - out_wy.detach()).abs().max().item() < 5e-3
+    for gf, gw in zip(grads_fla, grads_wy, strict=True):
+        assert (gf - gw).abs().max().item() < 1e-2

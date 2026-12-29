@@ -661,10 +661,11 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 branch._compiled_finish_output = torch.compile(
                     branch._finish_output_impl, dynamic=None
                 )
-            # Keep _chunked_wy_deltanet_scan eager: on SM 8.0+ fla-core runs
-            # before _compiled_scan anyway, and on SM 7.5 (T4/RTX 2080) compiling
-            # the dynamic Kogge-Stone while-loop triggers ~20x 450 KB AOT graph
-            # recompiles (30+ min stall) vs 4.4 ms eager cuBLAS WY.
+            # Keep _chunked_wy_deltanet_scan eager: on SM 8.0+ (and SM 7.5 for
+            # Dh <= 32 fp16) fla-core runs before _compiled_scan anyway, and when
+            # falling back to WY (e.g. SM 7.5 Dh > 32 / bf16) compiling the dynamic
+            # Kogge-Stone while-loop triggers ~20x 450 KB AOT graph recompiles
+            # (30+ min stall) vs 4.4 ms eager cuBLAS WY.
 
     blocks = getattr(model, "blocks", None)
     if isinstance(blocks, nn.ModuleList):

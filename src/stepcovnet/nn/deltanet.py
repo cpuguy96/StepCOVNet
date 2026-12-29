@@ -37,11 +37,30 @@ def _get_fla_gated_delta_rule() -> Any:
     return _fla_gated_delta_rule
 
 
-# fla-core chunk_gated_delta_rule_bwd_wy_dqkg requires 72 KiB shared memory at Dh=64;
-# gate on >= 80 KiB so SM 7.5 GPUs (64 KiB) stay on compiled WY without OutOfResources.
-_MIN_FLA_SHARED_MEM_BYTES = 80 * 1024
+# fla-core chunk_gated_delta_rule_bwd_wy_dqkg requires 72 KiB shared memory at
+# Dh=64 (gated at >= 80 KiB). At Dh <= 32 with fp16, fla 0.6.1 fits within
+# SM 7.5 64 KiB opt-in shared memory (verified fwd+bwd on RTX 2080 fp16:
+# 3.87e-4 max abs parity, 1.19x eager speedup vs WY); bf16 stays at >= 80 KiB
+# because SM 7.5 lacks native BF16 tensor cores and was not probed in bf16.
+_MIN_FLA_SHARED_MEM_BYTES_DH32_FP16 = 64 * 1024
+_MIN_FLA_SHARED_MEM_BYTES_DEFAULT = 80 * 1024
 _CUDA_SHARED_MEM_CACHE: dict[int, int] = {}
 _FLA_RUNTIME_DISABLED = False
+
+
+def _min_fla_shared_mem_bytes(
+    head_dim: int,
+    tc_dtype: torch.dtype = torch.bfloat16,
+) -> int:
+    """Return minimum CUDA opt-in shared memory (bytes) for ``fla-core`` dispatch.
+
+    Args:
+        head_dim: Max per-head channel width across Q/K and V.
+        tc_dtype: Tensor-core dispatch dtype (``float16`` or ``bfloat16``).
+    """
+    if head_dim <= 32 and tc_dtype == torch.float16:
+        return _MIN_FLA_SHARED_MEM_BYTES_DH32_FP16
+    return _MIN_FLA_SHARED_MEM_BYTES_DEFAULT
 
 
 def _cuda_shared_memory_per_block(device: torch.device) -> int:
@@ -65,22 +84,49 @@ def _cuda_shared_memory_per_block(device: torch.device) -> int:
     return limit
 
 
+def _is_fla_fallback_error(exc: BaseException) -> bool:
+    """Return whether ``exc`` is a runtime or Triton error safe to fall back.
+
+    Triton ``OutOfResources`` and ``CompilationError`` inherit from
+    ``triton.errors.TritonError(Exception)`` rather than ``RuntimeError``, so
+    inspect the MRO without importing ``triton`` eagerly on CPU/TPU hosts.
+
+    Args:
+        exc: Exception raised during ``fla-core`` execution.
+    """
+    if isinstance(exc, RuntimeError):
+        return True
+    return any(
+        cls.__module__.startswith("triton.")
+        and cls.__name__ in ("TritonError", "OutOfResources", "CompilationError")
+        for cls in type(exc).__mro__
+    )
+
+
 def _supports_fla_deltanet(
     q: torch.Tensor,
     v: torch.Tensor,
 ) -> tuple[bool, torch.dtype]:
     """Return ``(enabled, tc_dtype)`` for optional CUDA ``fla-core`` dispatch."""
     dev_type, tc_dtype = _resolve_tc_dtype(q, v)
+    k_dim = int(q.shape[-1])
+    v_dim = int(v.shape[-1])
+    head_dim = max(k_dim, v_dim)
     if (
         _FLA_RUNTIME_DISABLED
         or dev_type != "cuda"
         or tc_dtype not in (torch.float16, torch.bfloat16)
         or int(q.shape[2]) <= 1
-        or int(q.shape[-1]) < 16
+        or min(k_dim, v_dim) < 16
+        # fla-core 0.6.1 chunk_o.py documents Triton IMA miscompile on 16-bit odd K/V.
+        or (k_dim % 2) != 0
+        or (v_dim % 2) != 0
         or os.environ.get("STEPCOVNET_DISABLE_FLA_DELTANET", "").strip() == "1"
     ):
         return False, tc_dtype
-    if _cuda_shared_memory_per_block(q.device) < _MIN_FLA_SHARED_MEM_BYTES:
+    if _cuda_shared_memory_per_block(q.device) < _min_fla_shared_mem_bytes(
+        head_dim, tc_dtype=tc_dtype
+    ):
         return False, tc_dtype
     if _get_fla_gated_delta_rule() is None:
         return False, tc_dtype
@@ -614,7 +660,9 @@ class ChunkedGatedDeltaNet(nn.Module):
         if use_fla:
             try:
                 return _run_fla_deltanet_scan(q, k, v, log_a, beta, tc_dtype)
-            except RuntimeError:
+            except Exception as exc:
+                if not _is_fla_fallback_error(exc):
+                    raise
                 _FLA_RUNTIME_DISABLED = True
         scan_fn = (
             self._compiled_scan

@@ -1002,15 +1002,22 @@ try:
         ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
         text=True,
     ).strip()
-    if importlib.util.find_spec("fla") is None:
+    if importlib.util.find_spec("fla") is None or importlib.util.find_spec("einops") is None:
         try:
             import torch as _torch_fla_chk
 
             if _torch_fla_chk.cuda.is_available():
                 _props = _torch_fla_chk.cuda.get_device_properties(0)
-                if int(getattr(_props, "shared_memory_per_block_optin", 0)) >= 80 * 1024:
+                # >= 64 KiB opt-in unlocks fla-core==0.6.1 for Dh <= 32 fp16 on SM 7.5 T4;
+                # deltanet.py keeps Dh > 32 and bf16 gated at >= 80 KiB.
+                if int(getattr(_props, "shared_memory_per_block_optin", 0)) >= 64 * 1024:
+                    _fla_pkgs = []
+                    if importlib.util.find_spec("fla") is None:
+                        _fla_pkgs.append("fla-core==0.6.1")
+                    if importlib.util.find_spec("einops") is None:
+                        _fla_pkgs.append("einops")
                     subprocess.run(
-                        ["pip", "install", "-q", "--no-deps", "fla-core"],
+                        ["pip", "install", "-q", "--no-deps", *_fla_pkgs],
                         check=False,
                     )
         except Exception:
