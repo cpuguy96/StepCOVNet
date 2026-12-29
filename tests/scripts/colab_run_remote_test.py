@@ -2078,10 +2078,11 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(res_tri.returncode, 2, msg=res_tri.stderr)
             self.assertIn(".mert*", res_tri.stderr)
 
-            # 4) --datasets mentioning __mert (including uppercase) or monolithic archive rejected.
+            # 4) --datasets mentioning __mert (including uppercase), monolithic, or non-canonical SSL rejected.
             for bad_ds, expected in (
                 ("final_data__meta,final_data__MERT_l2_6_10_16", "__mert"),
                 ("final_data,final_data_pad__muq", "monolithic"),
+                ("final_data__meta,final_data__muq_fp16", "canonical"),
             ):
                 res_ds = subprocess.run(
                     [
@@ -2203,6 +2204,27 @@ class ColabRunRemoteTests(unittest.TestCase):
                     {"work": work, "decimate_ssl": 2, "sys": sys},
                 )
             self.assertEqual(cm_rev.exception.code, 2)
+            # On-disk monolithic archive or non-canonical SSL archive rejected on --reuse-session --decimate-ssl 2.
+            mono_mrk = work / "data" / ".unpacked_literature_fraxtil_orig"
+            mono_mrk.write_text("fid_mono:100:t1\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm_mono:
+                exec(
+                    compile(guard_block, "<reuse_mono_guard>", "exec"),
+                    {"work": work, "decimate_ssl": 2, "sys": sys},
+                )
+            self.assertEqual(cm_mono.exception.code, 2)
+            mono_mrk.unlink()
+
+            noncanon_mrk = work / "data" / ".unpacked_foo__muq_fp16"
+            noncanon_mrk.write_text("fid_nc:100:t1\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm_nc:
+                exec(
+                    compile(guard_block, "<reuse_noncanon_guard>", "exec"),
+                    {"work": work, "decimate_ssl": 2, "sys": sys},
+                )
+            self.assertEqual(cm_nc.exception.code, 2)
+            noncanon_mrk.unlink()
+
             # Matching decimate_ssl=2 passes cleanly.
             mrk.write_text("fid1:100:t1:dec2\n", encoding="utf-8")
             exec(

@@ -996,8 +996,9 @@ def _maybe_preload_train_pool(
     *,
     use_accomp_hpss48: bool = False,
     use_spectral48_44k: bool = False,
+    pool_bytes: int = 0,
 ) -> bool:
-    """Return True if ``pool`` was preloaded into RAM (when ``>= 20 GiB`` available)."""
+    """Return True if ``pool`` was preloaded into RAM with ``>= 8 GiB`` headroom."""
     try:
         mem_avail_gb = 0.0
         with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as fh:
@@ -1005,7 +1006,9 @@ def _maybe_preload_train_pool(
                 if line.startswith("MemAvailable:"):
                     mem_avail_gb = float(line.split()[1]) / (1024.0 * 1024.0)
                     break
-        if mem_avail_gb >= 20.0:
+        pool_gb = float(pool_bytes) / float(1024**3) if pool_bytes > 0 else 0.0
+        min_needed_gb = max(20.0, pool_gb + 8.0)
+        if mem_avail_gb >= min_needed_gb:
             t_ram = time.perf_counter()
             pool.rhythm = np.array(pool.rhythm, copy=True)
             pool.muq_unique = np.array(pool.muq_unique, copy=True)
@@ -1220,17 +1223,18 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         split_tag="train_mg_clean",
         **pool_extra_kw,
     )
-    pool_preloaded = _maybe_preload_train_pool(
-        train_pool,
-        bool(args.use_stems48),
-        use_accomp_hpss48=use_hpss,
-        use_spectral48_44k=use_spec,
-    )
     train_pool_bytes = _estimate_pool_bytes(
         train_pool,
         use_stems48=bool(args.use_stems48),
         use_accomp_hpss48=use_hpss,
         use_spectral48_44k=use_spec,
+    )
+    pool_preloaded = _maybe_preload_train_pool(
+        train_pool,
+        bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
+        pool_bytes=train_pool_bytes,
     )
     shard_budget_bytes = 0 if pool_preloaded else _CONSTRAINED_RAM_SHARD_BYTES
     val_pool = kpf.build_or_load_chart_pool(

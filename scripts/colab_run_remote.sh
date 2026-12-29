@@ -218,8 +218,13 @@ if [[ "$DECIMATE_SSL" -gt 1 && "$ATTACH_ONLY" == "0" ]]; then
       _dec_ds="${_dec_ds#"${_dec_ds%%[![:space:]]*}"}"
       _dec_ds="${_dec_ds%"${_dec_ds##*[![:space:]]}"}"
       [[ -z "$_dec_ds" ]] && continue
-      if [[ "$_dec_ds" != *__* ]]; then
+      _dec_ds_l="$(printf '%s' "$_dec_ds" | tr '[:upper:]' '[:lower:]')"
+      if [[ "$_dec_ds_l" != *__* ]]; then
         echo "ERROR: --decimate-ssl > 1 requires split '<root>__<feature>' archives (monolithic '$_dec_ds' may contain undecimated SSL files)." >&2
+        exit 2
+      fi
+      if [[ ( "$_dec_ds_l" == *__muq* && "$_dec_ds_l" != *__muq ) || ( "$_dec_ds_l" == *__omar_rq* && "$_dec_ds_l" != *__omar_rq ) ]]; then
+        echo "ERROR: --decimate-ssl > 1 only decimates canonical '*__muq' and '*__omar_rq' archives (got '$_dec_ds')." >&2
         exit 2
       fi
     done
@@ -1409,6 +1414,31 @@ if _check_data_dir.is_dir():
         raise SystemExit(2)
     for _mrk in sorted(_check_data_dir.glob(".unpacked_*")):
         _nm = _mrk.name[len(".unpacked_"):]
+        if _nm.endswith(".inprogress"):
+            continue
+        _nm_l = _nm.lower()
+        if decimate_ssl > 1:
+            if "__" not in _nm_l:
+                print(
+                    f"[remote] ERROR: On-disk monolithic archive '{_nm}' cannot be reused with "
+                    f"--decimate-ssl {decimate_ssl} (may contain undecimated 100 Hz SSL files). "
+                    f"Use a fresh --session with split '<root>__<feature>' archives.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                raise SystemExit(2)
+            if (
+                "__mert" in _nm_l
+                or ("__muq" in _nm_l and not _nm_l.endswith("__muq"))
+                or ("__omar_rq" in _nm_l and not _nm_l.endswith("__omar_rq"))
+            ):
+                print(
+                    f"[remote] ERROR: On-disk archive '{_nm}' is incompatible with "
+                    f"--decimate-ssl {decimate_ssl} (mixed-rate SSL risk). Use a fresh --session.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                raise SystemExit(2)
         if not (_nm.endswith("__muq") or _nm.endswith("__omar_rq")):
             continue
         _txt = _mrk.read_text(encoding="utf-8").strip()
