@@ -30,6 +30,7 @@ __all__ = [
     "DEFAULT_MAX_CAND_PAIRS_PER_CHART",
     "DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART",
     "DEFAULT_MIN_MARGIN",
+    "ALLOWED_PAIR_SUFFIXES",
     "FEEL_SCALE_FLOW_COST",
     "FEEL_SCALE_HOLD_SUSTAIN_DB",
     "FEEL_SCALE_PITCH_LIFT",
@@ -48,7 +49,10 @@ __all__ = [
     "compute_gt_alignment_score",
     "compute_hold_span_f1",
     "validate_and_write_pairs_json",
+    "validate_pairs_out_path",
 ]
+
+ALLOWED_PAIR_SUFFIXES: tuple[str, ...] = (".json",)
 
 DEFAULT_EXCLUDED_BUNDLES: tuple[str, ...] = ("mizuki_s_simfiles",)
 MIN_DISTINCT_PACKS: int = 5
@@ -479,6 +483,28 @@ def _assert_nested_allowed(obj: Any, *, context: str) -> None:
             _assert_nested_allowed(item, context=f"{context}[{idx}]")
 
 
+def validate_pairs_out_path(out_path: str | pathlib.Path) -> pathlib.Path:
+    """Validate Blind OOD firewall rules and ``.json`` extension on output path.
+
+    Args:
+        out_path: Destination dataset path passed to the pair miner.
+
+    Returns:
+        Symlink-resolved output path with an allowed ``.json`` suffix.
+
+    Raises:
+        ValueError: If the resolved path suffix is not in ``ALLOWED_PAIR_SUFFIXES``.
+        stepcovnet.core.ood_firewall.BlindOODFirewallError: On any Blind OOD target.
+    """
+    resolved = assert_path_allowed(out_path, context="out")
+    if resolved.suffix.lower() not in ALLOWED_PAIR_SUFFIXES:
+        raise ValueError(
+            f"Unsupported output extension {resolved.suffix!r}; "
+            "expected '.json' for scripts/train_bt_verifier.py"
+        )
+    return resolved
+
+
 def validate_and_write_pairs_json(
     pairs: collections.abc.Sequence[collections.abc.Mapping[str, Any]],
     out_path: str | pathlib.Path,
@@ -498,10 +524,11 @@ def validate_and_write_pairs_json(
         Resolved output path.
 
     Raises:
-        ValueError: If pairs are empty, packs are excluded, feature values are
-            non-finite or non-numeric, or fewer than ``min_packs`` packs exist.
+        ValueError: If output suffix is unsupported, pairs are empty, packs are
+            excluded, feature values are non-finite or non-numeric, or fewer
+            than ``min_packs`` packs exist.
     """
-    resolved_out = assert_path_allowed(out_path, context="out")
+    resolved_out = validate_pairs_out_path(out_path)
     if not pairs:
         raise ValueError("Refusing to write empty BT verifier pairs dataset")
     expected_keys = set(bt_verifier.DEFAULT_FEATURE_NAMES)

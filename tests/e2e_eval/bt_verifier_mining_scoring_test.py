@@ -269,6 +269,15 @@ def test_validate_and_write_pairs_json_strict_finite_values() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         out_path = pathlib.Path(tmp) / "bt_pairs.json"
+        for bad_name in ("bt_pairs.jsonl", "bt_pairs.txt", "bt_pairs"):
+            with pytest.raises(ValueError, match=r"expected '\.json'"):
+                bt_verifier_mining_scoring.validate_and_write_pairs_json(
+                    pairs, pathlib.Path(tmp) / bad_name
+                )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_scoring.validate_pairs_out_path(
+                pathlib.Path(tmp) / "blind_ood_pairs.jsonl"
+            )
         with pytest.raises(ValueError, match="empty"):
             bt_verifier_mining_scoring.validate_and_write_pairs_json([], out_path)
         with pytest.raises(ValueError, match="Excluded pack"):

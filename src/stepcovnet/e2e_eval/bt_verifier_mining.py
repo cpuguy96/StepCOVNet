@@ -60,6 +60,7 @@ __all__ = [
     "DEFAULT_MAX_CAND_PAIRS_PER_CHART",
     "DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART",
     "DEFAULT_MIN_MARGIN",
+    "DEFAULT_OUT_PATH",
     "DEFAULT_SEED",
     "DEFAULT_SEED_STRIDE",
     "MIN_DISTINCT_PACKS",
@@ -82,6 +83,7 @@ DEFAULT_GENERAL_ID_INDEX_PATHS: tuple[str, ...] = (
     "data/literature_fraxtil_orig/training_index_standard.json",
     "data/multigenre/training_index_clean.json",
 )
+DEFAULT_OUT_PATH: str = "experiments/musicality/bt_pairs_general_id.json"
 DEFAULT_CANDIDATES_N: int = 12
 DEFAULT_SEED: int = 42
 DEFAULT_SEED_STRIDE: int = 10007
@@ -422,7 +424,7 @@ def mine_bt_verifier_pairs(
         Summary metadata dictionary describing mined pairs and packs.
     """
     valid_cfg = cfg.validated()
-    mining_scoring.assert_path_allowed(out_path, context="out")
+    mining_scoring.validate_pairs_out_path(out_path)
     songs = _load_general_id_songs(valid_cfg)
     selected = select_charts_round_robin(songs, max_charts=valid_cfg.max_charts)
     n_charts = sum(len(v) for v in selected.values())
@@ -508,7 +510,14 @@ def build_parser() -> argparse.ArgumentParser:
             "scripts/train_bt_verifier.py."
         )
     )
-    parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--out",
+        default=DEFAULT_OUT_PATH,
+        help=(
+            "Destination .json dataset path consumable by "
+            "scripts/train_bt_verifier.py (default: %(default)s)."
+        ),
+    )
     parser.add_argument("--preset", default="fast")
     parser.add_argument(
         "--index-paths", nargs="+", default=list(DEFAULT_GENERAL_ID_INDEX_PATHS)
@@ -558,7 +567,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         seed_stride=int(args.seed_stride),
         device=str(args.device),
     ).validated()
-    mining_scoring.assert_path_allowed(args.out, context="out")
+    mining_scoring.validate_pairs_out_path(args.out)
 
     if args.dry_run:
         prescan_manifest_firewall(cfg.index_paths, exclude_bundles=cfg.exclude_bundles)

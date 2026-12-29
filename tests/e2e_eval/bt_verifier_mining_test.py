@@ -469,6 +469,23 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
                     one_chart_out,
                 )
 
+            assert (
+                bt_verifier_mining.build_parser().parse_args([]).out
+                == bt_verifier_mining.DEFAULT_OUT_PATH
+            )
+            assert bt_verifier_mining.DEFAULT_OUT_PATH.endswith(".json")
+            bad_jsonl = pathlib.Path(tmp) / "bad.jsonl"
+            with pytest.raises(ValueError, match=r"expected '\.json'"):
+                bt_verifier_mining.main(["--out", str(bad_jsonl), "--dry-run"])
+            with pytest.raises(ValueError, match=r"expected '\.json'"):
+                bt_verifier_mining.mine_bt_verifier_pairs(
+                    bt_verifier_mining.MiningConfig(
+                        preset="dummy",
+                        index_paths=(str(synth_idx),),
+                    ),
+                    bad_jsonl,
+                )
+
     # Empty decoded candidate hits _beats_for_times empty branch and skips S2A.
     empty_song = _make_song("id_pack_0", "empty_c")
     with (
