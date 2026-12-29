@@ -10,7 +10,8 @@ async function fetchAssetBytes(url: string | undefined): Promise<Uint8Array | nu
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
-    return new Uint8Array(await res.arrayBuffer());
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.byteLength > 0 ? bytes : null;
   } catch {
     return null;
   }
@@ -39,10 +40,11 @@ export async function exportSongAsSmZip(song: LibrarySong): Promise<string | nul
   let jacketData: Uint8Array | null = null;
 
   if (song.isStarter) {
-    [audioData, bannerData, backgroundData] = await Promise.all([
+    [audioData, bannerData, backgroundData, jacketData] = await Promise.all([
       fetchAssetBytes(song.audioUrl),
       fetchAssetBytes(song.bannerUrl),
       fetchAssetBytes(song.backgroundUrl),
+      fetchAssetBytes(song.jacketUrl),
     ]);
   } else {
     const blobs = await libraryStore.loadUserSongExportBlobs(song.id);

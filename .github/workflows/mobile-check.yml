@@ -95,6 +95,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Verify unsigned Android release R8 build
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          ./gradlew assembleRelease --no-daemon
+
       - name: Upload private debug APK artifact
         uses: actions/upload-artifact@v7
         with:

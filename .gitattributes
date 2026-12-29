@@ -4,3 +4,14 @@
 
 # Shell scripts run under WSL bash; CRLF breaks the shebang and `set -o pipefail`
 *.sh text eol=lf
+
+# Exclude internal AI agent configs/journals, CI workflows, and repo dotfiles (including nested .gitignore) from GitHub Source code archives
+/.agents export-ignore
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/docs/agents export-ignore
+/.github export-ignore
+/.editorconfig export-ignore
+.gitignore export-ignore
+/.gitattributes export-ignore
+/.pre-commit-config.yaml export-ignore

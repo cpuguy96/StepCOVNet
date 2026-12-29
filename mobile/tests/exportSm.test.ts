@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import JSZip from "jszip";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockShare = vi.fn();
 const mockWriteFile = vi.fn(async () => ({ uri: "file:///cache/test.zip" }));
@@ -8,6 +9,7 @@ const mockLoadUserSongExportBlobs = vi.fn(async () => ({
   backgroundBytes: null,
   jacketBytes: null,
 }));
+let lastWrittenZipBytes: Uint8Array | null = null;
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: {
@@ -29,7 +31,10 @@ vi.mock("@capacitor/share", () => ({
 }));
 
 vi.mock("../src/services/libraryStore", () => ({
-  uint8ArrayToBase64: () => "AQIDBA==",
+  uint8ArrayToBase64: (bytes: Uint8Array) => {
+    lastWrittenZipBytes = bytes;
+    return Buffer.from(bytes).toString("base64");
+  },
   libraryStore: {
     loadUserSongExportBlobs: (...args: unknown[]) =>
       mockLoadUserSongExportBlobs(...(args as [])),
@@ -52,9 +57,30 @@ const SONG: LibrarySong = {
   smText: "#TITLE:Test Song;\n#BPMS:0.000=120.000;",
 };
 
+const STARTER_SONG: LibrarySong = {
+  id: "fight-for-future",
+  title: "Fight for Better Future",
+  subtitle: "Rock / Metal",
+  bpm: 155,
+  durationSec: 48,
+  isStarter: true,
+  audioUrl: "./samples/fight-for-future.mp3",
+  audioFilename: "fight-for-future.mp3",
+  bannerUrl: "./samples/fight-for-future-banner.png",
+  backgroundUrl: "./samples/fight-for-future-bg.png",
+  jacketUrl: "./samples/fight-for-future-jacket.png",
+  difficulties: [],
+  smText: "#TITLE:Fight for Better Future;\n#BPMS:0.000=155.000;",
+};
+
 describe("exportSm", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    lastWrittenZipBytes = null;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("identifies user-cancelled share errors accurately", () => {
@@ -83,5 +109,63 @@ describe("exportSm", () => {
     mockShare.mockResolvedValueOnce({ activityType: "test" });
     const result = await exportSongAsSmZip(SONG);
     expect(result).toMatch(/\.zip$/);
+  });
+
+  it("exports starter tracks with audio, banner, background, and jacket art in the .sm ZIP", async () => {
+    const assetBytes: Record<string, Uint8Array> = {
+      "./samples/fight-for-future.mp3": new Uint8Array([0x49, 0x44, 0x33, 0x03]),
+      "./samples/fight-for-future-banner.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]),
+      "./samples/fight-for-future-bg.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]),
+      "./samples/fight-for-future-jacket.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 3]),
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      const payload = assetBytes[url];
+      if (!payload) return { ok: false, arrayBuffer: async () => new ArrayBuffer(0) };
+      return {
+        ok: true,
+        arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mockShare.mockResolvedValueOnce({ activityType: "test" });
+
+    const filename = await exportSongAsSmZip(STARTER_SONG);
+    expect(filename).toBe("Fight for Better Future.zip");
+    expect(fetchMock).toHaveBeenCalledWith("./samples/fight-for-future-jacket.png");
+    expect(lastWrittenZipBytes).not.toBeNull();
+
+    const zip = await JSZip.loadAsync(lastWrittenZipBytes!);
+    const entries = Object.keys(zip.files).sort();
+    expect(entries).toContain("Fight for Better Future/Fight for Better Future.sm");
+    expect(entries).toContain("Fight for Better Future/Fight for Better Future.mp3");
+    expect(entries).toContain("Fight for Better Future/banner.png");
+    expect(entries).toContain("Fight for Better Future/bg.png");
+    expect(entries).toContain("Fight for Better Future/jacket.png");
+
+    const smOut = await zip
+      .file("Fight for Better Future/Fight for Better Future.sm")!
+      .async("string");
+    expect(smOut).toContain("#JACKET:jacket.png;");
+    expect(smOut).toContain("#BANNER:banner.png;");
+    expect(smOut).toContain("#BACKGROUND:bg.png;");
+  });
+
+  it("omits empty-body optional art responses from starter .sm ZIP exports", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith(".mp3")) {
+        const mp3 = new Uint8Array([0x49, 0x44, 0x33, 0x03]);
+        return { ok: true, arrayBuffer: async () => mp3.buffer };
+      }
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mockShare.mockResolvedValueOnce({ activityType: "test" });
+
+    const filename = await exportSongAsSmZip(STARTER_SONG);
+    expect(filename).toBe("Fight for Better Future.zip");
+    const zip = await JSZip.loadAsync(lastWrittenZipBytes!);
+    expect(Object.keys(zip.files)).not.toContain("Fight for Better Future/jacket.png");
+    expect(Object.keys(zip.files)).not.toContain("Fight for Better Future/banner.png");
+    expect(Object.keys(zip.files)).not.toContain("Fight for Better Future/bg.png");
   });
 });

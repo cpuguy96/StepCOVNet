@@ -1,21 +1,26 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line numbers for Play Console crash reports and runtime annotations for Capacitor
+-keepattributes *Annotation*,SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# App entrypoints and custom native Capacitor plugin
+-keep public class net.stepcov.app.MainActivity { *; }
+-keep public class net.stepcov.app.PlayIntegrityPlugin { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Capacitor core plugins, annotations, and WebView JavaScript bridge
+-keep @com.getcapacitor.annotation.CapacitorPlugin public class * { *; }
+-keep public class * extends com.getcapacitor.Plugin { *; }
+-keep @interface com.getcapacitor.annotation.** { *; }
+-keep @interface com.getcapacitor.PluginMethod { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Bundled Capacitor plugins and supporting native libs (reflection & Kotlin safety)
+-keep class com.capacitorjs.plugins.** { *; }
+-keep class com.getcapacitor.community.keepawake.** { *; }
+-keep class io.capawesome.capacitorjs.plugins.filepicker.** { *; }
+-keep class io.ionic.libs.** { *; }
+
+# Google Play Integrity API models and IPC callbacks
+-keep class com.google.android.play.core.integrity.** { *; }
+-keep class com.google.android.play.integrity.** { *; }
+
