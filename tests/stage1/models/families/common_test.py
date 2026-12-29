@@ -126,6 +126,13 @@ class CommonTest(unittest.TestCase):
         self.assertLess(float((xc.grad - xc_ref.grad).abs().max().item()), 1e-6)
         self.assertLess(float((gc_fast - dw4.weight.grad).abs().max().item()), 1e-5)
 
+        # Bias-enabled depthwise_conv_last_channel parity.
+        dw_b = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
+        xb_c = torch.randn(2, 9, 8)
+        yb_fast = common.depthwise_conv_last_channel(dw_b, xb_c)
+        yb_ref = dw_b(xb_c.transpose(1, 2)).transpose(1, 2)
+        self.assertLess(float((yb_fast - yb_ref).abs().max().item()), 1e-6)
+
     def test_depthwise_conv1d_fp16_autocast_guard_with_fp32_input(self) -> None:
         dw = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
         x = torch.randn(1, 8, 12, dtype=torch.float32)

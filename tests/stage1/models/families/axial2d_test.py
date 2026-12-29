@@ -260,6 +260,96 @@ class Axial2dTest(unittest.TestCase):
         self.assertLess(float((y_ck - y_ref).abs().max().item()), 1e-6)
         self.assertLess(float((h_ck.grad - g_ref).abs().max().item()), 1e-5)
 
+        # Autocast dtype parity (fp32 h_2d + fp32 attn_mask -> bf16 linear/SDPA).
+        h_ac = hn.detach().clone().requires_grad_(True)
+        h_pad_ac = torch.nn.functional.pad(h_ac, (0, 0, 0, 0, 1, 1))
+        h_win_ac = torch.cat(
+            [h_pad_ac[:, :-2], h_pad_ac[:, 1:-1], h_pad_ac[:, 2:]], dim=2
+        )
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            o_grid_ac = blk.local_grid_attn.forward_beat_grid(h_ac, attn_mask=win_fp32)
+            o_dir_ac = blk.local_grid_attn(
+                h_ac.reshape(24, constants.CNN_FRAMES_OUT, 16),
+                h_win_ac.reshape(24, 3 * constants.CNN_FRAMES_OUT, 16),
+                attn_mask=win_fp32,
+            )
+            (o_grid_ac.float().sum() + o_dir_ac.float().sum()).backward()
+        self.assertTrue(torch.isfinite(o_grid_ac.float()).all())
+        self.assertTrue(torch.isfinite(o_dir_ac.float()).all())
+        self.assertTrue(h_ac.grad is not None and torch.isfinite(h_ac.grad).all())
+
+        # checkpoint(use_reentrant=False) + torch.compile(backend="aot_eager") interaction.
+        # Keep real Tensor.is_cuda descriptor intact while Dynamo traces inside checkpoint.
+        blk.zero_grad(set_to_none=True)
+        compiled_sub = torch.compile(
+            blk._forward_subbeat_axial_and_pool,
+            backend="aot_eager",
+            dynamic=None,
+        )
+        h_cc = h_ref.detach().clone().requires_grad_(True)
+        m_2d_c = bm_ck.float().view(1, t_ck, 1, 1)
+        m_24_c = (
+            bm_ck.float()
+            .unsqueeze(-1)
+            .expand(1, t_ck, constants.CNN_FRAMES_OUT)
+            .reshape(1, t_ck * constants.CNN_FRAMES_OUT, 1)
+        )
+        m_1_c = bm_ck.float().unsqueeze(-1)
+
+        def _ckpt_compiled(
+            h_in: torch.Tensor,
+            c_in: torch.Tensor,
+            bm_in: torch.Tensor,
+            wm_in: torch.Tensor,
+            m2d_in: torch.Tensor,
+            m24_in: torch.Tensor,
+            m1_in: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            return compiled_sub(
+                h_in,
+                c_in,
+                beat_mask=bm_in,
+                win_attn_mask=wm_in,
+                m_2d=m2d_in,
+                m_24=m24_in,
+                m_bt=None,
+                m_1=m1_in,
+            )
+
+        y_sub_cc, hb_cc = torch.utils.checkpoint.checkpoint(
+            _ckpt_compiled,
+            h_cc,
+            jc,
+            bm_ck,
+            wm_ck,
+            m_2d_c,
+            m_24_c,
+            m_1_c,
+            use_reentrant=False,
+        )
+        (y_sub_cc.sum() + hb_cc.sum()).backward()
+        self.assertTrue(torch.isfinite(y_sub_cc).all())
+        self.assertTrue(torch.isfinite(hb_cc).all())
+        self.assertTrue(h_cc.grad is not None and torch.isfinite(h_cc.grad).all())
+        g_sub_cc = h_cc.grad.clone()
+
+        blk.zero_grad(set_to_none=True)
+        h_ce = h_ref.detach().clone().requires_grad_(True)
+        y_sub_ce, hb_ce = blk._forward_subbeat_axial_and_pool(
+            h_ce,
+            jc,
+            beat_mask=bm_ck,
+            win_attn_mask=wm_ck,
+            m_2d=m_2d_c,
+            m_24=m_24_c,
+            m_bt=None,
+            m_1=m_1_c,
+        )
+        (y_sub_ce.sum() + hb_ce.sum()).backward()
+        self.assertLess(float((y_sub_cc - y_sub_ce).abs().max().item()), 1e-6)
+        self.assertLess(float((hb_cc - hb_ce).abs().max().item()), 1e-6)
+        self.assertLess(float((g_sub_cc - h_ce.grad).abs().max().item()), 1e-5)
+
     def test_axial2d_subbeat_factoring_and_selective_compile(self) -> None:
         torch.manual_seed(13)
         mdl = axial2d.Stage1Axial2DNet(

@@ -96,13 +96,15 @@ class LocalGridWindowAttention(nn.Module):
         """
         n_rows, q_len, _ = q_in.shape
         kv_len = int(kv_in.shape[1])
+        q_lin = self.q_proj(q_in)
+        k_lin = self.k_proj(kv_in)
         q = (
-            (self.q_proj(q_in) + self.q_pos_emb.to(dtype=q_in.dtype))
+            (q_lin + self.q_pos_emb.to(dtype=q_lin.dtype))
             .view(n_rows, q_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
         k = (
-            (self.k_proj(kv_in) + self.k_pos_emb.to(dtype=kv_in.dtype))
+            (k_lin + self.k_pos_emb.to(dtype=k_lin.dtype))
             .view(n_rows, kv_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
@@ -111,6 +113,8 @@ class LocalGridWindowAttention(nn.Module):
             .view(n_rows, kv_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
+        if attn_mask.is_floating_point() and attn_mask.dtype != q.dtype:
+            attn_mask = attn_mask.to(dtype=q.dtype)
         dropout_p = self.dropout if self.training else 0.0
         attn_out = nn_func.scaled_dot_product_attention(
             q,
@@ -143,7 +147,7 @@ class LocalGridWindowAttention(nn.Module):
         q = (
             (
                 q_beat.reshape(n_rows, n_frames, self.d_model)
-                + self.q_pos_emb.to(dtype=h_norm.dtype)
+                + self.q_pos_emb.to(dtype=q_beat.dtype)
             )
             .view(n_rows, n_frames, self.n_heads, self.head_dim)
             .transpose(1, 2)
@@ -153,7 +157,7 @@ class LocalGridWindowAttention(nn.Module):
             n_rows, 3 * n_frames, self.d_model
         )
         k = (
-            (k_win + self.k_pos_emb.to(dtype=h_norm.dtype))
+            (k_win + self.k_pos_emb.to(dtype=k_win.dtype))
             .view(n_rows, 3 * n_frames, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
@@ -163,6 +167,8 @@ class LocalGridWindowAttention(nn.Module):
             .reshape(n_rows, 3 * n_frames, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
+        if attn_mask.is_floating_point() and attn_mask.dtype != q.dtype:
+            attn_mask = attn_mask.to(dtype=q.dtype)
         dropout_p = self.dropout if self.training else 0.0
         attn_out = nn_func.scaled_dot_product_attention(
             q,

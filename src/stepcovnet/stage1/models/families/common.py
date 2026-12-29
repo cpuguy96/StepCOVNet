@@ -129,8 +129,8 @@ def depthwise_conv_last_channel(
     round-trips while preserving exact ``state_dict`` keys and math parity.
 
     Args:
-        conv: Depthwise ``nn.Conv1d`` with ``groups == in_channels == out_channels``,
-            ``bias is None``, and ``stride == (1,)``.
+        conv: Depthwise ``nn.Conv1d`` with ``groups == in_channels == out_channels``
+            and ``stride == (1,)``.
         x: Channel-last tensor ``(B, L, C)`` or ``(B, L, F, C)``.
         causal: If ``True``, apply left-only padding matching ``conv(x)[:, :L]``.
 
@@ -149,6 +149,8 @@ def depthwise_conv_last_channel(
     for idx in range(1, k):
         off = idx * d
         acc = acc + xp[:, off : off + seq_len] * w[:, idx]
+    if conv.bias is not None:
+        acc = acc + conv.bias.to(dtype=x.dtype)
     return acc
 
 
