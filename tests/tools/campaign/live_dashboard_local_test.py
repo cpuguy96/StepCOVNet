@@ -130,13 +130,27 @@ class LiveDashboardLocalTest(unittest.TestCase):
             self.assertTrue(act_tr["active"])
             self.assertEqual(act_tr["kind"], "train")
             self.assertEqual(act_tr["progress_done"], 3)
+            # Finished _tmp training log ([ep 10/10] / DONE]) falls through
+            train_log.write_text(
+                "[ep 010/010] tr_ce=0.2000 val_nll=0.3800 lr=1e-5 (10.0s data=0.1s gpu=9.0s val=0.9s)\n[stage2a DONE]\n",
+                encoding="utf-8",
+            )
+            act_done_fallthrough = ldl.detect_local_active_job(root, locks=gpu_lock)
+            self.assertEqual(act_done_fallthrough["kind"], "gpu_job")
             train_log.unlink()
 
-            # Fallback to local_runs RUNNING when ML process active
+            # Fallback to local_runs RUNNING (skipping non-running / Pulled Colab) when ML process active
             act_run = ldl.detect_local_active_job(
                 root,
                 active_procs=["102 90 15 02:00 python scripts/train_kind_planner.py"],
                 local_runs=[
+                    {
+                        "id": "colab:c1",
+                        "run_name": "c1",
+                        "source": "Pulled Colab",
+                        "status": "RUNNING",
+                        "epochs": [{"ep": 2, "total": 10}],
+                    },
                     {
                         "id": "runs:r1",
                         "run_name": "r1",
@@ -145,7 +159,7 @@ class LiveDashboardLocalTest(unittest.TestCase):
                         "epochs": [{"ep": 4, "total": 10}],
                         "eta_min": 5.0,
                         "age_s": 2.0,
-                    }
+                    },
                 ],
             )
             self.assertTrue(act_run["active"])
