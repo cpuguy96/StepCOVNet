@@ -53,6 +53,22 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
         no_entries.write_text(json.dumps({"output_dir": str(tmp_p)}), encoding="utf-8")
         bt_verifier_mining_guards.prescan_manifest_firewall([no_entries])
 
+        no_out_dir = tmp_p / "no_out_dir.json"
+        no_out_dir.write_text(
+            json.dumps(
+                {
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "audio_relpath": "id_pack_0/s/song.ogg",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        bt_verifier_mining_guards.prescan_manifest_firewall([no_out_dir])
+
         ok_idx = tmp_p / "ok.json"
         ok_idx.write_text(
             json.dumps(
@@ -93,6 +109,52 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
         )
         with pytest.raises(ood_firewall.BlindOODFirewallError):
             bt_verifier_mining_guards.prescan_manifest_firewall([ood_idx])
+
+        # Spoofed excluded normalized_bundle cannot bypass entry relpath OOD scan.
+        spoof_idx = tmp_p / "spoof.json"
+        spoof_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p / "nonexistent_portable_root"),
+                    "entries": [
+                        {
+                            "normalized_bundle": "mizuki_s_simfiles",
+                            "audio_relpath": "cute/s/song.ogg",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([spoof_idx])
+
+        # Non-existent output_dir falls back to manifest parent for symlink resolution.
+        ood_target_dir = tmp_p / "ood_hidden"
+        ood_target_dir.mkdir()
+        ood_chart = ood_target_dir / "chart.json"
+        ood_chart.write_text("{}", encoding="utf-8")
+        portable_dir = tmp_p / "portable"
+        portable_dir.mkdir()
+        link = portable_dir / "benign.json"
+        link.symlink_to(ood_chart)
+        portable_idx = portable_dir / "training_index.json"
+        portable_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p / "missing_dir"),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "chart_relpath": "benign.json",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([portable_idx])
 
 
 def test_enter_preset_guard_scopes_activates_all_serve_time_guards() -> None:

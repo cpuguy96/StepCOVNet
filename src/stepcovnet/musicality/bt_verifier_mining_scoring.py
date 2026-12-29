@@ -466,6 +466,19 @@ def _sanitize_feature_dict(
     return out
 
 
+def _assert_nested_allowed(obj: Any, *, context: str) -> None:
+    """Recursively validate all nested strings/paths clear the Blind OOD firewall."""
+    if isinstance(obj, (str, pathlib.Path)):
+        ood_firewall.assert_inner_search_allowed(obj, context=context)
+    elif isinstance(obj, collections.abc.Mapping):
+        ood_firewall.assert_inner_search_allowed_payload(obj, source=context)
+        for key, val in obj.items():
+            _assert_nested_allowed(val, context=f"{context}.{key}")
+    elif isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            _assert_nested_allowed(item, context=f"{context}[{idx}]")
+
+
 def validate_and_write_pairs_json(
     pairs: collections.abc.Sequence[collections.abc.Mapping[str, Any]],
     out_path: str | pathlib.Path,
@@ -518,6 +531,7 @@ def validate_and_write_pairs_json(
         "metadata": dict(metadata) if metadata is not None else {},
         "pairs": clean_pairs,
     }
+    _assert_nested_allowed(payload["metadata"], context="metadata")
     ood_firewall.assert_inner_search_allowed_payload(payload, source=resolved_out)
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps(payload, indent=2, allow_nan=False) + "\n"

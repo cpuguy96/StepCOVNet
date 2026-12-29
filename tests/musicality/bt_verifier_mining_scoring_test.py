@@ -295,8 +295,19 @@ def test_validate_and_write_pairs_json_strict_finite_values() -> None:
                 pairs[:4], out_path
             )
 
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_scoring.validate_and_write_pairs_json(
+                pairs,
+                out_path,
+                metadata={"preset": "safe", "notes": ["ok", "sweet_arrows"]},
+                min_packs=5,
+            )
+
         saved = bt_verifier_mining_scoring.validate_and_write_pairs_json(
-            pairs, out_path, metadata={"suite": "general_id"}, min_packs=5
+            pairs,
+            out_path,
+            metadata={"suite": "general_id", "packs": ["id_pack_0"], "v": 1},
+            min_packs=5,
         )
         xw, xl, pks, fnames, _, _ = bt_verifier_cli.load_paired_dataset(saved)
         assert xw.shape == xl.shape == (5, len(bt_verifier.DEFAULT_FEATURE_NAMES))

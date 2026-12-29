@@ -70,7 +70,7 @@ def prescan_manifest_firewall(
         stepcovnet.core.ood_firewall.BlindOODFirewallError: If any manifest
             header, ``output_dir``, or entry path hits a Blind OOD target.
     """
-    excludes = set(normalized_excludes(exclude_bundles))
+    _ = exclude_bundles  # Scan every entry unconditionally regardless of bundle tag.
     for idx, raw_idx_path in enumerate(index_paths):
         resolved_idx = mining_scoring.assert_path_allowed(
             raw_idx_path, context=f"index_paths[{idx}]"
@@ -82,18 +82,22 @@ def prescan_manifest_firewall(
             continue
         ood_firewall.assert_inner_search_allowed_payload(payload, source=resolved_idx)
         raw_out_dir = payload.get("output_dir")
-        out_dir = pathlib.Path(str(raw_out_dir)) if raw_out_dir else resolved_idx.parent
+        if raw_out_dir:
+            cand_out_dir = pathlib.Path(str(raw_out_dir))
+            mining_scoring.assert_path_allowed(
+                cand_out_dir, context=f"index_paths[{idx}].output_dir"
+            )
+            out_dir = cand_out_dir if cand_out_dir.is_dir() else resolved_idx.parent
+        else:
+            out_dir = resolved_idx.parent
         mining_scoring.assert_path_allowed(
-            out_dir, context=f"index_paths[{idx}].output_dir"
+            out_dir, context=f"index_paths[{idx}].output_dir.resolved_base"
         )
         entries = payload.get("entries")
         if not isinstance(entries, list):
             continue
         for e_idx, entry in enumerate(entries):
             if not isinstance(entry, collections.abc.Mapping):
-                continue
-            bundle = str(entry.get("normalized_bundle", "")).strip().lower()
-            if bundle and bundle in excludes:
                 continue
             for key in ("audio_relpath", "chart_relpath", "chart_json_relpath"):
                 rel = entry.get(key)
