@@ -137,6 +137,7 @@ jobs:
               web/package-lock.json \
               web/.node-version \
               web/src/components \
+              web/src/styles/tokens.css \
               web/src/styles/global.css \
               tools/release/build_portable_bundle.py \
               tools/release/license_compliance.py \

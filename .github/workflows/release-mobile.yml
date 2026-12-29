@@ -53,6 +53,11 @@ on:
         required: false
         type: string
         default: ""
+      changes_not_sent_for_review:
+        description: "Set changesNotSentForReview=true on Play edit commit (when Play Console requires it)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -370,7 +375,7 @@ jobs:
         if: >-
           github.event_name != 'workflow_dispatch' ||
           inputs.upload_to_play_store
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -384,6 +389,7 @@ jobs:
           INPUT_PLAY_STATUS: ${{ inputs.play_status || 'completed' }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_CHANGES_NOT_SENT: ${{ inputs.changes_not_sent_for_review }}
           GITHUB_REF_STR: ${{ github.ref }}
         run: |
           set -euo pipefail
@@ -401,11 +407,16 @@ jobs:
           if [[ -z "$ver_name" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
             ver_name="${GITHUB_REF_STR#refs/tags/mobile-v}"
           fi
+          extra_args=()
+          if [[ "${INPUT_CHANGES_NOT_SENT:-false}" == "true" ]]; then
+            extra_args+=("--changes-not-sent-for-review")
+          fi
           python3 -m tools.release.play_store_upload \
-            --aab "${aabs[0]}" \
-            --package-name "net.stepcov.app" \
-            --track "${INPUT_PLAY_TRACK}" \
-            --status "${INPUT_PLAY_STATUS}" \
-            --version-name "${ver_name}" \
-            --release-notes "${INPUT_RELEASE_NOTES:-}" \
-            --summary-file "${GITHUB_STEP_SUMMARY}"
+            --aab="${aabs[0]}" \
+            --package-name="net.stepcov.app" \
+            --track="${INPUT_PLAY_TRACK}" \
+            --status="${INPUT_PLAY_STATUS}" \
+            --version-name="${ver_name}" \
+            --release-notes="${INPUT_RELEASE_NOTES:-}" \
+            --summary-file="${GITHUB_STEP_SUMMARY}" \
+            "${extra_args[@]}"

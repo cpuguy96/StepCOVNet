@@ -81,10 +81,9 @@ These rules apply **everywhere** — Web, Desktop Studio, Mobile App, and intera
    - **Before Start (Full-Stage Play):** Render an **empty `0:00` starting track** (waiting receptors only — never frozen mid-song arrows that mimic a paused song!) behind a gentle dimmed scrim (`--sc-scrim`, `2px` blur) and one elevated Ready Card (`--sc-overlay-card`) with: song title/BPM, single `‹ Difficulty Lv N ›` stepper + 5 pips, full-width primary **`Start Song`** CTA (`>= 48px`), and a prominent full-width **`⚙ Options`** button (`>= 44px`, never a tiny corner link) summarizing current settings (`1.0x · ↓ Down`).
    - **While Playing (Full-Stage Play — Mobile App, Mobile Web, Desktop Full-Height):** Pure Zen 1-row top HUD (`[❚❚ Pause]` · `Difficulty badge + Song Title` · `Accuracy / Combo`) + `2px` progress hairline.
    - **Mid-Song Pause (`❚❚`):** Keep Pause ultra-clean with **4 clear actions** — **no Difficulty or Song clutter on Pause itself**:
-     1. **`▶ Resume`** (primary CTA)
-     2. **`↻ Restart song`**
-     3. **`⚙ Options`** (full-width — opens the single unified Options panel)
-     4. **`← Back to songs`**
+     1. **`▶ Resume`** (full-width primary CTA, `h-12`)
+     2. **`↻ Restart`** | **`⚙ Options`** (side-by-side `grid-cols-2`, `h-11` each — `Options` opens the single unified Options panel)
+     3. **`← Back to songs`** (quiet bottom button, `h-10`)
    - **Unified `Options` Panel** (reachable from both Before Start and Pause):
      - **Top group — `Playback`** (applies live; keeps your place when paused): `Scroll Speed`, `Direction` (`↑ Up | ↓ Down`), `Sound` (`🔊 On | 🔇 Off`), plus `Audio Sync` on Mobile.
      - **Bottom group — `Song & Difficulty`** (when opened from Pause, clearly labeled **`Song & Difficulty (restarts song)`**): changing Difficulty or Song while paused **stages** the pick without destroying your paused progress, shows `Restarts song from 0:00` + `Cancel`, and morphs the primary button from `Resume` → **`Start <Difficulty Lv N>`** or **`Play <Song>`**.

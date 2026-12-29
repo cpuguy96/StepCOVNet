@@ -46,8 +46,9 @@ DEFAULT_UPLOAD_TIMEOUT_SEC: float = 300.0
 MAX_RELEASE_NOTES_CHARS: int = 500
 
 ALLOWED_TRACKS: frozenset[str] = frozenset({"internal", "alpha", "beta", "production"})
-ALLOWED_STATUSES: frozenset[str] = frozenset(
-    {"completed", "draft", "halted", "inProgress"}
+ALLOWED_STATUSES: frozenset[str] = frozenset({"completed", "draft"})
+_ALLOWED_TOKEN_HOSTS: frozenset[str] = frozenset(
+    {"oauth2.googleapis.com", "accounts.google.com", "www.googleapis.com"}
 )
 _PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
 _LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
@@ -179,6 +180,9 @@ def parse_service_account_json(raw_json: str) -> ServiceAccountCredentials:
         str(parsed.get("token_uri") or DEFAULT_TOKEN_URL).strip(),
         field_name="token_uri",
     )
+    host = (urllib.parse.urlsplit(token_uri).hostname or "").lower()
+    if host not in _ALLOWED_TOKEN_HOSTS:
+        raise ValueError(f"Unsupported Google OAuth token_uri host: {host!r}")
     raw_kid = parsed.get("private_key_id")
     kid = str(raw_kid).strip() if isinstance(raw_kid, str) and raw_kid.strip() else None
     return ServiceAccountCredentials(
@@ -238,6 +242,7 @@ def _sign_rs256_with_openssl(signing_input: bytes, private_key_pem: str) -> byte
             [openssl_bin, "dgst", "-sha256", "-sign", str(key_path)],
             input=signing_input,
             capture_output=True,
+            timeout=30.0,
             check=False,
         )
         if proc.returncode != 0 or not proc.stdout:
@@ -455,17 +460,20 @@ def upload_aab_to_play_store(
             secrets_to_scrub=scrub,
         )
         raw_vc = bundle_resp.get("versionCode")
+        if isinstance(raw_vc, bool):
+            raise RuntimeError(f"Invalid Play versionCode: {raw_vc!r}")
         try:
             version_code = int(raw_vc)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            raise RuntimeError(
-                f"Google Play bundles.upload returned invalid versionCode: {raw_vc!r}"
-            ) from None
+            raise RuntimeError(f"Invalid Play versionCode: {raw_vc!r}") from None
         if version_code <= 0:
+            raise RuntimeError(f"Non-positive Play versionCode: {version_code}")
+        raw_remote_sha = str(bundle_resp.get("sha256") or "").strip().lower()
+        if raw_remote_sha and raw_remote_sha != local_sha256.lower():
             raise RuntimeError(
-                f"Google Play bundles.upload returned non-positive versionCode: {version_code}"
+                f"Uploaded .aab SHA-256 mismatch: expected {local_sha256}, got {raw_remote_sha}"
             )
-        remote_sha256 = str(bundle_resp.get("sha256") or local_sha256).strip()
+        remote_sha256 = raw_remote_sha or local_sha256
 
         track_url = f"{edit_url}/tracks/{urllib.parse.quote(clean_track, safe='')}"
         _http_request_json(
@@ -540,27 +548,26 @@ def _write_summary(summary_path: pathlib.Path, res: PlayUploadResult) -> None:
 
 def main(argv: collections.abc.Sequence[str] | None = None) -> int:
     """CLI entrypoint for uploading a signed ``.aab`` to Google Play Console."""
-    parser = argparse.ArgumentParser(
-        description="Upload a signed Android .aab to Google Play via Android Publisher v3."
-    )
-    parser.add_argument(
-        "--aab", required=True, help="Path to signed release .aab file."
-    )
-    parser.add_argument("--package-name", default=DEFAULT_PACKAGE_NAME)
+    parser = argparse.ArgumentParser(description="Upload signed .aab to Google Play.")
+    parser.add_argument("--aab", required=True, help="Signed release .aab path.")
     parser.add_argument(
         "--track", default=DEFAULT_TRACK, choices=sorted(ALLOWED_TRACKS)
     )
     parser.add_argument(
         "--status", default=DEFAULT_STATUS, choices=sorted(ALLOWED_STATUSES)
     )
-    parser.add_argument("--version-name", default="")
-    parser.add_argument("--release-notes", default="")
-    parser.add_argument("--language", default=DEFAULT_LANGUAGE)
-    parser.add_argument("--service-account-file", default="")
-    parser.add_argument("--service-account-env", default=SERVICE_ACCOUNT_ENV_VAR)
+    for flag, default in (
+        ("--package-name", DEFAULT_PACKAGE_NAME),
+        ("--version-name", ""),
+        ("--release-notes", ""),
+        ("--language", DEFAULT_LANGUAGE),
+        ("--service-account-file", ""),
+        ("--service-account-env", SERVICE_ACCOUNT_ENV_VAR),
+        ("--summary-file", ""),
+    ):
+        parser.add_argument(flag, default=default)
     parser.add_argument("--changes-not-sent-for-review", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--summary-file", default="")
     args = parser.parse_args(argv)
 
     if args.service_account_file:

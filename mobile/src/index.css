@@ -3,9 +3,6 @@
 @source "../../web/src/components/chart";
 
 :root {
-  /* Mobile keeps slightly higher surface opacity and native safe-area insets. */
-  --sc-surface: rgba(13, 17, 27, 0.88);
-  --sc-border: rgba(255, 255, 255, 0.09);
   --sc-safe-top: max(
     env(safe-area-inset-top, 0px),
     var(--safe-area-inset-top, 0px)

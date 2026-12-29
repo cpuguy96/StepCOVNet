@@ -173,13 +173,23 @@ def test_parse_service_account_json_errors() -> None:
         play_store_upload.parse_service_account_json(
             json.dumps({"client_email": "bot@example.com", "private_key": "secret-val"})
         )
+    with pytest.raises(ValueError, match="token_uri host"):
+        play_store_upload.parse_service_account_json(
+            json.dumps(
+                {
+                    "client_email": "bot@example.com",
+                    "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+                    "token_uri": "https://evil.example.com/token",
+                }
+            )
+        )
     with pytest.raises(ValueError, match="https"):
         play_store_upload.parse_service_account_json(
             json.dumps(
                 {
                     "client_email": "bot@example.com",
                     "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
-                    "token_uri": "http://insecure.example.com/token",
+                    "token_uri": "http://oauth2.googleapis.com/token",
                 }
             )
         )
@@ -250,6 +260,7 @@ def test_upload_aab_to_play_store_happy_path(tmp_path: pathlib.Path) -> None:
     priv_pem, _ = _generate_test_rsa_keypair(tmp_path)
     aab = _make_valid_aab(tmp_path)
     aab_bytes = aab.read_bytes()
+    expected_sha = hashlib.sha256(aab_bytes).hexdigest()
     sa_json = _make_sa_json(priv_pem)
     seen: list[tuple[str, str, dict[str, str], bytes | None]] = []
 
@@ -280,7 +291,7 @@ def test_upload_aab_to_play_store_happy_path(tmp_path: pathlib.Path) -> None:
             assert hdrs["content-type"] == "application/octet-stream"
             assert body == aab_bytes
             return _FakeHttpResponse(
-                json.dumps({"versionCode": 10005, "sha256": "abc123remote"}).encode()
+                json.dumps({"versionCode": 10005, "sha256": expected_sha}).encode()
             )
         if url.endswith("/edits/edit-42/tracks/internal") and method == "PUT":
             payload = json.loads((body or b"").decode("utf-8"))
@@ -326,10 +337,153 @@ def test_upload_aab_to_play_store_happy_path(tmp_path: pathlib.Path) -> None:
         status="completed",
         edit_id="edit-42",
         version_code=10005,
-        sha256="abc123remote",
+        sha256=expected_sha,
         release_name="1.0.5",
         committed=True,
     )
+
+
+def test_upload_aab_default_commit_sha_mismatch_and_edge_errors(
+    tmp_path: pathlib.Path,
+) -> None:
+    priv_pem, _ = _generate_test_rsa_keypair(tmp_path)
+    aab = _make_valid_aab(tmp_path)
+    sa_json = _make_sa_json(priv_pem)
+    expected_sha = hashlib.sha256(aab.read_bytes()).hexdigest()
+
+    commit_urls: list[str] = []
+
+    def fake_default(
+        req: urllib.request.Request, timeout: float = 0.0
+    ) -> _FakeHttpResponse:
+        del timeout
+        url, method = req.full_url, req.get_method()
+        if url.endswith("/token"):
+            return _FakeHttpResponse(json.dumps({"access_token": "tok"}).encode())
+        if url.endswith("/edits") and method == "POST":
+            return _FakeHttpResponse(json.dumps({"id": "e1"}).encode())
+        if "/bundles?uploadType=media" in url:
+            return _FakeHttpResponse(json.dumps({"versionCode": 10006}).encode())
+        if "/tracks/internal" in url and method == "PUT":
+            return _FakeHttpResponse(b"{}")
+        if ":commit" in url:
+            commit_urls.append(url)
+            return _FakeHttpResponse(b"{}")
+        raise AssertionError(url)
+
+    with mock.patch.object(
+        urllib.request, "urlopen", side_effect=fake_default, autospec=True
+    ):
+        res = play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+    assert res.sha256 == expected_sha
+    assert commit_urls == [
+        "https://androidpublisher.googleapis.com/androidpublisher/v3/applications/net.stepcov.app/edits/e1:commit"
+    ]
+
+    deleted: list[str] = []
+
+    def fake_mismatch(
+        req: urllib.request.Request, timeout: float = 0.0
+    ) -> _FakeHttpResponse:
+        del timeout
+        url, method = req.full_url, req.get_method()
+        if url.endswith("/token"):
+            return _FakeHttpResponse(json.dumps({"access_token": "tok"}).encode())
+        if url.endswith("/edits") and method == "POST":
+            return _FakeHttpResponse(json.dumps({"id": "e2"}).encode())
+        if "/bundles?uploadType=media" in url:
+            return _FakeHttpResponse(
+                json.dumps({"versionCode": 10006, "sha256": "0" * 64}).encode()
+            )
+        if url.endswith("/edits/e2") and method == "DELETE":
+            deleted.append(url)
+            raise urllib.error.URLError("cleanup transient error")
+        raise AssertionError(url)
+
+    with (
+        mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_mismatch, autospec=True
+        ),
+        pytest.raises(RuntimeError, match="SHA-256 mismatch"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+    assert len(deleted) == 1
+
+    def fake_bool_vc(
+        req: urllib.request.Request, timeout: float = 0.0
+    ) -> _FakeHttpResponse:
+        del timeout
+        url, method = req.full_url, req.get_method()
+        if url.endswith("/token"):
+            return _FakeHttpResponse(json.dumps({"access_token": "tok"}).encode())
+        if url.endswith("/edits") and method == "POST":
+            return _FakeHttpResponse(json.dumps({"id": "e3"}).encode())
+        if "/bundles?uploadType=media" in url:
+            return _FakeHttpResponse(json.dumps({"versionCode": True}).encode())
+        if url.endswith("/edits/e3") and method == "DELETE":
+            return _FakeHttpResponse(b"")
+        raise AssertionError(url)
+
+    with (
+        mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_bool_vc, autospec=True
+        ),
+        pytest.raises(RuntimeError, match="Invalid Play versionCode"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+
+    def fake_url_err(
+        req: urllib.request.Request, timeout: float = 0.0
+    ) -> _FakeHttpResponse:
+        del timeout
+        if req.full_url.endswith("/token"):
+            return _FakeHttpResponse(
+                json.dumps({"access_token": "tok-secret-xyz"}).encode()
+            )
+        raise urllib.error.URLError("network dropped tok-secret-xyz")
+
+    with (
+        mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_url_err, autospec=True
+        ),
+        pytest.raises(RuntimeError, match="network error") as exc_net,
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+    assert "tok-secret-xyz" not in str(exc_net.value)
+
+    with (
+        mock.patch.object(
+            urllib.request,
+            "urlopen",
+            return_value=_FakeHttpResponse(b"[]"),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="Expected JSON object"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+
+    with (
+        mock.patch.object(
+            urllib.request,
+            "urlopen",
+            return_value=_FakeHttpResponse(b"{}"),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="access_token"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
 
 
 def test_upload_aab_deletes_edit_and_scrubs_secrets_on_failure(
@@ -400,8 +554,8 @@ def test_cli_dry_run_summary_and_missing_env(
             str(aab),
             "--service-account-file",
             str(sa_file),
-            "--version-name",
-            "1.0.5",
+            "--version-name=1.0.5",
+            "--release-notes=-Bullet note\n-Second item",
             "--dry-run",
             "--summary-file",
             str(summary),
