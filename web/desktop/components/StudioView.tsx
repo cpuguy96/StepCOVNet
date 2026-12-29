@@ -1146,6 +1146,11 @@ export function StudioView({
                     ? withTokenQuery(activeChart.bg_url)
                     : undefined
                 }
+                jacketUrl={
+                  activeChart.cover_url
+                    ? withTokenQuery(activeChart.cover_url)
+                    : undefined
+                }
                 defaultDifficulty="Hard"
                 playMode={playMode}
                 onPlayModeChange={setPlayMode}

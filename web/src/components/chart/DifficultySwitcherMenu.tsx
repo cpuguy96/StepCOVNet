@@ -89,9 +89,7 @@ export function DifficultySwitcherMenu({
     size === "compact"
       ? "h-10 sm:h-8 [@media(max-height:460px)]:h-8"
       : "h-10 [@media(max-height:460px)]:h-8";
-  const triggerSpacingCls =
-    size === "compact" ? "px-2.5 sm:px-1.5 gap-1.5 sm:gap-0.5" : "px-2.5 gap-1.5";
-  const labelGapCls = size === "compact" ? "gap-1.5 sm:gap-0.5" : "gap-1.5";
+  const textCls = size === "compact" ? "text-xs sm:text-[11px]" : "text-xs";
 
   return (
     <div ref={rootRef} className="relative min-w-[124px] flex-1">
@@ -106,18 +104,18 @@ export function DifficultySwitcherMenu({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
-        className={`w-full min-w-0 overflow-hidden ${heightCls} ${triggerSpacingCls} rounded-lg border flex items-center justify-between text-xs font-semibold transition cursor-pointer ${activeStyle.active}`}
+        className={`w-full min-w-0 overflow-hidden ${heightCls} px-2.5 gap-1.5 rounded-lg border flex items-center justify-between ${textCls} font-semibold transition cursor-pointer ${activeStyle.active}`}
       >
-        <span className={`flex items-center ${labelGapCls} min-w-0 overflow-hidden`}>
+        <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`}
             aria-hidden="true"
           />
-          <span className="truncate leading-normal">
-            {activeChart.difficulty}
-          </span>
-          <span className="sc-mono text-[11px] opacity-80 shrink-0">
-            Lv {activeChart.meter}
+          <span className="inline-flex items-baseline gap-1.5 min-w-0 overflow-hidden leading-none">
+            <span className="truncate">{activeChart.difficulty}</span>
+            <span className="sc-mono text-[11px] opacity-80 shrink-0">
+              Lv {activeChart.meter}
+            </span>
           </span>
         </span>
         <svg

@@ -47,6 +47,7 @@ export interface ChartPreviewerProps {
   audioBlob?: Blob | null;
   bannerUrl?: string;
   backgroundUrl?: string;
+  jacketUrl?: string;
   bannerData?: Uint8Array | null;
   backgroundData?: Uint8Array | null;
   jacketData?: Uint8Array | null;

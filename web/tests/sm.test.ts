@@ -99,6 +99,7 @@ describe("SmParser", () => {
       audioUrl: string;
       bannerUrl: string;
       backgroundUrl: string;
+      jacketUrl: string;
     }>;
     expect(credits).toHaveLength(3);
 
@@ -112,8 +113,12 @@ describe("SmParser", () => {
       const bgStat = fs.statSync(
         path.join(samplesDir, path.basename(item.backgroundUrl)),
       );
+      const jacketStat = fs.statSync(
+        path.join(samplesDir, path.basename(item.jacketUrl)),
+      );
       expect(bannerStat.size).toBeGreaterThan(10_000);
       expect(bgStat.size).toBeGreaterThan(50_000);
+      expect(jacketStat.size).toBeGreaterThan(10_000);
       const raw = fs.readFileSync(path.join(samplesDir, `${item.id}.sm`), "utf-8");
       const parsed = parseSm(raw);
       expect(parsed.charts.map((c) => c.difficulty)).toEqual([
@@ -194,5 +199,27 @@ describe("SmPackager", () => {
     expect(smOut).toContain("#BACKGROUND:bg.png;");
     const audioOut = await audioEntry!.async("uint8array");
     expect(Array.from(audioOut)).toEqual(Array.from(fakeAudio));
+  });
+
+  it("wires jacketUrl into ChartPreviewer ZIP export for samples and desktop charts", () => {
+    const webRoot = process.cwd();
+    const previewerSrc = fs.readFileSync(
+      path.join(webRoot, "src", "components", "chart", "ChartPreviewer.tsx"),
+      "utf-8",
+    );
+    const studioWidgetSrc = fs.readFileSync(
+      path.join(webRoot, "src", "components", "StudioWidget.tsx"),
+      "utf-8",
+    );
+    const desktopStudioSrc = fs.readFileSync(
+      path.join(webRoot, "desktop", "components", "StudioView.tsx"),
+      "utf-8",
+    );
+    expect(previewerSrc).toContain("fetchOptionalBlob(jacketUrl)");
+    expect(studioWidgetSrc).toContain(
+      "jacketUrl={activeUploaded ? undefined : activeSample.jacketUrl}",
+    );
+    expect(desktopStudioSrc).toContain("jacketUrl={");
+    expect(desktopStudioSrc).toContain("activeChart.cover_url");
   });
 });

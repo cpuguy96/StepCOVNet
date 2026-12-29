@@ -119,7 +119,7 @@ export function ChartControlsBar({
       </div>
 
       {/* Compact color-coded Difficulty selector: uniform h-8 on desktop, h-10 on mobile */}
-      <div className="min-w-[136px] flex-1 sm:flex-initial sm:min-w-[136px] sm:w-[136px] xl:w-[140px] shrink-0">
+      <div className="min-w-[136px] flex-1 sm:flex-initial sm:min-w-[144px] sm:w-[144px] xl:w-[152px] shrink-0">
         <DifficultySwitcherMenu
           charts={charts}
           activeDifficulty={activeDifficulty}
@@ -144,13 +144,24 @@ export function ChartControlsBar({
               onStepSpeed(-SPEED_STEP);
             }}
             aria-label="Decrease scroll speed"
-            className="w-6 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-full inline-flex items-center justify-center text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
-            −
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="2.5" y1="6" x2="9.5" y2="6" />
+            </svg>
           </button>
           <span
             aria-live="polite"
-            className="w-10 text-center sc-mono text-[11px] text-[#60A5FA] font-semibold select-none"
+            className="w-10 text-center sc-mono inline-flex items-center justify-center h-full leading-none text-[11px] text-[#60A5FA] font-semibold select-none"
           >
             {formatSpeed(speed)}
           </span>
@@ -162,9 +173,21 @@ export function ChartControlsBar({
               onStepSpeed(SPEED_STEP);
             }}
             aria-label="Increase scroll speed"
-            className="w-6 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-full inline-flex items-center justify-center text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
-            +
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="2.5" y1="6" x2="9.5" y2="6" />
+              <line x1="6" y1="2.5" x2="6" y2="9.5" />
+            </svg>
           </button>
         </div>
 

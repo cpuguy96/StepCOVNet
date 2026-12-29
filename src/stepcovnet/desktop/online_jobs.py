@@ -9,8 +9,6 @@ local offline generation — with zero ML dependencies imported.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import collections.abc
 import datetime
 import http.client
@@ -19,7 +17,6 @@ import mimetypes
 import os
 import pathlib
 import re
-import tempfile
 import threading
 import typing
 import urllib.error
@@ -28,6 +25,7 @@ import urllib.request
 import uuid
 
 from stepcovnet.core import sm_media_utils
+from stepcovnet.desktop import online_art as desktop_online_art
 from stepcovnet.desktop import sm as desktop_sm
 
 DEFAULT_CLOUD_API_URL: str = "https://stepcov.net"
@@ -41,9 +39,8 @@ _POST_TIMEOUT_SEC: float = 45.0
 _POLL_TIMEOUT_SEC: float = 20.0
 ONLINE_MAX_RESPONSE_BYTES: int = 32 * 1024 * 1024
 _MAX_ERROR_BYTES: int = 64 * 1024
-ONLINE_MAX_ART_B64_CHARS: int = (8 * 1024 * 1024 // 3) * 4
+ONLINE_MAX_ART_B64_CHARS: int = desktop_online_art.ONLINE_MAX_ART_B64_CHARS
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
-_SAFE_IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
 _AUDIO_MIME_BY_EXT: dict[str, str] = {
     ".mp3": "audio/mpeg",
@@ -136,38 +133,6 @@ def _read_http_error_message(exc: urllib.error.HTTPError) -> str:
     return f"Online generation failed (HTTP {exc.code})."
 
 
-def _decode_optional_b64(raw: typing.Any) -> bytes | None:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    stripped = raw.strip()
-    if len(stripped) > ONLINE_MAX_ART_B64_CHARS:
-        return None
-    try:
-        return base64.b64decode(stripped, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-
-
-def _atomic_write_bytes_no_symlink(dest: pathlib.Path, data: bytes) -> None:
-    """Atomically write ``data`` to ``dest``, rejecting pre-existing symlinks."""
-    if dest.is_symlink():
-        raise ValueError(f"Refusing to overwrite symlinked file: {dest.name}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{dest.name}.",
-        suffix=".tmp",
-        dir=str(dest.parent),
-    )
-    tmp_path = pathlib.Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        tmp_path.replace(dest)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Reject HTTP 3xx redirects to prevent scheme downgrade or host hijacking."""
 
@@ -187,41 +152,6 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
             headers,
             fp,
         )
-
-
-def _safe_jacket_filename(raw_name: typing.Any) -> str:
-    if isinstance(raw_name, str) and raw_name.strip():
-        ext = pathlib.Path(raw_name.strip()).suffix.lower()
-        if ext in _SAFE_IMAGE_EXTS:
-            return f"jacket{ext}"
-    return "jacket.png"
-
-
-def _rewrite_sm_header_tags(
-    sm_text: str,
-    *,
-    music_filename: str,
-    title: str,
-    artist: str,
-    subtitle: str,
-    banner_name: str = "",
-    background_name: str = "",
-    jacket_name: str = "",
-) -> str:
-    """Ensure exported ``.sm`` header tags match staged filenames and metadata."""
-    updated = desktop_sm.upsert_sm_tag(sm_text, "MUSIC", music_filename)
-    updated = desktop_sm.upsert_sm_tag(updated, "TITLE", title)
-    if artist:
-        updated = desktop_sm.upsert_sm_tag(updated, "ARTIST", artist)
-    if subtitle:
-        updated = desktop_sm.upsert_sm_tag(updated, "SUBTITLE", subtitle)
-    if banner_name:
-        updated = desktop_sm.upsert_sm_tag(updated, "BANNER", banner_name)
-    if background_name:
-        updated = desktop_sm.upsert_sm_tag(updated, "BACKGROUND", background_name)
-    if jacket_name:
-        updated = desktop_sm.upsert_sm_tag(updated, "JACKET", jacket_name)
-    return updated
 
 
 def _http_json(
@@ -490,34 +420,25 @@ def execute_online_generation(
         song_dir.mkdir(parents=True, exist_ok=True)
         staged_audio = song_dir / src_audio.name
         if staged_audio.is_symlink() or staged_audio.resolve() != src_audio.resolve():
-            _atomic_write_bytes_no_symlink(staged_audio, audio_bytes)
+            desktop_online_art.atomic_write_bytes_no_symlink(staged_audio, audio_bytes)
         served_audio_path = str(staged_audio.resolve())
 
-        banner_name = ""
-        banner_bytes = _decode_optional_b64(completed.get("banner_b64"))
-        if banner_bytes:
-            banner_name = "banner.png"
-            banner_path = song_dir / banner_name
-            _atomic_write_bytes_no_symlink(banner_path, banner_bytes)
-            banner_url = register_media(banner_path)
+        (
+            (banner_name, banner_url),
+            (bg_name, bg_url),
+            (jacket_name, cover_url),
+        ) = desktop_online_art.stage_online_artwork(
+            song_dir,
+            completed,
+            title=final_title,
+            artist=resolved_artist,
+            bpm=detected_bpm,
+            audio_path=staged_audio,
+            register_media=register_media,
+            max_b64_chars=ONLINE_MAX_ART_B64_CHARS,
+        )
 
-        bg_name = ""
-        bg_bytes = _decode_optional_b64(completed.get("background_b64"))
-        if bg_bytes:
-            bg_name = "background.png"
-            bg_path = song_dir / bg_name
-            _atomic_write_bytes_no_symlink(bg_path, bg_bytes)
-            bg_url = register_media(bg_path)
-
-        jacket_name = ""
-        jacket_bytes = _decode_optional_b64(completed.get("jacket_b64"))
-        if jacket_bytes:
-            jacket_name = _safe_jacket_filename(completed.get("jacket_filename"))
-            jacket_path = song_dir / jacket_name
-            _atomic_write_bytes_no_symlink(jacket_path, jacket_bytes)
-            cover_url = register_media(jacket_path)
-
-        sm_text = _rewrite_sm_header_tags(
+        sm_text = desktop_online_art.rewrite_sm_header_tags(
             raw_sm_text,
             music_filename=staged_audio.name,
             title=final_title,
@@ -532,7 +453,7 @@ def execute_online_generation(
         song_dir_str = str(song_dir.resolve())
     else:
         song_dir_str = ""
-        sm_text = _rewrite_sm_header_tags(
+        sm_text = desktop_online_art.rewrite_sm_header_tags(
             raw_sm_text,
             music_filename=src_audio.name,
             title=final_title,

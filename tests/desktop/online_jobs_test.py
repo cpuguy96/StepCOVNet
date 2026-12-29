@@ -220,7 +220,7 @@ class OnlineJobsTest(unittest.TestCase):
                     self.assertEqual(prev_chart["bpm"], 140.0)
 
                     # Re-exporting into the same song_dir skips self-copy cleanly
-                    # and handles completed responses with no jacket/banner artwork.
+                    # and auto-generates a 512x512 fallback jacket when pack_art is installed.
                     stub2.poll_calls = 0
                     stub2.poll_responses = [
                         (
@@ -251,7 +251,74 @@ class OnlineJobsTest(unittest.TestCase):
                         pathlib.Path(inplace_chart["audio_path"]).resolve(),
                         inplace_audio.resolve(),
                     )
-                    self.assertEqual(inplace_chart["cover_url"], "")
+                    self.assertEqual(
+                        inplace_chart["cover_url"], "/api/media/jacket.png"
+                    )
+                    self.assertIn("#JACKET:jacket.png;", inplace_chart["sm_text"])
+                    self.assertTrue(
+                        (inplace_dir / "InPlace" / "jacket.png")
+                        .read_bytes()
+                        .startswith(b"\x89PNG")
+                    )
+
+                    # Thin desktop-online runtime without pack_art/numpy degrades cleanly.
+                    stub2.poll_calls = 0
+                    real_import = online_jobs.desktop_online_art.importlib.import_module
+
+                    def _import_without_pack_art(name: str, *args: object) -> object:
+                        if name == "stepcovnet.generator.pack_art":
+                            raise ImportError("numpy not installed in thin runtime")
+                        return real_import(name, *args)  # type: ignore[arg-type]
+
+                    with mock.patch.object(
+                        online_jobs.desktop_online_art.importlib,
+                        "import_module",
+                        side_effect=_import_without_pack_art,
+                        autospec=True,
+                    ):
+                        thin_chart = online_jobs.execute_online_generation(
+                            audio_path=str(audio),
+                            output_dir=str(tmp_p / "thin_no_pack_art"),
+                            settings={"run_mode": "online", "export_song_folder": True},
+                            cancel_event=threading.Event(),
+                            on_stage=lambda *_: None,
+                            register_media=lambda p: (
+                                f"/api/media/{pathlib.Path(p).name}"
+                            ),
+                            turnstile_token="ts-tok-555b",
+                            title="ThinNoArt",
+                            cloud_api_url=base_url2,
+                            poll_interval_sec=0.0,
+                            max_poll_attempts=5,
+                        )
+                    self.assertEqual(thin_chart["cover_url"], "")
+
+                    # Explicitly invalid jacket_b64 is rejected without invoking fallback.
+                    stub2.poll_calls = 0
+                    stub2.poll_responses = [
+                        (
+                            200,
+                            {
+                                "status": "completed",
+                                "sm_text": _SAMPLE_SM,
+                                "jacket_b64": "!!!bad-b64!!!",
+                            },
+                        )
+                    ]
+                    bad_jk_chart = online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(tmp_p / "bad_jacket_b64"),
+                        settings={"run_mode": "online", "export_song_folder": True},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                        turnstile_token="ts-tok-555c",
+                        title="BadJacket",
+                        cloud_api_url=base_url2,
+                        poll_interval_sec=0.0,
+                        max_poll_attempts=5,
+                    )
+                    self.assertEqual(bad_jk_chart["cover_url"], "")
 
                     # Completed response with jacket_b64 and omitted jacket_filename defaults to jacket.png.
                     stub2.poll_calls = 0

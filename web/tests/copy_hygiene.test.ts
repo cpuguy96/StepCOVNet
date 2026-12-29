@@ -480,9 +480,13 @@ describe("Customer-facing website copy hygiene", () => {
     expect(helpBtnSrc).not.toContain("w-7 h-7");
 
     // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-10 mobile touch height
+    // + clean >=6px gap (no cramped sm:gap-0.5) and aligned difficulty/level baselines
     expect(diffMenuSrc).toContain("min-w-[124px]");
     expect(diffMenuSrc).toContain("overflow-hidden");
     expect(diffMenuSrc).toContain("h-10 sm:h-8");
+    expect(diffMenuSrc).not.toContain("sm:gap-0.5");
+    expect(diffMenuSrc).not.toContain("sm:px-1.5");
+    expect(diffMenuSrc).toContain("items-baseline");
 
     // TrackSwitcherMenu & StudioWidget keep 40px mobile touch height and avoid crushing 640-768px titles
     expect(trackMenuSrc).toContain("h-10 sm:h-8");

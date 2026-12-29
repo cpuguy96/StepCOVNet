@@ -13,6 +13,7 @@ export interface SampleTrackMeta {
   smUrl: string;
   bannerUrl?: string;
   backgroundUrl?: string;
+  jacketUrl?: string;
   license: string;
 }
 
@@ -336,6 +337,7 @@ export default function StudioWidget({
             backgroundUrl={
               activeUploaded ? undefined : activeSample.backgroundUrl
             }
+            jacketUrl={activeUploaded ? undefined : activeSample.jacketUrl}
             bannerData={activeUploaded?.bannerData ?? null}
             backgroundData={activeUploaded?.backgroundData ?? null}
             jacketData={activeUploaded?.jacketData ?? null}

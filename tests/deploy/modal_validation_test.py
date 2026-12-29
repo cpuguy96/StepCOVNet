@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import base64
+import io
 import os
 import pathlib
 import time
 
 import pytest
+from PIL import Image
 
 from deploy.modal import app as modal_app
 from deploy.modal import sync_weights, validation
@@ -111,10 +113,17 @@ def test_export_web_payload_uses_real_generator_pack_art() -> None:
     )
     assert "#BANNER:banner.png;" in payload["sm_text"]
     assert "#BACKGROUND:bg.png;" in payload["sm_text"]
+    assert "#JACKET:jacket.png;" in payload["sm_text"]
     assert payload["banner_b64"] is not None
     assert payload["background_b64"] is not None
+    assert payload["jacket_b64"] is not None
+    assert payload["jacket_filename"] == "jacket.png"
     assert base64.b64decode(payload["banner_b64"]).startswith(b"\x89PNG")
     assert base64.b64decode(payload["background_b64"]).startswith(b"\x89PNG")
+    jacket_raw = base64.b64decode(payload["jacket_b64"])
+    assert jacket_raw.startswith(b"\x89PNG")
+    with Image.open(io.BytesIO(jacket_raw)) as jacket_img:
+        assert jacket_img.size == (512, 512)
 
 
 def test_probe_audio_duration_ffprobe_fallback_handles_bad_and_valid_output(

@@ -173,6 +173,7 @@ export default function ChartPreviewer({
   audioBlob,
   bannerUrl,
   backgroundUrl,
+  jacketUrl,
   bannerData = null,
   backgroundData = null,
   jacketData = null,
@@ -2003,18 +2004,23 @@ export default function ChartPreviewer({
           return null;
         }
       };
-      const [data, resolvedBanner, resolvedBg] = await Promise.all([
-        audioBlob
-          ? Promise.resolve(audioBlob)
-          : fetch(audioUrl).then((res) => {
-              if (!res.ok) throw new Error(`Audio fetch failed (${res.status})`);
-              return res.blob();
-            }),
-        bannerData ? Promise.resolve(bannerData) : fetchOptionalBlob(bannerUrl),
-        backgroundData
-          ? Promise.resolve(backgroundData)
-          : fetchOptionalBlob(backgroundUrl),
-      ]);
+      const [data, resolvedBanner, resolvedBg, resolvedJacket] =
+        await Promise.all([
+          audioBlob
+            ? Promise.resolve(audioBlob)
+            : fetch(audioUrl).then((res) => {
+                if (!res.ok)
+                  throw new Error(`Audio fetch failed (${res.status})`);
+                return res.blob();
+              }),
+          bannerData ? Promise.resolve(bannerData) : fetchOptionalBlob(bannerUrl),
+          backgroundData
+            ? Promise.resolve(backgroundData)
+            : fetchOptionalBlob(backgroundUrl),
+          jacketData ? Promise.resolve(jacketData) : fetchOptionalBlob(jacketUrl),
+        ]);
+      const resolvedJacketFilename =
+        jacketFilename || (resolvedJacket ? "jacket.png" : undefined);
       const { zipBlob, zipFilename } = await buildStepManiaZip({
         title,
         smText,
@@ -2022,8 +2028,8 @@ export default function ChartPreviewer({
         audioFilename,
         bannerData: resolvedBanner,
         backgroundData: resolvedBg,
-        jacketData,
-        jacketFilename,
+        jacketData: resolvedJacket,
+        jacketFilename: resolvedJacketFilename,
       });
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement("a");
