@@ -21,6 +21,21 @@ from stepcovnet.stage2.datasets import chart as chart_mod
 _CACHE_SCHEMA_VERSION = 1
 
 
+def _is_poisoned_zero_sidecar(
+    arr: np.ndarray, *, total_steps: int, allow_env: str, label: str
+) -> bool:
+    """Return True if a cached sidecar feature array is identically zero when required."""
+    if total_steps <= 0 or os.environ.get(allow_env, "").strip() == "1":
+        return False
+    if np.any(arr):
+        return False
+    print(
+        f"[selection_aux] rejecting poisoned all-zero '{label}' cache; rebuilding.",
+        flush=True,
+    )
+    return True
+
+
 def _stat_file(path_str: str) -> tuple[str, int | None, int | None]:
     """Return ``(path, size, mtime_ns)`` or ``(path, None, None)`` if missing."""
     if not path_str:
@@ -445,11 +460,27 @@ def _load_core_bundle(
                     return False
             if need_drum_sim:
                 dsim_all = np.asarray(npz["drum_local_sim"], dtype=np.float32)
-                if dsim_all.shape != (total_steps, motif.DRUM_LOCAL_SIM_DIM):
+                if dsim_all.shape != (
+                    total_steps,
+                    motif.DRUM_LOCAL_SIM_DIM,
+                ) or _is_poisoned_zero_sidecar(
+                    dsim_all,
+                    total_steps=total_steps,
+                    allow_env="STEPCOVNET_ALLOW_MISSING_DRUM_STEMS",
+                    label="drum_local_sim",
+                ):
                     return False
             if need_chroma_sim:
                 csim_all = np.asarray(npz["chroma_contour_sim"], dtype=np.float32)
-                if csim_all.shape != (total_steps, motif.CHROMA_CONTOUR_SIM_DIM):
+                if csim_all.shape != (
+                    total_steps,
+                    motif.CHROMA_CONTOUR_SIM_DIM,
+                ) or _is_poisoned_zero_sidecar(
+                    csim_all,
+                    total_steps=total_steps,
+                    allow_env="STEPCOVNET_ALLOW_MISSING_CHROMA",
+                    label="chroma_contour_sim",
+                ):
                     return False
             if need_motif:
                 if int(motif_k) > 1:

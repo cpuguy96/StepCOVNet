@@ -399,3 +399,176 @@ def test_drum_local_sim_features_config_chart_and_disk_cache(
             os.environ.pop("STEPCOVNET_AUX_CACHE_DIR", None)
         else:
             os.environ["STEPCOVNET_AUX_CACHE_DIR"] = old_env
+
+
+def test_drum_local_sim_fail_loud_warning_and_zero_cache_rejection(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_ogg = tmp_path / "missing_stems.ogg"
+    empty_ogg.write_bytes(b"fake")
+    beats = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+    times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+    dprev = np.array([0.0, 0.5, 0.5], dtype=np.float32)
+    dnext = np.array([0.5, 0.5, 0.0], dtype=np.float32)
+    codes = np.array([1, 2, 4], dtype=np.int64)
+
+    def _mk_chart(
+        song_key: str,
+        audio_path: str,
+        *,
+        loader: object | None = None,
+    ) -> chart_mod.SelectionChart:
+        return chart_mod.SelectionChart(
+            song_key=song_key,
+            difficulty="hard",
+            meter=8,
+            bpm=120.0,
+            density=2.0,
+            times_sec=times,
+            beats=beats,
+            arrow_codes=codes,
+            delta_beat_prev=dprev,
+            delta_beat_next=dnext,
+            beat_phase=np.mod(beats, 1.0).astype(np.float32),
+            hold_states=np.zeros((3, constants.N_PANELS), dtype=np.float32),
+            audio_path=audio_path,
+            _song_audio_loader=loader,  # type: ignore[arg-type]
+            stems48_44k=None,
+            disallow_sibling_stems48=False,
+        )
+
+    ch_missing = _mk_chart(
+        "missing_stems_song",
+        str(empty_ogg),
+        loader=lambda: np.ones((16, 4), dtype=np.float32),
+    )
+    with pytest.warns(RuntimeWarning, match="Missing stems48_44k"):
+        zeros = ch_missing.get_drum_local_sim_features()
+    assert zeros.shape == (3, constants.DRUM_LOCAL_SIM_DIM)
+    assert not np.any(zeros)
+
+    # Full warmup path fails loud on missing stems48_44k unless override env is set.
+    ds_drum = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        use_mert_accent_input=False,
+        use_sustain_to_next_input=False,
+        use_motif_input=False,
+        use_local_audio_sim_input=False,
+        use_drum_local_sim_input=True,
+    )
+    ch_miss_warm = _mk_chart(
+        "missing_stems_song",
+        str(empty_ogg),
+        loader=lambda: np.ones((16, 4), dtype=np.float32),
+    )
+    monkeypatch.delenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", raising=False)
+    monkeypatch.setenv("STEPCOVNET_AUX_CACHE_DIR", str(tmp_path / "no_cache"))
+    with pytest.raises(FileNotFoundError, match="stems48_44k"):
+        aux_features.precompute_selection_aux(
+            [ch_miss_warm], ds_drum, include_ddcl_mert_pooled=False, num_workers=1
+        )
+    monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", "1")
+    ch_miss_warm._drum_local_sim_cache = None
+    aux_features.precompute_selection_aux(
+        [ch_miss_warm], ds_drum, include_ddcl_mert_pooled=False, num_workers=1
+    )
+    assert ch_miss_warm._drum_local_sim_cache is not None
+    monkeypatch.delenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", raising=False)
+
+    # Base-cache derivation path also fails loud when stems48_44k is missing.
+    mert_dir = tmp_path / "mert_base"
+    mert_dir.mkdir()
+    np.save(mert_dir / "base.mert.npy", np.ones((32, 4), dtype=np.float32))
+    base_ogg = tmp_path / "base.ogg"
+    base_ogg.write_bytes(b"fake")
+    ds_base = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(tmp_path),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_features_dir=str(mert_dir),
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_local_audio_sim_input=False,
+        use_drum_local_sim_input=False,
+        audio_radius=2,
+    )
+    ds_base_drum = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(tmp_path),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_features_dir=str(mert_dir),
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_local_audio_sim_input=False,
+        use_drum_local_sim_input=True,
+        audio_radius=2,
+    )
+    ch_b = _mk_chart(
+        "base_song",
+        str(base_ogg),
+        loader=lambda: np.ones((32, 4), dtype=np.float32),
+    )
+    cdir = tmp_path / "poison_cache"
+    cdir.mkdir()
+    monkeypatch.setenv("STEPCOVNET_AUX_CACHE_DIR", str(cdir))
+    k_base = aux_disk_cache.build_cache_key([ch_b], ds_base, motif_k=1)
+    assert k_base is not None
+    aux_features.precompute_selection_aux(
+        [ch_b], ds_base, include_ddcl_mert_pooled=False, num_workers=1
+    )
+    aux_disk_cache.save_cached_aux(
+        cdir, k_base, [ch_b], ds_base, motif_k=1, need_pooled=False
+    )
+    ch_b_miss = _mk_chart(
+        "base_song",
+        str(base_ogg),
+        loader=lambda: (_ for _ in ()).throw(AssertionError("no raw")),
+    )
+    with pytest.raises(FileNotFoundError, match="stems48_44k"):
+        aux_features.precompute_selection_aux(
+            [ch_b_miss], ds_base_drum, include_ddcl_mert_pooled=False, num_workers=1
+        )
+
+    # try_load_cached_aux rejects all-zero poisoned drum_local_sim & chroma_contour_sim caches.
+    ds_both = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(tmp_path),
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        mert_features_dir=str(mert_dir),
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_drum_local_sim_input=True,
+        use_chroma_contour_sim_input=True,
+        audio_radius=2,
+    )
+    ch_b._drum_local_sim_cache = np.zeros(
+        (3, constants.DRUM_LOCAL_SIM_DIM), dtype=np.float32
+    )
+    ch_b._chroma_contour_sim_cache = np.zeros(
+        (3, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32
+    )
+    k_both = aux_disk_cache.build_cache_key([ch_b], ds_both, motif_k=1)
+    assert k_both is not None
+    aux_disk_cache.save_cached_aux(
+        cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
+    )
+    assert aux_disk_cache.try_load_cached_aux(
+        cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
+    ) == (False, True)
+    # Non-zero drum_local_sim + all-zero chroma_contour_sim is also rejected.
+    nz_drum = np.zeros((3, constants.DRUM_LOCAL_SIM_DIM), dtype=np.float32)
+    nz_drum[0, 0] = 0.5
+    ch_b._drum_local_sim_cache = nz_drum
+    aux_disk_cache.save_cached_aux(
+        cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
+    )
+    assert aux_disk_cache.try_load_cached_aux(
+        cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
+    ) == (False, True)
+    # Explicit override envs bypass poisoned-zero rejection.
+    monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", "1")
+    monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_CHROMA", "1")
+    assert aux_disk_cache.try_load_cached_aux(
+        cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
+    ) == (True, True)

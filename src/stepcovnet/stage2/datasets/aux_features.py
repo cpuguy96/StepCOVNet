@@ -621,36 +621,71 @@ def precompute_selection_aux(
     need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
     need_chroma_sim = bool(dataset_config.use_chroma_contour_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
+    missing_drum_songs: set[str] = set()
+    missing_drum_charts = 0
+    missing_drum_lock = threading.Lock()
     missing_chroma_songs: set[str] = set()
     missing_chroma_charts = 0
     missing_chroma_lock = threading.Lock()
-    _MAX_MISSING_CHROMA_RATIO = 0.05
+    _MAX_MISSING_SIDECAR_RATIO = 0.05
 
-    def _validate_missing_chroma() -> None:
-        if not need_chroma_sim or missing_chroma_charts <= 0:
+    def _validate_missing_sidecar(
+        *,
+        enabled: bool,
+        miss_songs: set[str],
+        miss_charts: int,
+        sidecar_label: str,
+        ext_hint: str,
+        cache_key_name: str,
+        flag_name: str,
+        allow_env: str,
+    ) -> None:
+        if not enabled or miss_charts <= 0:
             return
         total_songs = len({c.song_key for c in charts})
-        n_miss_songs = len(missing_chroma_songs)
-        sample = sorted(missing_chroma_songs)[:5]
+        n_miss_songs = len(miss_songs)
+        sample = sorted(miss_songs)[:5]
         msg = (
-            f"[selection_aux] WARNING: missing chroma for {n_miss_songs}/{total_songs} "
-            f"songs ({missing_chroma_charts}/{len(charts)} charts); sample={sample}"
+            f"[selection_aux] WARNING: missing {sidecar_label} for "
+            f"{n_miss_songs}/{total_songs} songs ({miss_charts}/{len(charts)} charts); "
+            f"sample={sample}"
         )
         print(msg, flush=True)
-        allow_missing = (
-            os.environ.get("STEPCOVNET_ALLOW_MISSING_CHROMA", "").strip() == "1"
-        )
+        allow_missing = os.environ.get(allow_env, "").strip() == "1"
         if not allow_missing and (
-            missing_chroma_charts == len(charts)
-            or (n_miss_songs / max(1, total_songs)) > _MAX_MISSING_CHROMA_RATIO
+            miss_charts == len(charts)
+            or (n_miss_songs / max(1, total_songs)) > _MAX_MISSING_SIDECAR_RATIO
         ):
             raise FileNotFoundError(
                 f"{msg}. Colab '*__meta' archives exclude raw audio and '*.npy' sidecars; "
-                "pre-extract '*.chroma.npy' sidecars or provide a pre-built '.core.npz' "
-                "cache containing 'chroma_contour_sim' before enabling "
-                "use_chroma_contour_sim_input=True (set STEPCOVNET_ALLOW_MISSING_CHROMA=1 "
-                "only to explicitly override)."
+                f"pre-extract '{ext_hint}' sidecars or provide a pre-built '.core.npz' "
+                f"cache containing '{cache_key_name}' before enabling {flag_name}=True "
+                f"(set {allow_env}=1 only to explicitly override)."
             )
+
+    def _validate_missing_drum_stems() -> None:
+        _validate_missing_sidecar(
+            enabled=need_drum_sim,
+            miss_songs=missing_drum_songs,
+            miss_charts=missing_drum_charts,
+            sidecar_label="stems48_44k",
+            ext_hint="*.stems48_44k.npy",
+            cache_key_name="drum_local_sim",
+            flag_name="use_drum_local_sim_input",
+            allow_env="STEPCOVNET_ALLOW_MISSING_DRUM_STEMS",
+        )
+
+    def _validate_missing_chroma() -> None:
+        _validate_missing_sidecar(
+            enabled=need_chroma_sim,
+            miss_songs=missing_chroma_songs,
+            miss_charts=missing_chroma_charts,
+            sidecar_label="chroma",
+            ext_hint="*.chroma.npy",
+            cache_key_name="chroma_contour_sim",
+            flag_name="use_chroma_contour_sim_input",
+            allow_env="STEPCOVNET_ALLOW_MISSING_CHROMA",
+        )
 
     need_pooled = bool(
         include_ddcl_mert_pooled
@@ -865,6 +900,9 @@ def precompute_selection_aux(
                         if akey != last_stems_key:
                             last_stems_arr = chart._resolve_stems48_44k()
                             last_stems_key = akey
+                        if last_stems_arr is None:
+                            missing_drum_songs.add(chart.song_key)
+                            missing_drum_charts += 1
                         dsim = motif_audio.compute_drum_local_sim_features(
                             last_stems_arr,
                             chart.beats,
@@ -872,6 +910,7 @@ def precompute_selection_aux(
                         dsim.setflags(write=False)
                         chart._drum_local_sim_cache = dsim
                     last_stems_arr = None
+                    _validate_missing_drum_stems()
                 if derive_chroma:
                     # Pass 3: group charts by chroma source so each song's
                     # harmonic chroma is extracted/loaded once per song.
@@ -1076,6 +1115,7 @@ def precompute_selection_aux(
                         return
 
                     if uncached_drum_sim:
+                        nonlocal missing_drum_charts
                         grp_stems: dict[tuple[str, bool, int], np.ndarray | None] = {}
                         for chart in uncached_drum_sim:
                             skey = (
@@ -1087,8 +1127,13 @@ def precompute_selection_aux(
                             )
                             if skey not in grp_stems:
                                 grp_stems[skey] = chart._resolve_stems48_44k()
+                            resolved_stems = grp_stems[skey]
+                            if resolved_stems is None:
+                                with missing_drum_lock:
+                                    missing_drum_songs.add(chart.song_key)
+                                    missing_drum_charts += 1
                             dsim = motif_audio.compute_drum_local_sim_features(
-                                grp_stems[skey],
+                                resolved_stems,
                                 chart.beats,
                             )
                             dsim.setflags(write=False)
@@ -1336,6 +1381,7 @@ def precompute_selection_aux(
                             _maybe_log_progress()
 
             _run_song_groups(song_groups, log_progress=True)
+            _validate_missing_drum_stems()
             _validate_missing_chroma()
 
             streamed_pooled = (

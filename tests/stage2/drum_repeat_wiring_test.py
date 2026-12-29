@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import types
 from typing import Any, cast
 from unittest import mock
@@ -581,9 +582,13 @@ def test_audit_fixes_override_disable_solo_beam_aux_cache_and_overflow() -> None
         stems48_44k=stems,
         disallow_sibling_stems48=True,
     )
-    aux_features.precompute_selection_aux(
-        [ch, ch_same, ch_none], ds_drum, include_ddcl_mert_pooled=False, num_workers=1
-    )
+    with mock.patch.dict(os.environ, {"STEPCOVNET_ALLOW_MISSING_DRUM_STEMS": "1"}):
+        aux_features.precompute_selection_aux(
+            [ch, ch_same, ch_none],
+            ds_drum,
+            include_ddcl_mert_pooled=False,
+            num_workers=1,
+        )
     assert ch._drum_local_sim_cache is not None
     assert ch_same._drum_local_sim_cache is not None
     assert ch_none._drum_local_sim_cache is not None

@@ -1856,3 +1856,74 @@ class ColabRunRemoteTests(unittest.TestCase):
                 self.assertNotIn("Stopping session", proc.stdout)
                 calls = calls_log.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(calls, ["status -s test-missing-attach"])
+
+    @unittest.skipIf(
+        sys.platform == "win32" or shutil.which("bash") is None,
+        "POSIX bash required",
+    )
+    def test_preflight_rejects_missing_drum_and_chroma_sidecar_archives(self) -> None:
+        """Fail fast at 0 CU when Stage-2 config needs stems48_44k/chroma archives."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            _write_executable(bin_dir / "colab", "#!/usr/bin/env bash\nexit 0\n")
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+            cfg_path = _REPO_ROOT / "configs" / "_tmp_test_sidecar_preflight.json"
+            try:
+                cfg_path.write_text(
+                    '{"dataset": {"use_drum_local_sim_input": true, "use_chroma_contour_sim_input": true}}',
+                    encoding="utf-8",
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env.pop("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", None)
+                env.pop("STEPCOVNET_ALLOW_MISSING_CHROMA", None)
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-preflight-sidecar",
+                        "--run-name",
+                        "test-run",
+                        "--config",
+                        "configs/_tmp_test_sidecar_preflight.json",
+                        "--datasets",
+                        "final_data__meta",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2, msg=proc.stderr)
+                self.assertIn("__stems48_44k", proc.stderr)
+
+                proc_chroma = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-preflight-sidecar",
+                        "--run-name",
+                        "test-run",
+                        "--config",
+                        "configs/_tmp_test_sidecar_preflight.json",
+                        "--datasets",
+                        "final_data__stems48_44k",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc_chroma.returncode, 2, msg=proc_chroma.stderr)
+                self.assertIn("__chroma", proc_chroma.stderr)
+            finally:
+                cfg_path.unlink(missing_ok=True)
+        script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn(".stems48_44k.npy", script_text)
+        self.assertIn(".chroma.npy", script_text)

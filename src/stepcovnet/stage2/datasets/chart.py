@@ -598,8 +598,18 @@ class SelectionChart:
             cached = self._drum_local_sim_cache
             if cached is not None:
                 return cached
+            arr = self._resolve_stems48_44k()
+            if arr is None and not self.disallow_sibling_stems48 and self.audio_path:
+                import warnings  # noqa: PLC0415
+
+                warnings.warn(
+                    f"Missing stems48_44k for {self.song_key!r} ({self.audio_path}); "
+                    "returning zeros for drum_local_sim.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             arr = motif.compute_drum_local_sim_features(
-                self._resolve_stems48_44k(),
+                arr,
                 self.beats,
                 audio_corruption=mode,
             )
