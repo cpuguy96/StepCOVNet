@@ -296,11 +296,20 @@ class CompareAutoresearchRunTest(unittest.TestCase):
             fake_empty_run.mkdir(parents=True)
             fake_models = root / "models_wsl" / "ddc"
             fake_models.mkdir(parents=True)
+            fake_pers = root / "fake_pers"
+            fake_pers.mkdir()
+            p_run = fake_pers / "d.json"
+            p_run.write_text('{"status":"running"}', encoding="utf-8")
+            os.utime(p_run, (2000, 2000))
+            p_stop_a = fake_pers / "a.json"
+            p_stop_a.write_text('{"status":"stopped"}', encoding="utf-8")
+            os.utime(p_stop_a, (3000, 3000))
+
             fake_tmp = root / "fake_tmp"
             fake_tmp.mkdir()
-            (fake_tmp / "colab_a.json").write_text(
-                '{"status":"running"}', encoding="utf-8"
-            )
+            l_a = fake_tmp / "colab_a.json"
+            l_a.write_text('{"status":"running"}', encoding="utf-8")
+            os.utime(l_a, (1000, 1000))
             (fake_tmp / "colab_b.json").write_text("{bad", encoding="utf-8")
             (fake_tmp / "colab_c.json").write_text(
                 '{"status":"done"}', encoding="utf-8"
@@ -340,6 +349,12 @@ class CompareAutoresearchRunTest(unittest.TestCase):
                         autospec=True,
                     ),
                     mock.patch.object(
+                        compare_autoresearch_run.common,
+                        "default_colab_state_dir",
+                        return_value=fake_pers,
+                        autospec=True,
+                    ),
+                    mock.patch.object(
                         compare_autoresearch_run.pathlib,
                         "Path",
                         side_effect=_path_side_effect,
@@ -350,6 +365,7 @@ class CompareAutoresearchRunTest(unittest.TestCase):
                         exps, notes, "EXP-20261203"
                     )
                 self.assertEqual(tel["active_colab_vms"], 1)
+                self.assertEqual(tel["active_vm_files"], ["d.json"])
                 self.assertEqual(tel["perf_audit_pass"], 1)
 
                 # Exercise missing experiments/colab and models_wsl/ddc branches deterministically.
@@ -359,9 +375,23 @@ class CompareAutoresearchRunTest(unittest.TestCase):
                 solo_empty: dict[str, object] = {"run_tag": "missing_dir_run"}
                 compare_autoresearch_run._enrich_solo_grounding(solo_empty)
                 self.assertNotIn("delta_shuf", solo_empty)
-                tel_empty = compare_autoresearch_run._collect_campaign_telemetry(
-                    exps, notes, "EXP-20261203"
-                )
+                with (
+                    mock.patch.object(
+                        compare_autoresearch_run.common,
+                        "default_colab_state_dir",
+                        return_value=root / "missing_pers",
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        compare_autoresearch_run.pathlib,
+                        "Path",
+                        side_effect=_path_side_effect,
+                        autospec=True,
+                    ),
+                ):
+                    tel_empty = compare_autoresearch_run._collect_campaign_telemetry(
+                        exps, notes, "EXP-20261203"
+                    )
                 self.assertEqual(tel_empty["stage1_train_logs"], 0)
             finally:
                 os.chdir(old_cwd)

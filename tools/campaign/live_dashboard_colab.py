@@ -12,6 +12,7 @@ import tempfile
 import time
 from typing import Any
 
+from tools import common
 from tools.campaign import live_dashboard_runs
 
 CU_RESERVE_FLOOR = 150.0
@@ -136,23 +137,32 @@ def parse_colab_probe(stdout: str) -> list[dict[str, Any]]:
 
 
 def discover_colab_sessions(
-    tmp_root: pathlib.Path = pathlib.Path("/tmp"),
+    tmp_root: pathlib.Path | None = None,
+    *,
+    persistent_root: pathlib.Path | None = None,
 ) -> list[tuple[pathlib.Path, str, dict[str, Any]]]:
-    """Discover active Colab session configs from ``/tmp/colab_*.json``.
+    """Discover active Colab session configs across persistent and legacy dirs.
 
-    Covers ``colab_exp_*.json``, ``colab_e2e_*.json``, and ``colab_<lane>.json``.
+    Scans ``~/.cache/stepcovnet/colab_sessions/*.json`` and legacy
+    ``/tmp/colab_*.json`` when both arguments are omitted. Deduplicates by
+    resolved realpath, endpoint, and session name, preferring newest mtime
+    (and persistent directory on ties).
 
     Args:
-        tmp_root: Directory containing `colab_*.json` files.
+        tmp_root: Legacy directory containing ``colab_*.json`` files.
+        persistent_root: Persistent directory containing ``*.json`` files.
 
     Returns:
-        Deduplicated list of `(config_path, session_name, session_dict)` tuples.
+        Deduplicated list of ``(config_path, session_name, session_dict)`` tuples.
     """
     found: list[tuple[pathlib.Path, str, dict[str, Any]]] = []
     seen_endpoints: set[str] = set()
-    if not tmp_root.is_dir():
-        return found
-    for cfg_path in sorted(tmp_root.glob("colab_*.json")):
+    seen_sessions: set[str] = set()
+    state_files = common.iter_colab_state_files(
+        persistent_root=persistent_root,
+        legacy_root=tmp_root,
+    )
+    for cfg_path in state_files:
         try:
             cfg = json.loads(cfg_path.read_text(encoding="utf-8", errors="ignore"))
         except (OSError, json.JSONDecodeError):
@@ -163,13 +173,23 @@ def discover_colab_sessions(
         for sess_name, sdata in candidates.items():
             if not isinstance(sdata, dict):
                 continue
-            endpoint = (
-                sdata.get("endpoint") or sdata.get("kernel_id") or sdata.get("url")
-            )
-            if not endpoint or str(endpoint) in seen_endpoints:
+            endpoint = str(
+                sdata.get("endpoint")
+                or sdata.get("kernel_id")
+                or sdata.get("url")
+                or ""
+            ).strip()
+            canonical_name = str(sdata.get("name") or sess_name).strip()
+            if not canonical_name:
                 continue
-            seen_endpoints.add(str(endpoint))
-            found.append((cfg_path, str(sess_name), sdata))
+            sess_key = canonical_name.lower()
+            if sess_key in seen_sessions:
+                continue
+            seen_sessions.add(sess_key)
+            if not endpoint or endpoint in seen_endpoints:
+                continue
+            seen_endpoints.add(endpoint)
+            found.append((cfg_path, canonical_name, sdata))
     return found
 
 
@@ -266,14 +286,16 @@ def probe_colab_sessions(
     repo_root: pathlib.Path,
     *,
     colab_bin: pathlib.Path | None = None,
-    tmp_root: pathlib.Path = pathlib.Path("/tmp"),
+    tmp_root: pathlib.Path | None = None,
+    persistent_root: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Query Colab CU usage and probe all active sessions in parallel.
 
     Args:
         repo_root: Repository root directory (for optional `scripts/colab_probe.sh`).
         colab_bin: Optional override for `colab` CLI path.
-        tmp_root: Directory containing `/tmp/colab_exp_*.json`.
+        tmp_root: Legacy directory containing `/tmp/colab_*.json`.
+        persistent_root: Persistent directory containing session `*.json` files.
 
     Returns:
         Structured Colab snapshot dict.
@@ -310,7 +332,10 @@ def probe_colab_sessions(
             if m_a:
                 snap["active_assignments"] = int(m_a.group(1))
 
-        discovered = discover_colab_sessions(tmp_root)
+        discovered = discover_colab_sessions(
+            tmp_root=tmp_root,
+            persistent_root=persistent_root,
+        )
         if discovered:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix="_probe.py", encoding="utf-8", delete=True

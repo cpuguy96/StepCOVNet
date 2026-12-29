@@ -12,6 +12,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PARENT_DIR="$(cd "$REPO_ROOT/.." && pwd)"
 REPO_NAME="$(basename "$REPO_ROOT")"
+COLAB_STATE_DIR="${COLAB_STATE_DIR:-$HOME/.cache/stepcovnet/colab_sessions}"
+COLAB_STATE_DIR_NORM="$COLAB_STATE_DIR"
+case "$COLAB_STATE_DIR_NORM" in
+  "~") COLAB_STATE_DIR_NORM="$HOME" ;;
+  "~/"*) COLAB_STATE_DIR_NORM="$HOME/${COLAB_STATE_DIR_NORM#'~/'}" ;;
+esac
+while [[ "$COLAB_STATE_DIR_NORM" != "/" && "$COLAB_STATE_DIR_NORM" == */ ]]; do
+  COLAB_STATE_DIR_NORM="${COLAB_STATE_DIR_NORM%/}"
+done
 
 find_colab() {
   if command -v colab >/dev/null 2>&1; then
@@ -132,9 +141,9 @@ cmd_create() {
 Worktree ready:
   Path:         ${wt_dir}
   Branch:       ${branch}
-  Colab flags:  --session exp-${name} --state-config /tmp/colab_exp_${safe_id}.json --run-name exp_${safe_id}_v1
+  Colab flags:  --session exp-${name} --state-config ${COLAB_STATE_DIR_NORM}/exp-${name}.json --run-name exp_${safe_id}_v1
 
-Tip: pass --keep on v1 and --reuse-session on v2+ to keep the 6 GiB dataset warm on that Colab GPU.
+Tip: omit --state-config to use the persistent default (${COLAB_STATE_DIR_NORM}/exp-${name}.json); pass --keep on v1 and --reuse-session on v2+ to keep the 6 GiB dataset warm on that Colab GPU.
 EOF
 }
 
@@ -157,6 +166,10 @@ cmd_remove() {
     echo "ERROR: provide the experiment chain name to remove." >&2
     exit 1
   fi
+  if [[ ! "$name" =~ ^[a-zA-Z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
+    echo "ERROR: name must match ^[a-zA-Z0-9._-]+$ (got: $name)" >&2
+    exit 1
+  fi
   local delete_branch="0"
   for arg in "$@"; do
     if [[ "$arg" == "--delete-branch" ]]; then
@@ -170,15 +183,22 @@ cmd_remove() {
   local wt_dir="${PARENT_DIR}/${REPO_NAME}-exp-${name}"
   local branch="exp/${name}"
   local safe_id="${name//[^a-zA-Z0-9]/_}"
-  local state_cfg="/tmp/colab_exp_${safe_id}.json"
+  local state_cfg="${COLAB_STATE_DIR_NORM}/exp-${name}.json"
+  local legacy_state_cfg="/tmp/colab_exp_${safe_id}.json"
 
   local colab_bin
   colab_bin="$(find_colab)"
   if [[ -n "$colab_bin" ]]; then
-    if [[ -f "$state_cfg" ]]; then
-      "$colab_bin" --config "$state_cfg" stop -s "exp-${name}" >/dev/null 2>&1 || true
-      rm -f "$state_cfg"
-    else
+    local stopped_any="0"
+    local cfg
+    for cfg in "$state_cfg" "$legacy_state_cfg"; do
+      if [[ -f "$cfg" ]]; then
+        "$colab_bin" --config "$cfg" stop -s "exp-${name}" >/dev/null 2>&1 || true
+        rm -f "$cfg"
+        stopped_any="1"
+      fi
+    done
+    if [[ "$stopped_any" == "0" ]]; then
       "$colab_bin" stop -s "exp-${name}" >/dev/null 2>&1 || true
     fi
   fi

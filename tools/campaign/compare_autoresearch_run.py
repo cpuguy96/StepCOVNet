@@ -305,14 +305,10 @@ def _collect_campaign_telemetry(
         if float(r.get("median_steady_gpu_s") or 0.0) > 0.0
     ]
 
-    active_vms: list[str] = []
-    for st_path in sorted(pathlib.Path("/tmp").glob("colab_*.json")):
-        try:
-            data = json.loads(st_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(data, dict) and data.get("status") == "running":
-            active_vms.append(st_path.name)
+    active_vms = common.list_running_colab_state_files(
+        persistent_root=common.default_colab_state_dir(),
+        legacy_root=pathlib.Path("/tmp"),
+    )
 
     return {
         "exp_count": len(exp_files),

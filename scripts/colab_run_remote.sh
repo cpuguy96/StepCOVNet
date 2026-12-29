@@ -71,7 +71,9 @@ HIGH_MEM_EXPLICIT="0"
 FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"
 LIVE_TB="${COLAB_LIVE_TB:-0}"
 NO_COMPILE="${COLAB_NO_COMPILE:-0}"
+COLAB_STATE_DIR="${COLAB_STATE_DIR:-$HOME/.cache/stepcovnet/colab_sessions}"
 COLAB_STATE_CONFIG=""
+COLAB_STATE_CONFIG_EXPLICIT="0"
 POLL_INTERVAL="20"
 ATTACH_ONLY="0"
 MAX_POLL_SECONDS="0"
@@ -104,7 +106,7 @@ while [[ $# -gt 0 ]]; do
     --keep) KEEP_SESSION="1"; shift ;;
     --idle-timeout) IDLE_TIMEOUT_MIN="$2"; shift 2 ;;
     --download-all) DOWNLOAD_ALL="1"; shift ;;
-    --state-config) COLAB_STATE_CONFIG="$2"; shift 2 ;;
+    --state-config) COLAB_STATE_CONFIG="$2"; COLAB_STATE_CONFIG_EXPLICIT="1"; shift 2 ;;
     --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
     --attach) ATTACH_ONLY="1"; shift ;;
     --max-poll-seconds) MAX_POLL_SECONDS="$2"; shift 2 ;;
@@ -293,10 +295,59 @@ fi
 COLAB="$(find_bin colab)"
 RCLONE="$(find_bin rclone)"
 
-COLAB_GLOBAL=(--auth "${COLAB_AUTH:-oauth2}")
-if [[ -n "$COLAB_STATE_CONFIG" ]]; then
-  COLAB_GLOBAL+=(--config "$COLAB_STATE_CONFIG")
+resolve_default_state_config() {
+  local sess="$1"
+  local dir="$2"
+  local dir_norm="$dir"
+  case "$dir_norm" in
+    "~") dir_norm="$HOME" ;;
+    "~/"*) dir_norm="$HOME/${dir_norm#'~/'}" ;;
+  esac
+  while [[ "$dir_norm" != "/" && "$dir_norm" == */ ]]; do
+    dir_norm="${dir_norm%/}"
+  done
+  local stem
+  if [[ "$sess" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+    stem="$sess"
+  else
+    local slug hash
+    slug="$(printf '%s' "$sess" | tr -c 'A-Za-z0-9._-' '_')"
+    while [[ "$slug" == .* || "$slug" == _* ]]; do
+      slug="${slug#.}"
+      slug="${slug#_}"
+    done
+    while [[ "$slug" == *_ ]]; do
+      slug="${slug%_}"
+    done
+    if [[ -z "$slug" ]]; then
+      slug="session"
+    fi
+    hash="$(printf '%s' "$sess" | cksum | awk '{print $1}')"
+    stem="${slug}_${hash}"
+  fi
+  printf '%s/%s.json' "$dir_norm" "$stem"
+}
+
+COLAB_STATE_DIR_NORM="$COLAB_STATE_DIR"
+case "$COLAB_STATE_DIR_NORM" in
+  "~") COLAB_STATE_DIR_NORM="$HOME" ;;
+  "~/"*) COLAB_STATE_DIR_NORM="$HOME/${COLAB_STATE_DIR_NORM#'~/'}" ;;
+esac
+while [[ "$COLAB_STATE_DIR_NORM" != "/" && "$COLAB_STATE_DIR_NORM" == */ ]]; do
+  COLAB_STATE_DIR_NORM="${COLAB_STATE_DIR_NORM%/}"
+done
+if [[ "$COLAB_STATE_CONFIG_EXPLICIT" == "1" && -z "$COLAB_STATE_CONFIG" ]]; then
+  COLAB_STATE_CONFIG_EXPLICIT="0"
 fi
+if [[ "$COLAB_STATE_CONFIG_EXPLICIT" == "0" ]]; then
+  mkdir -p "$COLAB_STATE_DIR_NORM"
+  COLAB_STATE_CONFIG="$(resolve_default_state_config "$SESSION" "$COLAB_STATE_DIR_NORM")"
+  echo "[colab-remote] Using persistent session state config: ${COLAB_STATE_CONFIG}"
+elif [[ "$(dirname -- "$COLAB_STATE_CONFIG")" == "$COLAB_STATE_DIR_NORM" ]]; then
+  mkdir -p "$COLAB_STATE_DIR_NORM"
+fi
+
+COLAB_GLOBAL=(--auth "${COLAB_AUTH:-oauth2}" --config "$COLAB_STATE_CONFIG")
 
 SESSION_SLUG="$(printf '%s' "$SESSION" | tr -c 'A-Za-z0-9_-' '_')"
 STATE_HASH="$(printf '%s|%s' "${COLAB_STATE_CONFIG:-default}" "$SESSION" | cksum | awk '{print $1}')"
@@ -465,7 +516,9 @@ on_signal() {
     fi
     STOPPED="1"
     if [[ -n "$COLAB_STATE_CONFIG" ]]; then
-      echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach --state-config ${COLAB_STATE_CONFIG}." >&2
+      local escaped_cfg
+      escaped_cfg="$(printf '%q' "$COLAB_STATE_CONFIG")"
+      echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach --state-config ${escaped_cfg}." >&2
     else
       echo "[colab-remote] Detached on signal; remote training continues on '${SESSION}'. Re-attach with --attach." >&2
     fi
@@ -609,7 +662,7 @@ PYEOF
         fi
         if [[ "$has_412" == "1" ]]; then
           echo "[colab-remote] HINT: GPU provisioning hit HTTP 412 (variant=GPU typically shares one concurrent GPU slot across L4/T4/A100 on standard accounts)." >&2
-          echo "[colab-remote] HINT: Check '~/.local/bin/colab --auth=oauth2 sessions' / 'usage' for orphaned endpoints; TPU V5E1 uses the separate variant=TPU pool and stacks concurrently with 1 active GPU (--tpu V5E1 --extra-args \"--device tpu\" --state-config /tmp/colab_exp_<name>.json)." >&2
+          echo "[colab-remote] HINT: Check '~/.local/bin/colab --auth=oauth2 sessions' / 'usage' for orphaned endpoints; TPU V5E1 uses the separate variant=TPU pool and stacks concurrently with 1 active GPU (--tpu V5E1 --extra-args \"--device tpu\" --state-config ${COLAB_STATE_DIR_NORM}/<name>.json)." >&2
         fi
       fi
       exit "$prov_rc"
@@ -1680,11 +1733,11 @@ else
 fi
 REMOTE_RUNNING="1"
 else
-  if [[ -z "$COLAB_STATE_CONFIG" ]]; then
+  if [[ "$COLAB_STATE_CONFIG_EXPLICIT" == "0" ]]; then
     ATTACH_STATUS="$(timeout --kill-after=5 15 "$COLAB" "${COLAB_GLOBAL[@]}" status -s "$SESSION" 2>&1 || true)"
     if [[ "$ATTACH_STATUS" == *"not found"* || "$ATTACH_STATUS" == *"No active sessions"* ]]; then
       STOPPED="1"
-      echo "[colab-remote] ERROR: Session '${SESSION}' not found in default colab state config (did you omit '--state-config /tmp/colab_exp_<name>.json'?)." >&2
+      echo "[colab-remote] ERROR: Session '${SESSION}' not found in default colab state config '${COLAB_STATE_CONFIG}' (did you omit '--state-config <path>'?)." >&2
       exit 2
     fi
   fi
@@ -1786,7 +1839,8 @@ while true; do
       echo "$LOG_OFFSET" > "$OFFSET_FILE"
       STOPPED="1"
       if [[ -n "$COLAB_STATE_CONFIG" ]]; then
-        echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach --state-config ${COLAB_STATE_CONFIG}."
+        ESCAPED_CFG="$(printf '%q' "$COLAB_STATE_CONFIG")"
+        echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach --state-config ${ESCAPED_CFG}."
       else
         echo "[colab-remote] Wall window (${MAX_POLL_SECONDS}s) elapsed; training still running on '${SESSION}'. Re-attach with --attach."
       fi

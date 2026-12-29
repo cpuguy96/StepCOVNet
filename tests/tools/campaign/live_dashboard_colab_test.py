@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import stat
 import tempfile
@@ -185,6 +186,139 @@ class LiveDashboardColabTest(unittest.TestCase):
 
             rc, _ = ldc._run_cmd(["/nonexistent/binary/path"])
             self.assertEqual(rc, 1)
+
+    def test_discover_and_probe_dual_dir_dedup_newest_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "repo"
+            pers = root / "pers"
+            legacy = root / "legacy"
+            for d in (repo, pers, legacy):
+                d.mkdir()
+
+            # Same session name in both dirs with different outer keys & endpoints:
+            # newer legacy wins over older persistent.
+            p_old = pers / "exp-s2-t4.json"
+            p_old.write_text(
+                json.dumps(
+                    {
+                        "old_key": {
+                            "name": "exp-s2-t4",
+                            "endpoint": "ep_old",
+                            "variant": "GPU",
+                            "accelerator": "T4",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(p_old, (1000, 1000))
+
+            l_new = legacy / "colab_exp_s2_t4.json"
+            l_new.write_text(
+                json.dumps(
+                    {
+                        "exp-s2-t4": {
+                            "name": "exp-s2-t4",
+                            "endpoint": "ep_new",
+                            "variant": "GPU",
+                            "accelerator": "T4",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(l_new, (2000, 2000))
+
+            # Persistent-only TPU session (survives /tmp wipe).
+            p_tpu = pers / "exp-tpu.json"
+            p_tpu.write_text(
+                json.dumps(
+                    {
+                        "exp-tpu": {
+                            "name": "exp-tpu",
+                            "endpoint": "ep_tpu",
+                            "variant": "TPU",
+                            "accelerator": "V5E1",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(p_tpu, (3000, 3000))
+
+            # Symlink alias in legacy dir pointing to persistent TPU config.
+            (legacy / "colab_exp_tpu.json").symlink_to(p_tpu)
+
+            # Newer cleared/whitespace endpoint for a session masks older valid legacy copy.
+            l_stale_masked = legacy / "colab_exp_cleared.json"
+            l_stale_masked.write_text(
+                json.dumps(
+                    {
+                        "exp-cleared": {
+                            "name": "exp-cleared",
+                            "endpoint": "ep_stale",
+                            "variant": "GPU",
+                            "accelerator": "L4",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(l_stale_masked, (1000, 1000))
+            p_cleared = pers / "exp-cleared.json"
+            p_cleared.write_text(
+                json.dumps(
+                    {
+                        " ": {"endpoint": "ep_ignored_blank_name"},
+                        "exp-cleared": {
+                            "name": "exp-cleared",
+                            "endpoint": "   ",
+                            "variant": "GPU",
+                            "accelerator": "L4",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(p_cleared, (4000, 4000))
+
+            # Different session name sharing an already-seen endpoint is skipped.
+            l_dup_ep = legacy / "colab_exp_alias_ep.json"
+            l_dup_ep.write_text(
+                json.dumps(
+                    {
+                        "exp-alias-ep": {
+                            "name": "exp-alias-ep",
+                            "endpoint": "ep_tpu",
+                            "variant": "TPU",
+                            "accelerator": "V5E1",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.utime(l_dup_ep, (1500, 1500))
+
+            found = ldc.discover_colab_sessions(tmp_root=legacy, persistent_root=pers)
+            self.assertEqual(len(found), 2)
+            by_name = {sess: (path, data["endpoint"]) for path, sess, data in found}
+            self.assertEqual(by_name["exp-tpu"], (p_tpu, "ep_tpu"))
+            self.assertEqual(by_name["exp-s2-t4"], (l_new, "ep_new"))
+
+            fake_bin = root / "fake_colab"
+            fake_bin.write_text(
+                '#!/bin/sh\necho "JSON_BEGIN"\necho \'{"runs":[]}\'\nexit 0\n',
+                encoding="utf-8",
+            )
+            fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+            snap = ldc.probe_colab_sessions(
+                repo,
+                colab_bin=fake_bin,
+                tmp_root=legacy,
+                persistent_root=pers,
+            )
+            self.assertEqual(len(snap["sessions"]), 2)
 
     def test_build_compute_lanes_active_and_idle(self) -> None:
         colab = {

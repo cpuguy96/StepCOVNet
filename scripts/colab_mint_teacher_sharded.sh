@@ -46,6 +46,15 @@ KEEP_SESSIONS="0"
 REUSE_SESSIONS="0"
 REMOTE="${COLAB_RCLONE_REMOTE:-gdrive}"
 DRIVE_ROOT="${COLAB_DRIVE_ROOT:-StepCOVNet}"
+COLAB_STATE_DIR="${COLAB_STATE_DIR:-$HOME/.cache/stepcovnet/colab_sessions}"
+COLAB_STATE_DIR_NORM="$COLAB_STATE_DIR"
+case "$COLAB_STATE_DIR_NORM" in
+  "~") COLAB_STATE_DIR_NORM="$HOME" ;;
+  "~/"*) COLAB_STATE_DIR_NORM="$HOME/${COLAB_STATE_DIR_NORM#'~/'}" ;;
+esac
+while [[ "$COLAB_STATE_DIR_NORM" != "/" && "$COLAB_STATE_DIR_NORM" == */ ]]; do
+  COLAB_STATE_DIR_NORM="${COLAB_STATE_DIR_NORM%/}"
+done
 
 usage() {
   cat <<'EOF'
@@ -98,6 +107,10 @@ if [[ ! -f "$MANIFEST" ]]; then
   echo "ERROR: manifest not found: $MANIFEST" >&2
   exit 1
 fi
+if [[ ! "$SESSION_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "ERROR: --session-prefix must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ (got '$SESSION_PREFIX')." >&2
+  exit 1
+fi
 COLAB="$(find_bin colab)"
 RCLONE="$(find_bin rclone)"
 if [[ -n "$LOG_DIR" ]]; then
@@ -107,6 +120,8 @@ fi
 T_ALL_START="$(date +%s)"
 PIDS=()
 TMPD="$(mktemp -d)"
+SPAWNED_SESSIONS_FILE="$TMPD/spawned_sessions.txt"
+: > "$SPAWNED_SESSIONS_FILE"
 cleanup_root() {
   local pid cfg sess
   for pid in "${PIDS[@]:-}"; do
@@ -119,14 +134,15 @@ cleanup_root() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  if [[ "$KEEP_SESSIONS" != "1" ]]; then
-    for cfg in /tmp/colab_${SESSION_PREFIX}-*.json; do
-      [[ -f "$cfg" ]] || continue
-      sess="${cfg##*/colab_}"
-      sess="${sess%.json}"
-      "$COLAB" --auth oauth2 --config "$cfg" stop -s "$sess" >/dev/null 2>&1 || true
-      rm -f "$cfg"
-    done
+  if [[ "$KEEP_SESSIONS" != "1" && -f "$SPAWNED_SESSIONS_FILE" ]]; then
+    while IFS= read -r sess; do
+      [[ -n "$sess" ]] || continue
+      for cfg in "${COLAB_STATE_DIR_NORM}/${sess}.json" "/tmp/colab_${sess}.json"; do
+        [[ -f "$cfg" ]] || continue
+        "$COLAB" --auth oauth2 --config "$cfg" stop -s "$sess" >/dev/null 2>&1 || true
+        rm -f "$cfg"
+      done
+    done < "$SPAWNED_SESSIONS_FILE"
   fi
   rm -rf "$TMPD"
 }
@@ -274,7 +290,8 @@ run_lane_shard() {
   local shard_idx="$1"
   local lane="$2"
   local session="${SESSION_PREFIX}-${lane,,}"
-  local state_cfg="/tmp/colab_${session}.json"
+  mkdir -p "$COLAB_STATE_DIR_NORM"
+  local state_cfg="${COLAB_STATE_DIR_NORM}/${session}.json"
   local colab_cmd=("$COLAB" --auth oauth2 --config "$state_cfg")
   local lane_manifest="$TMPD/manifest_${shard_idx}.json"
 
@@ -720,6 +737,7 @@ import json, sys
 print(json.load(open(sys.argv[1]))["shards"][int(sys.argv[2])]["lane"])
 PYEOF
 )"
+  printf '%s\n' "${SESSION_PREFIX}-${LANE_I,,}" >> "$SPAWNED_SESSIONS_FILE"
   run_lane_shard "$i" "$LANE_I" &
   PIDS+=("$!")
 done

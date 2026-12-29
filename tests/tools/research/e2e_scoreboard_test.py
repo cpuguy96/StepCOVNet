@@ -216,7 +216,8 @@ def test_paired_song_comparison_and_part2_telemetry(
         note_dir = fake_repo / "docs" / "research" / "notes"
         colab_run_dir = fake_repo / "experiments" / "colab" / "run_ok"
         state_dir = root / "colab_state"
-        for d in (exp_dir, note_dir, colab_run_dir, state_dir):
+        pers_state_dir = root / "pers_colab_state"
+        for d in (exp_dir, note_dir, colab_run_dir, state_dir, pers_state_dir):
             d.mkdir(parents=True, exist_ok=True)
         (exp_dir / "EXP-20261207-01.md").write_text("# exp\n", encoding="utf-8")
         (note_dir / "NOTE-20261207-01.md").write_text("# note\n", encoding="utf-8")
@@ -228,12 +229,16 @@ def test_paired_song_comparison_and_part2_telemetry(
         (state_dir / "colab_exp1.json").write_text(
             json.dumps({"status": "running"}), encoding="utf-8"
         )
+        (pers_state_dir / "exp1.json").write_text(
+            json.dumps({"status": "running"}), encoding="utf-8"
+        )
         (state_dir / "colab_exp2.json").write_text(
             json.dumps({"status": "stopped"}), encoding="utf-8"
         )
         (state_dir / "colab_bad.json").write_text("{bad", encoding="utf-8")
         monkeypatch.setattr(e2e_sb_script, "REPO", fake_repo)
         monkeypatch.setattr(e2e_sb_script, "COLAB_STATE_DIR", state_dir)
+        monkeypatch.setattr(e2e_sb_script, "PERSISTENT_COLAB_STATE_DIR", pers_state_dir)
 
         b_path = root / "before.json"
         a_path = root / "after.json"
@@ -367,6 +372,9 @@ def test_paired_song_comparison_and_part2_telemetry(
         (colab_run_dir / "bad_run").mkdir()
         (colab_run_dir / "bad_run" / "train.log").write_text("", encoding="utf-8")
         monkeypatch.setattr(e2e_sb_script, "COLAB_STATE_DIR", root / "no_state")
+        monkeypatch.setattr(
+            e2e_sb_script, "PERSISTENT_COLAB_STATE_DIR", root / "no_pers_state"
+        )
         with (
             mock.patch.object(
                 e2e_sb_script.audit_train_log_perf,

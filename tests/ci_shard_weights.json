@@ -387,6 +387,7 @@
   "tests/scripts/colab_run_remote_test.py::ColabRunRemoteTests::test_provision_timeout_surfaces_redacted_colab_log_diagnostics": 0.189,
   "tests/scripts/colab_run_remote_test.py::ColabRunRemoteTests::test_read_rclone_access_token_proactively_refreshes_expiring_token": 0.113,
   "tests/scripts/colab_run_remote_test.py::ColabRunRemoteTests::test_tpu_flag_passes_tpu_and_omits_gpu_and_high_mem": 0.39,
+  "tests/scripts/colab_state_config_test.py": 0.5,
   "tests/scripts/colab_sync_reconnect_test.py": 0.0034,
   "tests/scripts/colab_sync_reconnect_test.py::ColabSyncReconnectTests::test_colab_run_remote_invalid_grant_hint": 0.395,
   "tests/scripts/colab_sync_reconnect_test.py::ColabSyncReconnectTests::test_reconnect_auto_redirect_mirrored_mode": 0.996,

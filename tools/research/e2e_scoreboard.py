@@ -25,6 +25,7 @@ from tools.ci import audit_train_log_perf
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 COLAB_STATE_DIR = pathlib.Path("/tmp")
+PERSISTENT_COLAB_STATE_DIR: pathlib.Path | None = None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -217,15 +218,15 @@ def _collect_swarm_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             if int(rep.get("steady_epochs") or 0) > 0:
                 perf_reports.append(rep)
 
-    active_vms: list[str] = []
-    if COLAB_STATE_DIR.is_dir():
-        for st_path in sorted(COLAB_STATE_DIR.glob("colab_*.json")):
-            try:
-                data = json.loads(st_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if isinstance(data, dict) and data.get("status") == "running":
-                active_vms.append(st_path.name)
+    persistent_dir = (
+        PERSISTENT_COLAB_STATE_DIR
+        if PERSISTENT_COLAB_STATE_DIR is not None
+        else common.default_colab_state_dir()
+    )
+    active_vms = common.list_running_colab_state_files(
+        persistent_root=persistent_dir,
+        legacy_root=COLAB_STATE_DIR,
+    )
 
     return {
         "burn_before": burn_before,
