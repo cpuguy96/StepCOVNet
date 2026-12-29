@@ -9,6 +9,7 @@ import pathlib
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 
 from stepcovnet import e2e_eval
 from tools.campaign import campaign_ratchet, campaign_ratchet_types
@@ -583,6 +584,46 @@ class CampaignRatchetTest(unittest.TestCase):
                 spec=sp,
             )
             self.assertEqual(axes_b, [])
+
+    def test_cli_uses_persistent_campaign_state_dir_and_atomic_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            e2e_d, col_d = root / "e2e", root / "colab"
+            state_dir = root / "campaign_state"
+            out_file = root / "out" / "ledger.json"
+            _e2e(e2e_d, "r1", "2026-12-08T00:00:00Z", 0.80)
+            _jwrite(
+                state_dir / "swarm_burn_latest.json",
+                {"totals": {"eq_per_hr": 200_000.0, "calls_per_hr": 10.0}},
+            )
+            _jwrite(
+                state_dir / "swarm_axis_owners.json",
+                {"e2e_score": "coder-test"},
+            )
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"STEPCOVNET_CAMPAIGN_STATE_DIR": str(state_dir)},
+                    clear=False,
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc = campaign_ratchet.main(
+                    [
+                        "--e2e-roots",
+                        str(e2e_d),
+                        "--colab-roots",
+                        str(col_d),
+                        "--format",
+                        "json",
+                        "--output",
+                        str(out_file),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            data = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["spec_version"], "rsi_harness_v1")
+            self.assertEqual(list(out_file.parent.glob("*.tmp")), [])
 
 
 if __name__ == "__main__":

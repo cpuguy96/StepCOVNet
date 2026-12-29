@@ -21,6 +21,7 @@ import pathlib
 import re
 from typing import Any
 
+from tools import common
 from tools.agent import rsi_burn_policy, rsi_swarm_guard
 
 DEFAULT_BRAIN_ROOT = pathlib.Path(
@@ -549,8 +550,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--window_min", type=float, default=60.0)
     p.add_argument("--since_iso", default="")
     p.add_argument("--until_iso", default="")
-    p.add_argument("--out_json", default="")
-    p.add_argument("--compare_json", default="")
+    p.add_argument(
+        "--out_json",
+        default="",
+        help=(
+            "Optional JSON output path ('default'/'auto' writes atomically to "
+            "~/.cache/stepcovnet/campaign/swarm_burn_latest.json, honoring "
+            "STEPCOVNET_CAMPAIGN_STATE_DIR)."
+        ),
+    )
+    p.add_argument(
+        "--compare_json",
+        default="",
+        help=(
+            "Optional baseline burn JSON path ('default'/'auto' reads "
+            "persistent swarm_burn_latest.json with /tmp fallback)."
+        ),
+    )
     return p
 
 
@@ -594,7 +610,12 @@ def main() -> int:
         print(w)
 
     if args.compare_json:
-        prev = json.loads(pathlib.Path(args.compare_json).read_text())["totals"]
+        cmp_p = (
+            common.resolve_campaign_state_read_path(common.DEFAULT_BURN_JSON_NAME)
+            if str(args.compare_json).strip().lower() in ("default", "auto")
+            else pathlib.Path(args.compare_json)
+        )
+        prev = json.loads(cmp_p.read_text(encoding="utf-8"))["totals"]
         print("VS BASELINE:")
         for k in (
             "calls_per_hr",
@@ -607,9 +628,12 @@ def main() -> int:
             print(f"  {k:18s}: {prev[k]:.0f} -> {t[k]:.0f} ({delta:+.1f}%)")
 
     if args.out_json:
-        out_p = pathlib.Path(args.out_json)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+        out_p = (
+            common.default_campaign_state_file(common.DEFAULT_BURN_JSON_NAME)
+            if str(args.out_json).strip().lower() in ("default", "auto")
+            else pathlib.Path(args.out_json)
+        )
+        common.atomic_write_json(out_p, rep)
     return 0
 
 

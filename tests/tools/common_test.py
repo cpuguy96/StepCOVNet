@@ -217,6 +217,135 @@ class ScriptsCommonTest(unittest.TestCase):
                     pathlib.Path("~/custom_colab_state").expanduser(),
                 )
 
+    def test_campaign_state_dir_fallback_and_atomic_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            pers = root / "pers_campaign"
+            legacy = root / "legacy_tmp"
+            legacy.mkdir()
+
+            with (
+                mock.patch.dict(
+                    os.environ, {common.CAMPAIGN_STATE_DIR_ENV_VAR: ""}, clear=False
+                ),
+                mock.patch.object(
+                    pathlib.Path, "home", return_value=root, autospec=True
+                ),
+            ):
+                self.assertEqual(
+                    common.default_campaign_state_dir(),
+                    root / ".cache" / "stepcovnet" / "campaign",
+                )
+                self.assertEqual(
+                    common.default_campaign_state_file(common.DEFAULT_BURN_JSON_NAME),
+                    root
+                    / ".cache"
+                    / "stepcovnet"
+                    / "campaign"
+                    / common.DEFAULT_BURN_JSON_NAME,
+                )
+
+            with mock.patch.dict(
+                os.environ,
+                {common.CAMPAIGN_STATE_DIR_ENV_VAR: str(pers)},
+                clear=False,
+            ):
+                # Explicit override wins over everything.
+                explicit = root / "explicit.json"
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME,
+                        explicit=explicit,
+                        legacy_dir=legacy,
+                    ),
+                    explicit,
+                )
+                # Neither exists -> returns persistent path.
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    pers / common.DEFAULT_BURN_JSON_NAME,
+                )
+                # Legacy fallback when persistent absent.
+                leg_burn = legacy / common.DEFAULT_BURN_JSON_NAME
+                leg_burn.write_text("{}", encoding="utf-8")
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    leg_burn,
+                )
+                # Both exist & valid -> newer wins (persistent newer, then legacy newer).
+                pers_burn = pers / common.DEFAULT_BURN_JSON_NAME
+                common.atomic_write_json(pers_burn, {"totals": {"eq_per_hr": 123.0}})
+                os.utime(leg_burn, (1000, 1000))
+                os.utime(pers_burn, (2000, 2000))
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    pers_burn,
+                )
+                os.utime(leg_burn, (3000, 3000))
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    leg_burn,
+                )
+                # Corrupt newer legacy falls back to valid persistent.
+                leg_burn.write_text("{bad", encoding="utf-8")
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    pers_burn,
+                )
+                # Corrupt persistent falls back to valid legacy.
+                pers_burn.write_text("{bad", encoding="utf-8")
+                leg_burn.write_text("{}", encoding="utf-8")
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    leg_burn,
+                )
+                # Both corrupt -> returns persistent path.
+                leg_burn.write_text("{bad", encoding="utf-8")
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    pers_burn,
+                )
+                common.atomic_write_json(pers_burn, {"totals": {"eq_per_hr": 123.0}})
+                leg_burn.unlink()
+                self.assertEqual(
+                    common.resolve_campaign_state_read_path(
+                        common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy
+                    ),
+                    pers_burn,
+                )
+                self.assertEqual(
+                    json.loads(pers_burn.read_text(encoding="utf-8"))["totals"][
+                        "eq_per_hr"
+                    ],
+                    123.0,
+                )
+                # Atomic write failure cleans temp file.
+                with (
+                    mock.patch.object(
+                        pathlib.Path,
+                        "replace",
+                        side_effect=OSError("boom"),
+                        autospec=True,
+                    ),
+                    self.assertRaises(OSError),
+                ):
+                    common.atomic_write_text(pers / "fail.txt", "hello")
+                self.assertEqual(list(pers.glob("*.tmp")), [])
+
     def test_hoisted_script_modules_expose_all_contracts(self) -> None:
         from stepcovnet.desktop import ui_runner
         from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli

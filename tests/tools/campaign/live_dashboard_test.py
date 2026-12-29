@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -168,17 +169,70 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
             ):
                 self.assertIsNone(live_dashboard_data.read_proc_meminfo(mem_f))
 
-            # Empty/corrupt burn, meta_history, axis_owners
-            self.assertEqual(live_dashboard_data.load_burn(root), {})
-            self.assertEqual(live_dashboard_data.load_meta_history(root), [])
-            self.assertEqual(live_dashboard_data.load_axis_owners(root), {})
+            # Empty/corrupt burn, meta_history, axis_owners (isolated from host state)
+            no_legacy = root / "no_legacy"
+            with mock.patch.dict(
+                os.environ,
+                {"STEPCOVNET_CAMPAIGN_STATE_DIR": str(root / "no_state")},
+                clear=False,
+            ):
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+                )
+                self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+                self.assertEqual(
+                    live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy), {}
+                )
+                # Legacy fallback works when repo-local and persistent files are absent.
+                no_legacy.mkdir()
+                (no_legacy / "swarm_burn_latest.json").write_text(
+                    '{"totals": {"eq_per_hr": 50.0}}', encoding="utf-8"
+                )
+                (no_legacy / "swarm_axis_owners.json").write_text(
+                    '{"axis_a": "coder-1"}', encoding="utf-8"
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy)[
+                        "eq_per_hr"
+                    ],
+                    50.0,
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy),
+                    {"axis_a": "coder-1"},
+                )
+                # Persistent campaign dir overrides legacy fallback.
+                pers = root / "no_state"
+                pers.mkdir()
+                (pers / "swarm_burn_latest.json").write_text(
+                    '{"totals": {"eq_per_hr": 99.0}}', encoding="utf-8"
+                )
+                (pers / "swarm_axis_owners.json").write_text(
+                    '{"axis_a": "coder-2"}', encoding="utf-8"
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy)[
+                        "eq_per_hr"
+                    ],
+                    99.0,
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy),
+                    {"axis_a": "coder-2"},
+                )
             (root / "_tmp").mkdir()
             (root / "_tmp" / "latest_burn.json").write_text("[]", encoding="utf-8")
-            self.assertEqual(live_dashboard_data.load_burn(root), {})
+            self.assertEqual(
+                live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+            )
             (root / "_tmp" / "latest_burn.json").write_text("{bad", encoding="utf-8")
-            self.assertEqual(live_dashboard_data.load_burn(root), {})
+            self.assertEqual(
+                live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+            )
             (root / "_tmp" / "axis_owners.json").write_text("{bad", encoding="utf-8")
-            self.assertEqual(live_dashboard_data.load_axis_owners(root), {})
+            self.assertEqual(
+                live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy), {}
+            )
             (root / "_tmp" / "meta_history.jsonl").write_text("[]\n", encoding="utf-8")
             self.assertEqual(live_dashboard_data.load_meta_history(root), [])
             with mock.patch.object(

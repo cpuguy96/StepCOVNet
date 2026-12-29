@@ -1038,6 +1038,80 @@ class AuditSwarmBurnTest(unittest.TestCase):
             self.assertNotIn("([^", cids.values())
             self.assertEqual(killed, set())
 
+    def test_audit_swarm_burn_default_campaign_state_atomic_io(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            brain = root / "brain"
+            state_dir = root / "campaign_state"
+            coord = "00000000-0000-0000-0000-000000000099"
+            ts = "2026-12-07T23:50:00Z"
+            log = brain / coord / ".system_generated/logs/transcript.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text(
+                json.dumps(
+                    {
+                        "created_at": ts,
+                        "input_tokens": 100,
+                        "cache_read_tokens": 900,
+                        "output_tokens": 10,
+                        "model": "gemini-4-neon-high",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"STEPCOVNET_CAMPAIGN_STATE_DIR": str(state_dir)},
+                    clear=False,
+                ),
+                mock.patch(
+                    "sys.argv",
+                    [
+                        "audit_swarm_burn.py",
+                        "--brain-root",
+                        str(brain),
+                        "--coordinator-id",
+                        coord,
+                        "--since_iso",
+                        "2026-12-07T23:00:00Z",
+                        "--until_iso",
+                        "2026-12-08T00:00:00Z",
+                        "--out_json",
+                        "default",
+                    ],
+                ),
+            ):
+                self.assertEqual(audit_swarm_burn.main(), 0)
+            pers_burn = state_dir / "swarm_burn_latest.json"
+            self.assertTrue(pers_burn.is_file())
+            self.assertEqual(list(state_dir.glob("*.tmp")), [])
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"STEPCOVNET_CAMPAIGN_STATE_DIR": str(state_dir)},
+                    clear=False,
+                ),
+                mock.patch(
+                    "sys.argv",
+                    [
+                        "audit_swarm_burn.py",
+                        "--brain-root",
+                        str(brain),
+                        "--coordinator-id",
+                        coord,
+                        "--since_iso",
+                        "2026-12-07T23:00:00Z",
+                        "--until_iso",
+                        "2026-12-08T00:00:00Z",
+                        "--compare_json",
+                        "default",
+                    ],
+                ),
+            ):
+                self.assertEqual(audit_swarm_burn.main(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

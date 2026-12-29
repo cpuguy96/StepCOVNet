@@ -7,13 +7,26 @@ import os
 import pathlib
 import re
 import stat
+import threading
 from collections.abc import Sequence
 from typing import Any
 
 FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
+CAMPAIGN_STATE_DIR_ENV_VAR = "STEPCOVNET_CAMPAIGN_STATE_DIR"
+DEFAULT_BURN_JSON_NAME = "swarm_burn_latest.json"
+DEFAULT_OWNERS_JSON_NAME = "swarm_axis_owners.json"
+LEGACY_CAMPAIGN_STATE_DIR = pathlib.Path("/tmp")
 
 __all__ = [
+    "CAMPAIGN_STATE_DIR_ENV_VAR",
+    "DEFAULT_BURN_JSON_NAME",
+    "DEFAULT_OWNERS_JSON_NAME",
     "FRONTMATTER_RE",
+    "LEGACY_CAMPAIGN_STATE_DIR",
+    "atomic_write_json",
+    "atomic_write_text",
+    "default_campaign_state_dir",
+    "default_campaign_state_file",
     "default_colab_state_dir",
     "iter_colab_state_files",
     "list_running_colab_state_files",
@@ -22,6 +35,7 @@ __all__ = [
     "parse_frontmatter",
     "read_json_dict",
     "resolve_burn_hourly_metric",
+    "resolve_campaign_state_read_path",
     "resolve_repo_roots",
 ]
 
@@ -148,6 +162,107 @@ def resolve_burn_hourly_metric(
     if key_total in totals:
         return float(totals[key_total]) * float(burn.get("scale_to_hr") or 1.0)
     return None
+
+
+def default_campaign_state_dir() -> pathlib.Path:
+    """Return the persistent campaign state directory."""
+    raw = os.environ.get(CAMPAIGN_STATE_DIR_ENV_VAR, "").strip()
+    if raw:
+        return pathlib.Path(raw).expanduser()
+    return pathlib.Path.home() / ".cache" / "stepcovnet" / "campaign"
+
+
+def default_campaign_state_file(filename: str) -> pathlib.Path:
+    """Return canonical persistent path for a campaign state file."""
+    return default_campaign_state_dir() / filename
+
+
+def resolve_campaign_state_read_path(
+    filename: str,
+    *,
+    explicit: str | pathlib.Path = "",
+    legacy_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """Resolve a campaign state JSON path preferring newer valid JSON across dirs.
+
+    Args:
+        filename: Canonical state filename (e.g. ``"swarm_burn_latest.json"``).
+        explicit: Optional explicit path override from CLI flags.
+        legacy_dir: Legacy fallback directory (defaults to ``/tmp``).
+
+    Returns:
+        Explicit path when set; otherwise the newer readable JSON object file
+        between persistent and legacy dirs (preferring persistent on ties),
+        falling back to whichever exists or the persistent path if neither does.
+    """
+    raw_explicit = str(explicit).strip()
+    if raw_explicit:
+        return pathlib.Path(raw_explicit)
+    persistent = default_campaign_state_file(filename)
+    eff_legacy = LEGACY_CAMPAIGN_STATE_DIR if legacy_dir is None else legacy_dir
+    legacy = eff_legacy / filename
+    has_pers = persistent.is_file()
+    has_leg = legacy.is_file()
+    if has_pers and has_leg:
+        pers_ok = read_json_dict(persistent) is not None
+        leg_ok = read_json_dict(legacy) is not None
+        if pers_ok and leg_ok:
+            return (
+                persistent
+                if persistent.stat().st_mtime_ns >= legacy.stat().st_mtime_ns
+                else legacy
+            )
+        if pers_ok:
+            return persistent
+        if leg_ok:
+            return legacy
+        return persistent
+    if has_pers:
+        return persistent
+    if has_leg:
+        return legacy
+    return persistent
+
+
+def atomic_write_text(
+    path: str | pathlib.Path,
+    text: str,
+    *,
+    encoding: str = "utf-8",
+) -> pathlib.Path:
+    """Atomically write ``text`` to ``path`` via fsync'd sibling temp file replace.
+
+    Args:
+        path: Destination file path.
+        text: Text content to persist.
+        encoding: File text encoding (default ``"utf-8"``).
+
+    Returns:
+        Resolved destination :class:`pathlib.Path`.
+    """
+    out = pathlib.Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return out
+
+
+def atomic_write_json(
+    path: str | pathlib.Path,
+    payload: Any,
+    *,
+    indent: int = 2,
+) -> pathlib.Path:
+    """Atomically write JSON ``payload`` to ``path`` via sibling temp file replace."""
+    return atomic_write_text(path, json.dumps(payload, indent=indent) + "\n")
 
 
 def default_colab_state_dir() -> pathlib.Path:

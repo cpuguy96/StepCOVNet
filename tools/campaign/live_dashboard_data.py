@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 
+from tools import common
 from tools.campaign import (
     live_dashboard_colab,
     live_dashboard_e2e,
@@ -233,9 +234,20 @@ def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
     return sys_info
 
 
-def load_burn(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Load swarm token burn telemetry from ``_tmp/latest_burn.json``."""
-    p = repo_root / "_tmp" / "latest_burn.json"
+def load_burn(
+    repo_root: pathlib.Path,
+    *,
+    legacy_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Load swarm burn telemetry from ``_tmp/latest_burn.json`` or campaign state dir."""
+    local_p = repo_root / "_tmp" / "latest_burn.json"
+    p = (
+        local_p
+        if local_p.is_file()
+        else common.resolve_campaign_state_read_path(
+            common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy_dir
+        )
+    )
     if not p.is_file():
         return {}
     try:
@@ -278,9 +290,20 @@ def load_meta_history(
     return out
 
 
-def load_axis_owners(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Load ``_tmp/axis_owners.json`` if present."""
-    p = repo_root / "_tmp" / "axis_owners.json"
+def load_axis_owners(
+    repo_root: pathlib.Path,
+    *,
+    legacy_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Load ``_tmp/axis_owners.json`` or persistent campaign ``swarm_axis_owners.json``."""
+    local_p = repo_root / "_tmp" / "axis_owners.json"
+    p = (
+        local_p
+        if local_p.is_file()
+        else common.resolve_campaign_state_read_path(
+            common.DEFAULT_OWNERS_JSON_NAME, legacy_dir=legacy_dir
+        )
+    )
     if not p.is_file():
         return {}
     try:

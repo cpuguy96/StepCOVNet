@@ -282,7 +282,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--burn-json",
         default="",
-        help="Optional swarm burn JSON path from tools/agent/audit_swarm_burn.py.",
+        help=(
+            "Optional swarm burn JSON path (defaults to persistent "
+            "~/.cache/stepcovnet/campaign/swarm_burn_latest.json with /tmp fallback)."
+        ),
     )
     parser.add_argument(
         "--ceilings-json",
@@ -292,7 +295,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--owners-json",
         default="",
-        help="Optional metric-to-owner JSON ({metric: 'worker-name'}).",
+        help=(
+            "Optional metric-to-owner JSON (defaults to persistent "
+            "~/.cache/stepcovnet/campaign/swarm_axis_owners.json with /tmp fallback)."
+        ),
     )
     parser.add_argument(
         "--stale-window",
@@ -381,12 +387,18 @@ def main(argv: list[str] | None = None) -> int:
     hist_path = args.meta_history_jsonl or (
         "_tmp/logs/rsi_meta_history.jsonl" if args.record_meta_history else ""
     )
+    resolved_burn = common.resolve_campaign_state_read_path(
+        common.DEFAULT_BURN_JSON_NAME, explicit=args.burn_json
+    )
+    resolved_owners = common.resolve_campaign_state_read_path(
+        common.DEFAULT_OWNERS_JSON_NAME, explicit=args.owners_json
+    )
     ledger = build_campaign_ledger(
         e2e_roots=args.e2e_roots,
         colab_roots=args.colab_roots,
-        burn_json=args.burn_json,
+        burn_json=resolved_burn if resolved_burn.is_file() else "",
         ceilings_json=args.ceilings_json,
-        owners_json=args.owners_json,
+        owners_json=resolved_owners if resolved_owners.is_file() else "",
         spec=spec,
         stale_window=args.stale_window,
         noise_tol=args.noise_tol,
@@ -407,9 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(rendered)
     if args.output:
-        out_path = pathlib.Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered + "\n", encoding="utf-8")
+        common.atomic_write_text(args.output, rendered + "\n")
     if args.strict_meta and (
         ledger.get("meta_warnings") or ledger.get("ceiling_broken")
     ):
