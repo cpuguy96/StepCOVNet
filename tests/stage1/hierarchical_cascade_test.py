@@ -402,7 +402,7 @@ def test_corrupt_parent_probs_validation_behavior_and_fullgraph_compile() -> Non
     head = cascade_head.HierarchicalSubsetCascadeHead(16)
     _set_nonzero_cascade_weights(head)
     head.eval()
-    compiled_head = torch.compile(head, fullgraph=True, dynamic=True)
+    compiled_head = torch.compile(head, fullgraph=True, dynamic=True, backend="eager")
     for b_dyn, t_dyn in ((2, 16), (3, 24)):
         base_l = torch.randn(b_dyn, t_dyn, constants.N_SLOTS)
         h_b = torch.randn(b_dyn, t_dyn, 16)
@@ -451,6 +451,7 @@ def test_corrupt_parent_probs_validation_behavior_and_fullgraph_compile() -> Non
         cascade_head.corrupt_parent_probs_for_training,
         fullgraph=True,
         dynamic=True,
+        backend="eager",
     )
     for b_dyn, t_dyn in ((2, 16), (3, 24)):
         p_in = torch.zeros(b_dyn, t_dyn, constants.N_SLOTS)

@@ -385,3 +385,16 @@ def test_build_parser_exposes_stage2a_aug_defaults_and_validation() -> None:
 
     with pytest.raises(ValueError, match="s1_grid_drop_prob"):
         cli.main(["--output_dir", "out", "--s1_grid_drop_prob", "1.5"])
+
+
+def test_weighted_masked_mean_ignores_masked_entries_and_handles_empty() -> None:
+    vals = torch.tensor([[2.0, 6.0, 100.0]], dtype=torch.float32)
+    weights = torch.tensor([[1.0, 3.0, 10.0]], dtype=torch.float32)
+    mask = torch.tensor([[True, True, False]])
+    torch.testing.assert_close(
+        kpa.weighted_masked_mean(vals, weights, mask), torch.tensor(5.0)
+    )
+    torch.testing.assert_close(
+        kpa.weighted_masked_mean(vals, weights, torch.zeros_like(mask)),
+        torch.tensor(0.0),
+    )

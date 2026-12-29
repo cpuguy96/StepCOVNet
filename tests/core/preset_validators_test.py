@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import sys
-from unittest import mock
 
 import numpy as np
 import pytest
@@ -10,7 +9,7 @@ import pytest
 from stepcovnet.core import preset_validators
 
 
-def test_validate_s1_intro_preroll_beats() -> None:
+def test_validate_s1_intro_preroll_beats(monkeypatch: pytest.MonkeyPatch) -> None:
     assert preset_validators.validate_s1_intro_preroll_beats(0) == 0
     assert preset_validators.validate_s1_intro_preroll_beats(8) == 8
     assert preset_validators.validate_s1_intro_preroll_beats(64) == 64
@@ -21,10 +20,10 @@ def test_validate_s1_intro_preroll_beats() -> None:
             preset_validators.validate_s1_intro_preroll_beats(bad)  # type: ignore[arg-type]
 
     # Exercise pure-Python path when numpy is absent from sys.modules.
-    with mock.patch.dict(sys.modules, {"numpy": None}):
-        assert preset_validators.validate_s1_intro_preroll_beats(4) == 4
-        with pytest.raises(ValueError, match="s1_intro_preroll_beats"):
-            preset_validators.validate_s1_intro_preroll_beats(1.5)  # type: ignore[arg-type]
+    monkeypatch.delitem(sys.modules, "numpy", raising=False)
+    assert preset_validators.validate_s1_intro_preroll_beats(4) == 4
+    with pytest.raises(ValueError, match="s1_intro_preroll_beats"):
+        preset_validators.validate_s1_intro_preroll_beats(1.5)  # type: ignore[arg-type]
 
 
 def test_validate_s1_intro_threshold() -> None:

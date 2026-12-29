@@ -4,7 +4,6 @@ import inspect
 import json
 import os
 import pathlib
-import sys
 import tempfile
 import threading
 import time
@@ -1683,52 +1682,41 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                         )["hardware"]["probing"]
                     )
 
-        # 4. Lazy __getattr__ raises AttributeError on unknown names & release/status handle partial torch imports.
+        # 4. Lazy __getattr__ raises AttributeError on unknown names & CUDA probe handles partial torch imports.
         with self.assertRaises(AttributeError):
             _ = desktop_models.__getattr__("no_such_module")
-        lazy_names = (
-            "torch",
-            "ssl_cache",
-            "stems48",
-            "kind_planner",
-            "beat_this_model",
+        self.assertIsNone(desktop_models._resolve_loaded_cuda(None))  # noqa: SLF001
+        self.assertIsNone(
+            desktop_models._resolve_loaded_cuda(types.SimpleNamespace())  # noqa: SLF001
         )
+        broken_cuda = types.SimpleNamespace(
+            is_available=lambda: (_ for _ in ()).throw(RuntimeError("init race"))
+        )
+        self.assertIsNone(
+            desktop_models._resolve_loaded_cuda(  # noqa: SLF001
+                types.SimpleNamespace(cuda=broken_cuda)
+            )
+        )
+        desktop_models._invoke_loaded_callbacks(  # noqa: SLF001
+            [("ssl_cache", "noop", {})], loaded_modules={}
+        )
+        lazy_aux = ("ssl_cache", "stems48", "kind_planner", "beat_this_model")
         saved_attrs = {
             k: desktop_models.__dict__.pop(k)
-            for k in lazy_names
+            for k in lazy_aux
             if k in desktop_models.__dict__
         }
         try:
-            with mock.patch.dict(
-                sys.modules,
-                {
-                    "torch": None,
-                    "stepcovnet.ssl.cache": None,
-                    "stepcovnet.slot48.stems48": None,
-                    "stepcovnet.stage2.kind_planner": None,
-                    "stepcovnet.beat_tracking.beat_this.model": None,
-                },
+            with mock.patch.object(
+                torch.cuda, "is_available", return_value=False, autospec=True
             ):
                 desktop_models.release_aux_feature_models(evict=True)
                 desktop_models.release_aux_feature_models(evict=False)
                 st = desktop_models.ModelSessionCache().status()
-            # Partial torch import (no .cuda attribute yet or raising AttributeError).
-            with mock.patch.dict(sys.modules, {"torch": types.SimpleNamespace()}):
-                desktop_models.release_aux_feature_models(evict=True)
-                st_partial = desktop_models.ModelSessionCache().status()
-            broken_cuda = types.SimpleNamespace(
-                is_available=lambda: (_ for _ in ()).throw(RuntimeError("init race"))
-            )
-            with mock.patch.dict(
-                sys.modules, {"torch": types.SimpleNamespace(cuda=broken_cuda)}
-            ):
-                st_err = desktop_models.ModelSessionCache().status()
         finally:
             desktop_models.__dict__.update(saved_attrs)
         self.assertEqual(st["vram_mb"], 0.0)
         self.assertIsNone(st["vram_total_mb"])
-        self.assertEqual(st_partial["vram_mb"], 0.0)
-        self.assertEqual(st_err["vram_mb"], 0.0)
 
 
 if __name__ == "__main__":

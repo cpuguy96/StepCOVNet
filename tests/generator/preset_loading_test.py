@@ -11,8 +11,8 @@ from unittest import mock
 
 from stepcovnet import generator
 from stepcovnet.desktop import ui_runner
+from stepcovnet.generator import arrow_models, preset_loading, presets
 from stepcovnet.generator import cli as gen_cli
-from stepcovnet.generator import preset_loading, presets
 from stepcovnet.stage1 import inference as stage1_inference
 
 
@@ -601,6 +601,20 @@ class PresetLoadingTest(unittest.TestCase):
             preset_loading.load_preset_stage2_model(
                 single, device="cpu", generator_mod=gen_stub, base_dir=root
             )
+            # Default generator_mod=None lazily imports stepcovnet.generator.arrow_models.
+            with mock.patch.object(
+                arrow_models,
+                "load_arrow_model_auto",
+                return_value="lazy_arrow_model",
+                autospec=True,
+            ) as mock_lazy_arrow:
+                self.assertEqual(
+                    preset_loading.load_preset_stage2_model(
+                        single, device="cpu", base_dir=root
+                    ),
+                    "lazy_arrow_model",
+                )
+            mock_lazy_arrow.assert_called_once()
             # Multi-model S2 with meta_stacker_path and verify_sha256=False.
             multi_s2 = presets.GenerationPreset(
                 schema_version=1,

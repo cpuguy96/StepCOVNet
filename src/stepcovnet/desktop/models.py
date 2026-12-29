@@ -54,15 +54,47 @@ def __getattr__(name: str) -> typing.Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _safe_torch_cuda_available(torch_mod: typing.Any) -> bool:
-    """Return True if a loaded ``torch`` module has CUDA available, ignoring partial imports."""
+def _resolve_loaded_cuda(torch_mod: typing.Any | None) -> typing.Any | None:
+    """Return ``torch.cuda`` when ``torch_mod`` is loaded and CUDA is available."""
+    if torch_mod is None:
+        return None
     cuda = getattr(torch_mod, "cuda", None)
     if cuda is None:
-        return False
+        return None
     try:
-        return bool(cuda.is_available())
+        return cuda if bool(cuda.is_available()) else None
     except (AttributeError, RuntimeError):
-        return False
+        return None
+
+
+_AUX_EVICT_CALLBACKS: tuple[tuple[str, str, dict[str, typing.Any]], ...] = (
+    ("ssl_cache", "clear_ssl_model_cache", {"intentional": True}),
+    ("stems48", "release_hdemucs_cache", {}),
+    ("kind_planner", "release_cached_kind_planners", {}),
+    ("beat_this_model", "clear_cached_bundles", {}),
+)
+_AUX_OFFLOAD_CALLBACKS: tuple[tuple[str, str, dict[str, typing.Any]], ...] = (
+    ("ssl_cache", "offload_ssl_models_to_cpu", {}),
+    ("stems48", "clear_stems_separation_cache", {}),
+    ("kind_planner", "release_cached_kind_planners", {}),
+)
+
+
+def _invoke_loaded_callbacks(
+    callbacks: collections.abc.Iterable[tuple[str, str, dict[str, typing.Any]]],
+    *,
+    loaded_modules: collections.abc.Mapping[str, typing.Any] | None = None,
+) -> None:
+    """Invoke release/offload callbacks on any already-loaded auxiliary modules."""
+    for mod_key, fn_name, kwargs in callbacks:
+        mod = (
+            loaded_modules.get(mod_key)
+            if loaded_modules is not None
+            else _get_loaded_module(mod_key)
+        )
+        if mod is not None:
+            with contextlib.suppress(Exception):
+                getattr(mod, fn_name)(**kwargs)
 
 
 def release_aux_feature_models(*, evict: bool = True) -> None:
@@ -75,38 +107,15 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
             active batch queue), offload CUDA-resident SSL backbones to CPU RAM
             and drop the single-song waveform separation buffer only.
     """
-    ssl_mod = _get_loaded_module("ssl_cache")
-    stems_mod = _get_loaded_module("stems48")
-    kp_mod = _get_loaded_module("kind_planner")
-    beat_mod = _get_loaded_module("beat_this_model")
     if evict:
-        if ssl_mod is not None:
-            with contextlib.suppress(Exception):
-                ssl_mod.clear_ssl_model_cache(intentional=True)
-        if stems_mod is not None:
-            with contextlib.suppress(Exception):
-                stems_mod.release_hdemucs_cache()
-        if kp_mod is not None:
-            with contextlib.suppress(Exception):
-                kp_mod.release_cached_kind_planners()
-        if beat_mod is not None:
-            with contextlib.suppress(Exception):
-                beat_mod.clear_cached_bundles()
+        _invoke_loaded_callbacks(_AUX_EVICT_CALLBACKS)
         gc.collect()
     else:
-        if ssl_mod is not None:
-            with contextlib.suppress(Exception):
-                ssl_mod.offload_ssl_models_to_cpu()
-        if stems_mod is not None:
-            with contextlib.suppress(Exception):
-                stems_mod.clear_stems_separation_cache()
-        if kp_mod is not None:
-            with contextlib.suppress(Exception):
-                kp_mod.release_cached_kind_planners()
-    torch_mod = _get_loaded_module("torch")
-    if torch_mod is not None and _safe_torch_cuda_available(torch_mod):
+        _invoke_loaded_callbacks(_AUX_OFFLOAD_CALLBACKS)
+    cuda = _resolve_loaded_cuda(_get_loaded_module("torch"))
+    if cuda is not None:
         with contextlib.suppress(Exception):
-            torch_mod.cuda.empty_cache()
+            cuda.empty_cache()
 
 
 _PRESET_LABELS: dict[str, str] = {
@@ -219,18 +228,16 @@ class ModelSessionCache:
             loaded = self._onset_model is not None and self._arrow_model is not None
         vram_mb = 0.0
         vram_total_mb: float | None = None
-        torch_mod = _get_loaded_module("torch")
-        if torch_mod is not None and _safe_torch_cuda_available(torch_mod):
+        cuda = _resolve_loaded_cuda(_get_loaded_module("torch"))
+        if cuda is not None:
             try:
-                allocated = float(torch_mod.cuda.memory_allocated())
-                reserved = float(torch_mod.cuda.memory_reserved())
+                allocated = float(cuda.memory_allocated())
+                reserved = float(cuda.memory_reserved())
                 vram_mb = round(max(allocated, reserved) / (1024.0 * 1024.0), 1)
             except Exception:  # noqa: BLE001
                 vram_mb = 0.0
             try:
-                total_bytes = float(
-                    torch_mod.cuda.get_device_properties(0).total_memory
-                )
+                total_bytes = float(cuda.get_device_properties(0).total_memory)
                 vram_total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
             except Exception:  # noqa: BLE001
                 vram_total_mb = None
