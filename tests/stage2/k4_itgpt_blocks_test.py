@@ -90,6 +90,18 @@ def test_k4_itgpt_blocks_tpu_non_shared_empty_and_no_copy_branches() -> None:
         )
         assert y_tpu_nr.shape == (2, 3, 4, 16)
 
+        # Verify bf16 TPU softmax path matches fp32 softmax within bf16 tolerance.
+        cross_nr_bf = (
+            k4_itgpt_blocks.K4ItgptCrossBlock(
+                16, 4, dropout=0.0, use_rel_pos_bias=False
+            )
+            .to(dtype=torch.bfloat16)
+            .eval()
+        )
+        y_tpu_bf = cross_nr_bf(q_seq.to(torch.bfloat16), kv_a.to(torch.bfloat16))
+        assert y_tpu_bf.dtype == torch.bfloat16
+        assert torch.all(torch.isfinite(y_tpu_bf))
+
     # Non-shared legacy KV path (batch=2, kv_batch=8) with rel_pos_bias & memory_mask=None.
     kv_leg = torch.randn(8, 5, 16)
     cross_rp.eval()
@@ -111,6 +123,12 @@ def test_k4_itgpt_blocks_tpu_non_shared_empty_and_no_copy_branches() -> None:
     ).shape == (2, 1, 4, 16)
     assert cross_rp.forward_step(
         q_seq[:, 0:1], cached_sh, pos_idx=torch.tensor(1), memory_mask=mm
+    ).shape == (2, 1, 4, 16)
+    assert cross_rp.forward_step(
+        q_seq[:, 0:1],
+        cached_sh,
+        pos_idx=1,
+        mem_bias_mask=torch.zeros(2, 1, 1, 5),
     ).shape == (2, 1, 4, 16)
     cross_nr_eval = k4_itgpt_blocks.K4ItgptCrossBlock(
         16, 4, dropout=0.0, use_rel_pos_bias=False

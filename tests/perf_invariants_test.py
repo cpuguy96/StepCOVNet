@@ -495,6 +495,9 @@ class PerfInvariantsTest(unittest.TestCase):
         self.assertEqual(ptr_logits.dtype, torch.float32)
         self.assertEqual(matmul_calls, [])
         self.assertEqual(bmm_dtypes, [torch.bfloat16])
+        mv3_fwd = inspect.getsource(motif_v3_head.MotifV3CandidateHead.forward)
+        self.assertNotIn("tpu_chunk = 8192", mv3_fwd)
+        self.assertIn("tpu_chunk = 1024", mv3_fwd)
 
     def test_k4_fwht_gla_kogge_stone_and_unet_fused_ops_invariants(self) -> None:
         """Guard against regressing FWHT K4Linear, Kogge-Stone GLA, and UNet matmul helpers."""

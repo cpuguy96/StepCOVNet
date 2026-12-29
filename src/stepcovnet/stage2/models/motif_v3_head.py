@@ -284,7 +284,7 @@ class MotifV3CandidateHead(nn.Module):
                     b_orig, seq_len, 4 * k_cap * 4
                 )
                 if runtime.is_tpu_device(h.device):
-                    tpu_chunk = 8192 if h.dtype == torch.bfloat16 else 2048
+                    tpu_chunk = 1024 if h.dtype == torch.bfloat16 else 512
                     copy_delta = _ChunkedBmmScatterAdd.apply(
                         canon_targets,
                         canon_probs,
@@ -298,7 +298,7 @@ class MotifV3CandidateHead(nn.Module):
                     ).scatter_add(-1, canon_targets, canon_probs)
             else:
                 if runtime.is_tpu_device(h.device):
-                    tpu_chunk = 8192 if h.dtype == torch.bfloat16 else 2048
+                    tpu_chunk = 1024 if h.dtype == torch.bfloat16 else 512
                     copy_dist = _ChunkedBmmScatterAdd.apply(
                         flat_targets,
                         k4_probs,

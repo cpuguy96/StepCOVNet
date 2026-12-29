@@ -385,7 +385,8 @@ class FullSongCausalMemoryHead(nn.Module):
             v_full = torch.cat(
                 [self.null_v.to(dtype).expand(b, -1, -1, -1), v_hist], dim=2
             )
-            scores = torch.matmul(q * scale, k_full.transpose(-2, -1)).float()
+            scores_raw = torch.matmul(q * scale, k_full.transpose(-2, -1))
+            scores = scores_raw if dtype == torch.bfloat16 else scores_raw.float()
             if q_len == 1 and seq_len > 1:
                 keep = torch.ones((1, 1, 1, seq_len), device=h.device, dtype=torch.bool)
             else:
@@ -427,10 +428,11 @@ class FullSongCausalMemoryHead(nn.Module):
             )
             p_copy = p_copy * is_arrow.unsqueeze(1).float()
             safe_arrows = past_arrows_for_copy.clamp(0, constants.N_ARROW_CLASSES - 1)
+            copy_dt = dtype if dtype == torch.bfloat16 else p_copy.dtype
             arrow_one_hot = nn_func.one_hot(safe_arrows, constants.N_ARROW_CLASSES).to(
-                p_copy.dtype
+                copy_dt
             )
-            copy_dist = torch.bmm(p_copy, arrow_one_hot).float()
+            copy_dist = torch.bmm(p_copy.to(copy_dt), arrow_one_hot).float()
             beta = nn_func.softplus(self.copy_scale.float()) * torch.sigmoid(
                 self.copy_gate_proj(h_out).float()
             )

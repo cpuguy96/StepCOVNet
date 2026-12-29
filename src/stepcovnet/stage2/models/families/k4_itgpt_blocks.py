@@ -269,7 +269,8 @@ class K4ItgptCrossBlock(nn.Module):
                     ).view(b_kv, self.n_heads, r_mult * n_g * q_len, kv_len)
                 if mem_mask_kv is not None:
                     scores = scores.masked_fill(~mem_mask_kv.to(torch.bool), -1e4)
-                probs = nn_func.softmax(scores.float(), dim=-1).to(q_4d.dtype)
+                scores_s = scores if scores.dtype == torch.bfloat16 else scores.float()
+                probs = nn_func.softmax(scores_s, dim=-1).to(q_4d.dtype)
                 if self.training and self.dropout > 0.0:
                     probs = nn_func.dropout(probs, p=self.dropout, training=True)
                 attn_out = torch.matmul(probs, v_base)

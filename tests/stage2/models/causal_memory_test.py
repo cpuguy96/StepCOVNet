@@ -62,6 +62,16 @@ class SelectionModelsCausalMemoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             head(h, aud, prev_tokens, query_last_n=2, query_h=h[:, :3])
 
+        # Exercise query_last_only, query_last_n, and explicit query_h paths.
+        q1_out, q1_delta, _ = head(h, aud, prev_tokens, query_last_only=True)
+        self.assertEqual(q1_out.shape, (bs, 1, 8))
+        self.assertEqual(q1_delta.shape, (bs, 1, 256))
+        qn_out, qn_delta, _ = head(h, aud, prev_tokens, query_last_n=2)
+        self.assertEqual(qn_out.shape, (bs, 2, 8))
+        self.assertEqual(qn_delta.shape, (bs, 2, 256))
+        qh_out, _, _ = head(h, aud, prev_tokens, query_last_n=2, query_h=h[:, -2:])
+        torch.testing.assert_close(qh_out, qn_out, atol=1e-5, rtol=1e-5)
+
         legacy_state = {
             "static": True,
             "has_null_slot0": False,
@@ -81,6 +91,18 @@ class SelectionModelsCausalMemoryTest(unittest.TestCase):
         )
         self.assertEqual(leg_out.shape, (bs, 1, 8))
         self.assertEqual(leg_delta.shape, (bs, 1, 256))
+
+        # Verify bf16 sequence scores + pointer-copy bmm path matches fp32 closely.
+        head_bf = head.to(dtype=torch.bfloat16)
+        out_bf, delta_bf, _ = head_bf(
+            h.to(torch.bfloat16), aud.to(torch.bfloat16), prev_tokens
+        )
+        self.assertEqual(out_bf.dtype, torch.bfloat16)
+        self.assertEqual(delta_bf.dtype, torch.float32)
+        self.assertTrue(torch.all(torch.isfinite(out_bf)))
+        self.assertTrue(torch.all(torch.isfinite(delta_bf)))
+        torch.testing.assert_close(out_bf.float(), out_seq, atol=3e-2, rtol=3e-2)
+        torch.testing.assert_close(delta_bf, delta_seq, atol=3e-2, rtol=3e-2)
 
 
 if __name__ == "__main__":

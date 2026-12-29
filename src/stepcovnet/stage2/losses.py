@@ -660,12 +660,14 @@ def selection_kd_kl(
     valid_f = ((flat_targets != ignore_index) & (teacher_sum > 0.0)).float()
 
     log_q_t = nn_func.log_softmax(z_s / temp, dim=-1)
-    powered = p_t.pow(1.0 / temp)
-    p_t_scaled = powered / powered.sum(dim=-1, keepdim=True).clamp(min=1e-12)
-
-    log_p_t = torch.log(p_t_scaled.clamp(min=1e-12))
+    has_p = p_t > 0.0
+    tiny = torch.finfo(p_t.dtype).tiny
+    log_p_raw = torch.log(p_t.clamp(min=tiny)) * (1.0 / temp)
+    log_p_masked = torch.where(has_p, log_p_raw, torch.full_like(log_p_raw, -1e30))
+    log_p_t = nn_func.log_softmax(log_p_masked, dim=-1)
+    p_t_scaled = torch.where(has_p, log_p_t.exp(), torch.zeros_like(log_p_t))
     kl_elem = torch.where(
-        p_t_scaled > 0.0,
+        has_p,
         p_t_scaled * (log_p_t - log_q_t),
         torch.zeros_like(p_t_scaled),
     )
