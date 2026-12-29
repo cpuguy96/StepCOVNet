@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import importlib
 import importlib.util
 import json
@@ -30,7 +31,6 @@ _OFFLINE_ENGINE_MODULES: tuple[str, ...] = (
     "transformers",
     "librosa",
     "scipy",
-    "soundfile",
 )
 _SAFE_STAMP_BACKEND_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
@@ -495,16 +495,17 @@ class TorchBackendManager:
         **updates: typing.Any,
     ) -> None:
         with self._lock:
-            snap = self._ops[op_id]
-            snap.update(updates)
-            payload = dict(snap)
-            subs = list(self._subscribers.get(op_id, []))
-            self._subscribers[op_id] = []
+            payload = {**self._ops[op_id], **updates}
             finish_cb = self._finish_cbs.pop(op_id, None)
         try:
             if finish_cb is not None:
-                finish_cb(payload)
+                with contextlib.suppress(Exception):
+                    finish_cb(payload)
         finally:
+            with self._lock:
+                self._ops[op_id].update(updates)
+                subs = list(self._subscribers.get(op_id, []))
+                self._subscribers[op_id] = []
             for q in subs:
                 q.put(payload)
                 q.put(None)

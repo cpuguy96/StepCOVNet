@@ -56,9 +56,10 @@ dev = [
 ]
 # Backwards-compatible alias; SSL audio backbones are now included in base dependencies.
 ssl = []
-# Minimal desktop shell runtime (~50 MB) for instant Online mode (zero ML deps; upgrades to [desktop] on demand)
+# Minimal desktop shell runtime (~65 MB) for instant Online mode (zero ML deps; upgrades to [desktop] on demand)
 desktop-online = [
     "Pillow",
+    "soundfile",
     "pywebview>=5.3",
     "pythonnet>=3.0.5; sys_platform == 'win32'",
     "QtPy>=2.4; sys_platform == 'linux'",

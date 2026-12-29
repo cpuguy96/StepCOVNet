@@ -608,24 +608,49 @@ class TorchBackendManagerTest(unittest.TestCase):
                     )
 
                     # Post-upgrade stale .venv (older stamp_id prefix) must trigger fresh overlay rebuild.
-                    # Also verify on_finish executes BEFORE the SSE "done" event is delivered.
+                    # Also verify BOTH early AND late subscribers wait until on_finish completes
+                    # (and a raising on_finish never flips terminal status from done to error).
                     stamp.write_text("1.9.0_py3.13_old_old_auto\n", encoding="ascii")
                     observed_cmds.clear()
                     overlay_finishes: list[dict[str, object]] = []
+                    cb_entered = threading.Event()
+                    cb_release = threading.Event()
                     cb_done_event = threading.Event()
 
                     def _on_overlay_done(payload: dict[str, object]) -> None:
                         overlay_finishes.append(payload)
+                        cb_entered.set()
+                        cb_release.wait(5.0)
                         cb_done_event.set()
+                        raise RuntimeError("callback hiccup should not flip done")
 
                     snap_upg = mgr.start("offline_cuda", on_finish=_on_overlay_done)
                     q_upg = mgr.subscribe(snap_upg["op_id"])
                     assert q_upg is not None
+                    self.assertTrue(cb_entered.wait(5.0))
+                    # Late subscriber joining while on_finish is still running must see
+                    # "running" first (not premature "done") until cb_release fires.
+                    q_late = mgr.subscribe(snap_upg["op_id"])
+                    assert q_late is not None
+                    first_late = q_late.get(timeout=5.0)
+                    assert first_late is not None
+                    self.assertEqual(first_late["status"], "running")
+                    cb_release.set()
+
                     upg_evs = []
                     while (ev := q_upg.get(timeout=5.0)) is not None:
                         if ev["status"] == "done":
                             self.assertTrue(cb_done_event.is_set())
                         upg_evs.append(ev)
+                    late_evs = [first_late]
+                    while (ev := q_late.get(timeout=5.0)) is not None:
+                        if ev["status"] == "done":
+                            self.assertTrue(cb_done_event.is_set())
+                        late_evs.append(ev)
+                    self.assertEqual(late_evs[-1]["status"], "done")
+                    final_snap = mgr.get(snap_upg["op_id"])
+                    assert final_snap is not None
+                    self.assertEqual(final_snap["status"], "done")
                     self.assertEqual(upg_evs[-1]["status"], "done")
                     self.assertTrue(upg_evs[-1]["restart_required"])
                     self.assertIn("restart StepCOVNet", upg_evs[-1]["message"])

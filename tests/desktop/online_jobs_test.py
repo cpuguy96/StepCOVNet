@@ -354,13 +354,34 @@ class OnlineJobsTest(unittest.TestCase):
                     cloud_api_url="http://127.0.0.1:9",
                 )
 
-            # Audio track longer than 6 minutes is rejected before upload.
+            # Audio track longer than 6 minutes is rejected before upload (WAV & compressed formats).
             with (
                 mock.patch.object(online_jobs, "ONLINE_MAX_DURATION_SEC", 0.01),
                 self.assertRaisesRegex(ValueError, "6-minute"),
             ):
                 online_jobs.execute_online_generation(
                     audio_path=str(audio),
+                    output_dir=str(tmp_p),
+                    settings={"run_mode": "online"},
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=str,
+                    turnstile_token="tok",
+                    cloud_api_url="http://127.0.0.1:9",
+                )
+            long_mp3 = tmp_p / "marathon.mp3"
+            long_mp3.write_bytes(b"ID3" + b"\x00" * 64)
+            with (
+                mock.patch.object(
+                    online_jobs.desktop_sm,
+                    "probe_audio_info",
+                    return_value=(420.0, 44100, 2, "MP3"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "6-minute"),
+            ):
+                online_jobs.execute_online_generation(
+                    audio_path=str(long_mp3),
                     output_dir=str(tmp_p),
                     settings={"run_mode": "online"},
                     cancel_event=threading.Event(),
