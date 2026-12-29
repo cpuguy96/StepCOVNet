@@ -809,3 +809,71 @@ class Stage1CacheTest(unittest.TestCase):
                     song_key="pack/corrupt", beat_mode="e2e", beat_times=beats_pred
                 )
             )
+
+    def test_beat_tracking_code_fingerprint_invalidates_stale_grids(self) -> None:
+        # Default package fingerprint is deterministic and cached across calls.
+        stage1_cache._DEFAULT_BEAT_TRACKING_FP = None
+        fp_first = stage1_cache.beat_tracking_code_fingerprint()
+        fp_cached = stage1_cache.beat_tracking_code_fingerprint()
+        self.assertEqual(len(fp_first), 16)
+        self.assertEqual(fp_first, fp_cached)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg = root / "bt"
+            reg = pkg / "regularize"
+            reg.mkdir(parents=True)
+            (pkg / "lattice.py").write_text("VAL = 1\n", encoding="utf-8")
+            (reg / "grid.py").write_text("MODE = 'a'\n", encoding="utf-8")
+
+            fp_v1 = stage1_cache.beat_tracking_code_fingerprint(pkg)
+            fp_v1_again = stage1_cache.beat_tracking_code_fingerprint(pkg)
+            self.assertEqual(fp_v1, fp_v1_again)
+
+            cache_dir = root / "cache"
+            grid = beat_tracking.BeatGrid(
+                beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                downbeat_times=np.array([0.0], dtype=np.float64),
+                bpm=120.0,
+                tracker="auto",
+            )
+            c_v1 = stage1_cache.E2eStage1Cache(
+                cache_dir, onset_fingerprint="fp", beat_tracking_fingerprint=fp_v1
+            )
+            c_v1.save_grid(
+                grid,
+                song_key="p/s",
+                beat_mode="e2e",
+                beat_tracker="auto",
+                snap_beats=True,
+            )
+            # Unchanged fingerprint -> HIT.
+            c_v1_hit = stage1_cache.E2eStage1Cache(
+                cache_dir, onset_fingerprint="fp", beat_tracking_fingerprint=fp_v1_again
+            )
+            self.assertIsNotNone(
+                c_v1_hit.load_grid(
+                    song_key="p/s",
+                    beat_mode="e2e",
+                    beat_tracker="auto",
+                    snap_beats=True,
+                )
+            )
+            self.assertEqual(c_v1_hit.cache_hits, 1)
+
+            # Editing any file under beat_tracking/ (including regularize/) -> MISS.
+            (reg / "grid.py").write_text("MODE = 'b'\n", encoding="utf-8")
+            fp_v2 = stage1_cache.beat_tracking_code_fingerprint(pkg)
+            self.assertNotEqual(fp_v1, fp_v2)
+            c_v2 = stage1_cache.E2eStage1Cache(
+                cache_dir, onset_fingerprint="fp", beat_tracking_fingerprint=fp_v2
+            )
+            self.assertIsNone(
+                c_v2.load_grid(
+                    song_key="p/s",
+                    beat_mode="e2e",
+                    beat_tracker="auto",
+                    snap_beats=True,
+                )
+            )
+            self.assertEqual(c_v2.cache_misses, 1)

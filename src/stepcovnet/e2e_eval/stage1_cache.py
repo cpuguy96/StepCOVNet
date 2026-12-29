@@ -14,6 +14,37 @@ from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import types
 from stepcovnet.stage1.inference import phrase_consistency
 
+_DEFAULT_BEAT_TRACKING_FP: str | None = None
+
+
+def beat_tracking_code_fingerprint(root: pathlib.Path | None = None) -> str:
+    """Return a deterministic SHA-256 prefix over ``beat_tracking/**/*.py`` sources.
+
+    Caches the default package digest once per process so E2E beat-grid caches
+    auto-invalidate whenever any ``beat_tracking/`` module (including
+    ``regularize/`` and ``beat_this/``) changes, while keeping zero-cost hits
+    when code is unchanged.
+    """
+    global _DEFAULT_BEAT_TRACKING_FP
+    if root is None and _DEFAULT_BEAT_TRACKING_FP is not None:
+        return _DEFAULT_BEAT_TRACKING_FP
+    bt_root = (
+        pathlib.Path(root)
+        if root is not None
+        else pathlib.Path(beat_tracking.__file__).resolve().parent
+    )
+    hasher = hashlib.sha256()
+    for path in sorted(bt_root.rglob("*.py")):
+        rel = path.relative_to(bt_root).as_posix()
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    digest = hasher.hexdigest()[:16]
+    if root is None:
+        _DEFAULT_BEAT_TRACKING_FP = digest
+    return digest
+
 
 def _normalize_phrase_lags(
     s1_phrase_consistency_lags: collections.abc.Sequence[int] | None,
@@ -187,8 +218,14 @@ class E2eStage1Cache:
         threshold: float = 0.5,
         subslot_offset_scale: float = 0.0,
         use_struct_bar: bool = False,
+        beat_tracking_fingerprint: str | None = None,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
+        self.beat_tracking_fingerprint = (
+            beat_tracking_code_fingerprint()
+            if beat_tracking_fingerprint is None
+            else str(beat_tracking_fingerprint)
+        )
         self.onset_fingerprint = extend_onset_fingerprint(
             onset_fingerprint,
             s1_bar_phase_tta=s1_bar_phase_tta,
@@ -223,7 +260,13 @@ class E2eStage1Cache:
         if self.cache_dir is None:
             return None
         digest = types.hash_cache_key(
-            [song_key, beat_mode, beat_tracker, str(bool(snap_beats))]
+            [
+                song_key,
+                beat_mode,
+                beat_tracker,
+                str(bool(snap_beats)),
+                self.beat_tracking_fingerprint,
+            ]
         )
         return self.cache_dir / "grids" / f"{digest}.json"
 
@@ -880,4 +923,8 @@ class E2eStage1Cache:
         _atomic_save_npy(path, arr)
 
 
-__all__ = ["E2eStage1Cache", "extend_onset_fingerprint"]
+__all__ = [
+    "E2eStage1Cache",
+    "beat_tracking_code_fingerprint",
+    "extend_onset_fingerprint",
+]
