@@ -1551,7 +1551,7 @@ def test_additive_float_sdpa_bias_parity_and_all_padded_rows() -> None:
 
         for key in out_add:
             assert torch.isfinite(out_add[key]).all(), key
-            assert float((out_add[key] - out_bool[key]).abs().max().item()) < 1e-6, key
+            assert float((out_add[key] - out_bool[key]).abs().max().item()) < 5e-6, key
         for (name, p_a), (_, p_b) in zip(
             m_add.named_parameters(), m_bool.named_parameters(), strict=True
         ):

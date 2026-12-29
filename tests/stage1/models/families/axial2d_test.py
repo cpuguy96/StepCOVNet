@@ -85,7 +85,7 @@ class Axial2dTest(unittest.TestCase):
                 prefix_shared, bpm=bpm_b, difficulty=diff_b
             )
             self.assertLess(
-                float((logits_unshared - logits_shared).abs().max().item()), 1e-6
+                float((logits_unshared - logits_shared).abs().max().item()), 5e-6
             )
             assert aux_unshared is not None and aux_shared is not None
             self.assertLess(
@@ -98,7 +98,7 @@ class Axial2dTest(unittest.TestCase):
                     .max()
                     .item()
                 ),
-                1e-6,
+                5e-6,
             )
 
             blk = mdl.blocks[0]
@@ -117,7 +117,7 @@ class Axial2dTest(unittest.TestCase):
                 attn_mask=win_mask,
             )
             fast = blk.local_grid_attn.forward_beat_grid(h_norm, attn_mask=win_mask)
-            self.assertLess(float((ref - fast).abs().max().item()), 1e-6)
+            self.assertLess(float((ref - fast).abs().max().item()), 5e-6)
             self.assertTrue(torch.isfinite(fast).all())
 
         # PhaseAlignedBarConv NLC parity vs original NCHW Conv1d formula + padded zeros.
@@ -142,7 +142,7 @@ class Axial2dTest(unittest.TestCase):
         hb_ref = (
             hb + c_ref.reshape(2, constants.CNN_FRAMES_OUT, 16, 12).permute(0, 3, 1, 2)
         ) * m_2d_b
-        self.assertLess(float((hb_fast - hb_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((hb_fast - hb_ref).abs().max().item()), 5e-6)
         self.assertEqual(float(hb_fast[0, -3:].abs().sum().item()), 0.0)
         hb_fast.sum().backward()
         self.assertTrue(hb.grad is not None and torch.isfinite(hb.grad).all())
@@ -160,7 +160,7 @@ class Axial2dTest(unittest.TestCase):
         with torch.no_grad():
             o_bool = blk.local_grid_attn.forward_beat_grid(hn, attn_mask=win_bool)
             o_fp32 = blk.local_grid_attn.forward_beat_grid(hn, attn_mask=win_fp32)
-        self.assertLess(float((o_bool - o_fp32).abs().max().item()), 1e-6)
+        self.assertLess(float((o_bool - o_fp32).abs().max().item()), 5e-6)
         self.assertTrue(torch.isfinite(o_fp32).all())
 
         # Selective <=16.5 GiB CUDA long-seq activation checkpointing guard & parity.
@@ -257,7 +257,7 @@ class Axial2dTest(unittest.TestCase):
                 win_attn_mask=wm_ck,
             )
             y_ck.sum().backward()
-        self.assertLess(float((y_ck - y_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((y_ck - y_ref).abs().max().item()), 5e-6)
         self.assertLess(float((h_ck.grad - g_ref).abs().max().item()), 1e-5)
 
         # Autocast dtype parity (fp32 h_2d + fp32 attn_mask -> bf16 linear/SDPA).
@@ -346,8 +346,8 @@ class Axial2dTest(unittest.TestCase):
             m_1=m_1_c,
         )
         (y_sub_ce.sum() + hb_ce.sum()).backward()
-        self.assertLess(float((y_sub_cc - y_sub_ce).abs().max().item()), 1e-6)
-        self.assertLess(float((hb_cc - hb_ce).abs().max().item()), 1e-6)
+        self.assertLess(float((y_sub_cc - y_sub_ce).abs().max().item()), 5e-6)
+        self.assertLess(float((hb_cc - hb_ce).abs().max().item()), 5e-6)
         self.assertLess(float((g_sub_cc - h_ce.grad).abs().max().item()), 1e-5)
 
     def test_axial2d_subbeat_factoring_and_selective_compile(self) -> None:

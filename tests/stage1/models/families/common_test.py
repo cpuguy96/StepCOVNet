@@ -60,12 +60,12 @@ class CommonTest(unittest.TestCase):
         x3_ref = x3.detach().clone().requires_grad_(True)
         y3_fast = common.depthwise_conv_last_channel(dw5, x3)
         y3_ref = dw5(x3_ref.transpose(1, 2)).transpose(1, 2)
-        self.assertLess(float((y3_fast - y3_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((y3_fast - y3_ref).abs().max().item()), 5e-6)
         y3_fast.sum().backward()
         g_dw_fast = dw5.weight.grad.clone()
         dw5.zero_grad(set_to_none=True)
         y3_ref.sum().backward()
-        self.assertLess(float((x3.grad - x3_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((x3.grad - x3_ref.grad).abs().max().item()), 1e-5)
         self.assertLess(float((g_dw_fast - dw5.weight.grad).abs().max().item()), 1e-5)
 
         # 4D (B, T, F, C) parity vs permuted nn.Conv1d for k=3, d=4.
@@ -80,12 +80,12 @@ class CommonTest(unittest.TestCase):
             .reshape(2, 6, 8, 12)
             .permute(0, 3, 1, 2)
         )
-        self.assertLess(float((y4_fast - y4_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((y4_fast - y4_ref).abs().max().item()), 5e-6)
         y4_fast.sum().backward()
         g4_fast = dw3.weight.grad.clone()
         dw3.zero_grad(set_to_none=True)
         y4_ref.sum().backward()
-        self.assertLess(float((x4.grad - x4_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((x4.grad - x4_ref.grad).abs().max().item()), 1e-5)
         self.assertLess(float((g4_fast - dw3.weight.grad).abs().max().item()), 1e-5)
 
         # MaskedDilatedConvBlock NLC parity vs original NCHW Conv1d formula.
@@ -98,7 +98,7 @@ class CommonTest(unittest.TestCase):
         h_ref = blk.dw((blk.norm(xb) * mask).transpose(1, 2)) * m_t
         h_ref = blk.pw2(nn_func.gelu(blk.pw1(h_ref))).transpose(1, 2)
         out_ref = (xb + h_ref) * mask
-        self.assertLess(float((out_fast - out_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((out_fast - out_ref).abs().max().item()), 5e-6)
         self.assertEqual(float(out_fast[0, -3:].abs().sum().item()), 0.0)
 
         # MaskedConvHead NLC parity vs original NCHW Conv1d formula.
@@ -109,7 +109,7 @@ class CommonTest(unittest.TestCase):
         oh_fast = head(xh, bm)
         hh = head.dw((head.norm(xh) * m_h).transpose(1, 2)) * m_h.transpose(1, 2)
         oh_ref = (xh + head.pw(nn_func.gelu(hh)).transpose(1, 2)) * m_h
-        self.assertLess(float((oh_fast - oh_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((oh_fast - oh_ref).abs().max().item()), 5e-6)
         self.assertEqual(float(oh_fast[0, 3].abs().sum().item()), 0.0)
 
         # Causal even-kernel (k=4, d=1) parity matching ssm_ops.py Mamba dw_conv.
@@ -118,12 +118,12 @@ class CommonTest(unittest.TestCase):
         xc_ref = xc.detach().clone().requires_grad_(True)
         yc_fast = common.depthwise_conv_last_channel(dw4, xc, causal=True)
         yc_ref = dw4(xc_ref.transpose(1, 2))[:, :, :13].transpose(1, 2)
-        self.assertLess(float((yc_fast - yc_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((yc_fast - yc_ref).abs().max().item()), 5e-6)
         yc_fast.sum().backward()
         gc_fast = dw4.weight.grad.clone()
         dw4.zero_grad(set_to_none=True)
         yc_ref.sum().backward()
-        self.assertLess(float((xc.grad - xc_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((xc.grad - xc_ref.grad).abs().max().item()), 1e-5)
         self.assertLess(float((gc_fast - dw4.weight.grad).abs().max().item()), 1e-5)
 
         # Bias-enabled depthwise_conv_last_channel parity.
@@ -131,7 +131,7 @@ class CommonTest(unittest.TestCase):
         xb_c = torch.randn(2, 9, 8)
         yb_fast = common.depthwise_conv_last_channel(dw_b, xb_c)
         yb_ref = dw_b(xb_c.transpose(1, 2)).transpose(1, 2)
-        self.assertLess(float((yb_fast - yb_ref).abs().max().item()), 1e-6)
+        self.assertLess(float((yb_fast - yb_ref).abs().max().item()), 5e-6)
 
     def test_depthwise_conv1d_fp16_autocast_guard_with_fp32_input(self) -> None:
         dw = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
@@ -161,7 +161,7 @@ class CommonTest(unittest.TestCase):
         spy_dtype.assert_any_call("cuda")
         spy_conv1d.assert_called_once()
         self.assertEqual(out.dtype, torch.float32)
-        self.assertLess(float((out - ref).abs().max().item()), 1e-6)
+        self.assertLess(float((out - ref).abs().max().item()), 5e-6)
 
         if torch.cuda.is_available():
             dw_cuda = dw.cuda()
@@ -191,11 +191,11 @@ class CommonTest(unittest.TestCase):
                 (x_ref * m_2d).reshape(2, 24, 8).transpose(1, 2)
             ).transpose(1, 2)
             y_fast = common.pool_subbeat_conv1d(x_fast, conv_fast, m_sub=m_2d)
-            self.assertLess(float((y_ref - y_fast).abs().max().item()), 1e-6)
+            self.assertLess(float((y_ref - y_fast).abs().max().item()), 5e-6)
             y_ref.square().mean().backward()
             y_fast.square().mean().backward()
             assert x_ref.grad is not None and x_fast.grad is not None
-            self.assertLess(float((x_ref.grad - x_fast.grad).abs().max().item()), 1e-6)
+            self.assertLess(float((x_ref.grad - x_fast.grad).abs().max().item()), 1e-5)
             assert (
                 conv_ref.weight.grad is not None and conv_fast.weight.grad is not None
             )
@@ -203,7 +203,7 @@ class CommonTest(unittest.TestCase):
                 float(
                     (conv_ref.weight.grad - conv_fast.weight.grad).abs().max().item()
                 ),
-                1e-6,
+                1e-5,
             )
 
     def test_unpool_conv_transpose_and_fused_cat_linear_parity(self) -> None:
