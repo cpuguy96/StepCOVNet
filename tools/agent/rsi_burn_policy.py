@@ -21,6 +21,14 @@ _MAX_HEAD_BYTES = 16_384
 _WORKER_ROLE_RE = re.compile(
     r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)"
 )
+VALID_AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def is_valid_agent_name(name: str) -> bool:
+    """Return True when ``name`` is a valid lowercase swarm roster identifier."""
+    return bool(VALID_AGENT_NAME_RE.fullmatch(name))
+
+
 _NON_POLL_MANAGE_ACTIONS = frozenset({"kill", "list"})
 _UNCONDITIONED_CONDITIONS = frozenset({"", "never", "any"})
 _TELEMETRY_AGENTS = ("perf-watch", "monitor")
@@ -199,7 +207,7 @@ def detect_worker_role_from_transcript(transcript_path: str) -> str | None:
         if m_role is None:
             continue
         role = (m_role.group(1) or m_role.group(2) or m_role.group(3) or "").strip()
-        if not role or role == "coordinator":
+        if not is_valid_agent_name(role) or role == "coordinator":
             return None
         return role
     return None

@@ -142,11 +142,16 @@ def _discover_swarm_cids(
                 tname = tc.get("name")
                 args = rsi_burn_policy.extract_tool_args(tc)
                 if tname == "swarm":
-                    if args.get("action") == "add" and args.get("name"):
-                        pending_add_names.append(str(args["name"]))
-                        killed_names.discard(str(args["name"]))
-                    elif args.get("action") == "kill" and args.get("name"):
-                        killed_names.add(str(args["name"]))
+                    aname = str(args.get("name") or "")
+                    if args.get(
+                        "action"
+                    ) == "add" and rsi_burn_policy.is_valid_agent_name(aname):
+                        pending_add_names.append(aname)
+                        killed_names.discard(aname)
+                    elif args.get(
+                        "action"
+                    ) == "kill" and rsi_burn_policy.is_valid_agent_name(aname):
+                        killed_names.add(aname)
                 elif tname == "send_message":
                     recip = rsi_burn_policy.unquote(args.get("Recipient"))
                     if recip and recip in subagent_active:
@@ -171,20 +176,29 @@ def _discover_swarm_cids(
                     content,
                 ):
                     kname = km.group(1) or km.group(2)
-                    killed_names.add(kname)
+                    if rsi_burn_policy.is_valid_agent_name(kname):
+                        killed_names.add(kname)
             if '"name"' in content and "conversationId" in content:
                 for mm in re.finditer(
                     r'"name"\s*:\s*"([^"]+)"[^}]*?"conversationId"\s*:\s*"([0-9a-f-]{36})"',
                     content,
                 ):
-                    cid_map[mm.group(2)] = mm.group(1)
+                    cid_map[mm.group(2)] = (
+                        mm.group(1)
+                        if rsi_burn_policy.is_valid_agent_name(mm.group(1))
+                        else f"worker-{mm.group(2)[:8]}"
+                    )
                     swarm_added_cids.add(mm.group(2))
             if '"name"' in content and '"conversation_id"' in content:
                 for mm in re.finditer(
                     r'"name"\s*:\s*"([^"]+)"[^}]*?"conversation_id"\s*:\s*"([0-9a-f-]{36})"',
                     content,
                 ):
-                    cid_map[mm.group(2)] = mm.group(1)
+                    cid_map[mm.group(2)] = (
+                        mm.group(1)
+                        if rsi_burn_policy.is_valid_agent_name(mm.group(1))
+                        else f"worker-{mm.group(2)[:8]}"
+                    )
                     swarm_added_cids.add(mm.group(2))
             for cid_m in re.finditer(
                 r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
@@ -224,9 +238,14 @@ def _discover_swarm_cids(
             head_txt,
         )
         if m_name or (m_sender and m_sender.group(1) in cid_map):
-            label = (
+            raw_label = (
                 (m_name.group(1) or m_name.group(2) or m_name.group(3))
                 if m_name
+                else ""
+            )
+            label = (
+                raw_label
+                if rsi_burn_policy.is_valid_agent_name(raw_label)
                 else f"worker-{d.name[:8]}"
             )
             cid_map[d.name] = label

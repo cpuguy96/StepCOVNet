@@ -679,6 +679,22 @@ class RsiBurnPolicyTest(unittest.TestCase):
                 (["BURN_WARN"], 500),
             )
 
+            # Regex fragment quoted in a subagent prompt must not be parsed as a role.
+            regex_tp = root / "regex_role.jsonl"
+            regex_tp.write_text(
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "content": "Check regex: You are `([^`]+)` in transcript.",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(
+                rsi_burn_policy.detect_worker_role_from_transcript(str(regex_tp))
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

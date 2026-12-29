@@ -914,6 +914,130 @@ class AuditSwarmBurnTest(unittest.TestCase):
             self.assertEqual(rep["totals"]["neon_worker_eq_per_hr"], 0)
             self.assertEqual(rep["warnings"], [])
 
+    def test_discover_swarm_cids_rejects_bogus_regex_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir)
+            coord = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            bogus_sub = "13131313-1313-1313-1313-131313131313"
+            bogus_json = "14141414-1414-1414-1414-141414141414"
+            bogus_snake = "15151515-1515-1515-1515-151515151515"
+            valid_sub = "16161616-1616-1616-1616-161616161616"
+            ts = "2026-12-07T23:50:00Z"
+            fresh_epoch = datetime.datetime(
+                2026, 12, 7, 23, 50, tzinfo=datetime.UTC
+            ).timestamp()
+
+            coord_log = brain / coord / ".system_generated/logs/transcript.jsonl"
+            coord_log.parent.mkdir(parents=True)
+            coord_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 1000,
+                                "cache_read_tokens": 5000,
+                                "output_tokens": 100,
+                                "model": "gemini-4-neon-xhigh",
+                                "tool_calls": [
+                                    {
+                                        "name": "swarm",
+                                        "arguments": {"action": "add", "name": "([^"},
+                                    },
+                                    {
+                                        "name": "swarm",
+                                        "arguments": {"action": "kill", "name": "([^"},
+                                    },
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {"content": json.dumps({"status": "killed", "name": "([^"})}
+                        ),
+                        json.dumps(
+                            {
+                                "content": json.dumps(
+                                    {
+                                        "name": "([^",
+                                        "conversationId": bogus_json,
+                                    }
+                                )
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "content": json.dumps(
+                                    {
+                                        "name": "BadName!",
+                                        "conversation_id": bogus_snake,
+                                    }
+                                )
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Subagent whose prompt quotes the regex pattern itself.
+            sub_log = brain / bogus_sub / ".system_generated/logs/transcript.jsonl"
+            sub_log.parent.mkdir(parents=True)
+            sub_log.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "SYSTEM_MESSAGE",
+                                "content": (
+                                    f"sender={coord} audit regex "
+                                    r"You are `([^`]+)`|roster name `([^`]+)`"
+                                ),
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "created_at": ts,
+                                "input_tokens": 1000,
+                                "cache_read_tokens": 2000,
+                                "output_tokens": 50,
+                                "model": "gemini-helium-high",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(sub_log, (fresh_epoch, fresh_epoch))
+
+            # Valid lowercase roster name is still accepted.
+            vsub_log = brain / valid_sub / ".system_generated/logs/transcript.jsonl"
+            vsub_log.parent.mkdir(parents=True)
+            vsub_log.write_text(
+                json.dumps(
+                    {
+                        "type": "SYSTEM_MESSAGE",
+                        "content": f"sender={coord} You are `coder-clean-1`",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(vsub_log, (fresh_epoch, fresh_epoch))
+
+            cids, killed = audit_swarm_burn._discover_swarm_cids(
+                brain,
+                coord,
+                datetime.datetime(2026, 12, 7, 23, 0, tzinfo=datetime.UTC),
+            )
+            self.assertEqual(cids[bogus_sub], f"worker-{bogus_sub[:8]}")
+            self.assertEqual(cids[valid_sub], "coder-clean-1")
+            self.assertEqual(cids[bogus_json], f"worker-{bogus_json[:8]}")
+            self.assertEqual(cids[bogus_snake], f"worker-{bogus_snake[:8]}")
+            self.assertNotIn("([^", cids.values())
+            self.assertEqual(killed, set())
+
 
 if __name__ == "__main__":
     unittest.main()
