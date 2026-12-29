@@ -212,7 +212,7 @@ EXPLICIT_BACKEND=0
 if [[ -n "$TORCH_BACKEND" ]]; then
     EXPLICIT_BACKEND=1
 else
-    TORCH_BACKEND="auto"
+    TORCH_BACKEND="online"
 fi
 REINSTALL=0
 EXTRA_ARGS=()
@@ -220,6 +220,8 @@ EXTRA_ARGS=()
 for arg in "$@"; do
     case "$arg" in
         --reinstall) REINSTALL=1 ;;
+        --online) TORCH_BACKEND="online"; EXPLICIT_BACKEND=1 ;;
+        --offline) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
         --cpu) TORCH_BACKEND="cpu"; EXPLICIT_BACKEND=1 ;;
         --gpu) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
         *) EXTRA_ARGS+=("$arg") ;;
@@ -299,10 +301,24 @@ if [[ ! -t 1 && "${{STEPCOVNET_IN_TERMINAL:-0}}" != "1" ]]; then
     exit 0
 fi
 
+_install_reqs() {{
+    if [[ "$TORCH_BACKEND" == "online" && -f "$DATA_DIR/app/requirements-desktop-online.txt" ]]; then
+        "$UV_BIN" pip install --python "$VENV_PY" -r "$DATA_DIR/app/requirements-desktop-online.txt"
+    else
+        "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+    fi
+}}
+
 UPDATED_IN_PLACE=0
-if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
+if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "online" && "$TORCH_BACKEND" != "online" ]]; then
+    echo "Installing Offline Engine"
+    if _install_reqs && \
+       "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"; then
+        UPDATED_IN_PLACE=1
+    fi
+elif [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
     echo "Updating StepCOVNet"
-    if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" && \
+    if _install_reqs && \
        "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"; then
         UPDATED_IN_PLACE=1
     fi
@@ -314,8 +330,8 @@ if [[ "$UPDATED_IN_PLACE" -eq 0 ]]; then
     "$UV_BIN" python install {py_ver}
     echo "[2/4] Environment"
     "$UV_BIN" venv "$DATA_DIR/.venv" --python {py_ver} --clear
-    echo "[3/4] PyTorch ($TORCH_BACKEND)"
-    "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt"
+    echo "[3/4] Packages ($TORCH_BACKEND)"
+    _install_reqs
     echo "[4/4] Launch"
     "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"
 fi

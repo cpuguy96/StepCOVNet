@@ -56,7 +56,15 @@ dev = [
 ]
 # Backwards-compatible alias; SSL audio backbones are now included in base dependencies.
 ssl = []
-# Slim desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard)
+# Minimal desktop shell runtime (~50 MB) for instant Online mode (zero ML deps; upgrades to [desktop] on demand)
+desktop-online = [
+    "Pillow",
+    "pywebview>=5.3",
+    "pythonnet>=3.0.5; sys_platform == 'win32'",
+    "QtPy>=2.4; sys_platform == 'linux'",
+    "PySide6>=6.7; sys_platform == 'linux'",
+]
+# Full offline desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard)
 desktop = [
     "torch",
     "torchaudio",

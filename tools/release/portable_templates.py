@@ -127,6 +127,8 @@ def render_windows_first_run_gui_ps1(
     [string]$BundleRoot = "",
     [switch]$Cpu,
     [switch]$Gpu,
+    [switch]$Offline,
+    [switch]$Online,
     [switch]$Reinstall,
     [switch]$TorchOnly,
     [int]$WaitPid = 0
@@ -172,6 +174,7 @@ $script:UvVersion = "{uv_ver}"
 $script:PythonVersion = "{py_ver}"
 $script:WheelPath = "$BundleNorm\\app\\{wheel}"
 $script:ReqPath = "$BundleNorm\\app\\requirements-desktop.txt"
+$script:OnlineReqPath = "$BundleNorm\\app\\requirements-desktop-online.txt"
 $script:VenvDir = "$RootNorm\\.venv"
 $script:VenvPy = "$RootNorm\\.venv\\Scripts\\python.exe"
 $script:StampFile = "$RootNorm\\.venv\\.stepcovnet-stamp"
@@ -198,8 +201,8 @@ if (Test-Path -LiteralPath $script:StampFile) {{
 }}
 $script:HasExistingRuntime = (-not $Reinstall) -and (Test-Path -LiteralPath $script:VenvPy) -and (-not [string]::IsNullOrEmpty($script:OldBackend))
 $script:HasNvidiaGpu = (Test-Path -LiteralPath "$env:SystemRoot\\System32\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvidia-smi.exe") -or ($null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue))
-$script:ExplicitBackend = $Cpu -or $Gpu -or (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND))
-$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu) {{ "cpu" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} elseif ($script:HasExistingRuntime) {{ $script:OldBackend }} else {{ "cpu" }}
+$script:ExplicitBackend = $Cpu -or $Gpu -or $Offline -or $Online -or (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND))
+$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu -or $Offline) {{ "cpu" }} elseif ($Online) {{ "online" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} elseif ($script:HasExistingRuntime) {{ $script:OldBackend }} else {{ "online" }}
 $script:TorchOnlyMode = [bool]$TorchOnly
 $script:ForceFullSetup = [bool]$Reinstall
 $script:CurrentUpdateMode = "full"
@@ -636,6 +639,9 @@ function Begin-Setup([string]$backend) {{
         if (Test-Path -LiteralPath "$RootNorm\\app\\requirements-desktop.txt") {{
             $script:ReqPath = "$RootNorm\\app\\requirements-desktop.txt"
         }}
+        if (Test-Path -LiteralPath "$RootNorm\\app\\requirements-desktop-online.txt") {{
+            $script:OnlineReqPath = "$RootNorm\\app\\requirements-desktop-online.txt"
+        }}
         if (Test-Path -LiteralPath "$RootNorm\\app\\{wheel}") {{
             $script:WheelPath = "$RootNorm\\app\\{wheel}"
         }}
@@ -645,10 +651,26 @@ function Begin-Setup([string]$backend) {{
         return
     }}
 
+    $useOnlineReqs = ($script:TorchBackend -ieq "online") -and (Test-Path -LiteralPath $script:OnlineReqPath)
+    $installDepsArgs = if ($useOnlineReqs) {{
+        @("pip", "install", "--python", $script:VenvPy, "-r", $script:OnlineReqPath)
+    }} else {{
+        @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath)
+    }}
+
     if ($script:TorchOnlyMode -and (Test-Path -LiteralPath $script:VenvPy)) {{
         $script:CurrentUpdateMode = "torch_only"
         $script:Steps = @(
             @{{ Pill = 2; Pct = 45; Args = @("pip", "install", "--python", $script:VenvPy, "--reinstall-package", "torch", "--reinstall-package", "torchaudio", "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }}
+        )
+    }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldBackend -ieq "online") -and ($script:TorchBackend -ine "online")) {{
+        $script:CurrentUpdateMode = "offline_upgrade"
+        $form.Text = "Installing Offline Engine"
+        $titleLabel.Text = "Installing Offline Engine"
+        $statusLine.Text = "Installing local AI engine (PyTorch and audio libraries)..."
+        $script:Steps = @(
+            @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+            @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
         )
     }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq $script:TorchBackend) -and (-not [string]::IsNullOrEmpty($script:ExpectedReq)) -and ($script:OldReq -eq $script:ExpectedReq)) {{
         $script:CurrentUpdateMode = "wheel"
@@ -664,7 +686,7 @@ function Begin-Setup([string]$backend) {{
         $titleLabel.Text = "Updating StepCOVNet"
         $statusLine.Text = "Updating packages (keeping existing Python runtime)..."
         $script:Steps = @(
-            @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+            @{{ Pill = 2; Pct = 58; Args = $installDepsArgs }},
             @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
         )
     }} else {{
@@ -674,7 +696,7 @@ function Begin-Setup([string]$backend) {{
         $script:Steps = @(
             @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
             @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
-            @{{ Pill = 2; Pct = 58; Args = @("pip", "install", "--python", $script:VenvPy, "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }},
+            @{{ Pill = 2; Pct = 58; Args = $installDepsArgs }},
             @{{ Pill = 3; Pct = 88; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
         )
     }}
@@ -768,7 +790,7 @@ $retryCpuBtn.Add_Click({{
 }})
 $closeBtn.Add_Click({{ $form.Close() }})
 $form.Add_Shown({{
-    if (-not $script:TorchOnlyMode -and -not $script:ExplicitBackend -and $script:HasNvidiaGpu -and -not $script:HasExistingRuntime) {{
+    if (-not $script:TorchOnlyMode -and -not $script:ExplicitBackend -and ($script:TorchBackend -ine "online") -and $script:HasNvidiaGpu -and -not $script:HasExistingRuntime) {{
         $stageBadge.Text = "Ready"
         $statusLine.Text = "Lightweight CPU runtime (~180 MB) installs by default."
         $gpuCheck.Visible = $true
@@ -823,7 +845,7 @@ def render_windows_launcher(
     stamp = validate_template_token(stamp_id, field_name="stamp_id")
     expected_req = extract_stamp_req_hash(stamp)
     uv_ver = validate_template_token(uv_version, field_name="uv_version")
-    preset = validate_template_token(default_preset, field_name="default_preset")
+    validate_template_token(default_preset, field_name="default_preset")
     uv_sha = _validate_optional_sha256(uv_archive_sha256)
 
     ps_hash_check = (
@@ -865,13 +887,25 @@ set "UV_CACHE_DIR=%APP_ROOT_NORM%\\cache\\uv_cache"
 set "TORCH_BACKEND=%STEPCOVNET_TORCH_BACKEND%"
 set "EXPLICIT_BACKEND=0"
 if not "%TORCH_BACKEND%"=="" set "EXPLICIT_BACKEND=1"
-if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=cpu"
+if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=online"
 set "FORCE_REINSTALL=0"
 set "CONSOLE_MODE=0"
 set "EXTRA_ARGS="
 
 :parse_args
 if "%~1"=="" goto args_done
+if /I "%~1"=="--online" (
+    set "TORCH_BACKEND=online"
+    set "EXPLICIT_BACKEND=1"
+    shift
+    goto parse_args
+)
+if /I "%~1"=="--offline" (
+    set "TORCH_BACKEND=cpu"
+    set "EXPLICIT_BACKEND=1"
+    shift
+    goto parse_args
+)
 if /I "%~1"=="--cpu" (
     set "TORCH_BACKEND=cpu"
     set "EXPLICIT_BACKEND=1"
@@ -967,6 +1001,11 @@ if not "%NEED_SETUP%"=="1" goto launch_app
 if "%FORCE_REINSTALL%"=="1" goto announce_full_setup
 if not exist "%VENV_PY%" goto announce_full_setup
 if /I not "%OLD_PY%"=="py{py_ver}" goto announce_full_setup
+if /I "%OLD_BACKEND%"=="online" if /I not "%TORCH_BACKEND%"=="online" (
+    set "UPDATE_MODE=deps"
+    echo [StepCOVNet] Installing Offline AI engine ^(%TORCH_BACKEND%^) into existing runtime...
+    goto run_uv_setup
+)
 if /I not "%OLD_BACKEND%"=="%TORCH_BACKEND%" goto announce_full_setup
 if not "%EXPECTED_REQ%"=="" if /I "%OLD_REQ%"=="%EXPECTED_REQ%" (
     set "UPDATE_MODE=wheel"
@@ -981,10 +1020,10 @@ goto run_uv_setup
 echo.
 echo ============================================================================
 echo   StepCOVNet Portable Setup (one-time per machine)
-echo   - Installs isolated Python {py_ver} + CPU PyTorch (~180 MB) by default
-echo   - Pass --gpu (or opt in under Models) for NVIDIA CUDA GPU acceleration
-echo   - Default desktop preset: {preset}
-echo   - Future app updates apply in seconds without re-downloading PyTorch
+echo   - Installs lightweight Online desktop shell (~50 MB) by default
+echo   - Upgrade to Offline AI engine (CPU or NVIDIA CUDA) anytime inside Models
+echo   - Pass --offline / --cpu / --gpu to install local PyTorch right away
+echo   - Future app updates apply in seconds without re-downloading dependencies
 echo ============================================================================
 echo.
 
@@ -1048,6 +1087,10 @@ if not exist "%UV_BIN%" (
 :uv_ready
 set "REQ_PATH=%APP_ROOT_NORM%\\app\\requirements-desktop.txt"
 if not exist "%REQ_PATH%" set "REQ_PATH=%BUNDLE_ROOT_NORM%\\app\\requirements-desktop.txt"
+set "ONLINE_REQ_PATH=%APP_ROOT_NORM%\\app\\requirements-desktop-online.txt"
+if not exist "%ONLINE_REQ_PATH%" set "ONLINE_REQ_PATH=%BUNDLE_ROOT_NORM%\\app\\requirements-desktop-online.txt"
+set "USE_ONLINE_REQ=0"
+if /I "%TORCH_BACKEND%"=="online" if exist "%ONLINE_REQ_PATH%" set "USE_ONLINE_REQ=1"
 set "WHEEL_PATH=%APP_ROOT_NORM%\\app\\{wheel}"
 if not exist "%WHEEL_PATH%" set "WHEEL_PATH=%BUNDLE_ROOT_NORM%\\app\\{wheel}"
 
@@ -1064,7 +1107,11 @@ if errorlevel 1 (
 goto setup_finish
 
 :fast_deps_update
-"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
+if "%USE_ONLINE_REQ%"=="1" (
+    "%UV_BIN%" pip install --python "%VENV_PY%" -r "%ONLINE_REQ_PATH%"
+) else (
+    "%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
+)
 if errorlevel 1 (
     echo [StepCOVNet] Incremental package update failed; rebuilding local environment...
     goto full_uv_setup
@@ -1085,8 +1132,13 @@ echo [2/4] Creating local virtual environment (.venv)...
 "%UV_BIN%" venv "%APP_ROOT_NORM%\\.venv" --python {py_ver} --clear
 if errorlevel 1 goto setup_error
 
-echo [3/4] Installing PyTorch (%TORCH_BACKEND%) and desktop inference packages...
-"%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
+if "%USE_ONLINE_REQ%"=="1" (
+    echo [3/4] Installing lightweight Online desktop shell...
+    "%UV_BIN%" pip install --python "%VENV_PY%" -r "%ONLINE_REQ_PATH%"
+) else (
+    echo [3/4] Installing PyTorch ^(%TORCH_BACKEND%^) and desktop inference packages...
+    "%UV_BIN%" pip install --python "%VENV_PY%" --torch-backend "%TORCH_BACKEND%" -r "%REQ_PATH%"
+)
 if errorlevel 1 goto setup_error
 
 echo [4/4] Installing StepCOVNet package...
@@ -1213,11 +1265,12 @@ def render_posix_launcher(
         if platform_id == "macos-arm64"
         else "uv-x86_64-unknown-linux-gnu.tar.gz"
     )
-    default_torch_backend = "auto" if platform_id == "macos-arm64" else "cpu"
+    offline_default_backend = "auto" if platform_id == "macos-arm64" else "cpu"
+    default_torch_backend = "online"
     gpu_hint = (
-        "Apple Silicon Metal (MPS) when available, otherwise CPU"
+        "Lightweight Online shell by default; opt in to Offline Apple Silicon (MPS) anytime inside Models"
         if platform_id == "macos-arm64"
-        else "CPU PyTorch by default (~180 MB); pass --gpu for NVIDIA CUDA / ROCm acceleration"
+        else "Lightweight Online shell by default; opt in to Offline CPU / NVIDIA CUDA anytime inside Models"
     )
     sha_verify_block = ""
     if uv_sha:
@@ -1274,6 +1327,16 @@ EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --online)
+            TORCH_BACKEND="online"
+            EXPLICIT_BACKEND=1
+            shift
+            ;;
+        --offline)
+            TORCH_BACKEND="{offline_default_backend}"
+            EXPLICIT_BACKEND=1
+            shift
+            ;;
         --cpu)
             TORCH_BACKEND="cpu"
             EXPLICIT_BACKEND=1
@@ -1345,8 +1408,23 @@ elif [[ "$CURRENT_STAMP" != "$EXPECTED_STAMP" ]]; then
 fi
 
 if [[ "$NEED_SETUP" == "1" ]]; then
+    _install_reqs() {{
+        if [[ "$TORCH_BACKEND" == "online" && -f "$APP_ROOT/app/requirements-desktop-online.txt" ]]; then
+            "$UV_BIN" pip install --python "$VENV_PY" -r "$APP_ROOT/app/requirements-desktop-online.txt"
+        else
+            "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt"
+        fi
+    }}
     UPDATED_IN_PLACE=0
-    if [[ "$FORCE_REINSTALL" == "0" && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
+    if [[ "$FORCE_REINSTALL" == "0" && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "online" && "$TORCH_BACKEND" != "online" ]]; then
+        echo "[StepCOVNet] Installing Offline AI engine ($TORCH_BACKEND) into existing Python {py_ver} runtime..."
+        if _install_reqs && \
+           "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"; then
+            UPDATED_IN_PLACE=1
+        else
+            echo "[StepCOVNet] Incremental offline upgrade failed; rebuilding local environment..."
+        fi
+    elif [[ "$FORCE_REINSTALL" == "0" && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
         if [[ -n "$EXPECTED_REQ" && "$OLD_REQ" == "$EXPECTED_REQ" ]]; then
             echo "[StepCOVNet] Applying app update (keeping existing Python {py_ver} and $TORCH_BACKEND runtime)..."
             if "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"; then
@@ -1356,7 +1434,7 @@ if [[ "$NEED_SETUP" == "1" ]]; then
             fi
         else
             echo "[StepCOVNet] Updating packages (keeping existing Python {py_ver} and $TORCH_BACKEND runtime)..."
-            if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt" && \
+            if _install_reqs && \
                "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"; then
                 UPDATED_IN_PLACE=1
             else
@@ -1369,10 +1447,10 @@ if [[ "$NEED_SETUP" == "1" ]]; then
         echo ""
         echo "============================================================================"
         echo "  StepCOVNet Portable Setup (one-time per machine)"
-        echo "  - Installs isolated Python {py_ver} + PyTorch inside this folder"
-        echo "  - Auto-selects {gpu_hint}"
+        echo "  - Installs isolated Python {py_ver} inside this folder"
+        echo "  - {gpu_hint}"
         echo "  - Default desktop preset: {preset}"
-        echo "  - Future app updates apply in seconds without re-downloading PyTorch"
+        echo "  - Future app updates apply in seconds without re-downloading dependencies"
         echo "============================================================================"
         echo ""
 
@@ -1382,8 +1460,8 @@ if [[ "$NEED_SETUP" == "1" ]]; then
         echo "[2/4] Creating local virtual environment (.venv)..."
         "$UV_BIN" venv "$APP_ROOT/.venv" --python {py_ver} --clear
 
-        echo "[3/4] Installing PyTorch (${{TORCH_BACKEND}}) and desktop inference packages..."
-        "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$APP_ROOT/app/requirements-desktop.txt"
+        echo "[3/4] Installing desktop packages (${{TORCH_BACKEND}})..."
+        _install_reqs
 
         echo "[4/4] Installing StepCOVNet package..."
         "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$APP_ROOT/app/{wheel}"

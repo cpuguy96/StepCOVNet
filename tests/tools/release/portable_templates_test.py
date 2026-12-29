@@ -53,8 +53,10 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertNotIn("'%APP_ROOT%", launcher.content)
         self.assertIn(f"if($h -ne '{sha}')", launcher.content)
         self.assertIn(
-            'if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=cpu"', launcher.content
+            'if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=online"', launcher.content
         )
+        self.assertIn('if /I "%~1"=="--offline"', launcher.content)
+        self.assertIn("requirements-desktop-online.txt", launcher.content)
         self.assertIn(
             'if /I not "%CURRENT_STAMP:~0,27%"=="2.1.0_py3.13_abc123_def456_" goto parse_prev_stamp',
             launcher.content,

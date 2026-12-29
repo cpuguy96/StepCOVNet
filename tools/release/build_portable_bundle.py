@@ -174,6 +174,28 @@ def read_pyproject_desktop_metadata(
     return version, [str(item).strip() for item in desktop_deps if str(item).strip()]
 
 
+def read_pyproject_desktop_online_requirements(
+    pyproject_path: pathlib.Path,
+) -> list[str]:
+    """Read lightweight ``[desktop-online]`` requirements from ``pyproject.toml``.
+
+    Falls back to ``[desktop]`` shell entries if ``desktop-online`` is absent.
+
+    Args:
+        pyproject_path: Path to ``pyproject.toml``.
+
+    Returns:
+        List of requirement specifiers for the thin Online desktop shell.
+    """
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    opt_deps = data.get("project", {}).get("optional-dependencies", {})
+    online_deps = opt_deps.get("desktop-online")
+    if isinstance(online_deps, list) and online_deps:
+        return [str(item).strip() for item in online_deps if str(item).strip()]
+    _, desktop_deps = read_pyproject_desktop_metadata(pyproject_path)
+    return desktop_deps
+
+
 def collect_referenced_stage1_configs(
     repo_root: pathlib.Path,
 ) -> list[tuple[str, pathlib.Path]]:
@@ -597,6 +619,9 @@ def build_portable_bundle(
     version, desktop_deps = read_pyproject_desktop_metadata(
         repo_root / "pyproject.toml"
     )
+    desktop_online_deps = read_pyproject_desktop_online_requirements(
+        repo_root / "pyproject.toml"
+    )
     safe_version = portable_templates.validate_template_token(
         version, field_name="version"
     )
@@ -630,6 +655,10 @@ def build_portable_bundle(
 
         req_path = app_dir / "requirements-desktop.txt"
         req_path.write_text("\n".join(desktop_deps) + "\n", encoding="utf-8")
+        online_req_path = app_dir / "requirements-desktop-online.txt"
+        online_req_path.write_text(
+            "\n".join(desktop_online_deps) + "\n", encoding="utf-8"
+        )
 
         _copy_tree_files(
             repo_root / "configs" / "generation",
@@ -679,6 +708,7 @@ def build_portable_bundle(
 
         wheel_sha256 = compute_sha256(bundled_wheel)
         req_sha256 = compute_sha256(req_path)
+        online_req_sha256 = compute_sha256(online_req_path)
         stamp_id = (
             f"{safe_version}_py{safe_py_ver}_{wheel_sha256[:12]}_{req_sha256[:12]}"
         )
@@ -693,6 +723,7 @@ def build_portable_bundle(
             "wheel_filename": bundled_wheel.name,
             "wheel_sha256": wheel_sha256,
             "requirements_sha256": req_sha256,
+            "online_requirements_sha256": online_req_sha256,
             "uv_version": safe_uv_ver,
             "uv_embedded": uv_embedded,
             "stamp_id": stamp_id,
