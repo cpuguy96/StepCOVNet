@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StepCOVNet Mission Control — Precision Telemetry v2</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="exec-header" role="banner">
+      <div class="hdr-left">
+        <div class="brand-cluster">
+          <span class="live-dot" id="liveDot" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1 class="brand-title" id="swarmTitle">StepCOVNet Mission Control</h1>
+            <span class="brand-sub mono" id="updatedAgo">Connecting...</span>
+          </div>
+        </div>
+        <div class="telemetry-strip" aria-label="System telemetry">
+          <span class="mini-pill mono" id="gitPill" title="Repository HEAD & working tree">HEAD --</span>
+          <div class="cu-pill" id="cuPill" title="Colab Compute Units (150 CU reserve floor)">
+            <span class="cu-label mono" id="cuText">CU --</span>
+            <span class="cu-bar"><span class="cu-fill" id="cuFill"></span><span class="cu-floor" title="150 CU floor"></span></span>
+          </div>
+          <span class="mini-pill mono" id="gpuPill" title="Local GPU utilization & VRAM">GPU --</span>
+          <span class="mini-pill mono" id="ramPill" title="Host available RAM">RAM --</span>
+        </div>
+      </div>
+
+      <div class="hdr-right">
+        <label class="poll-wrap" aria-label="Poll interval">
+          <span class="poll-lbl">Poll</span>
+          <select id="pollSelect" class="ctrl-select mono">
+            <option value="3000">3s</option>
+            <option value="5000" selected>5s</option>
+            <option value="15000">15s</option>
+            <option value="0">Off</option>
+          </select>
+        </label>
+        <button id="reprobeBtn" class="ctrl-btn" type="button" title="Trigger immediate Colab re-probe">Re-probe Colab</button>
+        <button id="themeBtn" class="ctrl-btn" type="button" aria-label="Toggle color theme">Light</button>
+      </div>
+    </header>
+
+    <nav class="view-nav" role="tablist" aria-label="Mission Control views">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-view="overview" type="button">Overview <kbd>1</kbd></button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-view="curves" type="button">Training Curves <kbd>2</kbd></button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-view="swarm" type="button">Swarm &amp; Experiments <kbd>3</kbd></button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-view="e2e" type="button">E2E Diff Inspector <kbd>4</kbd></button>
+      <div class="nav-right mono" id="navMeta"></div>
+    </nav>
+
+    <main class="main-content" id="mainContent">
+      <!-- VIEW 1: OVERVIEW -->
+      <section class="view-pane active" id="view-overview" role="tabpanel">
+        <div class="hero-split">
+          <article class="panel hero-left">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">General-ID E2E Quality Trajectory</h2>
+                <span class="panel-sub" id="trajMeta">Click any point to inspect per-song E2E diff</span>
+              </div>
+              <div class="ctrl-group">
+                <select id="trajSuiteSelect" class="ctrl-select mono" aria-label="Trajectory suite filter">
+                  <option value="all">All ID Suites</option>
+                  <option value="allpad">AllPAD</option>
+                  <option value="id_mg">ID Multigenre</option>
+                  <option value="general">General</option>
+                </select>
+                <div class="seg-group" id="trajScaleSeg" role="group" aria-label="Y-axis scale">
+                  <button type="button" class="seg-btn active" data-scale="zoomed">Delta Focus</button>
+                  <button type="button" class="seg-btn" data-scale="honest">0–1.0 Scale</button>
+                </div>
+              </div>
+            </div>
+            <div class="canvas-stage" id="trajStage">
+              <canvas id="trajCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="trajTooltip"></div>
+            </div>
+            <div class="traj-footer" id="trajFooter"></div>
+          </article>
+
+          <article class="panel hero-right">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Live Compute Lanes</h2>
+                <span class="panel-sub mono" id="lanesSummary">Probing compute lanes...</span>
+              </div>
+              <span class="badge badge-muted mono" id="colabAgeBadge">--</span>
+            </div>
+            <div class="lanes-stack" id="computeLanesStack"></div>
+          </article>
+        </div>
+
+        <section class="panel compact-panel">
+          <div class="panel-hdr">
+            <div class="panel-title-wrap">
+              <h2 class="panel-title">Pipeline Stage Telemetry</h2>
+              <span class="panel-sub">Auto-derived from live runs, E2E reports, git &amp; EXPERIMENT_LOG.md · click to drill down</span>
+            </div>
+          </div>
+          <div class="stage-strip" id="pipelineStageStrip"></div>
+        </section>
+
+        <section class="panel compact-panel">
+          <div class="panel-hdr">
+            <div class="panel-title-wrap">
+              <h2 class="panel-title">Live Workers &amp; ML Milestones</h2>
+              <span class="panel-sub mono" id="workerCountSummary">--</span>
+            </div>
+            <div class="seg-group" id="milestoneFilterSeg" role="group" aria-label="Activity filter">
+              <button type="button" class="seg-btn active" data-msfilter="ml">ML Milestones &amp; Alerts</button>
+              <button type="button" class="seg-btn" data-msfilter="all">All Feed</button>
+            </div>
+          </div>
+          <div class="worker-milestone-grid">
+            <div class="worker-chips" id="workerStatusStrip"></div>
+            <div class="milestone-list" id="milestoneList"></div>
+          </div>
+        </section>
+      </section>
+
+      <!-- VIEW 2: TRAINING CURVES -->
+      <section class="view-pane" id="view-curves" role="tabpanel">
+        <article class="panel">
+          <div class="curves-toolbar">
+            <div class="lane-quick-pills" id="curveQuickPills"></div>
+            <div class="curves-controls">
+              <select id="curveRunSelect" class="ctrl-select curve-select" aria-label="Primary training run"></select>
+              <select id="curveMetricSelect" class="ctrl-select mono" aria-label="Curve metric">
+                <option value="loss">Loss (Train vs Val)</option>
+                <option value="slot_f1">Slot F1</option>
+                <option value="acc">Accuracy / Kind</option>
+                <option value="gpu_s">GPU s/epoch</option>
+              </select>
+              <div class="seg-group" id="curveAxisSeg" role="group" aria-label="X-axis alignment">
+                <button type="button" class="seg-btn active" data-xaxis="epoch">Epoch</button>
+                <button type="button" class="seg-btn" data-xaxis="norm">0–100%</button>
+              </div>
+              <button type="button" id="openRunLogBtn" class="ctrl-btn">Live Log</button>
+            </div>
+          </div>
+
+          <div class="overlay-bar" id="overlayBar"></div>
+          <div class="curve-banner hidden" id="overtrainBanner"></div>
+
+          <div class="canvas-stage canvas-tall" id="curveStage">
+            <canvas id="curveCanvas"></canvas>
+            <div class="chart-tooltip hidden" id="curveTooltip"></div>
+          </div>
+
+          <div class="curve-stats-row" id="curveStatsRow"></div>
+        </article>
+      </section>
+
+      <!-- VIEW 3: SWARM & EXPERIMENTS -->
+      <section class="view-pane" id="view-swarm" role="tabpanel">
+        <div class="swarm-top-grid">
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Agent-to-Lane Topology</h2>
+                <span class="panel-sub">Live state rings, context-cap arcs &amp; model tier · click any node to inspect</span>
+              </div>
+              <span class="badge badge-muted mono" id="swarmModeBadge">--</span>
+            </div>
+            <div class="topology-wrap" id="swarmTopologySvg"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Hardware &amp; Burn Telemetry</h2>
+                <span class="panel-sub mono" id="hwRingMeta">Ring buffer (last 120 samples)</span>
+              </div>
+            </div>
+            <div class="hw-spark-grid" id="hwSparkGrid"></div>
+            <div class="locks-box" id="locksBox"></div>
+          </article>
+        </div>
+
+        <div class="swarm-bottom-grid">
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Experiment &amp; Hypothesis Explorer</h2>
+                <span class="panel-sub">Auto-parsed from EXPERIMENT_LOG.md, plan.json, live runs &amp; E2E reports</span>
+              </div>
+              <div class="ctrl-group">
+                <input id="expSearch" type="search" class="ctrl-input" placeholder="Filter hypotheses, stages, metrics..." />
+                <select id="expStageFilter" class="ctrl-select mono" aria-label="Filter stage">
+                  <option value="all">All Stages</option>
+                  <option value="stage1">Stage-1</option>
+                  <option value="stage2a">Stage-2A</option>
+                  <option value="stage2b">Stage-2B</option>
+                  <option value="meta">Meta/E2E</option>
+                  <option value="verifier">Verifier</option>
+                </select>
+                <select id="expStatusFilter" class="ctrl-select mono" aria-label="Filter status">
+                  <option value="all">All Status</option>
+                  <option value="running">Running</option>
+                  <option value="verified">Verified Win</option>
+                  <option value="falsified">Falsified / Banned</option>
+                  <option value="queued">Queued</option>
+                </select>
+              </div>
+            </div>
+            <div class="exp-list" id="expExplorerList"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Swarm Message Feed</h2>
+                <span class="panel-sub mono" id="boardMeta">board.jsonl</span>
+              </div>
+              <input id="boardSearch" type="search" class="ctrl-input" placeholder="Search board messages or @agent..." />
+            </div>
+            <div class="board-stream" id="boardStream"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 4: E2E DIFF INSPECTOR -->
+      <section class="view-pane" id="view-e2e" role="tabpanel">
+        <article class="panel">
+          <div class="panel-hdr">
+            <div class="panel-title-wrap">
+              <h2 class="panel-title">Baseline vs Candidate E2E Diff Inspector</h2>
+              <span class="panel-sub" id="diffSummaryLine">Select baseline &amp; candidate reports to compare playability and per-song deltas</span>
+            </div>
+            <div class="ctrl-group">
+              <label class="inline-lbl">Base
+                <select id="diffBaseSelect" class="ctrl-select diff-select"></select>
+              </label>
+              <label class="inline-lbl">Cand
+                <select id="diffCandSelect" class="ctrl-select diff-select"></select>
+              </label>
+            </div>
+          </div>
+
+          <div class="delta-bars-grid" id="metricDeltaBars"></div>
+
+          <div class="panel-hdr sub-hdr">
+            <div class="panel-title-wrap">
+              <h3 class="panel-title">Per-Song Diff Breakdown</h3>
+              <span class="panel-sub mono" id="songDiffCounts">--</span>
+            </div>
+            <div class="ctrl-group">
+              <input id="songSearch" type="search" class="ctrl-input" placeholder="Search song key..." />
+              <select id="songSortSelect" class="ctrl-select mono" aria-label="Sort per-song table">
+                <option value="reg">Biggest Regression</option>
+                <option value="gain">Biggest Gain</option>
+                <option value="worst">Worst Absolute E2E</option>
+              </select>
+            </div>
+          </div>
+          <div class="tbl-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Song Key</th>
+                  <th>Baseline E2E</th>
+                  <th>Candidate E2E</th>
+                  <th>Delta (bps)</th>
+                  <th>Primary Driver</th>
+                </tr>
+              </thead>
+              <tbody id="songDiffBody"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <div class="e2e-tables-grid">
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">E2E Scoreboard</h2>
+                <span class="panel-sub">Blind OOD suites isolated by firewall badge</span>
+              </div>
+              <div class="seg-group" id="scoreboardSuiteSeg" role="group">
+                <button type="button" class="seg-btn active" data-sb="id">General-ID</button>
+                <button type="button" class="seg-btn" data-sb="ood">Blind OOD</button>
+              </div>
+            </div>
+            <div class="tbl-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Report</th><th>Suite</th><th>E2E</th><th>Δ bps</th>
+                    <th>evF1@20</th><th>Kind</th><th>Hold</th><th>Jump</th><th>Guard</th>
+                  </tr>
+                </thead>
+                <tbody id="e2eScoreboardBody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">MetaStacker OOF Reports</h2>
+                <span class="panel-sub">experiments/meta/*_oof.json</span>
+              </div>
+            </div>
+            <div class="tbl-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Stacker</th><th>Best Ep</th><th>OOF NLL</th><th>Δ NLL</th><th>Top-1</th><th>Hold</th>
+                  </tr>
+                </thead>
+                <tbody id="metaReportsBody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SLIDE-OVER INSPECTOR DRAWER -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="inspectorDrawer" aria-label="Inspector Drawer">
+    <div class="drawer-hdr">
+      <div>
+        <h2 class="drawer-title" id="drawerTitle">Inspector</h2>
+        <div class="drawer-sub mono" id="drawerSub"></div>
+      </div>
+      <div class="ctrl-group">
+        <button type="button" id="drawerActionBtn" class="ctrl-btn hidden"></button>
+        <button type="button" id="drawerCloseBtn" class="ctrl-btn" aria-label="Close drawer">Close</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <script src="/assets/charts.js"></script>
+  <script src="/assets/views.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

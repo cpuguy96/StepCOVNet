@@ -1,509 +1,411 @@
-"""Disk artifact & telemetry loaders for the StepCOVNet live dashboard."""
+"""Hardware ring buffer, host telemetry, and v2 Mission Control state assembly."""
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import datetime
 import json
 import pathlib
-import re
+import subprocess
+import threading
+import time
 from typing import Any
 
-DEFAULT_DEADLINE_ISO = "2026-12-08T21:28:00-06:00"
-ID_BASELINE_NAME = "wave4_94v_plus2_post_cp0"
-OOD_BASELINE_NAME = "ood_fraxtil_cute_v4_baseline"
-
-_LOG_HEADER_RE = re.compile(
-    r"^LOG:\s*(?P<path>\S+)\s*(?:\(age=(?P<age>\d+)s,\s*eps=(?P<eps>\d+)\))?(?P<stale>.*)$"
-)
-_EP_LINE_RE = re.compile(r"^\[ep\s+(\d+)/(\d+)\]\s*(.*)$")
-
-
-_MILESTONE_CATALOG: tuple[tuple[str, str], ...] = (
-    ("wave4_94v_plus2_post_cp0", "W4 · Session Baseline"),
-    ("ood_fraxtil_cute_v4_baseline", "W4 · Session Baseline"),
-    ("ood_fraxtil_cute_wave15c_kdv9", "W15c · KDv9 Selection"),
-    ("wave16_s1_holdstruct10m", "W16 · Hold-Struct Stage-1"),
-    ("wave17_s1_8m_w17", "W17 · 512d GLA + 8m S1"),
-    ("wave17b_s1_8m_w17", "W17b · Hold-End Handoff"),
-    ("ood_fraxtil_cute_wave17b", "W17b · Hold-End Handoff"),
-    ("wave18_s1_8m_w17", "W18 · Dual-SSL Stage-2"),
-    ("ood_fraxtil_cute_wave18_s2", "W18 · Dual-SSL Stage-2"),
-    ("wave18c_s1_8m_w17", "W18c · Dual-SSL 3072u DDCL"),
-    ("ood_fraxtil_cute_wave18c", "W18c · Dual-SSL 3072u DDCL"),
-    ("wave19b_beatv2", "W19b · Beat Tracker v2"),
-    ("ood_fraxtil_cute_wave19b", "W19b · Beat Tracker v2"),
-    ("wave19d_beatv2", "W19d · Balanced KDv10 + Jitter"),
-    ("ood_fraxtil_cute_wave19d", "W19d · Balanced KDv10 + Jitter"),
-    ("wave20b_beatv3", "W20b · Beat v3 + W18 S1"),
-    ("ood_fraxtil_cute_wave20b", "W20b · Beat v3 + W18 S1"),
-    ("wave20d_beatv3", "W20d · 4-Family KDv10"),
-    ("ood_fraxtil_cute_wave20d", "W20d · 4-Family KDv10"),
-    ("wave21a_beatv3", "W21a · 4-Family KDv11"),
-    ("ood_fraxtil_cute_wave21a_beatv3", "W21a · 4-Family KDv11"),
-    ("wave21b_beatv3", "W21b · Tri-SSL Stage-1 (10m)"),
-    ("ood_fraxtil_cute_wave21b", "W21b · Tri-SSL Stage-1 (10m)"),
-    ("wave22a_pivot12", "W22a · ExpBias + Subslot Pivot"),
-    ("ood_fraxtil_cute_wave22a", "W22a · ExpBias + Subslot Pivot"),
-    ("wave23b_pivot4b_beathmm", "W23b · Beat-HMM Record"),
-    ("ood_fraxtil_cute_wave23b", "W23b · Beat-HMM (OOD HoldF1/KindAcc Record)"),
-    ("wave23h_s1_12mkdv9", "W23h · Eval-SS3 + 12m KDv9"),
-    ("ood_fraxtil_cute_wave23h", "W23h · Eval-SS3 (OOD K4Acc Record)"),
-    ("wave24_final", "W24 · Final 4-Family Eval-SS4"),
-    ("wave24_closeout", "W24 · Final 3-Mode Closeout Champion"),
-    ("ood_fraxtil_cute_wave24", "W24 · Final Blind OOD (Fraxtil Cute)"),
-    ("ood_sweet_arrows_v3_wave24", "W24 · Final Blind OOD (Sweet Arrows v3)"),
+from tools.campaign import (
+    live_dashboard_colab,
+    live_dashboard_e2e,
+    live_dashboard_experiments,
+    live_dashboard_local,
+    live_dashboard_swarm,
 )
 
-
-def human_wave_title(name: str) -> str:
-    """Return a clean, concise human-readable title for an E2E wave."""
-    for prefix, title in _MILESTONE_CATALOG:
-        if name.startswith(prefix):
-            return title
-    s = name
-    for prefix in ("ood_fraxtil_cute_", "ood_sweet_arrows_", "ood_"):
-        if s.startswith(prefix):
-            s = s[len(prefix) :]
-            break
-    m = re.match(r"wave(\d+[a-z]?)[_-]?(.*)", s)
-    if m:
-        w = f"W{m.group(1)}"
-        rest = m.group(2).replace("_", " ").strip()
-        tags = []
-        if "expbias" in rest or "evalss" in rest or "pivot" in rest:
-            tags.append("ExpBias/Eval-SS")
-        if "beathmm" in rest:
-            tags.append("Beat-HMM")
-        if "subslot" in rest:
-            tags.append("Subslot")
-        if "trissl" in rest:
-            tags.append("Tri-SSL")
-        if "kdv12" in rest:
-            tags.append("KDv12")
-        elif "kdv11" in rest:
-            tags.append("KDv11")
-        elif "kdv10" in rest:
-            tags.append("KDv10")
-        if "beatv3" in rest:
-            tags.append("Beat v3")
-        elif "beatv2" in rest:
-            tags.append("Beat v2")
-        if "cal" in rest and not tags:
-            tags.append("Calibration")
-        return f"{w} · {' + '.join(tags)}" if tags else w
-    return s.replace("_", " ")
+DEFAULT_DEADLINE_ISO = ""
+CU_RESERVE_FLOOR = live_dashboard_colab.CU_RESERVE_FLOOR
 
 
-def human_lane_title(run_name: str) -> str:
-    """Return a concise readable title for a Colab training run."""
-    if not run_name or run_name == "idle":
-        return "Idle"
-    s = run_name.lower()
-    stage = "Stage-1" if s.startswith(("s1_", "stage1_")) else "Stage-2"
-    arch = ""
-    for key, lbl in (
-        ("bigla_conformer", "BiGLA-Conformer"),
-        ("unet_deltanet", "UNet-DeltaNet"),
-        ("axial2d", "Axial-2D"),
-        ("conformer", "Conformer"),
-        ("deltanet", "DeltaNet 512d"),
-        ("gla", "GLA 512d"),
-        ("ddcl_attn2", "DDCL-Attn2"),
-        ("ddcl", "DDCL 3072u"),
-        ("itgpt", "ITGPT 512d"),
-    ):
-        if key in s:
-            arch = lbl
-            break
-    feats = []
-    if "evalss" in s:
-        feats.append("Eval-SS + ExpBias")
-    elif "expbias" in s:
-        feats.append("ExpBias + HoldSpan")
-    if "subslot" in s:
-        feats.append("Subslot + Salience")
-    if "tri_ssl" in s:
-        feats.append("Tri-SSL")
-    elif "dual_ssl" in s:
-        feats.append("Dual-SSL")
-    elif "omar_muq" in s:
-        feats.append("OMAR+MuQ")
-    if "kdv12" in s:
-        feats.append("KDv12")
-    elif "kdv11" in s:
-        feats.append("KDv11")
-    elif "kdv9" in s:
-        feats.append("KDv9")
-    parts = [p for p in (stage, arch) if p]
-    head = " ".join(parts)
-    return f"{head} · {' / '.join(feats)}" if feats else head
+class HardwareRingBuffer:
+    """Thread-safe fixed-capacity ring buffer of hardware & burn samples.
+
+    Attributes:
+        maxlen: Maximum number of retained telemetry samples.
+    """
+
+    def __init__(self, maxlen: int = 120) -> None:
+        self.maxlen = max(10, int(maxlen))
+        self._lock = threading.Lock()
+        self._samples: collections.deque[dict[str, Any]] = collections.deque(
+            maxlen=self.maxlen
+        )
+
+    def push(
+        self,
+        *,
+        system: dict[str, Any],
+        cu_balance: float | None = None,
+        eq_per_hr: float | None = None,
+        ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Append one hardware telemetry sample and return the recorded entry.
+
+        Args:
+            system: Snapshot returned by `collect_system_snapshot`.
+            cu_balance: Current Colab compute unit balance, or `None`.
+            eq_per_hr: Swarm token burn rate (eq/hr), or `None`.
+            ts: Optional UNIX timestamp override.
+
+        Returns:
+            Recorded sample dict.
+        """
+        gpu = system.get("gpu") or {}
+        mem = system.get("mem") or {}
+        vram_used_mb = gpu.get("vram_used_mb")
+        avail_mb = mem.get("avail_mb")
+        sample: dict[str, Any] = {
+            "ts": round(time.time() if ts is None else float(ts), 1),
+            "gpu_util": gpu.get("util_pct"),
+            "vram_gib": round(float(vram_used_mb) / 1024.0, 2)
+            if isinstance(vram_used_mb, (int, float))
+            else None,
+            "ram_free_gib": round(float(avail_mb) / 1024.0, 2)
+            if isinstance(avail_mb, (int, float))
+            else None,
+            "cu_balance": round(float(cu_balance), 2)
+            if isinstance(cu_balance, (int, float))
+            else None,
+            "eq_m_per_hr": round(float(eq_per_hr) / 1e6, 2)
+            if isinstance(eq_per_hr, (int, float))
+            else None,
+        }
+        with self._lock:
+            self._samples.append(sample)
+        return sample
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Return a shallow copy of retained hardware time-series samples."""
+        with self._lock:
+            return list(self._samples)
 
 
-def short_wave_label(name: str) -> str:
-    """Turn an experiment directory name into a compact wave label."""
-    s = name
-    for prefix in ("ood_fraxtil_cute_", "ood_sweet_arrows_", "ood_"):
-        if s.startswith(prefix):
-            s = s[len(prefix) :]
-            break
-    if s.startswith("wave4_94v_plus2_post_cp0"):
-        return "W4 base" if s == "wave4_94v_plus2_post_cp0" else "W4 " + s[25:33]
-    if s.startswith("v4_baseline"):
-        return "W4 base"
-    m = re.match(r"wave(\d+[a-z]?)", s)
-    if m:
-        return f"W{m.group(1)}"
-    return s[:14]
-
-
-def extract_run_record(eval_path: pathlib.Path) -> dict[str, Any] | None:
-    """Parse one ``eval_e2e.json`` file into a flat summary dict."""
+def _run_cmd(
+    cmd: list[str], *, timeout: float = 6.0, cwd: pathlib.Path | None = None
+) -> tuple[int, str]:
+    """Run a subprocess safely, returning `(returncode, combined_output)`."""
     try:
-        raw = json.loads(eval_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        res = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return res.returncode, (res.stdout or "") + (
+            ("\n" + res.stderr) if res.stderr else ""
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+
+
+def read_proc_meminfo(
+    meminfo_path: pathlib.Path = pathlib.Path("/proc/meminfo"),
+) -> dict[str, int] | None:
+    """Parse Linux ``/proc/meminfo`` into megabyte totals without spawning subprocesses.
+
+    Args:
+        meminfo_path: Path to `meminfo` file (injectable for tests).
+
+    Returns:
+        Dict with `total_mb`, `used_mb`, `avail_mb`, `swap_total_mb`,
+        `swap_used_mb`, or `None` if unavailable.
+    """
+    if not meminfo_path.is_file():
         return None
-    name = eval_path.parent.name
-    modes = raw.get("modes", {})
-    e2e = modes.get("e2e")
-    if not isinstance(e2e, dict) or "e2e_score" not in e2e:
+    kv: dict[str, int] = {}
+    try:
+        for line in meminfo_path.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].endswith(":") and parts[1].isdigit():
+                kv[parts[0][:-1]] = int(parts[1])
+    except OSError:
         return None
-    n_songs = int(e2e.get("n_songs", raw.get("n_songs", 0)) or 0)
-    n_charts = int(e2e.get("n_charts", raw.get("n_charts", 0)) or 0)
-    is_ood = name.startswith("ood_")
-    is_extra_ood = is_ood and not name.startswith("ood_fraxtil_cute_")
-    if not is_ood and n_songs < 35:
+    if "MemTotal" not in kv:
         return None
-    if is_ood and n_songs < 10:
-        return None
-    if "speed2_" in name:
-        return None
-    mtime = eval_path.stat().st_mtime
-    started = str(raw.get("started_utc") or "")
+    total_kb = kv["MemTotal"]
+    avail_kb = kv.get("MemAvailable", kv.get("MemFree", 0))
+    swap_total_kb = kv.get("SwapTotal", 0)
+    swap_free_kb = kv.get("SwapFree", 0)
     return {
-        "name": name,
-        "title": human_wave_title(name),
-        "label": short_wave_label(name),
-        "is_ood": is_ood,
-        "is_extra_ood": is_extra_ood,
-        "started_utc": started,
-        "mtime": mtime,
-        "n_songs": n_songs,
-        "n_charts": n_charts,
-        "e2e_score": float(e2e.get("e2e_score", 0.0)),
-        "ev_f1_20ms": float(e2e.get("ev_f1_20ms", 0.0)),
-        "ev_f1_50ms": float(e2e.get("ev_f1_50ms", 0.0)),
-        "matched_note_kind_acc": float(e2e.get("matched_note_kind_acc", 0.0)),
-        "matched_hold_f1": float(e2e.get("matched_hold_f1", 0.0)),
-        "matched_jump_f1": float(e2e.get("matched_jump_f1", 0.0)),
-        "matched_k4_arrow_acc": float(e2e.get("matched_k4_arrow_acc", 0.0)),
-        "density_cal": float(e2e.get("density_cal", 0.0)),
-        "density_ratio": float(e2e.get("density_ratio", 0.0)),
-        "style_match": float(e2e.get("style_match", 0.0)),
-        "arrow_dist_match": float(e2e.get("arrow_dist_match", 0.0)),
-        "note_kind_dist_match": float(e2e.get("note_kind_dist_match", 0.0)),
-        "sec_per_chart": float(e2e.get("sec_per_chart", 0.0)),
-        "n_violations": int(e2e.get("n_violations", 0)),
-        "sm_tick_collisions": int(e2e.get("sm_tick_collisions", 0)),
-        "pack_monotonicity_rate": float(e2e.get("pack_monotonicity_rate", 1.0)),
-        "guardrails_pass": bool(e2e.get("guardrails_pass", False)),
+        "total_mb": total_kb // 1024,
+        "avail_mb": avail_kb // 1024,
+        "used_mb": max(0, total_kb - avail_kb) // 1024,
+        "swap_total_mb": swap_total_kb // 1024,
+        "swap_used_mb": max(0, swap_total_kb - swap_free_kb) // 1024,
     }
 
 
-def load_e2e_runs(
-    repo_root: pathlib.Path,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Scan ``experiments/e2e/*/eval_e2e.json`` -> ``(id_runs, ood_runs, extra_ood_runs)``."""
-    e2e_root = repo_root / "experiments" / "e2e"
-    id_runs: list[dict[str, Any]] = []
-    ood_runs: list[dict[str, Any]] = []
-    extra_ood_runs: list[dict[str, Any]] = []
-    if not e2e_root.is_dir():
-        return id_runs, ood_runs, extra_ood_runs
-    for eval_path in e2e_root.glob("*/eval_e2e.json"):
-        rec = extract_run_record(eval_path)
-        if rec is None:
-            continue
-        if rec["is_extra_ood"]:
-            extra_ood_runs.append(rec)
-        elif rec["is_ood"]:
-            ood_runs.append(rec)
-        else:
-            id_runs.append(rec)
+def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Collect live GPU, host RAM, locks, processes, and git status telemetry.
 
-    def _sort_key(r: dict[str, Any]) -> tuple[str, float]:
-        return (str(r["started_utc"] or ""), float(r["mtime"]))
+    Args:
+        repo_root: Repository root directory.
 
-    id_runs.sort(key=_sort_key)
-    ood_runs.sort(key=_sort_key)
-    extra_ood_runs.sort(key=_sort_key)
-    return id_runs, ood_runs, extra_ood_runs
+    Returns:
+        Dict containing `gpu`, `mem`, `locks`, `active_procs`, and `git`.
+    """
+    sys_info: dict[str, Any] = {
+        "gpu": None,
+        "mem": read_proc_meminfo(),
+        "locks": [],
+        "active_procs": [],
+        "git": {},
+    }
+
+    rc_gpu, out_gpu = _run_cmd(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+            "--format=csv,noheader,nounits",
+        ],
+        timeout=4.0,
+    )
+    if rc_gpu == 0 and out_gpu.strip():
+        parts = [x.strip() for x in out_gpu.strip().splitlines()[0].split(",")]
+        if len(parts) >= 5:
+            with contextlib.suppress(ValueError):
+                gpu_obj: dict[str, Any] = {
+                    "name": parts[0],
+                    "util_pct": float(parts[1]),
+                    "vram_used_mb": float(parts[2]),
+                    "vram_total_mb": float(parts[3]),
+                    "temp_c": float(parts[4]),
+                }
+                if len(parts) >= 6:
+                    with contextlib.suppress(ValueError):
+                        gpu_obj["power_w"] = float(parts[5])
+                sys_info["gpu"] = gpu_obj
+
+    rc_lk, out_lk = _run_cmd(["lslocks", "-n", "-o", "COMMAND,PID,PATH"], timeout=3.0)
+    if rc_lk == 0:
+        for line in out_lk.splitlines():
+            if "stepcovnet" in line.lower():
+                sys_info["locks"].append(line.strip())
+
+    rc_ps, out_ps = _run_cmd(["ps", "-eo", "pid,pcpu,pmem,etime,args"], timeout=3.0)
+    if rc_ps == 0:
+        for line in out_ps.splitlines():
+            low = line.lower()
+            if (
+                "stepcovnet" in low
+                and "live_dashboard" not in low
+                and "ps -eo" not in low
+            ):
+                sys_info["active_procs"].append(line.strip()[:180])
+                if len(sys_info["active_procs"]) >= 8:
+                    break
+
+    rc_h, out_h = _run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo_root)
+    rc_b, out_b = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)
+    rc_a, out_a = _run_cmd(
+        ["git", "rev-list", "--count", "origin/master..HEAD"], cwd=repo_root
+    )
+    rc_s, out_s = _run_cmd(["git", "status", "--porcelain"], cwd=repo_root)
+    rc_g, out_g = _run_cmd(["git", "log", "--oneline", "-n", "16"], cwd=repo_root)
+    dirty_count = (
+        len([ln for ln in out_s.splitlines() if ln.strip()]) if rc_s == 0 else 0
+    )
+    sys_info["git"] = {
+        "head": out_h.strip() if rc_h == 0 else "unknown",
+        "branch": out_b.strip() if rc_b == 0 else "",
+        "ahead_of_origin": int(out_a.strip())
+        if rc_a == 0 and out_a.strip().isdigit()
+        else None,
+        "dirty_count": dirty_count,
+        "recent_commits": out_g.strip().splitlines() if rc_g == 0 else [],
+    }
+    return sys_info
 
 
 def load_burn(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Load latest swarm burn telemetry from ``_tmp/latest_burn.json``."""
+    """Load swarm token burn telemetry from ``_tmp/latest_burn.json``."""
     p = repo_root / "_tmp" / "latest_burn.json"
     if not p.is_file():
         return {}
     try:
-        raw = json.loads(p.read_text(encoding="utf-8"))
-        totals = raw.get("totals", {})
+        raw = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+        if not isinstance(raw, dict):
+            return {}
+        raw_totals = raw.get("totals")
+        totals: dict[str, Any] = raw_totals if isinstance(raw_totals, dict) else {}
         return {
+            **raw,
             "until_utc": raw.get("until_utc", ""),
-            "calls_per_hr": float(totals.get("calls_per_hr", 0.0)),
-            "eq_per_hr": float(totals.get("eq_per_hr", 0.0)),
-            "cache_hit_pct": float(totals.get("cache_hit_pct", 0.0)),
+            "calls_per_hr": float(totals.get("calls_per_hr", 0.0) or 0.0),
+            "eq_per_hr": float(totals.get("eq_per_hr", 0.0) or 0.0),
+            "cache_hit_pct": float(totals.get("cache_hit_pct", 0.0) or 0.0),
             "warnings": list(raw.get("warnings", [])),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return {}
 
 
-def load_meta_latest(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Load the most recent entry from ``_tmp/meta_history.jsonl``."""
+def load_meta_history(
+    repo_root: pathlib.Path, *, limit: int = 20
+) -> list[dict[str, Any]]:
+    """Load recent entries from ``_tmp/meta_history.jsonl``."""
     p = repo_root / "_tmp" / "meta_history.jsonl"
+    if not p.is_file():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return []
+    for raw in lines[-limit:]:
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def load_axis_owners(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Load ``_tmp/axis_owners.json`` if present."""
+    p = repo_root / "_tmp" / "axis_owners.json"
     if not p.is_file():
         return {}
     try:
-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if not lines:
-            return {}
-        return json.loads(lines[-1])
+        raw = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+        return raw if isinstance(raw, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
-
-
-def parse_colab_probe(stdout: str) -> list[dict[str, Any]]:
-    """Parse ``scripts/colab_probe.sh`` output into per-tier lane dicts."""
-    lanes: list[dict[str, Any]] = []
-    current_tier: str | None = None
-    buf: list[str] = []
-
-    def _flush() -> None:
-        if current_tier is None:
-            return
-        run_name = "idle"
-        age_sec: int | None = None
-        eps_done = 0
-        eps_total: int | None = None
-        stale = False
-        last_ep = ""
-        exited = False
-        for line in buf:
-            s = line.strip()
-            m_hdr = _LOG_HEADER_RE.match(s)
-            if m_hdr:
-                parts = pathlib.Path(m_hdr.group("path")).parts
-                if len(parts) >= 2:
-                    run_name = parts[-2]
-                if m_hdr.group("age") is not None:
-                    age_sec = int(m_hdr.group("age"))
-                if m_hdr.group("eps") is not None:
-                    eps_done = int(m_hdr.group("eps"))
-                stale = "STALE-LOG-WARN" in (m_hdr.group("stale") or "")
-            m_ep = _EP_LINE_RE.match(s)
-            if m_ep:
-                eps_done = max(eps_done, int(m_ep.group(1)))
-                eps_total = int(m_ep.group(2))
-                last_ep = s
-            if "Training exit code:" in s:
-                exited = True
-                last_ep = s
-        status = (
-            "done"
-            if exited
-            else ("stale" if stale else ("running" if run_name != "idle" else "idle"))
-        )
-        val_loss = ""
-        m_vl = re.search(r"val_loss=([0-9.]+)", last_ep)
-        if m_vl:
-            val_loss = f"val_loss {m_vl.group(1)}"
-        m_f1 = re.search(r"val_slot_f1=([0-9.]+)", last_ep)
-        if m_f1:
-            val_loss = f"{val_loss} · F1 {m_f1.group(1)}".strip(" ·")
-        m_sec = re.search(r"gpu=([0-9.]+)s", last_ep)
-        speed = f"{float(m_sec.group(1)):.0f}s/ep" if m_sec else ""
-        summary_bits = [b for b in (val_loss, speed) if b]
-        lanes.append(
-            {
-                "tier": current_tier.upper(),
-                "run_name": run_name,
-                "title": human_lane_title(run_name),
-                "status": status,
-                "age_sec": age_sec,
-                "eps_done": eps_done,
-                "eps_total": eps_total,
-                "summary": " · ".join(summary_bits)
-                if summary_bits
-                else ("Completed" if exited else "Idle / retired"),
-                "last_ep": last_ep,
-            }
-        )
-
-    for raw_line in stdout.splitlines():
-        m_sec = re.match(r"^===\s*(\w+)\s*===$", raw_line.strip())
-        if m_sec:
-            _flush()
-            current_tier = m_sec.group(1)
-            buf = []
-        else:
-            buf.append(raw_line)
-    _flush()
-    return lanes
-
-
-def _extract_milestones(runs: list[dict[str, Any]], suite: str) -> list[dict[str, Any]]:
-    """Return chronological runs setting new high-water marks in E2E or Hold F1."""
-    out: list[dict[str, Any]] = []
-    best_e2e = -1.0
-    best_hold = -1.0
-    for idx, r in enumerate(runs):
-        e2e = float(r["e2e_score"])
-        hold = float(r["matched_hold_f1"])
-        is_base = idx == 0
-        e2e_gain = e2e - best_e2e if best_e2e >= 0 else 0.0
-        hold_gain = hold - best_hold if best_hold >= 0 else 0.0
-        if is_base or e2e_gain >= 0.0005 or hold_gain >= 0.015:
-            reasons = []
-            if is_base:
-                reasons.append("Baseline")
-            else:
-                if e2e_gain >= 0.0005:
-                    reasons.append(f"E2E +{round(e2e_gain * 10000)} bps")
-                if hold_gain >= 0.015:
-                    reasons.append(f"Hold +{(hold_gain * 100):.1f} pp")
-            best_e2e = max(best_e2e, e2e)
-            best_hold = max(best_hold, hold)
-            out.append(
-                {
-                    "suite": suite,
-                    "name": r["name"],
-                    "title": r["title"],
-                    "label": r["label"],
-                    "started_utc": r["started_utc"],
-                    "mtime": r["mtime"],
-                    "e2e_score": e2e,
-                    "matched_hold_f1": hold,
-                    "matched_note_kind_acc": float(r["matched_note_kind_acc"]),
-                    "reason": " · ".join(reasons),
-                }
-            )
-    return out
 
 
 def build_state_payload(
     repo_root: pathlib.Path,
     *,
-    deadline_iso: str,
+    deadline_iso: str = DEFAULT_DEADLINE_ISO,
     lanes: list[dict[str, Any]] | None = None,
     lanes_updated_utc: str = "",
+    swarm_dir: pathlib.Path | None = None,
+    colab: dict[str, Any] | None = None,
+    system: dict[str, Any] | None = None,
+    hw_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Assemble live JSON payload from disk artifacts and Colab probe snapshot."""
-    id_runs, ood_runs, extra_ood_runs = load_e2e_runs(repo_root)
-    id_base = next(
-        (r for r in id_runs if r["name"] == ID_BASELINE_NAME),
-        id_runs[0] if id_runs else None,
-    )
-    ood_base = next(
-        (r for r in ood_runs if r["name"] == OOD_BASELINE_NAME),
-        ood_runs[0] if ood_runs else None,
-    )
-    id_latest = id_runs[-1] if id_runs else None
-    ood_latest = ood_runs[-1] if ood_runs else None
+    """Assemble the complete v2 Mission Control JSON snapshot (100% repo-generic).
 
-    milestones = sorted(
-        _extract_milestones(ood_runs, "OOD") + _extract_milestones(id_runs, "ID"),
-        key=lambda m: (m["started_utc"] or "", m["mtime"]),
+    Args:
+        repo_root: Repository root directory.
+        deadline_iso: Optional campaign deadline ISO timestamp.
+        lanes: Optional legacy `parse_colab_probe` lane list.
+        lanes_updated_utc: Optional legacy probe timestamp.
+        swarm_dir: Resolved active swarm directory, or `None`.
+        colab: Live Colab probe snapshot dict.
+        system: Live system snapshot dict.
+        hw_history: Hardware ring buffer sample list.
+
+    Returns:
+        JSON-serializable state dictionary served by `GET /api/state`.
+    """
+    sys_snap = system if system is not None else collect_system_snapshot(repo_root)
+    colab_snap = (
+        colab
+        if colab is not None
+        else {
+            "updated_utc": lanes_updated_utc,
+            "status": "idle",
+            "cu_balance": None,
+            "cu_rate": None,
+            "cu_floor": CU_RESERVE_FLOOR,
+            "active_assignments": None,
+            "sessions": [],
+            "probe_lanes": list(lanes or []),
+            "error": None,
+        }
     )
+    gpu_name = str((sys_snap.get("gpu") or {}).get("name") or "Local GPU")
+    local_runs = live_dashboard_local.collect_local_runs(repo_root, gpu_name=gpu_name)
+    local_activity = live_dashboard_local.detect_local_active_job(
+        repo_root,
+        gpu_info=sys_snap.get("gpu"),
+        locks=sys_snap.get("locks"),
+        local_runs=local_runs,
+    )
+    compute_lanes, active_lane_kinds = live_dashboard_colab.build_compute_lanes(
+        colab=colab_snap,
+        local_runs=local_runs,
+        local_activity=local_activity,
+        system=sys_snap,
+    )
+
+    remote_runs: list[dict[str, Any]] = []
+    for sess in colab_snap.get("sessions", []):
+        for r in sess.get("runs") or []:
+            remote_runs.append({k: v for k, v in r.items() if k != "raw_tail"})
+    slim_local = [{k: v for k, v in r.items() if k != "raw_tail"} for r in local_runs]
+    training_runs = remote_runs + slim_local
+    slim_colab = {
+        **colab_snap,
+        "sessions": [
+            {k: v for k, v in s.items() if k != "runs"}
+            for s in colab_snap.get("sessions", [])
+        ],
+    }
+
+    e2e_bundle = live_dashboard_e2e.load_e2e_reports(repo_root)
+    meta_reports = live_dashboard_e2e.load_meta_reports(repo_root)
     burn = load_burn(repo_root)
-    meta = load_meta_latest(repo_root)
-    axis_latest = meta.get("axis_latest", {}) if isinstance(meta, dict) else {}
-
-    upstream_and_hw = [
-        {
-            "name": "Stage-1 Ensemble BCE",
-            "base": 0.10446,
-            "now": 0.10364,
-            "min": 0.0,
-            "max": 0.15,
-            "invert": True,
-            "unit": "nll5",
-        },
-        {
-            "name": "Stage-1 24th-Note F1",
-            "base": 0.5624,
-            "now": 0.6285,
-            "min": 0.0,
-            "max": 1.0,
-            "invert": False,
-            "unit": "pct",
-        },
-        {
-            "name": "Stage-2 MetaStacker NLL",
-            "base": 0.80765,
-            "now": 0.80450,
-            "min": 0.0,
-            "max": 1.0,
-            "invert": True,
-            "unit": "nll5",
-        },
-        {
-            "name": "Stage-1 GPU Speed",
-            "base": 184.1,
-            "now": float(axis_latest.get("train_gpu_stage1_steady_s_ep", 34.2)),
-            "min": 0.0,
-            "max": 200.0,
-            "invert": True,
-            "unit": "sec",
-        },
-        {
-            "name": "Stage-2 TPU Speed",
-            "base": 98.8,
-            "now": float(axis_latest.get("train_tpu_stage2_steady_s_ep", 40.9)),
-            "min": 0.0,
-            "max": 110.0,
-            "invert": True,
-            "unit": "sec",
-        },
-        {
-            "name": "Stage-2 GPU Speed",
-            "base": 64.7,
-            "now": float(axis_latest.get("train_gpu_stage2_steady_s_ep", 57.1)),
-            "min": 0.0,
-            "max": 75.0,
-            "invert": True,
-            "unit": "sec",
-        },
-        {
-            "name": "Swarm Token Burn",
-            "base": 13.3,
-            "now": round(float(burn.get("eq_per_hr", 2_640_000.0)) / 1e6, 2),
-            "min": 0.0,
-            "max": 15.0,
-            "invert": True,
-            "unit": "meq",
-        },
-    ]
+    meta_hist = load_meta_history(repo_root)
+    axis_owners = load_axis_owners(repo_root)
+    swarm = live_dashboard_swarm.collect_swarm_state(
+        swarm_dir, burn, active_lane_kinds=active_lane_kinds
+    )
+    exp_log = live_dashboard_experiments.parse_experiment_log(repo_root)
+    pipeline_stages = live_dashboard_experiments.derive_pipeline_stages(
+        training_runs=training_runs,
+        e2e_reports=e2e_bundle["id_reports"],
+        meta_reports=meta_reports,
+        exp_log=exp_log,
+        swarm=swarm,
+        recent_commits=list((sys_snap.get("git") or {}).get("recent_commits") or []),
+    )
+    experiments = live_dashboard_experiments.build_experiment_explorer(
+        training_runs=training_runs,
+        e2e_bundle=e2e_bundle,
+        exp_log=exp_log,
+        swarm=swarm,
+    )
 
     return {
+        "schema_version": 2,
         "server_utc": datetime.datetime.now(datetime.UTC).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
+        "server_ts": round(time.time(), 2),
         "deadline_iso": deadline_iso,
-        "id_baseline": id_base,
-        "id_latest": id_latest,
-        "ood_baseline": ood_base,
-        "ood_latest": ood_latest,
-        "id_runs": id_runs,
-        "ood_runs": ood_runs,
-        "extra_ood_runs": extra_ood_runs,
-        "milestones": milestones,
+        "repo_name": repo_root.resolve().name,
+        "system": sys_snap,
+        "hw_history": list(hw_history or []),
+        "colab": slim_colab,
+        "compute_lanes": compute_lanes,
+        "local_activity": local_activity,
+        "training_runs": training_runs,
+        "e2e": e2e_bundle,
+        "meta_reports": meta_reports,
+        "swarm": swarm,
+        "pipeline_stages": pipeline_stages,
+        "experiment_log": exp_log,
+        "experiments": experiments,
         "burn": burn,
-        "meta": {
-            "ts_utc": meta.get("ts_utc", ""),
-            "meta_warnings": meta.get("meta_warnings", []),
-            "top3_roi_axes": meta.get("top3_roi_axes", []),
-        },
-        "lanes": list(lanes or []),
-        "lanes_updated_utc": lanes_updated_utc,
-        "upstream_and_hw": upstream_and_hw,
+        "axis_owners": axis_owners,
+        "meta_history": meta_hist,
+        "id_runs": e2e_bundle["trajectory"],
+        "ood_runs": e2e_bundle["ood_reports"],
+        "lanes": list(lanes or colab_snap.get("probe_lanes") or []),
+        "lanes_updated_utc": lanes_updated_utc
+        or str(colab_snap.get("updated_utc") or ""),
     }

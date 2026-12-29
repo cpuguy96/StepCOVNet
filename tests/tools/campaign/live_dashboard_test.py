@@ -2,360 +2,486 @@ from __future__ import annotations
 
 import json
 import pathlib
+import subprocess
 import tempfile
+import threading
 import unittest
+from http import server as http_server
+from unittest import mock
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
-from tools.campaign.live_dashboard_data import (
-    build_state_payload,
-    extract_run_record,
-    human_lane_title,
-    human_wave_title,
-    parse_colab_probe,
+from tools.campaign import (
+    live_dashboard,
+    live_dashboard_data,
+    live_dashboard_js,
+    live_dashboard_ui,
 )
-from tools.campaign.live_dashboard_ui import render_dashboard_html
 
 
-class LiveDashboardTest(unittest.TestCase):
-    def test_render_html_defaults_to_honest_zero_based_scale(self) -> None:
-        html = render_dashboard_html()
-        self.assertIn("StepCOVNet Live Dashboard", html)
-        self.assertIn('chartScaleMode = "honest"', html)
-        self.assertIn("True Zero-Based Scale", html)
-        self.assertIn("↑ Higher is better", html)
-        self.assertIn("↓ Lower better", html)
-
-    def test_parse_colab_probe_extracts_active_and_idle_lanes(self) -> None:
-        sample = """=== l4 ===
-LOG: /content/runs/k4_ddcl_mert_3072u_expbias_evalss_kdv12_s777_l4/train.log (age=12s, eps=52)
-[ep 052/052] tr_ce=0.75 val_loss=0.8980 (57.2s gpu=57.2s)
-[remote] Training exit code: 0
-=== t4 ===
-(t4 exec failed/timed out)
-"""
-        lanes = parse_colab_probe(sample)
-        self.assertEqual(len(lanes), 2)
-        self.assertEqual(lanes[0]["tier"], "L4")
-        self.assertEqual(lanes[0]["status"], "done")
-        self.assertEqual(lanes[0]["eps_done"], 52)
-        self.assertEqual(lanes[0]["eps_total"], 52)
-        self.assertEqual(lanes[1]["tier"], "T4")
-        self.assertEqual(lanes[1]["status"], "idle")
-
-    def test_build_state_payload_and_extract_run_record(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            e2e_dir = root / "experiments" / "e2e"
-            id_dir = e2e_dir / "wave4_94v_plus2_post_cp0"
-            ood_dir = e2e_dir / "ood_fraxtil_cute_v4_baseline"
-            id_dir.mkdir(parents=True)
-            ood_dir.mkdir(parents=True)
-
-            id_payload = {
-                "started_utc": "2026-12-07T00:00:00Z",
+def _write_fixture_workspace(root: pathlib.Path, swarm_dir: pathlib.Path) -> None:
+    # Real E2E JSONs with per_song
+    base_e2e = root / "experiments" / "e2e" / "baseline_head" / "e2e_id_mg.json"
+    base_e2e.parent.mkdir(parents=True)
+    base_e2e.write_text(
+        json.dumps(
+            {
+                "run_name": "baseline_head",
+                "started_utc": "2026-12-28T08:00:00Z",
                 "modes": {
                     "e2e": {
-                        "n_songs": 40,
-                        "n_charts": 104,
-                        "e2e_score": 0.9022,
+                        "n_songs": 20,
+                        "n_charts": 40,
+                        "e2e_score": 0.9000,
                         "ev_f1_20ms": 0.8500,
-                        "matched_hold_f1": 0.2584,
-                        "matched_note_kind_acc": 0.7400,
+                        "matched_note_kind_acc": 0.7700,
                         "guardrails_pass": True,
+                        "per_song": {
+                            "pack/s1": {"e2e_score": 0.88, "ev_f1_20ms": 0.84},
+                            "pack/s2": {"e2e_score": 0.92, "ev_f1_20ms": 0.89},
+                        },
                     }
                 },
             }
-            ood_payload = {
-                "started_utc": "2026-12-07T00:05:00Z",
+        ),
+        encoding="utf-8",
+    )
+    cand_e2e = root / "_tmp" / "e2e_cand_id_mg.json"
+    cand_e2e.parent.mkdir(parents=True)
+    cand_e2e.write_text(
+        json.dumps(
+            {
+                "run_name": "cand_id_mg",
+                "started_utc": "2026-12-28T09:00:00Z",
                 "modes": {
                     "e2e": {
-                        "n_songs": 18,
-                        "n_charts": 90,
-                        "e2e_score": 0.8870,
-                        "ev_f1_20ms": 0.7978,
-                        "matched_hold_f1": 0.3062,
-                        "matched_note_kind_acc": 0.7935,
+                        "n_songs": 20,
+                        "n_charts": 40,
+                        "e2e_score": 0.9060,
+                        "ev_f1_20ms": 0.8580,
+                        "matched_note_kind_acc": 0.7800,
                         "guardrails_pass": True,
+                        "per_song": {
+                            "pack/s1": {"e2e_score": 0.90, "ev_f1_20ms": 0.86},
+                            "pack/s2": {"e2e_score": 0.91, "ev_f1_20ms": 0.88},
+                        },
                     }
                 },
             }
-            (id_dir / "eval_e2e.json").write_text(
-                json.dumps(id_payload), encoding="utf-8"
-            )
-            (ood_dir / "eval_e2e.json").write_text(
-                json.dumps(ood_payload), encoding="utf-8"
-            )
+        ),
+        encoding="utf-8",
+    )
 
-            rec = extract_run_record(id_dir / "eval_e2e.json")
-            self.assertIsNotNone(rec)
-            assert rec is not None
-            self.assertEqual(rec["title"], "W4 · Session Baseline")
+    # Local training log with overtraining tail
+    s2a_lines = [
+        f"[ep {i:03d}/010] tr_ce={0.5 - i * 0.03:.4f} val_nll={0.42 - i * 0.015 if i <= 3 else 0.375 + (i - 3) * 0.015:.4f} gpu=35.0s"
+        for i in range(1, 11)
+    ]
+    (root / "_tmp" / "stage2a_test.log").write_text(
+        "\n".join(s2a_lines) + "\n", encoding="utf-8"
+    )
+    (root / "_tmp" / "latest_burn.json").write_text(
+        json.dumps(
+            {
+                "until_utc": "2026-12-28T10:00:00Z",
+                "totals": {
+                    "calls_per_hr": 50,
+                    "eq_per_hr": 2_500_000,
+                    "cache_hit_pct": 88.5,
+                },
+                "by_agent": {"coordinator": {"ctx_tokens": 40000}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "_tmp" / "meta_history.jsonl").write_text(
+        '{"ts_utc":"2026-12-28T10:00:00Z"}\n{bad\n', encoding="utf-8"
+    )
+    (root / "_tmp" / "axis_owners.json").write_text(
+        '{"stage1":"lane-gpu"}', encoding="utf-8"
+    )
 
-            extra_ood_dir = e2e_dir / "ood_sweet_arrows_v3_wave24_closeout_champion"
-            extra_ood_dir.mkdir(parents=True)
-            (extra_ood_dir / "eval_e2e.json").write_text(
-                json.dumps(ood_payload), encoding="utf-8"
-            )
+    # Swarm fixture
+    swarm_dir.mkdir(parents=True)
+    (swarm_dir / "plan.json").write_text(
+        json.dumps({"goal": {"title": "Test Mission"}, "tasks": {"lane-gpu": "Train"}}),
+        encoding="utf-8",
+    )
+    (swarm_dir / "members.json").write_text(
+        json.dumps(
+            {
+                "title": "Test Swarm",
+                "members": {
+                    "coordinator": {"role": "coordinator", "wake_mode": "working"},
+                    "lane-gpu": {"role": "worker", "wake_mode": "mentions"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (swarm_dir / "board.jsonl").write_text(
+        json.dumps({"seq": 1, "agent": "lane-gpu", "text": "[done] Stage-1 +10b"})
+        + "\n",
+        encoding="utf-8",
+    )
 
-            state = build_state_payload(root, deadline_iso="2026-12-08T21:28:00-06:00")
-            self.assertEqual(len(state["id_runs"]), 1)
-            self.assertEqual(len(state["ood_runs"]), 1)
-            self.assertEqual(len(state["extra_ood_runs"]), 1)
-            self.assertEqual(
-                state["ood_latest"]["name"], "ood_fraxtil_cute_v4_baseline"
-            )
-            self.assertEqual(len(state["milestones"]), 2)
-            self.assertIn("Beat-HMM", human_wave_title("wave23b_pivot4b_beathmm_t050"))
-            self.assertIn("DDCL 3072u", human_lane_title("k4_ddcl_mert_3072u_kdv12"))
 
-    def test_live_dashboard_data_helpers_branches(self) -> None:
-        from tools.campaign import live_dashboard_data as ldd
-
-        self.assertIn(
-            "Subslot", human_wave_title("wave99_expbias_subslot_trissl_kdv11_beatv3")
+class LiveDashboardDataAndUiTest(unittest.TestCase):
+    def test_ring_buffer_meminfo_and_loaders(self) -> None:
+        ring = live_dashboard_data.HardwareRingBuffer(maxlen=10)
+        sample = ring.push(
+            system={
+                "gpu": {"util_pct": 75.0, "vram_used_mb": 4096.0},
+                "mem": {"avail_mb": 8192},
+            },
+            cu_balance=210.5,
+            eq_per_hr=3_200_000.0,
+            ts=100.0,
         )
-        self.assertIn("KDv10", human_wave_title("ood_wave10_kdv10_beatv2"))
-        self.assertIn("Calibration", human_wave_title("wave11_cal"))
-        self.assertEqual(human_wave_title("custom_wave"), "custom wave")
-        self.assertEqual(human_lane_title("idle"), "Idle")
-        self.assertIn(
-            "ExpBias + HoldSpan",
-            human_lane_title("s1_gla_expbias_subslot_tri_ssl_kdv11"),
-        )
-        self.assertIn("Dual-SSL", human_lane_title("k4_deltanet_dual_ssl_kdv9"))
-        self.assertIn("OMAR+MuQ", human_lane_title("k4_itgpt_omar_muq"))
-        self.assertEqual(ldd.short_wave_label("v4_baseline"), "W4 base")
-        self.assertEqual(
-            ldd.short_wave_label("custom_experiment_name"), "custom_experim"
-        )
+        self.assertEqual(sample["vram_gib"], 4.0)
+        self.assertEqual(sample["ram_free_gib"], 8.0)
+        self.assertEqual(sample["cu_balance"], 210.5)
+        self.assertEqual(sample["eq_m_per_hr"], 3.2)
+        self.assertEqual(len(ring.snapshot()), 1)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            e2e = root / "experiments" / "e2e"
-            (e2e / "bad_json").mkdir(parents=True)
-            (e2e / "bad_json" / "eval_e2e.json").write_text("{bad", encoding="utf-8")
-            (e2e / "no_score").mkdir(parents=True)
-            (e2e / "no_score" / "eval_e2e.json").write_text(
-                '{"modes":{}}', encoding="utf-8"
+            self.assertIsNone(live_dashboard_data.read_proc_meminfo(root / "missing"))
+            mem_f = root / "meminfo"
+            mem_f.write_text(
+                "MalformedLine\n"
+                "MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n"
+                "SwapTotal:       2048000 kB\nSwapFree:        1024000 kB\n",
+                encoding="utf-8",
             )
-            (e2e / "small_id").mkdir(parents=True)
-            (e2e / "small_id" / "eval_e2e.json").write_text(
-                '{"modes":{"e2e":{"e2e_score":0.5,"n_songs":5}}}', encoding="utf-8"
-            )
-            (e2e / "ood_small").mkdir(parents=True)
-            (e2e / "ood_small" / "eval_e2e.json").write_text(
-                '{"modes":{"e2e":{"e2e_score":0.5,"n_songs":2}}}', encoding="utf-8"
-            )
-            (e2e / "speed2_run").mkdir(parents=True)
-            (e2e / "speed2_run" / "eval_e2e.json").write_text(
-                '{"modes":{"e2e":{"e2e_score":0.5,"n_songs":40}}}', encoding="utf-8"
-            )
-            self.assertEqual(ldd.load_e2e_runs(root), ([], [], []))
+            parsed = live_dashboard_data.read_proc_meminfo(mem_f)
+            assert parsed is not None
+            self.assertEqual(parsed["total_mb"], 16000)
+            self.assertEqual(parsed["avail_mb"], 8000)
+            self.assertEqual(parsed["swap_used_mb"], 1000)
 
-            burn_p = root / "_tmp" / "latest_burn.json"
-            burn_p.parent.mkdir(parents=True)
-            burn_p.write_text('{"totals":{"eq_per_hr":10}}', encoding="utf-8")
-            self.assertEqual(ldd.load_burn(root)["eq_per_hr"], 10.0)
-            burn_p.write_text("{bad", encoding="utf-8")
-            self.assertEqual(ldd.load_burn(root), {})
-
-            meta_p = root / "_tmp" / "meta_history.jsonl"
-            meta_p.write_text("\n\n", encoding="utf-8")
-            self.assertEqual(ldd.load_meta_latest(root), {})
-            meta_p.write_text('{"x":1}\n', encoding="utf-8")
-            self.assertEqual(ldd.load_meta_latest(root), {"x": 1})
-            meta_p.write_text("{bad\n", encoding="utf-8")
-            self.assertEqual(ldd.load_meta_latest(root), {})
-
-            probe = (
-                "header line before section\n"
-                "=== l4 ===\n"
-                "LOG: /c/r/run_x/train.log (age=5s, eps=2) [STALE-LOG-WARN]\n"
-                "[ep 003/010] val_loss=0.8 val_slot_f1=0.9 gpu=12.0s\n"
-            )
-            lanes = parse_colab_probe(probe)
-            self.assertEqual(lanes[0]["status"], "stale")
-            self.assertIn("F1 0.9", lanes[0]["summary"])
-            self.assertIn("12s/ep", lanes[0]["summary"])
-
-            state = build_state_payload(root, deadline_iso="2026-12-08T21:28:00-06:00")
-            self.assertEqual(state["id_runs"], [])
-            # Trigger milestones with both E2E and Hold gains.
-            ms = ldd._extract_milestones(
-                [
-                    {
-                        "name": "w1",
-                        "title": "W1",
-                        "e2e_score": 0.5,
-                        "matched_hold_f1": 0.2,
-                        "label": "W1",
-                        "started_utc": "",
-                        "mtime": 0.0,
-                        "ev_f1_20ms": 0.5,
-                        "matched_note_kind_acc": 0.5,
-                    },
-                    {
-                        "name": "w2",
-                        "title": "W2",
-                        "e2e_score": 0.55,
-                        "matched_hold_f1": 0.25,
-                        "label": "W2",
-                        "started_utc": "",
-                        "mtime": 1.0,
-                        "ev_f1_20ms": 0.5,
-                        "matched_note_kind_acc": 0.5,
-                    },
-                    {
-                        "name": "w3",
-                        "title": "W3",
-                        "e2e_score": 0.55,
-                        "matched_hold_f1": 0.25,
-                        "label": "W3",
-                        "started_utc": "",
-                        "mtime": 2.0,
-                        "ev_f1_20ms": 0.5,
-                        "matched_note_kind_acc": 0.5,
-                    },
-                    {
-                        "name": "w4",
-                        "title": "W4",
-                        "e2e_score": 0.55,
-                        "matched_hold_f1": 0.28,
-                        "label": "W4",
-                        "started_utc": "",
-                        "mtime": 3.0,
-                        "ev_f1_20ms": 0.5,
-                        "matched_note_kind_acc": 0.5,
-                    },
-                    {
-                        "name": "w5",
-                        "title": "W5",
-                        "e2e_score": 0.56,
-                        "matched_hold_f1": 0.28,
-                        "label": "W5",
-                        "started_utc": "",
-                        "mtime": 4.0,
-                        "ev_f1_20ms": 0.5,
-                        "matched_note_kind_acc": 0.5,
-                    },
-                ],
-                "id",
-            )
-            self.assertEqual(len(ms), 4)
-            self.assertIn("Hold", ms[1]["reason"])
-            self.assertIn("Hold", ms[2]["reason"])
-            self.assertNotIn("Hold", ms[3]["reason"])
-
-            # Cover remaining branch paths in human_wave_title, short_wave_label, parse_colab_probe.
-            self.assertEqual(human_wave_title("wave5_plain"), "W5")
-            self.assertIn("Beat-HMM", human_wave_title("wave5_beathmm_kdv12"))
-            self.assertEqual(ldd.short_wave_label("wave24_foo"), "W24")
-            self.assertEqual(
-                parse_colab_probe("=== t4 ===\nLOG: x.log\n")[0]["status"],
-                "idle",
-            )
-
-    def test_live_dashboard_http_handler_and_main(self) -> None:
-        import threading
-        from http.server import ThreadingHTTPServer
-        from unittest import mock
-        from urllib import error, request
-
-        from tools.campaign import live_dashboard
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            script = root / "scripts" / "colab_probe.sh"
-            script.parent.mkdir(parents=True)
-            script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-
-            import subprocess
-
-            with (
-                mock.patch.object(
-                    live_dashboard.time,
-                    "sleep",
-                    side_effect=KeyboardInterrupt,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    live_dashboard.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(
-                        [],
-                        0,
-                        "=== l4 ===\nLOG: /c/r/run_a/train.log (age=1s, eps=1)\n",
-                        "",
-                    ),
-                    autospec=True,
-                ),
-            ):
-                cache_ok = live_dashboard._ColabProbeCache(root, interval_sec=1.0)
-                cache_ok._thread.join(timeout=2.0)
-            lanes_ok, ts_ok = cache_ok.snapshot()
-            self.assertEqual(len(lanes_ok), 1)
-            self.assertTrue(ts_ok)
-
-            with (
-                mock.patch.object(
-                    live_dashboard.time,
-                    "sleep",
-                    side_effect=KeyboardInterrupt,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    live_dashboard.subprocess,
-                    "run",
-                    side_effect=OSError("no bash"),
-                    autospec=True,
-                ),
-            ):
-                cache = live_dashboard._ColabProbeCache(root, interval_sec=1.0)
-                cache._thread.join(timeout=2.0)
-            script.unlink()
+            bad_mem = root / "bad_mem"
+            bad_mem.write_text("Other: 123 kB\n", encoding="utf-8")
+            self.assertIsNone(live_dashboard_data.read_proc_meminfo(bad_mem))
             with mock.patch.object(
-                live_dashboard.time,
-                "sleep",
-                side_effect=KeyboardInterrupt,
+                pathlib.Path, "read_text", side_effect=OSError("io"), autospec=True
+            ):
+                self.assertIsNone(live_dashboard_data.read_proc_meminfo(mem_f))
+
+            # Empty/corrupt burn, meta_history, axis_owners
+            self.assertEqual(live_dashboard_data.load_burn(root), {})
+            self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+            self.assertEqual(live_dashboard_data.load_axis_owners(root), {})
+            (root / "_tmp").mkdir()
+            (root / "_tmp" / "latest_burn.json").write_text("[]", encoding="utf-8")
+            self.assertEqual(live_dashboard_data.load_burn(root), {})
+            (root / "_tmp" / "latest_burn.json").write_text("{bad", encoding="utf-8")
+            self.assertEqual(live_dashboard_data.load_burn(root), {})
+            (root / "_tmp" / "axis_owners.json").write_text("{bad", encoding="utf-8")
+            self.assertEqual(live_dashboard_data.load_axis_owners(root), {})
+            (root / "_tmp" / "meta_history.jsonl").write_text("[]\n", encoding="utf-8")
+            self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+            with mock.patch.object(
+                pathlib.Path, "read_text", side_effect=OSError("io"), autospec=True
+            ):
+                self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+
+            # collect_system_snapshot with mocked subprocess output
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "nvidia-smi":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, "RTX 2080, 42, 3000, 8192, 65, bad_w\n", ""
+                    )
+                if cmd[0] == "lslocks":
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        "python 10 /tmp/stepcovnet_gpu.lock\nother 2 /tmp/x\n",
+                        "",
+                    )
+                if cmd[0] == "ps":
+                    rows = [
+                        f"10{i} 10 2 01:00 python stepcovnet_job_{i}" for i in range(10)
+                    ]
+                    return subprocess.CompletedProcess(cmd, 0, "\n".join(rows), "")
+                if cmd[0] == "git" and "rev-list" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "3\n", "")
+                if cmd[0] == "git" and "status" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, " M foo.py\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "abc1234\n", "")
+
+            with mock.patch.object(
+                live_dashboard_data.subprocess,
+                "run",
+                side_effect=_fake_run,
                 autospec=True,
             ):
-                cache_missing = live_dashboard._ColabProbeCache(root, interval_sec=1.0)
-                cache_missing._thread.join(timeout=2.0)
+                sys_snap = live_dashboard_data.collect_system_snapshot(root)
+            self.assertEqual(sys_snap["gpu"]["name"], "RTX 2080")
+            self.assertNotIn("power_w", sys_snap["gpu"])
+            self.assertEqual(len(sys_snap["locks"]), 1)
+            self.assertEqual(len(sys_snap["active_procs"]), 8)
+            self.assertEqual(sys_snap["git"]["ahead_of_origin"], 3)
+            self.assertEqual(sys_snap["git"]["dirty_count"], 1)
 
-            handler_cls = live_dashboard.make_handler(
-                root, "2026-12-08T21:28:00-06:00", cache
+            # Cover failing/short nvidia-smi, 5-field nvidia-smi, failing lslocks/ps, and small ps output
+            def _fake_run_min(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "nvidia-smi":
+                    return subprocess.CompletedProcess(
+                        cmd, 0, "RTX 2080, 10, 1000, 8192, 50\n", ""
+                    )
+                if cmd[0] == "ps":
+                    return subprocess.CompletedProcess(cmd, 0, "1 0 0 00:01 init\n", "")
+                return subprocess.CompletedProcess(cmd, 1, "", "err")
+
+            with mock.patch.object(
+                live_dashboard_data.subprocess,
+                "run",
+                side_effect=_fake_run_min,
+                autospec=True,
+            ):
+                sys_min = live_dashboard_data.collect_system_snapshot(root)
+            self.assertEqual(sys_min["gpu"]["temp_c"], 50.0)
+            self.assertEqual(sys_min["active_procs"], [])
+
+            with mock.patch.object(
+                live_dashboard_data.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "bad,cols\n", ""),
+                autospec=True,
+            ):
+                sys_short = live_dashboard_data.collect_system_snapshot(root)
+            self.assertIsNone(sys_short["gpu"])
+
+            with mock.patch.object(
+                live_dashboard_data.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 1, "", ""),
+                autospec=True,
+            ):
+                sys_fail = live_dashboard_data.collect_system_snapshot(root)
+            self.assertIsNone(sys_fail["gpu"])
+
+            rc, _ = live_dashboard_data._run_cmd(["/nonexistent/cmd"])
+            self.assertEqual(rc, 1)
+
+    def test_ui_and_js_loaders(self) -> None:
+        html_ext = live_dashboard_ui.render_dashboard_html(inline=False)
+        self.assertIn("StepCOVNet Mission Control", html_ext)
+        self.assertIn("/assets/styles.css", html_ext)
+
+        html_inline = live_dashboard_ui.render_dashboard_html(inline=True)
+        self.assertIn("<style>", html_inline)
+        self.assertIn("DashCharts", html_inline)
+        self.assertIn("DashViews", html_inline)
+
+        js_bundle = live_dashboard_js.load_dashboard_js()
+        self.assertIn("drawTrajectoryCanvas", js_bundle)
+        self.assertIn("drawTrainingCurvesCanvas", js_bundle)
+
+
+class LiveDashboardServerTest(unittest.TestCase):
+    def test_http_endpoints_end_to_end_and_cli_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            swarm_dir = pathlib.Path(tmp) / "swarm"
+            _write_fixture_workspace(root, swarm_dir)
+
+            store = live_dashboard.TelemetryStore(
+                root,
+                swarm_dir_arg=str(swarm_dir),
+                enable_colab_probe=False,
+                start_threads=False,
             )
-            server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            # Attach one remote session run to test /api/log on remote: prefix
+            store._colab["sessions"] = [
+                {
+                    "session": "gpu_t4",
+                    "variant": "GPU",
+                    "accelerator": "T4",
+                    "ok": True,
+                    "runs": [
+                        {
+                            "id": "remote:gpu_t4:s1_run",
+                            "source": "Colab GPU (T4)",
+                            "run_name": "s1_run",
+                            "stage": "stage1",
+                            "status": "RUNNING",
+                            "epochs": [{"ep": 2, "total": 10}],
+                            "raw_tail": ["remote line 1", "remote line 2"],
+                        }
+                    ],
+                }
+            ]
+            store.refresh_local_once()
+
+            handler_cls = live_dashboard.make_handler(store)
+            server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
             t.start()
+            base_url = f"http://127.0.0.1:{port}"
             try:
-                with request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                with urllib_request.urlopen(f"{base_url}/") as resp:
                     self.assertEqual(resp.status, 200)
-                    self.assertIn(b"StepCOVNet Live Dashboard", resp.read())
-                with request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+                    self.assertIn(b"StepCOVNet Mission Control", resp.read())
+
+                with urllib_request.urlopen(f"{base_url}/assets/styles.css") as resp:
                     self.assertEqual(resp.status, 200)
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    self.assertIn("id_runs", payload)
-                with self.assertRaises(error.HTTPError) as ctx:
-                    request.urlopen(f"http://127.0.0.1:{port}/missing")
-                self.assertEqual(ctx.exception.code, 404)
+                    self.assertIn("text/css", resp.headers["Content-Type"])
+
+                with urllib_request.urlopen(f"{base_url}/assets/app.js") as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("javascript", resp.headers["Content-Type"])
+
+                # Unknown asset extension & missing asset & traversal
+                with self.assertRaises(urllib_error.HTTPError) as ctx_404:
+                    urllib_request.urlopen(f"{base_url}/assets/nope.js")
+                self.assertEqual(ctx_404.exception.code, 404)
+
+                with self.assertRaises(urllib_error.HTTPError) as ctx_403:
+                    urllib_request.urlopen(f"{base_url}/assets/..%5Csecret")
+                self.assertEqual(ctx_403.exception.code, 403)
+
+                # /api/state verifies overtrain detection + swarm + E2E
+                with urllib_request.urlopen(f"{base_url}/api/state") as resp:
+                    self.assertEqual(resp.status, 200)
+                    st = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(st["schema_version"], 2)
+                self.assertEqual(st["swarm"]["title"], "Test Swarm")
+                s2a = next(
+                    r for r in st["training_runs"] if r["id"] == "tmp:stage2a_test"
+                )
+                self.assertTrue(s2a["overtrain"]["flag"])
+
+                # /api/log local, remote, and 404
+                with urllib_request.urlopen(
+                    f"{base_url}/api/log?id=tmp:stage2a_test&lines=5"
+                ) as resp:
+                    log_res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(log_res["lines"]), 5)
+
+                with urllib_request.urlopen(
+                    f"{base_url}/api/log?id=remote:gpu_t4:s1_run&lines=5"
+                ) as resp:
+                    rem_res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(rem_res["lines"], ["remote line 1", "remote line 2"])
+
+                for bad_log_id in ("remote:missing", "tmp:missing"):
+                    with self.assertRaises(urllib_error.HTTPError) as ctx_log:
+                        urllib_request.urlopen(f"{base_url}/api/log?id={bad_log_id}")
+                    self.assertEqual(ctx_log.exception.code, 404)
+
+                # /api/diff valid + 404
+                diff_url = (
+                    f"{base_url}/api/diff?"
+                    "base=experiments/e2e/baseline_head/e2e_id_mg.json"
+                    "&cand=_tmp/e2e_cand_id_mg.json"
+                )
+                with urllib_request.urlopen(diff_url) as resp:
+                    diff_res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(diff_res["summary"]["matched_songs"], 2)
+                self.assertAlmostEqual(diff_res["summary"]["e2e_delta_bps"], 60.0)
+
+                with self.assertRaises(urllib_error.HTTPError) as ctx_diff:
+                    urllib_request.urlopen(f"{base_url}/api/diff?base=x&cand=y")
+                self.assertEqual(ctx_diff.exception.code, 404)
+
+                # POST /api/probe (202) and POST /unknown (404) and GET /unknown (404)
+                req = urllib_request.Request(f"{base_url}/api/probe", method="POST")
+                with urllib_request.urlopen(req) as resp:
+                    self.assertEqual(resp.status, 202)
+
+                req_bad = urllib_request.Request(f"{base_url}/unknown", method="POST")
+                with self.assertRaises(urllib_error.HTTPError) as ctx_p404:
+                    urllib_request.urlopen(req_bad)
+                self.assertEqual(ctx_p404.exception.code, 404)
+
+                with self.assertRaises(urllib_error.HTTPError) as ctx_g404:
+                    urllib_request.urlopen(f"{base_url}/unknown")
+                self.assertEqual(ctx_g404.exception.code, 404)
+
+                # Unknown binary asset + known non-js/css asset (.html) content-type branches
+                custom_asset = root / "custom.unknownext"
+                custom_asset.write_bytes(b"abc")
+                html_asset = root / "snippet.html"
+                html_asset.write_text("<p>ok</p>", encoding="utf-8")
+                h_custom = live_dashboard.make_handler(store, assets_dir=root)
+                s2 = http_server.ThreadingHTTPServer(("127.0.0.1", 0), h_custom)
+                t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+                t2.start()
+                try:
+                    with urllib_request.urlopen(
+                        f"http://127.0.0.1:{s2.server_address[1]}/assets/custom.unknownext"
+                    ) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("octet-stream", resp.headers["Content-Type"])
+                    with urllib_request.urlopen(
+                        f"http://127.0.0.1:{s2.server_address[1]}/assets/snippet.html"
+                    ) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("text/html", resp.headers["Content-Type"])
+                finally:
+                    s2.shutdown()
+                    s2.server_close()
+                    t2.join(timeout=2.0)
             finally:
                 server.shutdown()
                 server.server_close()
                 t.join(timeout=2.0)
+                store.stop()
 
-            fake_srv = mock.create_autospec(ThreadingHTTPServer, instance=True)
-            fake_srv.serve_forever.side_effect = KeyboardInterrupt
-            with (
-                mock.patch.object(
-                    live_dashboard,
-                    "ThreadingHTTPServer",
-                    return_value=fake_srv,
-                    autospec=True,
-                ),
-                mock.patch.object(live_dashboard.threading, "Thread", autospec=True),
+            # Cover background loops + refresh_colab_once + CLI main()
+            with mock.patch.object(
+                live_dashboard.live_dashboard_colab,
+                "probe_colab_sessions",
+                return_value={"status": "ok", "sessions": [], "probe_lanes": []},
+                autospec=True,
             ):
-                self.assertEqual(live_dashboard.main(["--port", "0"]), 0)
+                store2 = live_dashboard.TelemetryStore(
+                    root,
+                    swarm_dir_arg="none",
+                    local_interval_sec=1.0,
+                    colab_interval_sec=10.0,
+                    enable_colab_probe=True,
+                    start_threads=True,
+                )
+                # Exercise _local_loop body deterministically via one False then True wait
+                with mock.patch.object(
+                    store2._stop_event, "wait", side_effect=[False, True], autospec=True
+                ):
+                    store2._local_loop()
+                store2.trigger_probe()
+                store2.stop()
+                for th in store2._threads:
+                    th.join(timeout=3.0)
+
+            fake_srv = mock.create_autospec(
+                http_server.ThreadingHTTPServer, instance=True
+            )
+            fake_srv.serve_forever.side_effect = KeyboardInterrupt
+            with mock.patch.object(
+                live_dashboard.http_server,
+                "ThreadingHTTPServer",
+                return_value=fake_srv,
+                autospec=True,
+            ):
+                rc = live_dashboard.main(
+                    [
+                        "--port",
+                        "0",
+                        "--repo-root",
+                        str(root),
+                        "--swarm-dir",
+                        "none",
+                        "--no-colab-probe",
+                    ]
+                )
+            self.assertEqual(rc, 0)
             fake_srv.server_close.assert_called_once()
 
 
