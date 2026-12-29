@@ -28,5 +28,5 @@
   "downbeat_jump_weight": 0.5,
   "seed": 42,
   "device": "cuda",
-  "compile": false
+  "compile": true
 }

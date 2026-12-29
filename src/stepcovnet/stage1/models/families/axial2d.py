@@ -20,7 +20,7 @@ from stepcovnet.stage1.models.families import (
 )
 
 _LOW_VRAM_CKPT_THRESHOLD_GIB = 16.5
-_LOW_VRAM_CKPT_MIN_BEATS = 512
+_LOW_VRAM_CKPT_MIN_BEATS = 384
 
 
 def _should_checkpoint_subbeat_axial(h_2d: torch.Tensor, n_beats: int) -> bool:

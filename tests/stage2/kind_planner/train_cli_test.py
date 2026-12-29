@@ -1058,3 +1058,386 @@ def test_grad_accum_exact_math_parity_and_cli(tmp_path: pathlib.Path) -> None:
     assert rc_cap == 0
     cap_cfg = json.loads((out_cap / "config.json").read_text(encoding="utf-8"))
     assert cap_cfg["args"]["grad_accum"] == 8
+
+
+def test_kind_planner_compile_aot_eager_dynamic_hpss88_and_cli(
+    tmp_path: pathlib.Path,
+) -> None:
+    torch.manual_seed(11)
+    r_dim = kpf.rhythm_feature_dim(True)
+    cfg = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=2,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_stems48=True,
+        use_accomp_hpss48=True,
+        use_spectral48_44k=True,
+        use_chart_rate_head=True,
+        use_pack_invariant_rhythm=True,
+        rhythm_dim=r_dim,
+        causal=False,
+    )
+    model_c = kp.BidirectionalNoteKindPlanner(cfg).train()
+    model_e = kp.BidirectionalNoteKindPlanner(cfg).train()
+    model_e.load_state_dict(model_c.state_dict())
+
+    def _make_batch(bsz: int, seq_len: int) -> dict[str, torch.Tensor]:
+        valid = torch.ones((bsz, seq_len), dtype=torch.bool)
+        valid[:, -min(2, seq_len) :] = False
+        kind = torch.randint(0, 4, (bsz, seq_len))
+        kind[~valid] = -100
+        rhythm = torch.randn(bsz, seq_len, r_dim)
+        rhythm[:, :, 4] = 0.5
+        rhythm[:, :, 5] = 0.05
+        rhythm[:, :, 10] = 0.95
+        return {
+            "rhythm": rhythm,
+            "muq": torch.randn(bsz, seq_len, cfg.muq_dim),
+            "stems": torch.randn(bsz, seq_len, cfg.stems_dim),
+            "accomp_hpss": torch.randn(bsz, seq_len, cfg.accomp_hpss_dim),
+            "spectral": torch.randn(bsz, seq_len, cfg.spectral_dim),
+            "valid_mask": valid,
+            "kind": kind,
+            "hold_active": torch.randint(0, 2, (bsz, seq_len)).float(),
+            "is_jump": torch.randint(0, 2, (bsz, seq_len)).float(),
+        }
+
+    b0 = _make_batch(4, 16)
+    try:
+        exp_res = torch._dynamo.explain(model_c)(
+            torch.cat([b0["rhythm"], b0["rhythm"]], dim=0),
+            torch.cat([b0["muq"], b0["muq"]], dim=0),
+            valid_mask=torch.cat([b0["valid_mask"], b0["valid_mask"]], dim=0),
+            stems=torch.cat([b0["stems"], b0["stems"]], dim=0),
+            accomp_hpss=torch.cat([b0["accomp_hpss"], b0["accomp_hpss"]], dim=0),
+            spectral=torch.cat([b0["spectral"], b0["spectral"]], dim=0),
+        )
+        assert exp_res.graph_count == 1
+        assert exp_res.graph_break_count == 0
+        assert exp_res.break_reasons == []
+
+        torch._dynamo.reset()
+        compiled = torch.compile(
+            model_c, backend="aot_eager", dynamic=True, fullgraph=True
+        )
+        dev = torch.device("cpu")
+        for bsz, seq_len in ((4, 16), (4, 32), (2, 24), (3, 12)):
+            batch = _make_batch(bsz, seq_len)
+            norms, tok_w = kind_planner_train_cli._prepare_batch_loss_norms(
+                batch,
+                stream_entry_jump_weight=0.5,
+                downbeat_jump_weight=0.5,
+            )
+            model_c.zero_grad(set_to_none=True)
+            model_e.zero_grad(set_to_none=True)
+            c_loss_sum = 0.0
+            e_loss_sum = 0.0
+            micro_bs = max(1, (bsz + 3) // 4)
+            for ms in range(0, bsz, micro_bs):
+                me = min(ms + micro_bs, bsz)
+                mb = {k: v[ms:me] for k, v in batch.items()}
+                mtw = tok_w[ms:me] if tok_w is not None else None
+                lc, _ = kind_planner_train_cli._compute_batch_loss(
+                    compiled,
+                    mb,
+                    device=dev,
+                    use_stems48=True,
+                    use_accomp_hpss48=True,
+                    use_spectral48_44k=True,
+                    amp_dtype=torch.float32,
+                    rdrop_weight=0.3,
+                    hact_weight=0.4,
+                    jump_weight=0.2,
+                    chart_rate_weight=0.25,
+                    stream_entry_jump_weight=0.5,
+                    downbeat_jump_weight=0.5,
+                    loss_norms=norms,
+                    tok_w_override=mtw,
+                )
+                lc.backward()
+                le, _ = kind_planner_train_cli._compute_batch_loss(
+                    model_e,
+                    mb,
+                    device=dev,
+                    use_stems48=True,
+                    use_accomp_hpss48=True,
+                    use_spectral48_44k=True,
+                    amp_dtype=torch.float32,
+                    rdrop_weight=0.3,
+                    hact_weight=0.4,
+                    jump_weight=0.2,
+                    chart_rate_weight=0.25,
+                    stream_entry_jump_weight=0.5,
+                    downbeat_jump_weight=0.5,
+                    loss_norms=norms,
+                    tok_w_override=mtw,
+                )
+                le.backward()
+                c_loss_sum += float(lc.item())
+                e_loss_sum += float(le.item())
+            assert abs(c_loss_sum - e_loss_sum) < 1e-5
+            for (name, pc), (_, pe) in zip(
+                model_c.named_parameters(), model_e.named_parameters(), strict=True
+            ):
+                assert pc.grad is not None and pe.grad is not None, name
+                torch.testing.assert_close(pc.grad, pe.grad, atol=1e-5, rtol=1e-5)
+
+        # CLI end-to-end: --compile wraps model with dynamic=True on CUDA path.
+        import types
+
+        exp = s2_cfg.SelectionExperimentConfig(
+            dataset=s2_cfg.SelectionDatasetConfig(
+                training_index_path="data/final_data/training_index.json",
+                data_root="data/final_data",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+            ),
+            model=s2_cfg.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+            run=s2_cfg.SelectionRunConfig(),
+        )
+        base_cfg = tmp_path / "base_compile.json"
+        base_cfg.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+        pool_dir = tmp_path / "pool_compile"
+        pool_dir.mkdir()
+        n_charts, length = 4, 8
+        total = n_charts * length
+        (pool_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "charts": [
+                        {
+                            "offset": i * length,
+                            "length": length,
+                            "audio_path": f"c{i}.ogg",
+                            "difficulty": "hard",
+                            "suite": "allpad" if i % 2 == 0 else "id_mg",
+                        }
+                        for i in range(n_charts)
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        np.save(
+            pool_dir / "rhythm.npy",
+            np.zeros((total, r_dim), dtype=np.float32),
+        )
+        np.save(
+            pool_dir / "muq_unique.npy",
+            np.zeros((total, kpf.MUQ_POOLED_DIM), dtype=np.float16),
+        )
+        np.save(pool_dir / "muq_row_idx.npy", np.arange(total, dtype=np.int64))
+        np.save(
+            pool_dir / "stems.npy",
+            np.zeros((total, kpf.STEMS_POOLED_DIM), dtype=np.float16),
+        )
+        np.save(
+            pool_dir / "accomp_hpss.npy",
+            np.zeros((total, kpf.ACCOMP_HPSS_POOLED_DIM), dtype=np.float16),
+        )
+        np.save(
+            pool_dir / "spectral.npy",
+            np.zeros((total, kpf.SPECTRAL48_44K_POOLED_DIM), dtype=np.float16),
+        )
+        np.save(pool_dir / "kind.npy", np.zeros((total,), dtype=np.int8))
+        np.save(pool_dir / "hold_active.npy", np.zeros((total,), dtype=np.float32))
+        np.save(pool_dir / "is_jump.npy", np.zeros((total,), dtype=np.float32))
+        pool = kpf.Stage2AChartPool(pool_dir)
+        out_dir = tmp_path / "out_compile"
+        compile_calls: list[dict[str, object]] = []
+        orig_compile = torch.compile
+        orig_device = torch.device
+        orig_to_m = torch.nn.Module.to
+        orig_to_t = torch.Tensor.to
+        orig_zeros = torch.zeros
+        orig_eval_pool = kind_planner_train_cli.evaluate_pool
+        orig_load = torch.load
+        orig_autocast = torch.amp.autocast
+        orig_matmul_tf32 = getattr(torch.backends.cuda.matmul, "allow_tf32", False)
+        orig_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+        props_24g = types.SimpleNamespace(total_memory=24 * (1024**3))
+
+        def _spy_compile(fn: object, *a: object, **kw: object) -> object:
+            compile_calls.append(dict(kw))
+            return orig_compile(fn, backend="aot_eager", **kw)  # type: ignore[call-overload]
+
+        def _cpu_m_to(
+            self_m: torch.nn.Module, *a: object, **kw: object
+        ) -> torch.nn.Module:
+            na = tuple(
+                orig_device("cpu")
+                if isinstance(x, torch.device) and x.type == "cuda"
+                else x
+                for x in a
+            )
+            nkw = {
+                k: (
+                    orig_device("cpu")
+                    if isinstance(v, torch.device) and v.type == "cuda"
+                    else v
+                )
+                for k, v in kw.items()
+            }
+            return orig_to_m(self_m, *na, **nkw)  # type: ignore[arg-type]
+
+        def _cpu_t_to(self_t: torch.Tensor, *a: object, **kw: object) -> torch.Tensor:
+            na = tuple(
+                orig_device("cpu")
+                if isinstance(x, torch.device) and x.type == "cuda"
+                else x
+                for x in a
+            )
+            nkw = {
+                k: (
+                    orig_device("cpu")
+                    if isinstance(v, torch.device) and v.type == "cuda"
+                    else v
+                )
+                for k, v in kw.items()
+            }
+            return orig_to_t(self_t, *na, **nkw)  # type: ignore[arg-type]
+
+        def _cpu_zeros(*a: object, **kw: object) -> torch.Tensor:
+            dev_arg = kw.get("device")
+            if isinstance(dev_arg, torch.device) and dev_arg.type == "cuda":
+                kw["device"] = orig_device("cpu")
+            return orig_zeros(*a, **kw)  # type: ignore[arg-type]
+
+        def _cpu_eval(*a: object, **kw: object) -> dict[str, dict[str, float]]:
+            kw["device"] = orig_device("cpu")
+            return orig_eval_pool(*a, **kw)  # type: ignore[arg-type]
+
+        def _cpu_autocast(device_type: str, *a: object, **kw: object) -> object:
+            return orig_autocast(  # type: ignore[misc]
+                "cpu" if device_type == "cuda" else device_type, *a, **kw
+            )
+
+        import contextlib
+
+        torch._dynamo.reset()
+        try:
+            patches = (
+                mock.patch.object(
+                    s2_loader, "load_selection_split", return_value=[], autospec=True
+                ),
+                mock.patch.object(
+                    kpf, "build_or_load_chart_pool", return_value=pool, autospec=True
+                ),
+                mock.patch.object(
+                    kind_planner_train_cli,
+                    "evaluate_pool",
+                    side_effect=_cpu_eval,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.amp, "autocast", side_effect=_cpu_autocast, autospec=True
+                ),
+                mock.patch.object(
+                    torch, "compile", side_effect=_spy_compile, autospec=True
+                ),
+                mock.patch.object(
+                    torch.cuda, "is_available", return_value=True, autospec=True
+                ),
+                mock.patch.object(
+                    torch.cuda,
+                    "get_rng_state",
+                    return_value=torch.zeros(1, dtype=torch.uint8),
+                    autospec=True,
+                ),
+                mock.patch.object(torch.cuda, "set_rng_state", autospec=True),
+                mock.patch.object(
+                    torch.cuda,
+                    "is_current_stream_capturing",
+                    return_value=False,
+                    autospec=True,
+                ),
+                mock.patch.object(torch.cuda, "manual_seed_all", autospec=True),
+                mock.patch.object(
+                    torch.cuda,
+                    "get_device_capability",
+                    return_value=(8, 0),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.cuda,
+                    "get_device_name",
+                    return_value="RTX_2080",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.cuda,
+                    "get_device_properties",
+                    return_value=props_24g,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    torch.cuda, "is_bf16_supported", return_value=True, autospec=True
+                ),
+                mock.patch.object(
+                    torch,
+                    "load",
+                    side_effect=lambda f, **kw: orig_load(
+                        f, **{**kw, "map_location": "cpu"}
+                    ),
+                    autospec=True,
+                ),
+                mock.patch.object(torch.cuda, "synchronize", autospec=True),
+                mock.patch.object(
+                    torch.accelerator,
+                    "current_accelerator",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(torch.nn.Module, "to", new=_cpu_m_to),
+                mock.patch.object(torch.Tensor, "to", new=_cpu_t_to),
+                mock.patch.object(torch, "zeros", new=_cpu_zeros),
+                mock.patch.object(
+                    torch.Tensor, "pin_memory", new=lambda self_t: self_t
+                ),
+            )
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                rc = kind_planner_train_cli.main(
+                    [
+                        "--base_config",
+                        str(base_cfg),
+                        "--output_dir",
+                        str(out_dir),
+                        "--use_stems48",
+                        "--use_accomp_hpss48",
+                        "--use_spectral48_44k",
+                        "--use_chart_rate_head",
+                        "--use_pack_invariant_rhythm",
+                        "--d_model",
+                        "16",
+                        "--n_heads",
+                        "4",
+                        "--n_layers",
+                        "1",
+                        "--epochs",
+                        "1",
+                        "--batch_size",
+                        "4",
+                        "--grad_accum",
+                        "4",
+                        "--rdrop_weight",
+                        "0.3",
+                        "--chart_rate_weight",
+                        "0.25",
+                        "--device",
+                        "cuda",
+                        "--compile",
+                    ]
+                )
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = orig_matmul_tf32
+            torch.backends.cudnn.allow_tf32 = orig_cudnn_tf32
+        assert rc == 0
+        assert compile_calls == [{"dynamic": True}]
+        saved = json.loads((out_dir / "config.json").read_text(encoding="utf-8"))
+        assert saved["args"]["compile"] is True
+        assert saved["args"]["grad_accum"] == 4
+    finally:
+        torch._dynamo.reset()

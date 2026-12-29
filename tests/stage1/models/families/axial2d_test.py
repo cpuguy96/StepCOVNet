@@ -184,8 +184,8 @@ class Axial2dTest(unittest.TestCase):
                 autospec=True,
             ),
         ):
-            self.assertFalse(axial2d._should_checkpoint_subbeat_axial(hn, 512))
-            self.assertTrue(axial2d._should_checkpoint_subbeat_axial(hn, 513))
+            self.assertFalse(axial2d._should_checkpoint_subbeat_axial(hn, 384))
+            self.assertTrue(axial2d._should_checkpoint_subbeat_axial(hn, 385))
         with (
             mock.patch.object(
                 torch.Tensor,
@@ -205,7 +205,7 @@ class Axial2dTest(unittest.TestCase):
         # Verify checkpointed Axial2DBlock forward+backward exact parity via public CUDA props.
         blk.train()
         jc = torch.randn(1, 8)
-        t_ck = 513
+        t_ck = 385
         bm_ck = torch.ones(1, t_ck, dtype=torch.bool)
         ba_mask = torch.ones(1, 1, t_ck, t_ck, dtype=torch.bool)
         wm_ck = mdl._build_window_attn_mask(bm_ck, dtype=torch.float32)
