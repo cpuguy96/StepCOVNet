@@ -119,11 +119,11 @@ Every Wave-1/2 song extracts exactly **8 canonical streams** (`~85–95 MB/song`
 
 1. **Local CPU / light GPU (`0 CU`, run immediately after `audit_and_ingest_packs.py`):**
    - `.beat_this_act.npy` (`scripts/extract_beat_this_features.py`)
-   - `.spectral48_44k.npy` (`scripts/extract_beat_sync_48slot_features.py` / `44.1 kHz`)
+   - `.spectral48_44k.npy` (`scripts/extract_beat_sync_48slot_features.py --fullband_44k`)
    - `.chroma.npy` (`scripts/extract_chroma_features.py`)
 2. **Colab T4/L4 sharded directly into Drive archives (or overnight local GPU when idle):**
    - `.stems48_44k.npy` (`scripts/extract_stems48_features.py`, `44.1 kHz` HT Demucs)
-   - `.accomp_hpss48.npy` (`scripts/extract_accomp_hpss48_features.py`, derived from `stems48_44k` vocal-free stems)
+   - `.accomp_hpss48.npy` (`scripts/extract_accomp_hpss48_features.py`, `44.1 kHz` HT Demucs vocal-free `drums+bass+other` + 2D median Wiener HPSS from raw audio)
    - `.omar_rq.npy` (`fp16`), `.muq.npy` (`fp16`), `.mert_l2_6_10_16.npy` (`float32` on disk, never `fp16`) via `scripts/colab_extract_job.py` / `scripts/extract_mert_features.py`.
 3. **Explicitly retired on Wave 1/2:** Legacy `22.05 kHz` `.spectral48.npy` / `.stems48.npy`, `.superflux48.npy`, `.struct_bar.npy`, `.transient_24f.npy`.
 
@@ -155,6 +155,7 @@ Every Wave-1/2 song extracts exactly **8 canonical streams** (`~85–95 MB/song`
                fraxtil_orig=data/literature_fraxtil_orig/training_index_standard.json \
                pad_expansion=data/pad_expansion/training_index_clean.json \
                multigenre=data/multigenre/training_index_clean.json \
+               multigenre_v2=data/multigenre_v2/training_index_clean.json \
      --protected_roots data/ood_multigenre data/literature_fraxtil_exp \
      --exclude_bundles mizuki_s_simfiles \
      --exclude_normalized_ids hold_release_rakshasa_and_carcasses news_39 pantomime splatter_party the_daughter_of_evil the_rampage_of_hatsune_miku the_servant_of_evil toluthin_antenna viva_happy vrosteroid zombie_maker \

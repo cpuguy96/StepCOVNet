@@ -53,6 +53,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max_pack_share", type=float, default=0.05)
     parser.add_argument("--max_charter_share", type=float, default=0.08)
+    parser.add_argument(
+        "--strict_caps",
+        action="store_true",
+        help="Fail loudly if pack and charter caps cannot jointly converge.",
+    )
     parser.add_argument("--balance_genres", action="store_true")
     parser.add_argument("--target_songs", type=int, default=4000)
     parser.add_argument("--check_features", action="store_true")
@@ -84,6 +89,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pack_genre_map=genre_map,
         max_pack_share=float(args.max_pack_share),
         max_charter_share=float(args.max_charter_share),
+        strict_caps=bool(args.strict_caps),
         balance_genres=bool(args.balance_genres),
         target_songs=int(args.target_songs),
         check_features=bool(args.check_features),

@@ -129,7 +129,25 @@ def test_compute_capped_song_weights_exact_waterfilling_counterexamples() -> Non
             strict_caps=True,
         )
 
-    # 7. Exercise max_iters=1 loop exhaustion, max_weight_ratio clamping, & exact floor
+    # 7. Extreme finite genre shares (overflow/underflow safe) + max_weight_ratio + max_iters=1
+    w_extreme_hi = corpus_quota.compute_capped_song_weights(
+        ["p1", "p2"],
+        ["unknown", "unknown"],
+        max_pack_share=1.0,
+        genre_buckets=["electronic_itg", "hiphop_rnb_funk"],
+        target_genre_shares={"electronic_itg": 1e308, "hiphop_rnb_funk": 1e308},
+    )
+    assert w_extreme_hi == pytest.approx([1.0, 1.0])
+    w_extreme_lo = corpus_quota.compute_capped_song_weights(
+        ["p1", "p2"],
+        ["unknown", "unknown"],
+        max_pack_share=1.0,
+        genre_buckets=["electronic_itg", "hiphop_rnb_funk"],
+        target_genre_shares={"electronic_itg": 1e-300, "hiphop_rnb_funk": 1e300},
+        max_weight_ratio=4.0,
+    )
+    assert sum(w_extreme_lo) / len(w_extreme_lo) == pytest.approx(1.0, abs=1e-6)
+    assert max(w_extreme_lo) / min(w_extreme_lo) == pytest.approx(4.0, abs=1e-6)
     w_ratio = corpus_quota.compute_capped_song_weights(
         ["p1", "p2", "p3", "p4", "p5"],
         ["unknown"] * 5,

@@ -21,6 +21,7 @@ __all__ = [
     "iter_protected_chart_paths",
     "matches_title_keys",
     "normalize_title_key",
+    "record_title_keys",
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -168,21 +169,42 @@ def collect_protected_song_keys(
                 ids.add(nid)
             meta = raw.get("metadata", {})
             if isinstance(meta, dict):
-                t_slug, at_slug = normalize_title_key(
+                record_title_keys(
                     str(meta.get("title", "") or ""),
                     str(meta.get("artist", "") or ""),
+                    titles,
                 )
-                a_slug = at_slug.split("::", 1)[0]
-                if len(t_slug) >= 4:
-                    titles.add(t_slug)
-                if t_slug and a_slug:
-                    titles.add(at_slug)
             audio_name = str(raw.get("audio_filename", "") or "")
             if audio_name:
                 audio_p = chart_path.parent / pathlib.Path(audio_name).name
                 if audio_p.is_file():
                     hashes.add(compute_file_sha256(audio_p))
     return ids, titles, hashes
+
+
+def record_title_keys(title: str, artist: str, title_keys: set[str]) -> None:
+    """Record normalized title and artist-title dedup keys into ``title_keys``.
+
+    Blank-artist entries with titles of ``>= 4`` characters or non-ASCII (e.g.,
+    CJK/Vocaloid) scripts record an explicit ``"::{title_slug}"`` sentinel so
+    artist-tagged re-encodes of blank-artist protected songs cannot leak while
+    preserving cross-artist separation on short generic ASCII titles.
+
+    Args:
+        title: Song title string.
+        artist: Song artist string.
+        title_keys: Mutable set updated in place with dedup keys.
+    """
+    t_slug, at_slug = normalize_title_key(title, artist)
+    if not t_slug:
+        return
+    a_slug = at_slug.split("::", 1)[0]
+    if len(t_slug) >= 4:
+        title_keys.add(t_slug)
+    if a_slug:
+        title_keys.add(at_slug)
+    elif len(t_slug) >= 4 or any(ord(ch) > 127 for ch in t_slug):
+        title_keys.add(f"::{t_slug}")
 
 
 def matches_title_keys(
@@ -192,9 +214,9 @@ def matches_title_keys(
 ) -> bool:
     """Return True when ``(title, artist)`` matches ``title_keys``.
 
-    Requires exact ``(artist, title)`` match on short generic titles (``< 8``
-    chars) when an artist is present, avoiding false collisions across unrelated
-    tracks sharing generic titles like ``"Home"`` or ``"Dream"``.
+    Matches blank-artist protected sentinels (``"::{title_slug}"``) regardless
+    of candidate artist, while requiring exact ``(artist, title)`` match on
+    short generic titles (``< 8`` chars) when both songs carry artists.
 
     Args:
         title: Song title string.
@@ -205,8 +227,12 @@ def matches_title_keys(
         True if the song matches any title key.
     """
     t_slug, at_slug = normalize_title_key(title, artist)
+    if not t_slug:
+        return False
+    if f"::{t_slug}" in title_keys:
+        return True
     a_slug = at_slug.split("::", 1)[0]
-    if t_slug and a_slug and at_slug in title_keys:
+    if a_slug and at_slug in title_keys:
         return True
     if not a_slug and len(t_slug) >= 4 and t_slug in title_keys:
         return True

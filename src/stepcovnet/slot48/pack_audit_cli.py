@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import pathlib
 from collections.abc import Sequence
 
@@ -110,11 +111,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if str(args.output_clean_index).strip()
         else None
     )
-    outlier_ms = (
-        float(args.max_song_sync_outlier_ms)
-        if float(args.max_song_sync_outlier_ms) > 0.0
-        else None
-    )
+    raw_outlier = float(args.max_song_sync_outlier_ms)
+    if not math.isfinite(raw_outlier):
+        raise ValueError(
+            f"max_song_sync_outlier_ms must be finite; got {args.max_song_sync_outlier_ms}"
+        )
+    outlier_ms = raw_outlier if raw_outlier > 0.0 else None
     pack_stats, song_results = pack_audit.audit_prepared_corpus_packs(
         args.data_root,
         protected_roots=args.protected_roots,

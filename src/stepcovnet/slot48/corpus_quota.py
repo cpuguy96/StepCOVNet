@@ -238,7 +238,10 @@ def compute_capped_song_weights(
 
     Alternates exact locked water-filling projections on known-charter caps and
     pack caps (ending on pack caps) so every feasible constraint converges
-    tightly. When pack and charter caps are jointly infeasible, warns or raises
+    tightly. When fewer packs or charters exist than ``1 / cap``, effective
+    caps relax automatically to the minimum feasible uniform floor
+    (``1 / n_packs`` and ``max(0, 1 - unknown_pack_budget) / n_known_charters``).
+    When pack and charter caps remain jointly infeasible, warns or raises
     under ``strict_caps=True`` instead of silently returning violated shares.
 
     Args:
@@ -311,13 +314,17 @@ def compute_capped_song_weights(
             if bucket in target_genre_shares:
                 bucket_indices[bucket].append(idx)
         if bucket_indices:
-            target_sum = sum(float(target_genre_shares[b]) for b in bucket_indices)
+            max_target = max(float(target_genre_shares[b]) for b in bucket_indices)
+            target_sum = sum(
+                float(target_genre_shares[b]) / max_target for b in bucket_indices
+            )
             mapped_mass = sum(len(idxs) for idxs in bucket_indices.values()) / float(n)
             for bucket, idxs in bucket_indices.items():
-                desired = mapped_mass * (
-                    float(target_genre_shares[bucket]) / target_sum
-                )
-                per_song = desired / float(len(idxs))
+                rel_share = (
+                    float(target_genre_shares[bucket]) / max_target
+                ) / target_sum
+                desired = mapped_mass * rel_share
+                per_song = max(desired / float(len(idxs)), 1e-15)
                 for idx in idxs:
                     weights[idx] = per_song
             max_allowed = min(weights) * w_ratio

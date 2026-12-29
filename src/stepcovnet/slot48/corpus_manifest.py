@@ -116,6 +116,7 @@ def build_unified_manifest(
     pack_genre_map: Mapping[str, str] | None = None,
     max_pack_share: float = 0.05,
     max_charter_share: float = 0.08,
+    strict_caps: bool = False,
     balance_genres: bool = False,
     target_songs: int = 4000,
     check_features: bool = False,
@@ -139,6 +140,8 @@ def build_unified_manifest(
         pack_genre_map: Optional mapping ``normalized_bundle -> genre_bucket``.
         max_pack_share: Maximum weighted share for any single pack in ``train``.
         max_charter_share: Maximum weighted share for any known charter in ``train``.
+        strict_caps: When True, raise ``ValueError`` if pack and charter caps
+            cannot jointly converge.
         balance_genres: When True, softly rebalance mapped genre buckets toward
             ``GENRE_BUCKET_TARGETS`` before enforcing pack/charter caps.
         target_songs: Target training song count reported in the dashboard.
@@ -246,8 +249,6 @@ def build_unified_manifest(
             continue
         title = pack.metadata.title
         artist = pack.metadata.artist
-        t_slug, at_slug = pack_audit_keys.normalize_title_key(title, artist)
-        a_slug = at_slug.split("::", 1)[0]
         nid_l = nid.lower()
         audio_sha = pack_audit_keys.compute_file_sha256(audio_path)
 
@@ -277,10 +278,7 @@ def build_unified_manifest(
         )
         seen_song_ids.add(nid_l)
         seen_audio_hashes.add(audio_sha)
-        if t_slug and a_slug:
-            seen_title_keys.add(at_slug)
-        if len(t_slug) >= 4:
-            seen_title_keys.add(t_slug)
+        pack_audit_keys.record_title_keys(title, artist, seen_title_keys)
         raw_songs.append(
             (spec, split, bundle, nid, title, artist, div, missing, entries)
         )
@@ -302,6 +300,7 @@ def build_unified_manifest(
         target_genre_shares=(
             corpus_quota.GENRE_BUCKET_TARGETS if balance_genres else None
         ),
+        strict_caps=strict_caps,
     )
     weight_by_idx = dict(zip(train_indices, train_weights, strict=True))
 

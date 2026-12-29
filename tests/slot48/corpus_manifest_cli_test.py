@@ -113,6 +113,7 @@ def test_cli_main_writes_manifest_and_validates_genre_map(
             f"c1={idx_p}",
             "--pack_genre_map",
             str(gmap_p),
+            "--strict_caps",
             "--balance_genres",
             "--target_songs",
             "50",

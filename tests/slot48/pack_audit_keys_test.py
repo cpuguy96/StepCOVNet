@@ -141,9 +141,19 @@ def test_collect_protected_preserves_holdouts_and_matches_title_keys(
     # Short 2-char title with artist adds at_slug ("m::hi") but not bare t_slug
     root_short = tmp_path / "prot_short"
     _write_song(root_short, "p", "s_hi", title="Hi", artist="M")
+    _write_song(root_short, "p", "s_blank_en", title="Freedom", artist="")
+    _write_song(root_short, "p", "s_blank_ja", title="千本桜", artist="")
+    _write_song(root_short, "p", "s_blank_tiny", title="Yo", artist="")
     _, short_titles, _ = pack_audit_keys.collect_protected_song_keys([root_short])
     assert "m::hi" in short_titles
     assert "hi" not in short_titles
+    # Blank-artist protected songs (4-7 ASCII or 1-3 CJK) block artist-tagged copies!
+    assert "::freedom" in short_titles
+    assert "::千本桜" in short_titles
+    assert "::yo" not in short_titles
+    assert pack_audit_keys.matches_title_keys("Freedom", "SomeArtist", short_titles)
+    assert pack_audit_keys.matches_title_keys("千本桜", "黒うさP", short_titles)
+    assert not pack_audit_keys.matches_title_keys("", "SomeArtist", short_titles)
 
 
 def test_collect_protected_strict_fail_loud_and_lenient_warning(

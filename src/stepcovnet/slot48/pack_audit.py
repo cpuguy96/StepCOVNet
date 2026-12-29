@@ -6,6 +6,7 @@ import collections
 import dataclasses
 import json
 import logging
+import math
 import pathlib
 from collections.abc import Sequence
 
@@ -129,6 +130,8 @@ def audit_audio_bandwidth(
     Returns:
         Tuple ``(source_sr, hf_ratio_db, passed)``.
     """
+    if not math.isfinite(float(min_hf_ratio_db)):
+        raise ValueError(f"min_hf_ratio_db must be finite; got {min_hf_ratio_db}")
     src_sr = 0
     total_dur = 0.0
     try:
@@ -153,7 +156,7 @@ def audit_audio_bandwidth(
         return src_sr, -120.0, False
     if src_sr <= 0:
         src_sr = int(loaded_sr)
-    if y.size < 2048 or src_sr < int(min_sr):
+    if y.size < 2048 or src_sr < int(min_sr) or not bool(np.all(np.isfinite(y))):
         return src_sr, -120.0, False
 
     stft_pow = np.abs(librosa.stft(y, n_fft=2048, hop_length=512)) ** 2
@@ -164,7 +167,7 @@ def audit_audio_bandwidth(
         return src_sr, -120.0, False
     mid_e = float(np.percentile(np.mean(stft_pow[mid_mask], axis=0), 75))
     hf_e = float(np.percentile(np.mean(stft_pow[hf_mask], axis=0), 75))
-    if mid_e <= 1e-12:
+    if not (math.isfinite(mid_e) and math.isfinite(hf_e) and mid_e > 1e-12):
         return src_sr, -120.0, False
     ratio_db = float(10.0 * np.log10(max(hf_e, 1e-15) / mid_e))
     return (
@@ -201,7 +204,9 @@ def estimate_song_flux_peak_ms(
         None,
     ) or next((c for c in pack.charts if c.times_sec), None)
     segments = models.resolve_timing_segments(pack.metadata, ref_chart)
-    if not segments or any(float(s.bpm) <= 0.0 for s in segments):
+    if not segments or any(
+        not (math.isfinite(float(s.bpm)) and float(s.bpm) > 0.0) for s in segments
+    ):
         return None
     max_time = max(
         (float(ch.times_sec[-1]) for ch in pack.charts if ch.times_sec), default=0.0
@@ -300,6 +305,15 @@ def audit_prepared_corpus_packs(
     Returns:
         Tuple ``(pack_stats, song_results)``.
     """
+    if not math.isfinite(float(min_hf_ratio_db)):
+        raise ValueError(f"min_hf_ratio_db must be finite; got {min_hf_ratio_db}")
+    if max_song_sync_outlier_ms is not None and not math.isfinite(
+        float(max_song_sync_outlier_ms)
+    ):
+        raise ValueError(
+            "max_song_sync_outlier_ms must be finite when provided; "
+            f"got {max_song_sync_outlier_ms}"
+        )
     root_p = pathlib.Path(data_root)
     idx_path, _ = training_index.locate_training_index(str(root_p))
     if idx_path is None:
@@ -390,7 +404,7 @@ def audit_prepared_corpus_packs(
             reasons.extend(pad_reasons)
         elif not std_meters:
             reasons.append("no_valid_charts")
-        elif len(std_meters) == 1 and std_meters[0] > int(max_single_meter_only):
+        elif div.n_standard_diffs == 1 and max(std_meters) > int(max_single_meter_only):
             reasons.append("extreme_single_meter")
 
         src_sr, hf_db, bw_ok = audit_audio_bandwidth(
@@ -465,19 +479,21 @@ def audit_prepared_corpus_packs(
                         rejected_reasons=(*res.rejected_reasons, "song_sync_outlier"),
                     )
 
-    # Phase 3: internal dedup (multi-diff preferred) & optional single-diff cap.
+    # Phase 3: internal dedup (val before train, multi-diff preferred) & single-diff cap.
     seen_ids: set[str] = set()
     seen_title_keys: set[str] = set()
     seen_hashes: set[str] = set()
     ordered_survivors = sorted(
         kept_song_keys,
-        key=lambda k: (-results_by_key[k].n_charts, k),
+        key=lambda k: (
+            0 if entries_by_song[k][0].split == training_index.SPLIT_VAL else 1,
+            -results_by_key[k].n_charts,
+            k,
+        ),
     )
     for key in ordered_survivors:
         res = results_by_key[key]
         nid_l = res.song_id.lower()
-        t_slug, at_slug = normalize_title_key(res.title, res.artist)
-        a_slug = at_slug.split("::", 1)[0]
         sha = audio_sha_by_key[key]
         is_dup = (
             nid_l in seen_ids
@@ -492,10 +508,7 @@ def audit_prepared_corpus_packs(
             continue
         seen_ids.add(nid_l)
         seen_hashes.add(sha)
-        if t_slug and a_slug:
-            seen_title_keys.add(at_slug)
-        if len(t_slug) >= 4:
-            seen_title_keys.add(t_slug)
+        pack_audit_keys.record_title_keys(res.title, res.artist, seen_title_keys)
 
     if max_single_diff_share is not None:
         single_keys = [
@@ -519,9 +532,12 @@ def audit_prepared_corpus_packs(
     for bundle, b_keys in sorted(keys_by_bundle.items()):
         med, iqr, cls_name = bundle_sync[bundle]
         bundle_kept = [key for key in b_keys if key in kept_song_keys]
+        shift_targets = [
+            key for key in bundle_kept if results_by_key[key].flux_peak_ms is not None
+        ]
         shifted = False
-        if cls_name == "itg2_minus9ms" and apply_sync_shift and bundle_kept:
-            for key in bundle_kept:
+        if cls_name == "itg2_minus9ms" and apply_sync_shift and shift_targets:
+            for key in shift_targets:
                 apply_itg2_to_null_shift_pack(
                     chart_path_by_key[key], shift_sec=ITG2_SHIFT_SEC
                 )

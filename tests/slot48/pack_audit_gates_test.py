@@ -501,3 +501,146 @@ def test_pack_audit_corrupt_chart_strict_protected_empty_clean_and_real_flux(
     assert sres[0].rejected_reasons == ("corrupt_chart_json",)
     assert pstats[0].n_songs_kept == 0
     assert not clean_out.exists()
+
+    # 3. Non-finite guards: NaN BPM returns None (no int(nan) crash), NaN audio
+    #    returns finite -120.0 dB, and non-finite thresholds fail loud.
+    nan_pack = models.ParsedSongPack.from_dict(pack_null.as_dict())
+    nan_pack.metadata.timing_segments[0].bpm = float("nan")
+    assert (
+        pack_audit.estimate_song_flux_peak_ms(
+            flux_root / "p_null" / "s_null" / "s_null.wav", nan_pack
+        )
+        is None
+    )
+    with pytest.raises(ValueError, match="min_hf_ratio_db"):
+        pack_audit.audit_audio_bandwidth(
+            flux_root / "p_null" / "s_null" / "s_null.wav",
+            min_hf_ratio_db=float("nan"),
+        )
+    with pytest.raises(ValueError, match="min_hf_ratio_db"):
+        pack_audit.audit_prepared_corpus_packs(cdir, min_hf_ratio_db=float("inf"))
+    with pytest.raises(ValueError, match="max_song_sync_outlier_ms"):
+        pack_audit.audit_prepared_corpus_packs(
+            cdir, max_song_sync_outlier_ms=float("nan")
+        )
+
+
+def test_pack_audit_val_before_train_dedup_nan_audio_and_unverified_flux_shift(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # NaN audio buffer must never produce NaN ratio_db
+    wav_p = tmp_path / "nan.wav"
+    _write_test_wav(wav_p)
+    monkeypatch.setattr(
+        pack_audit.librosa,
+        "load",
+        lambda *_a, **_kw: (np.full(4096, np.nan, dtype=np.float32), 44100),
+    )
+    sr_nan, db_nan, ok_nan = pack_audit.audit_audio_bandwidth(wav_p)
+    assert sr_nan == 44100 and db_nan == -120.0 and not ok_nan
+    monkeypatch.undo()
+
+    # val copy (1 chart) MUST beat train copy (2 charts) during Phase 3 dedup,
+    # and kept song with flux_peak_ms=None in an ITG2 pack must NOT be shifted.
+    cdir = tmp_path / "val_priority"
+    entries: list[training_index.TrainingIndexEntry] = []
+    # Train copy in bundle a_train with 2 charts
+    e_tr = _write_prepared_song(
+        cdir,
+        "a_train",
+        "dup_song_tr",
+        title="Shared Val Track",
+        artist="ArtV",
+        tone_hz=1700.0,
+    )
+    cp_tr = models.chart_json_path(cdir, "a_train", "dup_song_tr")
+    raw_tr = json.loads(cp_tr.read_text(encoding="utf-8"))
+    ch2 = json.loads(json.dumps(raw_tr["charts"][0]))
+    ch2["summary"]["difficulty"] = "challenge"
+    raw_tr["charts"].append(ch2)
+    cp_tr.write_text(json.dumps(raw_tr), encoding="utf-8")
+    entries.append(e_tr)
+    entries.append(
+        training_index.TrainingIndexEntry(
+            split="train",
+            normalized_bundle="a_train",
+            normalized_id="dup_song_tr",
+            chart_index=1,
+            output_relpath=e_tr.output_relpath,
+            difficulty="challenge",
+            meter=9,
+            num_steps=e_tr.num_steps,
+            audio_relpath=e_tr.audio_relpath,
+            chart_relpath=e_tr.chart_relpath,
+        )
+    )
+    # 3 ITG2 songs + 1 unverified-flux song in b_val (including val copy of Shared Val Track)
+    e_val = _write_prepared_song(
+        cdir,
+        "b_val",
+        "dup_song_val",
+        title="Shared Val Track",
+        artist="ArtV",
+        tone_hz=1900.0,
+    )
+    entries.append(
+        training_index.TrainingIndexEntry(
+            split="val",
+            normalized_bundle=e_val.normalized_bundle,
+            normalized_id=e_val.normalized_id,
+            chart_index=e_val.chart_index,
+            output_relpath=e_val.output_relpath,
+            difficulty=e_val.difficulty,
+            meter=e_val.meter,
+            num_steps=e_val.num_steps,
+            audio_relpath=e_val.audio_relpath,
+            chart_relpath=e_val.chart_relpath,
+        )
+    )
+    for i in range(2):
+        entries.append(
+            _write_prepared_song(
+                cdir,
+                "b_val",
+                f"itg_ok_{i}",
+                title=f"ITG Ok {i}",
+                tone_hz=2100.0 + 150.0 * i,
+            )
+        )
+    entries.append(
+        _write_prepared_song(
+            cdir, "b_val", "itg_noflux", title="No Flux Song", tone_hz=2500.0
+        )
+    )
+    training_index.save_training_index(
+        training_index.TrainingIndex(
+            schema_version=prep_constants.SCHEMA_VERSION,
+            output_dir=str(cdir),
+            split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+            split_seed=1,
+            val_fraction=0.1,
+            created_at="2026-12-28T00:00:00Z",
+            counts=training_index.counts_from_entries(entries),
+            entries=entries,
+        ),
+        cdir / "training_index.json",
+    )
+
+    def _flux_stub(audio_p: pathlib.Path, _pack: models.ParsedSongPack) -> float | None:
+        return None if "itg_noflux" in str(audio_p) else 9.0
+
+    monkeypatch.setattr(pack_audit, "estimate_song_flux_peak_ms", _flux_stub)
+    _, sres = pack_audit.audit_prepared_corpus_packs(cdir, apply_sync_shift=True)
+    by_id = {r.song_id: r for r in sres}
+    assert by_id["dup_song_val"].rejected_reasons == ()
+    assert "internal_duplicate" in by_id["dup_song_tr"].rejected_reasons
+    # Verified ITG2 songs shifted -0.009; unverified flux=None song untouched at 0.0!
+    assert json.loads(
+        models.chart_json_path(cdir, "b_val", "dup_song_val").read_text(
+            encoding="utf-8"
+        )
+    )["metadata"]["offset_sec"] == pytest.approx(-0.009)
+    assert json.loads(
+        models.chart_json_path(cdir, "b_val", "itg_noflux").read_text(encoding="utf-8")
+    )["metadata"]["offset_sec"] == pytest.approx(0.0)

@@ -358,6 +358,10 @@ class PackAuditCliTest(unittest.TestCase):
                 autospec=True,
             ):
                 self.assertEqual(pack_audit_cli.main(["--data_root", str(root)]), 0)
+            with self.assertRaises(ValueError):
+                pack_audit_cli.main(
+                    ["--data_root", str(root), "--max_song_sync_outlier_ms", "nan"]
+                )
 
     def test_unmocked_launcher_subprocess(self) -> None:
         script = (

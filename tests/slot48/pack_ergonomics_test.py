@@ -86,6 +86,13 @@ def test_classify_bpm_bucket(bpm: float, expected: str) -> None:
     assert pack_ergonomics.classify_bpm_bucket(bpm) == expected
 
 
+def test_classify_non_finite_raises() -> None:
+    with pytest.raises(ValueError, match="bpm"):
+        pack_ergonomics.classify_bpm_bucket(float("nan"))
+    with pytest.raises(ValueError, match="hold_start_rate"):
+        pack_ergonomics.classify_hold_style(float("inf"))
+
+
 @pytest.mark.parametrize(
     ("rate", "expected"),
     [
@@ -234,6 +241,17 @@ def test_evaluate_pad_legality_clean_5diff_subset_and_custom_ignored() -> None:
     assert ok_dh is True
     assert div_dh.n_standard_diffs == 1
     assert div_dh.is_single_diff is True
+
+    # Non-finite ergonomics thresholds fail loud; NaN song BPM falls back safely
+    with pytest.raises(ValueError, match="max_hand_rate"):
+        pack_ergonomics.evaluate_pad_legality(dup_hard_pack, max_hand_rate=float("nan"))
+    inf_pack = _make_pack(
+        [_make_chart("hard", 8, [1.0, 1.5], ["1000", "0100"])], bpm=float("inf")
+    )
+    ok_inf, _, div_inf = pack_ergonomics.evaluate_pad_legality(inf_pack)
+    assert ok_inf is True
+    assert div_inf.bpm_bucket == "lt_105"
+    assert div_inf.first_note_beat is None
 
 
 def test_evaluate_pad_legality_rejects_keyboard_hands_jacks_dumps_and_empty() -> None:

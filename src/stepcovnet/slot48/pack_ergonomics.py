@@ -165,12 +165,17 @@ def classify_bpm_bucket(bpm: float) -> str:
     """Return canonical BPM bucket slug for ``bpm``.
 
     Args:
-        bpm: Song tempo in beats per minute.
+        bpm: Finite song tempo in beats per minute.
 
     Returns:
         One of ``"lt_105"``, ``"105_145"``, ``"145_185"``, or ``"ge_185"``.
+
+    Raises:
+        ValueError: When ``bpm`` is not finite.
     """
     val = float(bpm)
+    if not math.isfinite(val):
+        raise ValueError(f"bpm must be finite; got {bpm}")
     if val < 105.0:
         return "lt_105"
     if val < 145.0:
@@ -184,12 +189,17 @@ def classify_hold_style(hold_start_rate: float) -> str:
     """Return canonical hold-density style bucket slug.
 
     Args:
-        hold_start_rate: Fraction of press rows initiating a hold/roll.
+        hold_start_rate: Finite fraction of press rows initiating a hold/roll.
 
     Returns:
         One of ``"low_lt6"``, ``"med_6_15"``, or ``"high_ge15"``.
+
+    Raises:
+        ValueError: When ``hold_start_rate`` is not finite.
     """
     rate = float(hold_start_rate)
+    if not math.isfinite(rate):
+        raise ValueError(f"hold_start_rate must be finite; got {hold_start_rate}")
     if rate < 0.06:
         return "low_lt6"
     if rate < 0.15:
@@ -301,7 +311,9 @@ def analyze_chart_ergonomics(
     first_beat: float | None = None
     triplets = 0
     sub32s = 0
-    if segments and all(float(s.bpm) > 0.0 for s in segments):
+    if segments and all(
+        math.isfinite(float(s.bpm)) and float(s.bpm) > 0.0 for s in segments
+    ):
         beats = timing_convert.times_to_beats_array(
             np.asarray(press_times, dtype=np.float64), metadata.offset_sec, segments
         )
@@ -370,6 +382,14 @@ def evaluate_pad_legality(
     Returns:
         Tuple ``(passed, rejected_reasons, diversity_metrics)``.
     """
+    for name, val in (
+        ("max_hand_rate", max_hand_rate),
+        ("max_fast_jack_100ms_rate", max_fast_jack_100ms_rate),
+        ("max_dump_sub80ms_rate", max_dump_sub80ms_rate),
+        ("immediate_intro_max_beat", immediate_intro_max_beat),
+    ):
+        if not math.isfinite(float(val)):
+            raise ValueError(f"{name} must be finite; got {val}")
     idx_filter = (
         set(included_chart_indices) if included_chart_indices is not None else None
     )
@@ -384,7 +404,8 @@ def evaluate_pad_legality(
     ]
     paired = [(ch, analyze_chart_ergonomics(ch, pack.metadata)) for ch in cand_charts]
     valid_pairs = [(ch, e) for ch, e in paired if e.num_press_rows > 0]
-    bpm = float(pack.metadata.initial_bpm)
+    raw_bpm = float(pack.metadata.initial_bpm)
+    bpm = raw_bpm if math.isfinite(raw_bpm) else 0.0
     bpm_bucket = classify_bpm_bucket(bpm)
 
     if not valid_pairs:
