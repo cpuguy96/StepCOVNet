@@ -4,6 +4,7 @@ import inspect
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import threading
 import types
@@ -1490,6 +1491,201 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 self.assertTrue(preserved_default.is_file())
                 self.assertFalse((cache_dir2 / "hf_cache").exists())
                 self.assertFalse((cache_dir2 / "torch_cache").exists())
+
+    def test_fast_overview_probe_cache_roundtrip_invalidation_and_lazy_attrs(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "app"
+            cache_dir = pathlib.Path(tmp) / "cache"
+            pdir = root / "app" / "configs" / "generation"
+            s1_bytes = b"s1-data"
+            s2_bytes = b"s2-data"
+            (root / "models" / "release").mkdir(parents=True)
+            (root / "models" / "release" / "s1.pt").write_bytes(s1_bytes)
+            ext_dir = pathlib.Path(tmp) / "ext"
+            ext_dir.mkdir()
+            (ext_dir / "s2.pt").write_bytes(s2_bytes)
+            _write_preset(
+                pdir,
+                "fast",
+                "models/release/s1.pt",
+                hashlib.sha256(s1_bytes).hexdigest(),
+                str(ext_dir / "s2.pt"),
+                hashlib.sha256(s2_bytes).hexdigest(),
+            )
+            (cache_dir / "hf_cache").mkdir(parents=True)
+            (cache_dir / "hf_cache" / "enc.bin").write_bytes(b"123456")
+            (cache_dir / "previews").mkdir(parents=True)
+            (cache_dir / "previews" / "tmp.sm").write_bytes(b"abcd")
+            (root / ".venv").mkdir(parents=True)
+            stamp = root / ".venv" / ".stepcovnet-stamp"
+            stamp.write_text("stamp-v1", encoding="utf-8")
+
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+                "STEPCOVNET_CACHE_DIR": str(cache_dir),
+                "STEPCOVNET_MERT_CACHE_DIR": "off",
+            }
+            cache = desktop_models.ModelSessionCache()
+            with mock.patch.dict(os.environ, env, clear=False):
+                # 1. Cold fast=True skips detect_accelerator & nvidia-smi and sets probing=True.
+                with mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "detect_accelerator",
+                    side_effect=AssertionError("fast=True must not probe torch"),
+                    autospec=True,
+                ):
+                    cold = desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )
+                self.assertTrue(cold["hardware"]["probing"])
+                self.assertEqual(cold["hardware"]["device_name"], "Detecting…")
+                self.assertEqual(cold["disk"]["presets_bytes"], len(s1_bytes))
+                self.assertEqual(cold["disk"]["external_presets_bytes"], len(s2_bytes))
+                self.assertEqual(cold["disk"]["encoders_bytes"], 0)
+
+                # 2. Live fast=False persists hardware_probe_cache.json; next fast=True reuses it.
+                fake_accel = desktop_models.desktop_launch.AcceleratorInfo(
+                    device_type="cuda",
+                    device_name="NVIDIA RTX 4090",
+                    cuda_available=True,
+                    mps_available=False,
+                    torch_version="2.6.0",
+                )
+                with (
+                    mock.patch.object(
+                        desktop_models.desktop_launch,
+                        "detect_accelerator",
+                        return_value=fake_accel,
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        desktop_models.desktop_accel,
+                        "get_acceleration_capabilities",
+                        return_value={
+                            "nvidia_gpu_name": "NVIDIA RTX 4090",
+                            "can_install_cuda": False,
+                            "can_switch_to_cpu": True,
+                        },
+                        autospec=True,
+                    ),
+                ):
+                    live = desktop_models.get_models_overview(
+                        cache, app_root=root, fast=False, cache_dir=cache_dir
+                    )
+                self.assertFalse(live["hardware"]["probing"])
+                self.assertEqual(live["hardware"]["device_type"], "cuda")
+                self.assertEqual(live["disk"]["encoders_bytes"], 6)
+                self.assertEqual(live["disk"]["cache_bytes"], 4)
+
+                with mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "detect_accelerator",
+                    side_effect=AssertionError("cached fast=True must not probe torch"),
+                    autospec=True,
+                ):
+                    warm = desktop_models.get_models_overview(
+                        cache,
+                        app_root=root,
+                        force_cpu=False,
+                        fast=True,
+                        cache_dir=cache_dir,
+                    )
+                    warm_cpu = desktop_models.get_models_overview(
+                        cache,
+                        app_root=root,
+                        force_cpu=True,
+                        fast=True,
+                        cache_dir=cache_dir,
+                    )
+                self.assertFalse(warm["hardware"]["probing"])
+                self.assertEqual(warm["hardware"]["device_type"], "cuda")
+                self.assertEqual(warm["hardware"]["device_name"], "NVIDIA RTX 4090")
+                self.assertEqual(warm["disk"]["encoders_bytes"], 6)
+                self.assertEqual(warm["disk"]["cache_bytes"], 4)
+                self.assertEqual(warm_cpu["hardware"]["device_type"], "cpu")
+                self.assertEqual(warm_cpu["hardware"]["device_name"], "CPU (forced)")
+
+                # 3. Cache invalidates on CUDA_VISIBLE_DEVICES change, stale TTL, or corrupt JSON.
+                with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}):
+                    inv_env = desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )
+                self.assertTrue(inv_env["hardware"]["probing"])
+
+                probe_file = cache_dir / desktop_models.HARDWARE_PROBE_CACHE_FILENAME
+                stale_data = json.loads(probe_file.read_text(encoding="utf-8"))
+                stale_data["saved_at"] = 0.0
+                probe_file.write_text(json.dumps(stale_data), encoding="utf-8")
+                self.assertTrue(
+                    desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )["hardware"]["probing"]
+                )
+
+                probe_file.write_text("{bad json", encoding="utf-8")
+                self.assertTrue(
+                    desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )["hardware"]["probing"]
+                )
+                probe_file.write_text("[]", encoding="utf-8")
+                self.assertTrue(
+                    desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )["hardware"]["probing"]
+                )
+                probe_file.write_text(
+                    json.dumps(
+                        {
+                            "saved_at": 1e12,
+                            "key": desktop_models._hardware_probe_cache_key(root),
+                            "hardware": "not-a-dict",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertTrue(
+                    desktop_models.get_models_overview(
+                        cache, app_root=root, fast=True, cache_dir=cache_dir
+                    )["hardware"]["probing"]
+                )
+
+        # 4. Lazy __getattr__ raises AttributeError on unknown names & release/status skip unloaded modules.
+        with self.assertRaises(AttributeError):
+            _ = desktop_models.__getattr__("no_such_module")
+        lazy_names = (
+            "torch",
+            "ssl_cache",
+            "stems48",
+            "kind_planner",
+            "beat_this_model",
+        )
+        saved_attrs = {
+            k: desktop_models.__dict__.pop(k)
+            for k in lazy_names
+            if k in desktop_models.__dict__
+        }
+        try:
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "torch": None,
+                    "stepcovnet.ssl.cache": None,
+                    "stepcovnet.slot48.stems48": None,
+                    "stepcovnet.stage2.kind_planner": None,
+                    "stepcovnet.beat_tracking.beat_this.model": None,
+                },
+            ):
+                desktop_models.release_aux_feature_models(evict=True)
+                desktop_models.release_aux_feature_models(evict=False)
+                st = desktop_models.ModelSessionCache().status()
+        finally:
+            desktop_models.__dict__.update(saved_attrs)
+        self.assertEqual(st["vram_mb"], 0.0)
+        self.assertIsNone(st["vram_total_mb"])
 
 
 if __name__ == "__main__":

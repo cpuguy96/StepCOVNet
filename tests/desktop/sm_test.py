@@ -622,6 +622,11 @@ class DesktopSmHelpersTest(unittest.TestCase):
                 )
             self.assertEqual(err_urls, {"bg_url": ""})
 
+    def test_lazy_getattr_unknown_attribute_raises(self) -> None:
+        self.assertIsNotNone(desktop_sm.__getattr__("soundfile"))
+        with self.assertRaises(AttributeError):
+            _ = desktop_sm.__getattr__("does_not_exist")
+
 
 if __name__ == "__main__":
     unittest.main()

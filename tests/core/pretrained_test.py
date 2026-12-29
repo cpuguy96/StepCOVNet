@@ -659,3 +659,7 @@ class PretrainedCacheEnvAndErrorsTest(unittest.TestCase):
                 clear=True,
             ):
                 self.assertEqual(pretrained.get_default_cache_dir(), explicit)
+
+    def test_lazy_getattr_unknown_attribute_raises(self):
+        with self.assertRaises(AttributeError):
+            _ = pretrained.__getattr__("not_a_real_symbol")

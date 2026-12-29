@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants, hold_state, kind_planner, playability
 from stepcovnet.stage2.evaluation.sampling import (
     cycle_guard,
@@ -439,26 +440,9 @@ def apply_s1_jump_prior(
     return out
 
 
-def validate_s2a_logodds_beta(beta: float) -> float:
-    """Validate Stage-2A prior-normalized log-odds fusion weight ``beta >= 0``."""
-    beta_f = float(beta)
-    if not math.isfinite(beta_f) or beta_f < 0.0:
-        raise ValueError(f"s2a_logodds_beta must be finite and >= 0.0, got {beta!r}")
-    return beta_f
-
-
-def validate_s2a_jump_logodds_beta(beta: float) -> float:
-    """Validate Stage-2A jump-only positive log-odds fusion weight ``beta >= 0``."""
-    if isinstance(beta, (bool, np.bool_)):
-        raise ValueError(
-            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
-        )
-    beta_f = float(beta)
-    if not math.isfinite(beta_f) or beta_f < 0.0:
-        raise ValueError(
-            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
-        )
-    return beta_f
+validate_s2a_logodds_beta = preset_validators.validate_s2a_logodds_beta
+validate_s2a_jump_logodds_beta = preset_validators.validate_s2a_jump_logodds_beta
+validate_s2a_pool_weight = preset_validators.validate_s2a_pool_weight
 
 
 def get_active_s2a_jump_logodds_beta() -> float:
@@ -591,16 +575,6 @@ def apply_s2a_logodds_kind_deltas(
     out = logits.copy()
     out[_ACTIVE_NOTE_KIND_IDX] += d[_ACTIVE_NOTE_KIND_IDS]
     return out
-
-
-def validate_s2a_pool_weight(weight: float) -> float:
-    """Validate Stage-2A kind-marginal pooling weight ``weight in [0, 1]``."""
-    w = float(weight)
-    if not math.isfinite(w) or not (0.0 <= w <= 1.0):
-        raise ValueError(
-            f"s2a_kind_pool_weight must be finite and in [0.0, 1.0], got {weight!r}"
-        )
-    return w
 
 
 def validate_s2a_pool_mode(pool_mode: str) -> str:

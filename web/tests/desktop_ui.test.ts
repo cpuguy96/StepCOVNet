@@ -1758,6 +1758,39 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(doneQueueHtml).toContain('aria-label="Remove SANA MOLLETE NE ENTE"');
   });
 
+  it("shows Detecting placeholder in HardwareMenu while startup hardware probe is pending", () => {
+    const probingHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          hardware: {
+            device_type: "cpu",
+            device_name: "Detecting…",
+            cuda_available: false,
+            mps_available: false,
+            torch_version: "",
+            force_cpu: false,
+            probing: true,
+          },
+          session: { warm_preset: null, vram_mb: 0, loaded: false },
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+          mirror_url: null,
+          presets: [],
+        },
+        settings: DEFAULT_PREFS.settings,
+        acceleration: null,
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(probingHtml).toContain("Detecting…");
+    expect(probingHtml).toContain("Detecting hardware…");
+  });
+
   it("syncs left-rail Track metadata/cover across polish, clear_cover, and pruned 404 errors", () => {
     const baseTrack = {
       audio_path: "/music/source/sana.ogg",

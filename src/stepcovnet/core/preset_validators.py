@@ -1,0 +1,228 @@
+"""Zero-dependency scalar validators for generation presets and decoding knobs."""
+
+from __future__ import annotations
+
+import math
+import sys
+
+VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
+DEFAULT_S1_INTRO_PREROLL_BEATS: int = 0
+DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = 16
+MAX_S1_INTRO_PREROLL_BEATS: int = 64
+
+
+def _is_bool_like(value: object) -> bool:
+    """Return ``True`` for Python ``bool`` or ``numpy.bool_`` when NumPy is loaded."""
+    if isinstance(value, bool):
+        return True
+    np_mod = sys.modules.get("numpy")
+    return np_mod is not None and isinstance(value, np_mod.bool_)
+
+
+def _is_int_like(value: object) -> bool:
+    """Return ``True`` for non-bool Python ``int`` or ``numpy.integer`` scalars."""
+    if _is_bool_like(value):
+        return False
+    if isinstance(value, int):
+        return True
+    np_mod = sys.modules.get("numpy")
+    return np_mod is not None and isinstance(value, np_mod.integer)
+
+
+def validate_s1_intro_preroll_beats(s1_intro_preroll_beats: int) -> int:
+    """Validate non-negative bar-aligned Stage-1 silent intro pre-roll beats.
+
+    Args:
+        s1_intro_preroll_beats: Integer multiple of 4 in
+            ``[0, MAX_S1_INTRO_PREROLL_BEATS]`` (``0`` disables).
+
+    Returns:
+        Validated integer pre-roll length in beats.
+
+    Raises:
+        ValueError: If the value is a bool, non-integer, negative, exceeds
+            ``MAX_S1_INTRO_PREROLL_BEATS``, or is not divisible by 4.
+    """
+    if not _is_int_like(s1_intro_preroll_beats):
+        raise ValueError(
+            "s1_intro_preroll_beats must be an integer multiple of 4 in "
+            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
+        )
+    val = int(s1_intro_preroll_beats)
+    if val < 0 or val > MAX_S1_INTRO_PREROLL_BEATS or (val % 4) != 0:
+        raise ValueError(
+            "s1_intro_preroll_beats must be an integer multiple of 4 in "
+            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
+        )
+    return val
+
+
+def validate_s1_intro_threshold(
+    s1_intro_threshold: float | None,
+) -> float | None:
+    """Validate optional Stage-1 onset probability threshold for opening beats 0..15.
+
+    Args:
+        s1_intro_threshold: Optional finite threshold in ``[0.0, 1.0]`` applied
+            to the first :data:`DEFAULT_S1_INTRO_THRESHOLD_BEATS` real beats
+            (``None`` disables and uses ``threshold`` uniformly).
+
+    Returns:
+        Validated float threshold or ``None``.
+
+    Raises:
+        ValueError: If the value is a bool, non-finite, or outside ``[0.0, 1.0]``.
+    """
+    if s1_intro_threshold is None:
+        return None
+    if _is_bool_like(s1_intro_threshold):
+        raise ValueError(
+            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
+            f"got {s1_intro_threshold!r}"
+        )
+    val = float(s1_intro_threshold)
+    if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+        raise ValueError(
+            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
+            f"got {s1_intro_threshold!r}"
+        )
+    return val
+
+
+def validate_s2a_logodds_beta(beta: float) -> float:
+    """Validate Stage-2A prior-normalized log-odds fusion weight ``beta >= 0``."""
+    beta_f = float(beta)
+    if not math.isfinite(beta_f) or beta_f < 0.0:
+        raise ValueError(f"s2a_logodds_beta must be finite and >= 0.0, got {beta!r}")
+    return beta_f
+
+
+def validate_s2a_jump_logodds_beta(beta: float) -> float:
+    """Validate Stage-2A jump-only positive log-odds fusion weight ``beta >= 0``."""
+    if _is_bool_like(beta):
+        raise ValueError(
+            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
+        )
+    beta_f = float(beta)
+    if not math.isfinite(beta_f) or beta_f < 0.0:
+        raise ValueError(
+            f"s2a_jump_logodds_beta must be finite and >= 0.0, got {beta!r}"
+        )
+    return beta_f
+
+
+def validate_s2a_pool_weight(weight: float) -> float:
+    """Validate Stage-2A kind-marginal pooling weight ``weight in [0, 1]``."""
+    w = float(weight)
+    if not math.isfinite(w) or not (0.0 <= w <= 1.0):
+        raise ValueError(
+            f"s2a_kind_pool_weight must be finite and in [0.0, 1.0], got {weight!r}"
+        )
+    return w
+
+
+def validate_drum_repeat_jack_bonus(value: float) -> float:
+    """Validate that ``drum_repeat_jack_bonus`` is finite and non-negative."""
+    if _is_bool_like(value):
+        raise ValueError(
+            f"drum_repeat_jack_bonus must be a finite float >= 0.0, got {value!r}"
+        )
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"drum_repeat_jack_bonus must be finite and >= 0.0, got {value!r}"
+        )
+    return val
+
+
+def validate_trill_penalty(value: float) -> float:
+    """Validate that ``trill_penalty`` is finite and non-negative.
+
+    Args:
+        value: Per-step progressive logit penalty strength.
+
+    Returns:
+        Validated non-negative finite float.
+
+    Raises:
+        ValueError: If ``value`` is a ``bool``, non-finite, or negative.
+    """
+    if _is_bool_like(value):
+        raise ValueError(f"trill_penalty must be a finite float >= 0.0, got {value!r}")
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"trill_penalty must be finite and >= 0.0, got {value!r}")
+    return val
+
+
+def validate_cycle_penalty(value: float) -> float:
+    """Validate that ``cycle_penalty`` is finite and non-negative.
+
+    Args:
+        value: Per-step progressive logit penalty strength.
+
+    Returns:
+        Validated non-negative finite float.
+
+    Raises:
+        ValueError: If ``value`` is a ``bool``, non-finite, or negative.
+    """
+    if _is_bool_like(value):
+        raise ValueError(f"cycle_penalty must be a finite float >= 0.0, got {value!r}")
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"cycle_penalty must be finite and >= 0.0, got {value!r}")
+    return val
+
+
+def validate_fast_transition_penalty(value: float, *, name: str) -> float:
+    """Validate non-negative finite fast-transition logit penalty."""
+    if _is_bool_like(value):
+        raise ValueError(f"{name} must be a non-bool float >= 0.0, got {value!r}")
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"{name} must be finite and >= 0.0, got {value!r}")
+    return val
+
+
+def validate_fast_jack_max_ms(value: float) -> float:
+    """Validate that ``selection_fast_jack_max_ms`` is finite and strictly positive."""
+    if _is_bool_like(value):
+        raise ValueError(
+            f"selection_fast_jack_max_ms must be a non-bool float > 0.0, got {value!r}"
+        )
+    val = float(value)
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(
+            f"selection_fast_jack_max_ms must be finite and > 0.0, got {value!r}"
+        )
+    return val
+
+
+def validate_fourgram_rep_penalty(value: float) -> float:
+    """Validate that ``fourgram_rep_penalty`` is finite and non-negative."""
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"fourgram_rep_penalty must be finite and >= 0.0, got {value!r}"
+        )
+    return val
+
+
+__all__ = [
+    "DEFAULT_S1_INTRO_PREROLL_BEATS",
+    "DEFAULT_S1_INTRO_THRESHOLD_BEATS",
+    "MAX_S1_INTRO_PREROLL_BEATS",
+    "VALID_ENSEMBLE_BLEND_MODES",
+    "validate_cycle_penalty",
+    "validate_drum_repeat_jack_bonus",
+    "validate_fast_jack_max_ms",
+    "validate_fast_transition_penalty",
+    "validate_fourgram_rep_penalty",
+    "validate_s1_intro_preroll_beats",
+    "validate_s1_intro_threshold",
+    "validate_s2a_jump_logodds_beta",
+    "validate_s2a_logodds_beta",
+    "validate_s2a_pool_weight",
+    "validate_trill_penalty",
+]

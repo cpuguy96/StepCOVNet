@@ -22,12 +22,12 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
-import math
 from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 
 DEFAULT_DRUM_REPEAT_STREAK_SOFT_START: int = 6
@@ -45,18 +45,7 @@ _COL_SIM_EMA: int = 5
 _SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
 
 
-def validate_drum_repeat_jack_bonus(value: float) -> float:
-    """Validate that ``drum_repeat_jack_bonus`` is finite and non-negative."""
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(
-            f"drum_repeat_jack_bonus must be a finite float >= 0.0, got {value!r}"
-        )
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        raise ValueError(
-            f"drum_repeat_jack_bonus must be finite and >= 0.0, got {value!r}"
-        )
-    return val
+validate_drum_repeat_jack_bonus = preset_validators.validate_drum_repeat_jack_bonus
 
 
 @dataclasses.dataclass(frozen=True)

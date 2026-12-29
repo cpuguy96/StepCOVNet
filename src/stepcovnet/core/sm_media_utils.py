@@ -10,6 +10,27 @@ import re
 
 _TAG_RE_CACHE: dict[str, re.Pattern[str]] = {}
 _NOTES_SPLIT_RE = re.compile(r"^#NOTES:", re.MULTILINE | re.IGNORECASE)
+UNSAFE_PATH_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def sanitize_sm_tag(value: str) -> str:
+    """Clean a metadata string so it cannot break StepMania ``#TAG:VALUE;`` syntax."""
+    return value.replace("\r", " ").replace("\n", " ").replace(";", ",").strip()
+
+
+def sanitize_song_folder_name(title: str, *, fallback: str = "stepcovnet_song") -> str:
+    """Sanitize a song title into a cross-platform safe folder/file stem.
+
+    Args:
+        title: Desired song title or folder name.
+        fallback: Fallback name used when ``title`` yields an empty string.
+
+    Returns:
+        Filesystem-safe name stripped of trailing dots and whitespace.
+    """
+    cleaned = UNSAFE_PATH_CHARS_RE.sub("_", (title or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned if cleaned else fallback
 
 
 def extract_sm_header(raw_text: str) -> str:
@@ -134,9 +155,12 @@ def strip_redundant_artist_prefix(title: str, artist: str) -> str:
 
 
 __all__ = [
+    "UNSAFE_PATH_CHARS_RE",
     "extract_sm_header",
     "extract_sm_tag",
     "iter_bgchange_entries",
     "resolve_local_file",
+    "sanitize_sm_tag",
+    "sanitize_song_folder_name",
     "strip_redundant_artist_prefix",
 ]

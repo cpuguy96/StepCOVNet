@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import pathlib
 from typing import Any
 
-from stepcovnet.generator import arrow_models, presets
-from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.generator import presets
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 
@@ -254,7 +254,7 @@ def load_preset_stage1_model(
     preset: presets.GenerationPreset,
     *,
     device: object,
-    beat_tracking_mod: Any = stage1_inference,
+    beat_tracking_mod: Any = None,
     base_dir: pathlib.Path | None = None,
     verify_sha256: bool = False,
 ) -> Any:
@@ -263,13 +263,16 @@ def load_preset_stage1_model(
     Args:
         preset: Loaded ``GenerationPreset`` instance.
         device: Target compute device.
-        beat_tracking_mod: ``beat_tracking`` module (injectable for tests).
+        beat_tracking_mod: Optional Stage-1 inference module (defaults lazily
+            to ``stepcovnet.stage1.inference``; injectable for tests).
         base_dir: Optional base directory for resolving relative paths.
         verify_sha256: Whether to verify SHA-256 checksums before loading.
 
     Returns:
         Loaded single onset model or onset ensemble wrapper.
     """
+    if beat_tracking_mod is None:
+        beat_tracking_mod = importlib.import_module("stepcovnet.stage1.inference")
     paths: list[str] = []
     for spec in preset.stage1.models:
         resolved = presets.resolve_checkpoint_path(spec.path, base_dir=base_dir)
@@ -332,7 +335,7 @@ def load_preset_stage2_model(
     preset: presets.GenerationPreset,
     *,
     device: object,
-    generator_mod: Any = arrow_models,
+    generator_mod: Any = None,
     base_dir: pathlib.Path | None = None,
     verify_sha256: bool = False,
 ) -> Any:
@@ -341,14 +344,17 @@ def load_preset_stage2_model(
     Args:
         preset: Loaded ``GenerationPreset`` instance.
         device: Target compute device.
-        generator_mod: Module exposing ``load_arrow_model_auto`` and
-            ``load_arrow_models_auto`` (injectable for tests).
+        generator_mod: Optional module exposing ``load_arrow_model_auto`` and
+            ``load_arrow_models_auto`` (defaults lazily to
+            ``stepcovnet.generator.arrow_models``; injectable for tests).
         base_dir: Optional base directory for resolving relative paths.
         verify_sha256: Whether to verify SHA-256 checksums before loading.
 
     Returns:
         Loaded single arrow model or arrow ensemble wrapper.
     """
+    if generator_mod is None:
+        generator_mod = importlib.import_module("stepcovnet.generator.arrow_models")
     paths: list[str] = []
     for spec in preset.stage2.models:
         resolved = presets.resolve_checkpoint_path(spec.path, base_dir=base_dir)

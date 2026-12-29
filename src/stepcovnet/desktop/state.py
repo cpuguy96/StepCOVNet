@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import hashlib
+import importlib
 import json
 import mimetypes
 import pathlib
@@ -12,16 +13,31 @@ import threading
 import typing
 import uuid
 
-from stepcovnet import generator
 from stepcovnet.core import audio_metadata, pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import jobs as desktop_jobs
 from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
-from stepcovnet.generator import media as sm_media
 from stepcovnet.generator import preset_loading, presets
-from stepcovnet.stage1 import inference as stage1_inference
+
+
+def _require_sm_media() -> typing.Any:
+    """Return ``stepcovnet.generator.media`` lazily on first track inspection."""
+    existing = globals().get("sm_media")
+    if existing is not None:
+        return existing
+    mod = importlib.import_module("stepcovnet.generator.media")
+    globals()["sm_media"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Lazily resolve ``sm_media`` on attribute access."""
+    if name == "sm_media":
+        return _require_sm_media()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 MAX_RECENT_CHARTS = 12
 PREFS_FILENAME = "desktop_prefs.json"
@@ -398,7 +414,7 @@ def inspect_track(
             cover_media_id = media_registry.register(cover_path)
             cover_url = media_registry.media_url(cover_path)
 
-    discovered = sm_media.discover_sibling_media(
+    discovered = _require_sm_media().discover_sibling_media(
         path, probe_image_dimensions=not cover_url
     )
     if not cover_url and media_registry is not None and discovered.jacket is not None:
@@ -576,8 +592,8 @@ class DesktopState:
         app_root: str | pathlib.Path | None = None,
         cache_dir: str | pathlib.Path | None = None,
         token: str = "",
-        generator_mod: typing.Any = generator,
-        beat_tracking_mod: typing.Any = stage1_inference,
+        generator_mod: typing.Any = None,
+        beat_tracking_mod: typing.Any = None,
         pretrained_mod: typing.Any = pretrained,
     ) -> None:
         self.app_root = desktop_models.resolve_app_root(app_root)
@@ -896,7 +912,12 @@ class DesktopState:
             record.update(art_urls)
         return record
 
-    def bootstrap_payload(self, *, token: str = "") -> dict[str, typing.Any]:
+    def bootstrap_payload(
+        self,
+        *,
+        token: str = "",
+        fast: bool = True,
+    ) -> dict[str, typing.Any]:
         """Return initial state bundle for ``GET /api/bootstrap``."""
         with self._prefs_lock:
             prefs_dict = self.prefs.to_dict()
@@ -906,6 +927,8 @@ class DesktopState:
             self.session_cache,
             app_root=self.app_root,
             force_cpu=force_cpu,
+            fast=fast,
+            cache_dir=self.cache_dir,
         )
         return {
             "prefs": prefs_dict,

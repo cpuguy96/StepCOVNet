@@ -308,6 +308,13 @@ class ConstantsPresetAndMainTest(unittest.TestCase):
         )
         self.assertEqual(rq.get_nowait(), ("generation", True, "/tmp/exported"))
 
+    def test_lazy_getattr_resolves_validators_and_rejects_unknown(self) -> None:
+        self.assertIsNotNone(generate_ui.__getattr__("ui_runner"))
+        self.assertIsNotNone(generate_ui._validate_inputs)
+        self.assertIsNotNone(generate_ui._validate_advanced_options)
+        with self.assertRaises(AttributeError):
+            _ = generate_ui.__getattr__("not_a_symbol")
+
 
 if __name__ == "__main__":
     unittest.main()

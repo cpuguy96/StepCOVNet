@@ -245,13 +245,31 @@ def _host_subprocess_env() -> dict[str, str] | None:
     return env
 
 
+def _json_for_inline_script(payload: typing.Any) -> str:
+    """Serialize ``payload`` for safe embedding inside an HTML ``<script>`` tag."""
+    return (
+        json.dumps(payload, separators=(",", ":"))
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def _inject_token_into_html(
     html: str,
     token: str,
     *,
     dev_reload: bool = False,
+    bootstrap: dict[str, typing.Any] | None = None,
 ) -> str:
-    """Inject ``window.__STEPCOVNET_TOKEN__`` (and optional dev auto-reload) cleanly."""
+    """Inject ``window.__STEPCOVNET_TOKEN__``, initial bootstrap state, and optional dev reload."""
+    bootstrap_js = (
+        f"window.__STEPCOVNET_BOOTSTRAP__={_json_for_inline_script(bootstrap)};"
+        if bootstrap is not None
+        else ""
+    )
     reload_js = (
         ";(function(){var s=null;setInterval(function(){"
         "fetch('/api/dev/stamp',{headers:{'X-StepCOVNet-Token':window.__STEPCOVNET_TOKEN__||''}})"
@@ -264,7 +282,8 @@ def _inject_token_into_html(
         else ""
     )
     snippet = (
-        f"<script>window.__STEPCOVNET_TOKEN__={json.dumps(token)};{reload_js}</script>"
+        f"<script>window.__STEPCOVNET_TOKEN__={json.dumps(token)};"
+        f"{bootstrap_js}{reload_js}</script>"
     )
     lower = html.lower()
     head_close = lower.find("</head>")
@@ -335,6 +354,8 @@ class _StudioHTTPServer(http.server.ThreadingHTTPServer):
         self.ui_dist_dir = ui_dist_dir.resolve()
         self.stop_event = stop_event
         self.bound_port = int(self.server_address[1])
+        self._static_cache_lock = threading.Lock()
+        self._static_cache: dict[pathlib.Path, tuple[int, int, bytes, str]] = {}
 
 
 def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
@@ -471,8 +492,15 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             if candidate.name == "index.html":
                 html = candidate.read_text(encoding="utf-8")
                 dev_reload = os.environ.get("STEPCOVNET_DESKTOP_DEV_RELOAD") == "1"
+                bootstrap = self.server.studio_state.bootstrap_payload(
+                    token=self.server.auth_token,
+                    fast=True,
+                )
                 body = _inject_token_into_html(
-                    html, self.server.auth_token, dev_reload=dev_reload
+                    html,
+                    self.server.auth_token,
+                    dev_reload=dev_reload,
+                    bootstrap=bootstrap,
                 ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -484,13 +512,30 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 self.wfile.write(body)
                 return
 
-            data = candidate.read_bytes()
-            mime = _STATIC_MIME_TYPES.get(candidate.suffix.lower())
-            if not mime:
-                mime, _ = mimetypes.guess_type(candidate.name)
+            st = candidate.stat()
+            cache_sig = (int(st.st_mtime_ns), int(st.st_size))
+            with self.server._static_cache_lock:  # noqa: SLF001
+                cached_entry = self.server._static_cache.get(candidate)  # noqa: SLF001
+            if cached_entry is not None and cached_entry[:2] == cache_sig:
+                data, mime = cached_entry[2], cached_entry[3]
+            else:
+                data = candidate.read_bytes()
+                mime = _STATIC_MIME_TYPES.get(candidate.suffix.lower())
+                if not mime:
+                    mime, _ = mimetypes.guess_type(candidate.name)
+                mime = mime or "application/octet-stream"
+                with self.server._static_cache_lock:  # noqa: SLF001
+                    self.server._static_cache[candidate] = (  # noqa: SLF001
+                        cache_sig[0],
+                        cache_sig[1],
+                        data,
+                        mime,
+                    )
             self.send_response(200)
-            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
+            if cleaned.startswith("assets/"):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -674,6 +719,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     state.session_cache,
                     app_root=state.app_root,
                     force_cpu=bool(state.prefs.settings.force_cpu),
+                    cache_dir=state.cache_dir,
                 )
                 self._send_json(200, overview)
                 return

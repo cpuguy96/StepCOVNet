@@ -17,7 +17,9 @@ from stepcovnet.generator import groove_radar, media, pack_art
 
 SM_TICKS_PER_MEASURE = 192
 SM_MEASURE_DIVISORS = (4, 8, 12, 16, 24, 32, 48, 64, 192)
-UNSAFE_PATH_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+UNSAFE_PATH_CHARS_RE = sm_media_utils.UNSAFE_PATH_CHARS_RE
+sanitize_sm_tag = sm_media_utils.sanitize_sm_tag
+sanitize_song_folder_name = sm_media_utils.sanitize_song_folder_name
 DEFAULT_CHART_DESCRIPTION = "StepCOVNet"
 _NUM_COLUMNS = 4
 _MAX_ACTIVE_PANELS = 2
@@ -495,11 +497,6 @@ def format_sm_measures(
     return "\n,\n".join(measure_blocks), sm_offset
 
 
-def sanitize_sm_tag(value: str) -> str:
-    """Clean a metadata string so it cannot break StepMania ``#TAG:VALUE;`` syntax."""
-    return value.replace("\r", " ").replace("\n", " ").replace(";", ",").strip()
-
-
 def _min_synced_bgchange_beat(
     sibling_media: media.SiblingMedia,
     bgchanges_raw: str,
@@ -825,21 +822,6 @@ class OutputData:
                 ";\n"
             )
         return header + "".join(note_blocks)
-
-
-def sanitize_song_folder_name(title: str, *, fallback: str = "stepcovnet_song") -> str:
-    """Sanitize a song title into a cross-platform safe folder/file stem.
-
-    Args:
-        title: Desired song title or folder name.
-        fallback: Fallback name used when ``title`` yields an empty string.
-
-    Returns:
-        Filesystem-safe name stripped of trailing dots and whitespace.
-    """
-    cleaned = UNSAFE_PATH_CHARS_RE.sub("_", (title or "").strip())
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned if cleaned else fallback
 
 
 @dataclasses.dataclass(frozen=True)

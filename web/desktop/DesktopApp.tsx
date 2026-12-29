@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   addToQueue,
@@ -46,21 +46,16 @@ import {
   unloadModels,
 } from "./api";
 import { BrandMark } from "./components/BrandMark";
-import { ConsoleLogsDrawer } from "./components/ConsoleLogsDrawer";
 import { HardwareMenu } from "./components/HardwareMenu";
 import { HelpMenu } from "./components/HelpMenu";
-import { ModelsView } from "./components/ModelsView";
-import { QueueView } from "./components/QueueView";
 import { StudioView } from "./components/StudioView";
 import { Tooltip } from "./components/Tooltip";
-import {
-  WalkthroughOverlay,
-  type WalkthroughStep,
-} from "./components/WalkthroughOverlay";
+import type { WalkthroughStep } from "./components/WalkthroughOverlay";
 import type {
   AccelerationEvent,
   ActiveView,
   AppUpdateInfo,
+  BootstrapPayload,
   ChartPayload,
   ConsoleLogEntry,
   DesktopPrefs,
@@ -75,6 +70,34 @@ import type {
   TrackMetadata,
 } from "./types";
 import { DEFAULT_PREFS } from "./types";
+
+const ConsoleLogsDrawer = lazy(() =>
+  import("./components/ConsoleLogsDrawer").then((m) => ({
+    default: m.ConsoleLogsDrawer,
+  })),
+);
+const ModelsView = lazy(() =>
+  import("./components/ModelsView").then((m) => ({ default: m.ModelsView })),
+);
+const QueueView = lazy(() =>
+  import("./components/QueueView").then((m) => ({ default: m.QueueView })),
+);
+const WalkthroughOverlay = lazy(() =>
+  import("./components/WalkthroughOverlay").then((m) => ({
+    default: m.WalkthroughOverlay,
+  })),
+);
+
+function readInlinedBootstrap(): BootstrapPayload | null {
+  if (typeof window === "undefined") return null;
+  const inlined = window.__STEPCOVNET_BOOTSTRAP__;
+  if (!inlined || typeof inlined !== "object") return null;
+  delete window.__STEPCOVNET_BOOTSTRAP__;
+  if (inlined.server_token && !window.__STEPCOVNET_TOKEN__) {
+    setApiToken(inlined.server_token);
+  }
+  return inlined;
+}
 
 const EMPTY_QUEUE: QueueSnapshot = {
   status: "idle",
@@ -135,21 +158,47 @@ export function applyPolishToTrack(
 }
 
 export default function DesktopApp() {
+  const initialBootRef = useRef<BootstrapPayload | null | undefined>(undefined);
+  if (initialBootRef.current === undefined) {
+    initialBootRef.current = readInlinedBootstrap();
+  }
+  const initialBoot = initialBootRef.current;
+  const initialRememberedDir =
+    initialBoot?.prefs?.remember_output_folder &&
+    initialBoot.prefs.saved_output_dir
+      ? initialBoot.prefs.saved_output_dir
+      : "";
+  const initialQueueState = initialBoot?.queue ?? EMPTY_QUEUE;
+
   const [view, setView] = useState<ActiveView>("studio");
-  const [prefs, setPrefs] = useState<DesktopPrefs>(DEFAULT_PREFS);
-  const [models, setModels] = useState<ModelsOverview | null>(null);
-  const [recent, setRecent] = useState<ChartPayload[]>([]);
-  const [queue, setQueue] = useState<QueueSnapshot>(EMPTY_QUEUE);
-  const [packName, setPackName] = useState("StepCOVNet Pack");
+  const [prefs, setPrefs] = useState<DesktopPrefs>(
+    initialBoot?.prefs ?? DEFAULT_PREFS,
+  );
+  const [models, setModels] = useState<ModelsOverview | null>(
+    initialBoot?.models ?? null,
+  );
+  const [recent, setRecent] = useState<ChartPayload[]>(
+    initialBoot?.recent_charts ?? [],
+  );
+  const [queue, setQueue] = useState<QueueSnapshot>(initialQueueState);
+  const [packName, setPackName] = useState(
+    initialQueueState.pack_name || "StepCOVNet Pack",
+  );
 
   const [track, setTrack] = useState<TrackMetadata | null>(null);
   // Output folder ALWAYS starts blank unless user explicitly opted into remember_output_folder
-  const [outputDir, setOutputDir] = useState("");
-  const [batchOutputDir, setBatchOutputDir] = useState("");
+  const [outputDir, setOutputDir] = useState(initialRememberedDir);
+  const [batchOutputDir, setBatchOutputDir] = useState(
+    initialQueueState.output_dir || initialRememberedDir,
+  );
   // BPM override is strictly per-song and resets when switching tracks
   const [bpmOverride, setBpmOverride] = useState<number | null>(null);
   const [activeChart, setActiveChart] = useState<ChartPayload | null>(null);
-  const [activeJob, setActiveJob] = useState<JobSnapshot | null>(null);
+  const [activeJob, setActiveJob] = useState<JobSnapshot | null>(
+    initialBoot?.active_job && initialBoot.active_job.status === "running"
+      ? initialBoot.active_job
+      : null,
+  );
   const [download, setDownload] = useState<ModelDownloadEvent | null>(null);
   const [acceleration, setAcceleration] = useState<AccelerationEvent | null>(null);
   const [polishBusy, setPolishBusy] = useState(false);
@@ -157,7 +206,9 @@ export default function DesktopApp() {
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
-  const [walkthroughOpen, setWalkthroughOpen] = useState(false);
+  const [walkthroughOpen, setWalkthroughOpen] = useState(
+    Boolean(initialBoot && !initialBoot.prefs.walkthrough_completed),
+  );
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
   const [hardwareMenuOpen, setHardwareMenuOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
@@ -268,7 +319,26 @@ export default function DesktopApp() {
   // Initial bootstrap + queue SSE subscription
   useEffect(() => {
     let mounted = true;
+    const preloaded = initialBootRef.current;
     const init = async () => {
+      if (preloaded) {
+        for (const item of (preloaded.queue ?? EMPTY_QUEUE).items) {
+          if (item.status === "done" && item.chart) {
+            seenBatchChartsRef.current.add(item.chart.id);
+          }
+        }
+        if (preloaded.active_job && preloaded.active_job.status === "running") {
+          attachJobStream(preloaded.active_job.job_id);
+        }
+        if (preloaded.models?.hardware?.probing) {
+          void getModelsOverview()
+            .then((fullModels) => {
+              if (mounted) setModels(fullModels);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
       try {
         const data = await getBootstrap();
         if (!mounted) return;
@@ -304,6 +374,13 @@ export default function DesktopApp() {
         if (!data.prefs.walkthrough_completed) {
           setWalkthroughOpen(true);
           setWalkthroughStep(0);
+        }
+        if (data.models?.hardware?.probing) {
+          void getModelsOverview()
+            .then((fullModels) => {
+              if (mounted) setModels(fullModels);
+            })
+            .catch(() => {});
         }
       } catch (err) {
         if (mounted) {
@@ -1191,237 +1268,249 @@ export default function DesktopApp() {
       )}
 
       {view === "queue" && (
-        <QueueView
-          queue={queue}
-          packName={packName}
-          outputDir={batchOutputDir}
-          onPackNameChange={setPackName}
-          onPickOutputDir={() => void handlePickBatchOutputDir()}
-          onOutputDirChange={setBatchOutputDir}
-          onAddFiles={async () => {
-            try {
-              const picked = await pickAudioFilesNative();
-              if (picked.length > 0) {
+        <Suspense fallback={null}>
+          <QueueView
+            queue={queue}
+            packName={packName}
+            outputDir={batchOutputDir}
+            onPackNameChange={setPackName}
+            onPickOutputDir={() => void handlePickBatchOutputDir()}
+            onOutputDirChange={setBatchOutputDir}
+            onAddFiles={async () => {
+              try {
+                const picked = await pickAudioFilesNative();
+                if (picked.length > 0) {
+                  setQueue(
+                    await addToQueue(picked, {
+                      pack_name: packName,
+                      output_dir: batchOutputDir,
+                    }),
+                  );
+                }
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Add failed", "error");
+              }
+            }}
+            onAddFolder={async () => {
+              try {
+                const folder = await pickFolderNative("Select Audio Folder");
+                if (folder) {
+                  setQueue(
+                    await addToQueue([folder], {
+                      pack_name: packName,
+                      output_dir: batchOutputDir,
+                    }),
+                  );
+                }
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Add failed", "error");
+              }
+            }}
+            onStart={async () => {
+              try {
                 setQueue(
-                  await addToQueue(picked, {
-                    pack_name: packName,
+                  await startQueue({
+                    pack_name: packName.trim() || "StepCOVNet Pack",
                     output_dir: batchOutputDir,
+                    settings: prefs.settings,
                   }),
                 );
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Start failed", "error");
               }
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Add failed", "error");
-            }
-          }}
-          onAddFolder={async () => {
-            try {
-              const folder = await pickFolderNative("Select Audio Folder");
-              if (folder) {
+            }}
+            onPause={() => void pauseQueue().then(setQueue)}
+            onResume={async () => {
+              try {
                 setQueue(
-                  await addToQueue([folder], {
-                    pack_name: packName,
-                    output_dir: batchOutputDir,
+                  await startQueue({
+                    pack_name: packName.trim() || "StepCOVNet Pack",
+                    output_dir: batchOutputDir || queue.output_dir,
+                    settings: prefs.settings,
                   }),
                 );
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Resume failed", "error");
               }
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Add failed", "error");
-            }
-          }}
-          onStart={async () => {
-            try {
-              setQueue(
-                await startQueue({
-                  pack_name: packName.trim() || "StepCOVNet Pack",
-                  output_dir: batchOutputDir,
-                  settings: prefs.settings,
-                }),
-              );
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Start failed", "error");
-            }
-          }}
-          onPause={() => void pauseQueue().then(setQueue)}
-          onResume={async () => {
-            try {
-              setQueue(
-                await startQueue({
-                  pack_name: packName.trim() || "StepCOVNet Pack",
-                  output_dir: batchOutputDir || queue.output_dir,
-                  settings: prefs.settings,
-                }),
-              );
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Resume failed", "error");
-            }
-          }}
-          onCancel={() => void cancelQueue().then(setQueue)}
-          onRetryItem={(id) => void retryQueueItem(id).then(setQueue)}
-          onRemoveItem={(id) => void removeQueueItem(id).then(setQueue)}
-          onClear={() => void clearQueue().then(setQueue)}
-          onOpenChart={(chart) => {
-            if (isGenerating) {
-              pushToast("Cancel generation before switching tracks", "warning");
-              return;
-            }
-            setView("studio");
-            void handleOpenRecent(chart);
-          }}
-          onDropPaths={handleQueueDropFiles}
-        />
+            }}
+            onCancel={() => void cancelQueue().then(setQueue)}
+            onRetryItem={(id) => void retryQueueItem(id).then(setQueue)}
+            onRemoveItem={(id) => void removeQueueItem(id).then(setQueue)}
+            onClear={() => void clearQueue().then(setQueue)}
+            onOpenChart={(chart) => {
+              if (isGenerating) {
+                pushToast("Cancel generation before switching tracks", "warning");
+                return;
+              }
+              setView("studio");
+              void handleOpenRecent(chart);
+            }}
+            onDropPaths={handleQueueDropFiles}
+          />
+        </Suspense>
       )}
 
       {view === "models" && (
-        <ModelsView
-          models={models}
-          settings={prefs.settings}
-          download={download}
-          busy={hardwareLocked}
-          onImportFolder={async () => {
-            try {
-              const folder = await pickFolderNative("Select Models Folder");
-              if (!folder) return;
+        <Suspense fallback={null}>
+          <ModelsView
+            models={models}
+            settings={prefs.settings}
+            download={download}
+            busy={hardwareLocked}
+            onImportFolder={async () => {
+              try {
+                const folder = await pickFolderNative("Select Models Folder");
+                if (!folder) return;
+                setModelsBusy(true);
+                try {
+                  const res = await importModelsFolder(folder);
+                  setModels(res.models);
+                  pushToast(`Imported ${res.imported_files}`, "success");
+                } finally {
+                  setModelsBusy(false);
+                }
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Import failed", "error");
+              }
+            }}
+            onDownloadPreset={async (preset: QualityPreset) => {
+              try {
+                dlUnsubRef.current?.();
+                const { download_id } = await startModelDownload(preset);
+                dlUnsubRef.current = subscribeDownloadEvents(download_id, (ev) => {
+                  setDownload(ev);
+                  if (ev.status === "done") {
+                    dlUnsubRef.current?.();
+                    dlUnsubRef.current = null;
+                    void getModelsOverview().then(setModels);
+                    pushToast("Preset ready", "success");
+                  } else if (ev.status === "error") {
+                    dlUnsubRef.current?.();
+                    dlUnsubRef.current = null;
+                    pushToast(ev.error || "Download failed", "error");
+                  }
+                });
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Download failed", "error");
+              }
+            }}
+            onRemovePreset={async (preset) => {
               setModelsBusy(true);
               try {
-                const res = await importModelsFolder(folder);
+                const res = await removeInstalledModels(preset);
                 setModels(res.models);
-                pushToast(`Imported ${res.imported_files}`, "success");
+                pushToast(
+                  res.removed_files > 0
+                    ? `Removed ${res.removed_files} files (${formatBytes(res.freed_bytes)})`
+                    : "No removable files found",
+                  "info",
+                );
+              } catch (err) {
+                pushToast(
+                  err instanceof Error ? err.message : "Failed to remove models",
+                  "error",
+                );
               } finally {
                 setModelsBusy(false);
               }
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Import failed", "error");
-            }
-          }}
-          onDownloadPreset={async (preset: QualityPreset) => {
-            try {
-              dlUnsubRef.current?.();
-              const { download_id } = await startModelDownload(preset);
-              dlUnsubRef.current = subscribeDownloadEvents(download_id, (ev) => {
-                setDownload(ev);
-                if (ev.status === "done") {
-                  dlUnsubRef.current?.();
-                  dlUnsubRef.current = null;
-                  void getModelsOverview().then(setModels);
-                  pushToast("Preset ready", "success");
-                } else if (ev.status === "error") {
-                  dlUnsubRef.current?.();
-                  dlUnsubRef.current = null;
-                  pushToast(ev.error || "Download failed", "error");
+            }}
+            onPickCustomOnset={async () => {
+              try {
+                const picked = await pickModelFileNative();
+                if (picked) {
+                  updateSettings({ onset_model_path: picked, preset: "custom" });
                 }
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
+              }
+            }}
+            onClearCustomOnset={() => {
+              const clearingAllCustom = !prefs.settings.arrow_model_path.trim();
+              updateSettings({
+                onset_model_path: "",
+                ...(clearingAllCustom && prefs.settings.preset === "custom"
+                  ? { preset: "fast" }
+                  : {}),
               });
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Download failed", "error");
-            }
-          }}
-          onRemovePreset={async (preset) => {
-            setModelsBusy(true);
-            try {
-              const res = await removeInstalledModels(preset);
-              setModels(res.models);
-              pushToast(
-                res.removed_files > 0
-                  ? `Removed ${res.removed_files} files (${formatBytes(res.freed_bytes)})`
-                  : "No removable files found",
-                "info",
-              );
-            } catch (err) {
-              pushToast(
-                err instanceof Error ? err.message : "Failed to remove models",
-                "error",
-              );
-            } finally {
-              setModelsBusy(false);
-            }
-          }}
-          onPickCustomOnset={async () => {
-            try {
-              const picked = await pickModelFileNative();
-              if (picked) {
-                updateSettings({ onset_model_path: picked, preset: "custom" });
+            }}
+            onPickCustomArrow={async () => {
+              try {
+                const picked = await pickModelFileNative();
+                if (picked) {
+                  updateSettings({ arrow_model_path: picked, preset: "custom" });
+                }
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
               }
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
-            }
-          }}
-          onClearCustomOnset={() => {
-            const clearingAllCustom = !prefs.settings.arrow_model_path.trim();
-            updateSettings({
-              onset_model_path: "",
-              ...(clearingAllCustom && prefs.settings.preset === "custom"
-                ? { preset: "fast" }
-                : {}),
-            });
-          }}
-          onPickCustomArrow={async () => {
-            try {
-              const picked = await pickModelFileNative();
-              if (picked) {
-                updateSettings({ arrow_model_path: picked, preset: "custom" });
+            }}
+            onClearCustomArrow={() => {
+              const clearingAllCustom = !prefs.settings.onset_model_path.trim();
+              updateSettings({
+                arrow_model_path: "",
+                ...(clearingAllCustom && prefs.settings.preset === "custom"
+                  ? { preset: "fast" }
+                  : {}),
+              });
+            }}
+            onClearCache={async () => {
+              setModelsBusy(true);
+              try {
+                const res = await clearModelCache();
+                setModels(res.models);
+                if (Array.isArray(res.recent_charts)) {
+                  setRecent(res.recent_charts);
+                }
+                if (
+                  Array.isArray(res.pruned_chart_ids) &&
+                  activeChart &&
+                  res.pruned_chart_ids.includes(activeChart.id)
+                ) {
+                  const prunedAudioPath = activeChart.audio_path;
+                  setActiveChart(null);
+                  setTrack((cur) =>
+                    cur && prunedAudioPath && cur.audio_path === prunedAudioPath
+                      ? null
+                      : cur,
+                  );
+                }
+                pushToast("Cache cleared", "info");
+              } finally {
+                setModelsBusy(false);
               }
-            } catch (err) {
-              pushToast(err instanceof Error ? err.message : "Picker unavailable", "warning");
-            }
-          }}
-          onClearCustomArrow={() => {
-            const clearingAllCustom = !prefs.settings.onset_model_path.trim();
-            updateSettings({
-              arrow_model_path: "",
-              ...(clearingAllCustom && prefs.settings.preset === "custom"
-                ? { preset: "fast" }
-                : {}),
-            });
-          }}
-          onClearCache={async () => {
-            setModelsBusy(true);
-            try {
-              const res = await clearModelCache();
-              setModels(res.models);
-              if (Array.isArray(res.recent_charts)) {
-                setRecent(res.recent_charts);
-              }
-              if (
-                Array.isArray(res.pruned_chart_ids) &&
-                activeChart &&
-                res.pruned_chart_ids.includes(activeChart.id)
-              ) {
-                const prunedAudioPath = activeChart.audio_path;
-                setActiveChart(null);
-                setTrack((cur) =>
-                  cur && prunedAudioPath && cur.audio_path === prunedAudioPath
-                    ? null
-                    : cur,
-                );
-              }
-              pushToast("Cache cleared", "info");
-            } finally {
-              setModelsBusy(false);
-            }
-          }}
-        />
+            }}
+          />
+        </Suspense>
       )}
 
-      <ConsoleLogsDrawer
-        open={logsOpen}
-        entries={logEntries}
-        onClose={() => setLogsOpen(false)}
-        onClear={() => {
-          void clearConsoleLogs()
-            .then(() => setLogEntries([]))
-            .catch(() => pushToast("Could not clear logs", "warning"));
-        }}
-        onCopySuccess={() => pushToast("Copied logs to clipboard", "success")}
-      />
+      {logsOpen && (
+        <Suspense fallback={null}>
+          <ConsoleLogsDrawer
+            open={logsOpen}
+            entries={logEntries}
+            onClose={() => setLogsOpen(false)}
+            onClear={() => {
+              void clearConsoleLogs()
+                .then(() => setLogEntries([]))
+                .catch(() => pushToast("Could not clear logs", "warning"));
+            }}
+            onCopySuccess={() => pushToast("Copied logs to clipboard", "success")}
+          />
+        </Suspense>
+      )}
 
-      <WalkthroughOverlay
-        open={walkthroughOpen && view === "studio"}
-        step={walkthroughStep}
-        hasTrack={track !== null}
-        hasChart={activeChart !== null}
-        isGenerating={activeJob !== null && activeJob.status === "running"}
-        onStepChange={setWalkthroughStep}
-        onComplete={handleCompleteWalkthrough}
-      />
+      {walkthroughOpen && view === "studio" && (
+        <Suspense fallback={null}>
+          <WalkthroughOverlay
+            open={walkthroughOpen && view === "studio"}
+            step={walkthroughStep}
+            hasTrack={track !== null}
+            hasChart={activeChart !== null}
+            isGenerating={activeJob !== null && activeJob.status === "running"}
+            onStepChange={setWalkthroughStep}
+            onComplete={handleCompleteWalkthrough}
+          />
+        </Suspense>
+      )}
 
       {/* Non-blocking Toasts */}
       {toasts.length > 0 && (

@@ -5,25 +5,52 @@ from __future__ import annotations
 import collections.abc
 import contextlib
 import gc
+import importlib
+import json
 import os
 import pathlib
 import queue
 import shutil
+import sys
 import threading
+import time
 import typing
 import uuid
 
-import torch
-
-from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
+from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, preset_sync, presets
-from stepcovnet.slot48 import stems48
-from stepcovnet.ssl import cache as ssl_cache
-from stepcovnet.stage2 import kind_planner
+
+HARDWARE_PROBE_CACHE_FILENAME = "hardware_probe_cache.json"
+_HARDWARE_PROBE_CACHE_TTL_SEC = 24.0 * 3600.0
+_LAZY_MODULES: dict[str, str] = {
+    "beat_this_model": "stepcovnet.beat_tracking.beat_this.model",
+    "kind_planner": "stepcovnet.stage2.kind_planner",
+    "ssl_cache": "stepcovnet.ssl.cache",
+    "stems48": "stepcovnet.slot48.stems48",
+    "torch": "torch",
+}
+
+
+def _get_loaded_module(alias: str) -> typing.Any | None:
+    """Return an optional heavy module only if already imported or bound."""
+    bound = globals().get(alias)
+    if bound is not None:
+        return bound
+    return sys.modules.get(_LAZY_MODULES[alias])
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Lazily resolve heavy ML modules so desktop startup stays sub-50 ms."""
+    target = _LAZY_MODULES.get(name)
+    if target is not None:
+        mod = importlib.import_module(target)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def release_aux_feature_models(*, evict: bool = True) -> None:
@@ -36,26 +63,38 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
             active batch queue), offload CUDA-resident SSL backbones to CPU RAM
             and drop the single-song waveform separation buffer only.
     """
+    ssl_mod = _get_loaded_module("ssl_cache")
+    stems_mod = _get_loaded_module("stems48")
+    kp_mod = _get_loaded_module("kind_planner")
+    beat_mod = _get_loaded_module("beat_this_model")
     if evict:
-        with contextlib.suppress(Exception):
-            ssl_cache.clear_ssl_model_cache(intentional=True)
-        with contextlib.suppress(Exception):
-            stems48.release_hdemucs_cache()
-        with contextlib.suppress(Exception):
-            kind_planner.release_cached_kind_planners()
-        with contextlib.suppress(Exception):
-            beat_this_model.clear_cached_bundles()
+        if ssl_mod is not None:
+            with contextlib.suppress(Exception):
+                ssl_mod.clear_ssl_model_cache(intentional=True)
+        if stems_mod is not None:
+            with contextlib.suppress(Exception):
+                stems_mod.release_hdemucs_cache()
+        if kp_mod is not None:
+            with contextlib.suppress(Exception):
+                kp_mod.release_cached_kind_planners()
+        if beat_mod is not None:
+            with contextlib.suppress(Exception):
+                beat_mod.clear_cached_bundles()
         gc.collect()
     else:
+        if ssl_mod is not None:
+            with contextlib.suppress(Exception):
+                ssl_mod.offload_ssl_models_to_cpu()
+        if stems_mod is not None:
+            with contextlib.suppress(Exception):
+                stems_mod.clear_stems_separation_cache()
+        if kp_mod is not None:
+            with contextlib.suppress(Exception):
+                kp_mod.release_cached_kind_planners()
+    torch_mod = _get_loaded_module("torch")
+    if torch_mod is not None and torch_mod.cuda.is_available():
         with contextlib.suppress(Exception):
-            ssl_cache.offload_ssl_models_to_cpu()
-        with contextlib.suppress(Exception):
-            stems48.clear_stems_separation_cache()
-        with contextlib.suppress(Exception):
-            kind_planner.release_cached_kind_planners()
-    if torch.cuda.is_available():
-        with contextlib.suppress(Exception):
-            torch.cuda.empty_cache()
+            torch_mod.cuda.empty_cache()
 
 
 _PRESET_LABELS: dict[str, str] = {
@@ -168,15 +207,18 @@ class ModelSessionCache:
             loaded = self._onset_model is not None and self._arrow_model is not None
         vram_mb = 0.0
         vram_total_mb: float | None = None
-        if torch.cuda.is_available():
+        torch_mod = _get_loaded_module("torch")
+        if torch_mod is not None and torch_mod.cuda.is_available():
             try:
-                allocated = float(torch.cuda.memory_allocated())
-                reserved = float(torch.cuda.memory_reserved())
+                allocated = float(torch_mod.cuda.memory_allocated())
+                reserved = float(torch_mod.cuda.memory_reserved())
                 vram_mb = round(max(allocated, reserved) / (1024.0 * 1024.0), 1)
             except Exception:  # noqa: BLE001
                 vram_mb = 0.0
             try:
-                total_bytes = float(torch.cuda.get_device_properties(0).total_memory)
+                total_bytes = float(
+                    torch_mod.cuda.get_device_properties(0).total_memory
+                )
                 vram_total_mb = round(total_bytes / (1024.0 * 1024.0), 1)
             except Exception:  # noqa: BLE001
                 vram_total_mb = None
@@ -513,11 +555,78 @@ def _preset_file_stats(
     )
 
 
+def _hardware_probe_cache_key(root: pathlib.Path) -> dict[str, typing.Any]:
+    """Return environment fingerprint invalidating cached hardware probes on changes."""
+    stamp_path = root / ".venv" / ".stepcovnet-stamp"
+    stamp_mtime_ns = 0
+    with contextlib.suppress(OSError):
+        if stamp_path.is_file():
+            stamp_mtime_ns = int(stamp_path.stat().st_mtime_ns)
+    return {
+        "python_executable": sys.executable,
+        "app_root": str(root),
+        "stamp_mtime_ns": stamp_mtime_ns,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", ""),
+    }
+
+
+def _read_hardware_probe_cache(
+    cache_dir: pathlib.Path,
+    root: pathlib.Path,
+) -> dict[str, typing.Any] | None:
+    """Read a valid, non-stale cached hardware & disk probe snapshot if present."""
+    path = cache_dir / HARDWARE_PROBE_CACHE_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    saved_at = payload.get("saved_at")
+    if not isinstance(saved_at, (int, float)) or (
+        time.time() - float(saved_at) > _HARDWARE_PROBE_CACHE_TTL_SEC
+    ):
+        return None
+    if payload.get("key") != _hardware_probe_cache_key(root):
+        return None
+    hw = payload.get("hardware")
+    if not isinstance(hw, dict):
+        return None
+    return payload
+
+
+def _write_hardware_probe_cache(
+    cache_dir: pathlib.Path,
+    root: pathlib.Path,
+    *,
+    hardware: dict[str, typing.Any],
+    encoders_bytes: int,
+    cache_bytes: int,
+) -> None:
+    """Persist the latest live hardware & disk probe snapshot atomically."""
+    payload = {
+        "saved_at": time.time(),
+        "key": _hardware_probe_cache_key(root),
+        "hardware": hardware,
+        "encoders_bytes": int(encoders_bytes),
+        "cache_bytes": int(cache_bytes),
+    }
+    with contextlib.suppress(OSError):
+        desktop_sm.atomic_write_text(
+            cache_dir / HARDWARE_PROBE_CACHE_FILENAME,
+            json.dumps(payload),
+        )
+
+
 def get_models_overview(
     session_cache: ModelSessionCache,
     *,
     app_root: str | pathlib.Path | None = None,
     force_cpu: bool = False,
+    fast: bool = False,
+    cache_dir: pathlib.Path | None = None,
 ) -> dict[str, typing.Any]:
     """Build hardware, warm cache, disk footprint, and preset readiness summary.
 
@@ -525,18 +634,28 @@ def get_models_overview(
         session_cache: Active :class:`ModelSessionCache` instance.
         app_root: Optional app root override.
         force_cpu: Whether the user forced CPU inference in preferences.
+        fast: When ``True`` (used during initial startup bootstrap), skip
+            importing PyTorch, spawning ``nvidia-smi``, and recursively walking
+            large cache directories; reuse any fresh persisted hardware probe
+            cache or return a provisional ``probing=True`` hardware summary so
+            the desktop window opens immediately.
+        cache_dir: Optional cache directory override for reading/writing the
+            persisted hardware probe cache.
 
     Returns:
         JSON-ready models overview dictionary matching ``GET /api/models``.
     """
     root = resolve_app_root(app_root)
-    accel = desktop_launch.detect_accelerator()
     try:
         mirror_url = desktop_launch.resolve_weights_base_url(app_root=root)
     except ValueError:
         mirror_url = None
     available_presets = presets.list_presets(app_root=root)
-    cache_dir = pretrained.get_default_cache_dir()
+    resolved_cache_dir = (
+        pathlib.Path(cache_dir).resolve()
+        if cache_dir is not None
+        else pretrained.get_default_cache_dir()
+    )
     overlay_dir = presets.get_preset_overlay_dir(root)
     sync_state = (
         preset_sync.read_sync_state(overlay_dir) if overlay_dir is not None else {}
@@ -639,18 +758,108 @@ def get_models_overview(
         }
     )
 
+    if fast:
+        cached = _read_hardware_probe_cache(resolved_cache_dir, root)
+        presets_bytes = 0
+        external_presets_bytes = 0
+        raw_models_root = root / "models"
+        local_models_root: pathlib.Path | None = None
+        if not _is_reparse_or_symlink(raw_models_root) and raw_models_root.is_dir():
+            with contextlib.suppress(OSError):
+                local_models_root = raw_models_root.resolve()
+        seen_preset_files: set[pathlib.Path] = set()
+        for resolved_path, size_bytes in all_resolved_preset_files:
+            if resolved_path in seen_preset_files:
+                continue
+            seen_preset_files.add(resolved_path)
+            if local_models_root is not None and resolved_path.is_relative_to(
+                local_models_root
+            ):
+                presets_bytes += size_bytes
+            else:
+                external_presets_bytes += size_bytes
+        if cached is not None:
+            cached_hw = cached["hardware"]
+            encoders_bytes = int(cached.get("encoders_bytes") or 0)
+            cache_bytes = int(cached.get("cache_bytes") or 0)
+            hardware_payload = {
+                "device_type": "cpu"
+                if force_cpu
+                else str(cached_hw.get("device_type") or "cpu"),
+                "device_name": "CPU (forced)"
+                if force_cpu
+                else str(cached_hw.get("device_name") or "CPU"),
+                "cuda_available": bool(cached_hw.get("cuda_available", False)),
+                "mps_available": bool(cached_hw.get("mps_available", False)),
+                "torch_version": str(cached_hw.get("torch_version") or ""),
+                "force_cpu": force_cpu,
+                "nvidia_gpu_name": cached_hw.get("nvidia_gpu_name"),
+                "can_install_cuda": bool(cached_hw.get("can_install_cuda", False)),
+                "can_switch_to_cpu": bool(cached_hw.get("can_switch_to_cpu", False)),
+                "probing": False,
+            }
+        else:
+            encoders_bytes = 0
+            cache_bytes = 0
+            hardware_payload = {
+                "device_type": "cpu",
+                "device_name": "CPU (forced)" if force_cpu else "Detecting…",
+                "cuda_available": False,
+                "mps_available": False,
+                "torch_version": "",
+                "force_cpu": force_cpu,
+                "nvidia_gpu_name": None,
+                "can_install_cuda": False,
+                "can_switch_to_cpu": False,
+                "probing": True,
+            }
+        models_bytes = presets_bytes + encoders_bytes
+        return {
+            "hardware": hardware_payload,
+            "session": session_cache.status(),
+            "disk": {
+                "app_root": str(root),
+                "presets_bytes": presets_bytes,
+                "external_presets_bytes": external_presets_bytes,
+                "encoders_bytes": encoders_bytes,
+                "models_bytes": models_bytes,
+                "cache_bytes": cache_bytes,
+            },
+            "mirror_url": mirror_url,
+            "fallback_models_ready": fallback_models_ready,
+            "presets": preset_entries,
+        }
+
+    accel = desktop_launch.detect_accelerator()
     presets_bytes, external_presets_bytes, encoders_bytes = (
         _installed_generation_models_breakdown(
             app_root=root,
             default_files=default_files,
-            cache_dir=cache_dir,
+            cache_dir=resolved_cache_dir,
             resolved_preset_files=all_resolved_preset_files,
         )
     )
     models_bytes = presets_bytes + encoders_bytes
-    cache_bytes = _feature_cache_bytes(cache_dir)
+    cache_bytes = _feature_cache_bytes(resolved_cache_dir)
     accel_caps = desktop_accel.get_acceleration_capabilities(
         root, cuda_available=accel.cuda_available
+    )
+    raw_hardware = {
+        "device_type": accel.device_type,
+        "device_name": accel.device_name,
+        "cuda_available": accel.cuda_available,
+        "mps_available": accel.mps_available,
+        "torch_version": accel.torch_version,
+        "nvidia_gpu_name": accel_caps["nvidia_gpu_name"],
+        "can_install_cuda": accel_caps["can_install_cuda"],
+        "can_switch_to_cpu": accel_caps["can_switch_to_cpu"],
+    }
+    _write_hardware_probe_cache(
+        resolved_cache_dir,
+        root,
+        hardware=raw_hardware,
+        encoders_bytes=encoders_bytes,
+        cache_bytes=cache_bytes,
     )
 
     return {
@@ -664,6 +873,7 @@ def get_models_overview(
             "nvidia_gpu_name": accel_caps["nvidia_gpu_name"],
             "can_install_cuda": accel_caps["can_install_cuda"],
             "can_switch_to_cpu": accel_caps["can_switch_to_cpu"],
+            "probing": False,
         },
         "session": session_cache.status(),
         "disk": {

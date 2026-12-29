@@ -3,9 +3,8 @@
  * - Sanitizes folder and audio filenames (matching `stepcovnet.generator.sm_format`)
  * - Bundles the generator-produced `.sm`, audio, and real Python `pack_art.py`
  *   artwork (`banner.png`, `bg.png`, and optional extracted `jacket.<ext>`) into
- *   a single ready-to-unzip `.zip` via JSZip without re-implementing artwork in TS.
+ *   a single ready-to-unzip `.zip` via lazily loaded JSZip without re-implementing artwork in TS.
  */
-import JSZip from "jszip";
 
 const UNSAFE_PATH_CHARS_RE = /[\\/:*?"<>|;\x00-\x1f]+/g;
 
@@ -135,6 +134,7 @@ export async function buildStepManiaZip(
     clearMissingArt: true,
   });
 
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const folder = zip.folder(folderName);
   if (!folder) {

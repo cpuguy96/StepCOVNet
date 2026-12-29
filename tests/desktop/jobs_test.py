@@ -2277,6 +2277,49 @@ class JobAndQueueManagerTest(unittest.TestCase):
             qm6.discard_completed_chart(cid6b)
             self.assertIsNone(qm6.get_completed_chart(cid6b))
 
+    def test_lazy_getattr_resolves_and_rejects_unknown(self) -> None:
+        self.assertIsNotNone(desktop_jobs.__getattr__("runtime"))
+        self.assertIsNotNone(desktop_jobs.runtime)
+        with self.assertRaises(AttributeError):
+            _ = desktop_jobs.__getattr__("no_such_module")
+
+        # Default beat_tracking_mod=None / generator_mod=None resolve lazily.
+        warm_cache = desktop_models.ModelSessionCache()
+        warm_cache.put("fast||", "cpu", object(), object(), {})
+        resolved = desktop_jobs.resolve_warm_models(
+            warm_cache,
+            {"force_cpu": True, "preset": "fast"},
+        )
+        self.assertEqual(resolved[3], "fast")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "song.wav"
+            _write_wav(audio)
+            out_dir = tmp_p / "out"
+            out_dir.mkdir()
+            gen_mod = desktop_jobs.generator
+            with mock.patch.object(
+                gen_mod,
+                "generate_output_data",
+                return_value=_FakeOutputData("LazyGen"),
+                autospec=True,
+            ):
+                rec = desktop_jobs.execute_single_generation(
+                    audio_path=str(audio),
+                    output_dir=str(out_dir),
+                    settings={
+                        "force_cpu": True,
+                        "preset": "fast",
+                        "export_song_folder": False,
+                    },
+                    session_cache=warm_cache,
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=lambda p: f"/api/media/{pathlib.Path(p).name}",
+                )
+            self.assertTrue(rec["sm_path"].endswith(".sm"))
+
 
 if __name__ == "__main__":
     unittest.main()

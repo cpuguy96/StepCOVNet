@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import importlib
 import os
 import pathlib
 import queue
 import sys
 from typing import Any
 
-from stepcovnet import beat_tracking, generator
 from stepcovnet.core import pretrained
-from stepcovnet.desktop import ui_runner
 from stepcovnet.desktop import window as desktop_window
 from stepcovnet.generator import preset_loading
 from stepcovnet.generator import presets as generator_presets
-from stepcovnet.stage1 import inference as stage1_inference
 
 __all__ = [
     "AUDIO_TYPES",
@@ -40,8 +38,37 @@ TXT_TYPES = [
     ("All files", "*.*"),
 ]
 
-_validate_inputs = ui_runner.validate_inputs
-_validate_advanced_options = ui_runner.validate_advanced_options
+_LAZY_MODULES: dict[str, str] = {
+    "beat_tracking": "stepcovnet.beat_tracking",
+    "generator": "stepcovnet.generator",
+    "stage1_inference": "stepcovnet.stage1.inference",
+    "ui_runner": "stepcovnet.desktop.ui_runner",
+}
+
+
+def _require_module(alias: str) -> Any:
+    """Return a lazily imported legacy UI generation module."""
+    existing = globals().get(alias)
+    if existing is not None:
+        return existing
+    mod = importlib.import_module(_LAZY_MODULES[alias])
+    globals()[alias] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve legacy UI runner modules and validation helpers."""
+    if name in _LAZY_MODULES:
+        return _require_module(name)
+    if name == "_validate_inputs":
+        fn = _require_module("ui_runner").validate_inputs
+        globals()[name] = fn
+        return fn
+    if name == "_validate_advanced_options":
+        fn = _require_module("ui_runner").validate_advanced_options
+        globals()[name] = fn
+        return fn
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _run_generation(
@@ -54,7 +81,7 @@ def _run_generation(
     use_post_processing: bool,
     result_queue: queue.Queue[Any],
     *,
-    beat_tracker: str = beat_tracking.TRACKER_AUTO,
+    beat_tracker: str = "auto",
     snap_beats: bool = True,
     target_density: float = 2.0,
     threshold: float = 0.5,
@@ -88,7 +115,7 @@ def _run_generation(
         intro_holds: Whether to add soft acoustic holds in empty intros.
         preset: Optional generation preset name or manifest JSON path.
     """
-    ui_runner.run_generation(
+    _require_module("ui_runner").run_generation(
         audio_path,
         song_title,
         bpm,
@@ -108,8 +135,8 @@ def _run_generation(
         intro_holds=intro_holds,
         preset=preset,
         pretrained_mod=pretrained,
-        beat_tracking_mod=stage1_inference,
-        generator_mod=generator,
+        beat_tracking_mod=_require_module("stage1_inference"),
+        generator_mod=_require_module("generator"),
     )
 
 

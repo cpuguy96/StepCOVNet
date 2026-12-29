@@ -5,11 +5,11 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
-import math
 from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 from stepcovnet.stage2.evaluation.sampling import fast_transitions
 
@@ -25,28 +25,8 @@ _PREFIX_MASK: int = (1 << 24) - 1
 _CODE_MASK: int = (1 << 8) - 1
 
 
-def validate_fast_jack_max_ms(value: float) -> float:
-    """Validate that ``selection_fast_jack_max_ms`` is finite and strictly positive."""
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(
-            f"selection_fast_jack_max_ms must be a non-bool float > 0.0, got {value!r}"
-        )
-    val = float(value)
-    if not math.isfinite(val) or val <= 0.0:
-        raise ValueError(
-            f"selection_fast_jack_max_ms must be finite and > 0.0, got {value!r}"
-        )
-    return val
-
-
-def validate_fourgram_rep_penalty(value: float) -> float:
-    """Validate that ``fourgram_rep_penalty`` is finite and non-negative."""
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        raise ValueError(
-            f"fourgram_rep_penalty must be finite and >= 0.0, got {value!r}"
-        )
-    return val
+validate_fast_jack_max_ms = preset_validators.validate_fast_jack_max_ms
+validate_fourgram_rep_penalty = preset_validators.validate_fourgram_rep_penalty
 
 
 def validate_fourgram_window(window: int) -> int:

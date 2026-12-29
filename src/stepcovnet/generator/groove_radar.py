@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import importlib
+from typing import TYPE_CHECKING
 
-import numpy as np
-
-from stepcovnet import beat_tracking
+if TYPE_CHECKING:
+    from stepcovnet import beat_tracking
 
 MIN_BPM = 1.0
 SECONDS_PER_MINUTE = 60.0
@@ -165,25 +166,30 @@ def compute_groove_radar(
         return GrooveRadar()
 
     bpm_f = max(float(bpm), MIN_BPM)
-    times = np.asarray([float(t) for t, _ in note_rows], dtype=np.float64)
-    raw_beats = (
-        beat_grid.times_to_beats(times, anchor_time_sec=anchor_time_sec)
-        if beat_grid is not None
-        else (times - anchor_time_sec) * (bpm_f / SECONDS_PER_MINUTE)
-    )
-    ticks = np.rint(raw_beats * float(TICKS_PER_BEAT)).astype(int)
+    times_list = [float(t) for t, _ in note_rows]
+    if beat_grid is not None:
+        np_mod = importlib.import_module("numpy")
+        times_arr = np_mod.asarray(times_list, dtype=np_mod.float64)
+        raw_beats_seq = beat_grid.times_to_beats(
+            times_arr, anchor_time_sec=anchor_time_sec
+        )
+        ticks_seq = np_mod.rint(raw_beats_seq * float(TICKS_PER_BEAT)).astype(int)
+    else:
+        beats_per_sec = bpm_f / SECONDS_PER_MINUTE
+        raw_beats_seq = [(t - anchor_time_sec) * beats_per_sec for t in times_list]
+        ticks_seq = [int(round(b * float(TICKS_PER_BEAT))) for b in raw_beats_seq]
 
     by_tick: dict[int, tuple[float, float, list[str]]] = {}
-    for tick_np, time_np, beat_np, (_, arrow) in zip(
-        ticks, times, raw_beats, note_rows, strict=True
+    for tick_val, time_val, beat_val, (_, arrow) in zip(
+        ticks_seq, times_list, raw_beats_seq, note_rows, strict=True
     ):
         norm = str(arrow).zfill(NUM_COLUMNS)[:NUM_COLUMNS]
         if not any(ch != EMPTY_CHAR for ch in norm):
             continue
-        tick = int(tick_np)
+        tick = int(tick_val)
         entry = by_tick.get(tick)
         if entry is None:
-            by_tick[tick] = (float(time_np), float(beat_np), [norm])
+            by_tick[tick] = (float(time_val), float(beat_val), [norm])
         else:
             entry[2].append(norm)
 

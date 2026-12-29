@@ -109,3 +109,12 @@ def test_resolve_local_file_exact_case_insensitive_and_guards() -> None:
 )
 def test_strip_redundant_artist_prefix(title: str, artist: str, expected: str) -> None:
     assert sm_media_utils.strip_redundant_artist_prefix(title, artist) == expected
+
+
+def test_sanitize_sm_tag_and_song_folder_name() -> None:
+    assert sm_media_utils.sanitize_sm_tag("  Hello;\r\nWorld  ") == "Hello,  World"
+    assert (
+        sm_media_utils.sanitize_song_folder_name("  Song: A/B*C?  .") == "Song_ A_B_C_"
+    )
+    assert sm_media_utils.sanitize_song_folder_name("   ...  ") == "stepcovnet_song"
+    assert sm_media_utils.sanitize_song_folder_name("", fallback="custom") == "custom"

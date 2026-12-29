@@ -11,6 +11,7 @@ ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
 
 from __future__ import annotations
 
+import importlib
 import os
 from typing import Any, cast
 
@@ -21,10 +22,20 @@ from torch.nn import functional as nn_func
 from stepcovnet import runtime
 from stepcovnet.nn import norms as transformer
 
-try:
-    from fla.ops import gated_delta_rule as _fla_gated_delta_rule  # type: ignore[import-not-found]
-except ImportError:
-    _fla_gated_delta_rule = None
+_FLA_UNRESOLVED: Any = object()
+_fla_gated_delta_rule: Any = _FLA_UNRESOLVED
+
+
+def _get_fla_gated_delta_rule() -> Any:
+    """Import ``fla.ops.gated_delta_rule`` lazily on first eligible CUDA call."""
+    global _fla_gated_delta_rule
+    if _fla_gated_delta_rule is _FLA_UNRESOLVED:
+        try:
+            _fla_gated_delta_rule = importlib.import_module("fla.ops.gated_delta_rule")
+        except ImportError:
+            _fla_gated_delta_rule = None
+    return _fla_gated_delta_rule
+
 
 # fla-core chunk_gated_delta_rule_bwd_wy_dqkg requires 72 KiB shared memory at Dh=64;
 # gate on >= 80 KiB so SM 7.5 GPUs (64 KiB) stay on compiled WY without OutOfResources.
@@ -61,8 +72,7 @@ def _supports_fla_deltanet(
     """Return ``(enabled, tc_dtype)`` for optional CUDA ``fla-core`` dispatch."""
     dev_type, tc_dtype = _resolve_tc_dtype(q, v)
     if (
-        _fla_gated_delta_rule is None
-        or _FLA_RUNTIME_DISABLED
+        _FLA_RUNTIME_DISABLED
         or dev_type != "cuda"
         or tc_dtype not in (torch.float16, torch.bfloat16)
         or int(q.shape[2]) <= 1
@@ -71,6 +81,8 @@ def _supports_fla_deltanet(
     ):
         return False, tc_dtype
     if _cuda_shared_memory_per_block(q.device) < _MIN_FLA_SHARED_MEM_BYTES:
+        return False, tc_dtype
+    if _get_fla_gated_delta_rule() is None:
         return False, tc_dtype
     return True, tc_dtype
 
@@ -84,7 +96,7 @@ def _run_fla_deltanet_scan(
     tc_dtype: torch.dtype,
 ) -> torch.Tensor:
     """Execute fused Triton ``fla-core`` chunked Gated DeltaNet scan on CUDA."""
-    fla_mod: Any = _fla_gated_delta_rule
+    fla_mod: Any = _get_fla_gated_delta_rule()
     assert fla_mod is not None
     q_t = q.to(tc_dtype).transpose(1, 2).contiguous()
     k_t = k.to(tc_dtype).transpose(1, 2).contiguous()

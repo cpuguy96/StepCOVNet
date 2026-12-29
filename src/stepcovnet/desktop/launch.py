@@ -14,11 +14,31 @@ import sys
 import threading
 from typing import Any
 
-import torch
-
-from stepcovnet import runtime
 from stepcovnet.core import disk_cache, pretrained
 from stepcovnet.generator import preset_downloads, preset_loading, preset_sync, presets
+
+_LAZY_MODULES: dict[str, str] = {
+    "runtime": "stepcovnet.runtime",
+    "torch": "torch",
+}
+
+
+def _require_module(alias: str) -> Any:
+    """Return a lazily imported heavy dependency (``torch`` or ``runtime``)."""
+    existing = globals().get(alias)
+    if existing is not None:
+        return existing
+    mod = importlib.import_module(_LAZY_MODULES[alias])
+    globals()[alias] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve ``torch`` and ``runtime`` on attribute access."""
+    if name in _LAZY_MODULES:
+        return _require_module(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 BUNDLE_MANIFEST_REL: pathlib.PurePosixPath = pathlib.PurePosixPath(
     "app/bundle_manifest.json"
@@ -67,14 +87,16 @@ def detect_accelerator() -> AcceleratorInfo:
     Returns:
         Populated :class:`AcceleratorInfo` describing CUDA, MPS, or CPU support.
     """
-    cuda_ok = bool(torch.cuda.is_available())
-    mps_backend = getattr(torch.backends, "mps", None)
+    torch_mod = _require_module("torch")
+    runtime_mod = _require_module("runtime")
+    cuda_ok = bool(torch_mod.cuda.is_available())
+    mps_backend = getattr(torch_mod.backends, "mps", None)
     mps_ok = bool(mps_backend is not None and mps_backend.is_available())
-    resolved = runtime.resolve_device("auto")
+    resolved = runtime_mod.resolve_device("auto")
     device_type = str(resolved.type)
     if cuda_ok and device_type == "cuda":
         try:
-            device_name = str(torch.cuda.get_device_name(0))
+            device_name = str(torch_mod.cuda.get_device_name(0))
         except Exception:  # noqa: BLE001
             device_name = "NVIDIA CUDA GPU"
     elif mps_ok and device_type == "mps":
@@ -86,7 +108,7 @@ def detect_accelerator() -> AcceleratorInfo:
         device_name=device_name,
         cuda_available=cuda_ok,
         mps_available=mps_ok,
-        torch_version=str(torch.__version__),
+        torch_version=str(torch_mod.__version__),
     )
 
 
@@ -394,8 +416,8 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         or DEFAULT_DESKTOP_PRESET
     )
 
-    accel = detect_accelerator()
     if args.check:
+        accel = detect_accelerator()
         presets_dir = presets.resolve_bundled_presets_dir(None, app_root)
         avail = presets.list_presets(app_root=app_root)
         ready = (
@@ -450,7 +472,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
 
     if args.no_gui:
         if sys.stdout is not None:
-            print(format_accelerator_summary(accel))
+            print(format_accelerator_summary(detect_accelerator()))
         return 0
 
     return launch_gui()

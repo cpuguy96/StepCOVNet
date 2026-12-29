@@ -27,6 +27,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 
 DEFAULT_TRILL_PENALTY: float = 0.0
@@ -36,24 +37,7 @@ DEFAULT_TRILL_MAX_PENALTY: float = 6.0
 _IS_SINGLE_TAP: np.ndarray = constants.IS_SINGLE_TAP_CLASS
 
 
-def validate_trill_penalty(value: float) -> float:
-    """Validate that ``trill_penalty`` is finite and non-negative.
-
-    Args:
-        value: Per-step progressive logit penalty strength.
-
-    Returns:
-        Validated non-negative finite float.
-
-    Raises:
-        ValueError: If ``value`` is a ``bool``, non-finite, or negative.
-    """
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"trill_penalty must be a finite float >= 0.0, got {value!r}")
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        raise ValueError(f"trill_penalty must be finite and >= 0.0, got {value!r}")
-    return val
+validate_trill_penalty = preset_validators.validate_trill_penalty
 
 
 def validate_trill_min_run(min_run: int) -> int:

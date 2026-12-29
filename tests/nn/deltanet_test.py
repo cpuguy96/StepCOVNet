@@ -594,7 +594,23 @@ def test_deltanet_optional_fla_import_guard_and_edge_paths(
         assert spec is not None and spec.loader is not None
         probe_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(probe_mod)
+        # Lazy import: module load never imports `fla` eagerly.
+        assert probe_mod._fla_gated_delta_rule is probe_mod._FLA_UNRESOLVED
+        assert probe_mod._get_fla_gated_delta_rule() is None
         assert probe_mod._fla_gated_delta_rule is None
+        # Second call returns cached None cleanly.
+        assert probe_mod._get_fla_gated_delta_rule() is None
+        # CUDA bf16 tensor with sufficient shared memory still disables FLA when unavailable.
+        probe_mod._CUDA_SHARED_MEM_CACHE[0] = probe_mod._MIN_FLA_SHARED_MEM_BYTES
+        fake_cuda_q = types.SimpleNamespace(
+            device=torch.device("cuda", 0),
+            dtype=torch.bfloat16,
+            shape=(1, 2, 4, 16),
+        )
+        assert probe_mod._supports_fla_deltanet(fake_cuda_q, fake_cuda_q) == (
+            False,
+            torch.bfloat16,
+        )
     finally:
         builtins.__import__ = orig_import
 

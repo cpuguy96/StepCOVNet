@@ -75,11 +75,18 @@ export function HardwareMenu({
 
   const hw = models?.hardware ?? null;
   const session = models?.session ?? null;
+  const hwProbing = Boolean(hw?.probing);
   const accelRunning =
     acceleration !== null &&
     (acceleration.status === "running" || acceleration.status === "relaunching");
-  const shortDevice = formatHardwareLabel(hw, { compact: true });
-  const fullDevice = hw ? formatHardwareLabel(hw, { compact: false }) : "Hardware";
+  const shortDevice = hwProbing
+    ? "Detecting…"
+    : formatHardwareLabel(hw, { compact: true });
+  const fullDevice = hwProbing
+    ? "Detecting hardware…"
+    : hw
+      ? formatHardwareLabel(hw, { compact: false })
+      : "Hardware";
   const detectedGpuShort = hw?.nvidia_gpu_name
     ? hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")
     : null;
@@ -94,18 +101,20 @@ export function HardwareMenu({
   const showForceCpu = Boolean(
     hw?.cuda_available || hw?.mps_available || settings.force_cpu,
   );
-  const dotColor = accelRunning
+  const dotColor = accelRunning || hwProbing
     ? "#38BDF8"
     : session?.warm_preset
       ? "#10B981"
       : "#64748B";
   const compactBadge = accelRunning
     ? "GPU…"
-    : hw?.device_type === "cuda"
-      ? "CUDA"
-      : hw?.device_type === "mps"
-        ? "MPS"
-        : "CPU";
+    : hwProbing
+      ? "…"
+      : hw?.device_type === "cuda"
+        ? "CUDA"
+        : hw?.device_type === "mps"
+          ? "MPS"
+          : "CPU";
 
   return (
     <div ref={containerRef} className="relative shrink-0 min-w-0">

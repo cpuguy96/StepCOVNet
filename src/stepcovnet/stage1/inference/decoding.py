@@ -10,6 +10,7 @@ import numpy as np
 
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope
+from stepcovnet.core import preset_validators
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1.inference import intro_and_slot_rescue, loaders, slot_continuity
@@ -37,9 +38,13 @@ __all__ = [
     "validate_s1_quiet_gate",
 ]
 
-DEFAULT_S1_INTRO_PREROLL_BEATS: int = 0
-DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = 16
-MAX_S1_INTRO_PREROLL_BEATS: int = 64
+DEFAULT_S1_INTRO_PREROLL_BEATS: int = preset_validators.DEFAULT_S1_INTRO_PREROLL_BEATS
+DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = (
+    preset_validators.DEFAULT_S1_INTRO_THRESHOLD_BEATS
+)
+MAX_S1_INTRO_PREROLL_BEATS: int = preset_validators.MAX_S1_INTRO_PREROLL_BEATS
+validate_s1_intro_preroll_beats = preset_validators.validate_s1_intro_preroll_beats
+validate_s1_intro_threshold = preset_validators.validate_s1_intro_threshold
 DEFAULT_LEADING_SILENCE_REL_DB: float = beat_grid_mod.DEFAULT_SILENCE_REL_DB
 DEFAULT_LEADING_SILENCE_ABS_DB: float = beat_grid_mod.DEFAULT_SILENCE_ABS_DB
 
@@ -421,71 +426,6 @@ def validate_s1_quiet_gate(
             f"got {s1_quiet_window_sec!r}"
         )
     return rel_db, win_sec
-
-
-def validate_s1_intro_preroll_beats(s1_intro_preroll_beats: int) -> int:
-    """Validate non-negative bar-aligned Stage-1 silent intro pre-roll beats.
-
-    Prepending a bar-aligned multiple of 4 silent beats shifts beat 0 away from
-    the learned left-edge sequence boundary without disturbing 4-beat bar phase.
-
-    Args:
-        s1_intro_preroll_beats: Integer multiple of 4 in
-            ``[0, MAX_S1_INTRO_PREROLL_BEATS]`` (``0`` disables).
-
-    Returns:
-        Validated integer pre-roll length in beats.
-
-    Raises:
-        ValueError: If the value is a bool, non-integer, negative, exceeds
-            ``MAX_S1_INTRO_PREROLL_BEATS``, or is not divisible by 4.
-    """
-    if isinstance(s1_intro_preroll_beats, bool) or not isinstance(
-        s1_intro_preroll_beats, (int, np.integer)
-    ):
-        raise ValueError(
-            "s1_intro_preroll_beats must be an integer multiple of 4 in "
-            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
-        )
-    val = int(s1_intro_preroll_beats)
-    if val < 0 or val > MAX_S1_INTRO_PREROLL_BEATS or (val % 4) != 0:
-        raise ValueError(
-            "s1_intro_preroll_beats must be an integer multiple of 4 in "
-            f"[0, {MAX_S1_INTRO_PREROLL_BEATS}], got {s1_intro_preroll_beats!r}"
-        )
-    return val
-
-
-def validate_s1_intro_threshold(
-    s1_intro_threshold: float | None,
-) -> float | None:
-    """Validate optional Stage-1 onset probability threshold for opening beats 0..15.
-
-    Args:
-        s1_intro_threshold: Optional finite threshold in ``[0.0, 1.0]`` applied
-            to the first :data:`DEFAULT_S1_INTRO_THRESHOLD_BEATS` real beats
-            (``None`` disables and uses ``threshold`` uniformly).
-
-    Returns:
-        Validated float threshold or ``None``.
-
-    Raises:
-        ValueError: If the value is a bool, non-finite, or outside ``[0.0, 1.0]``.
-    """
-    if s1_intro_threshold is None:
-        return None
-    if isinstance(s1_intro_threshold, bool):
-        raise ValueError(
-            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
-            f"got {s1_intro_threshold!r}"
-        )
-    val = float(s1_intro_threshold)
-    if not np.isfinite(val) or not (0.0 <= val <= 1.0):
-        raise ValueError(
-            "s1_intro_threshold must be None or finite and in [0.0, 1.0], "
-            f"got {s1_intro_threshold!r}"
-        )
-    return val
 
 
 def intra_beat_shift_scale(arr: np.ndarray | None, mert_frames: int) -> int:

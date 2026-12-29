@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
 import collections.abc
 import contextlib
+import importlib
 import math
 import ntpath
 import os
@@ -15,11 +17,26 @@ import typing
 import wave
 import zipfile
 
-import numpy as np
-import soundfile
-
 from stepcovnet.core import sm_media_utils
-from stepcovnet.generator import groove_radar, sm_format
+from stepcovnet.generator import groove_radar
+
+
+def _require_soundfile() -> typing.Any:
+    """Return ``soundfile`` module, importing it lazily on first audio probe."""
+    existing = globals().get("soundfile")
+    if existing is not None:
+        return existing
+    mod = importlib.import_module("soundfile")
+    globals()["soundfile"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Lazily resolve optional ``soundfile`` module on attribute access."""
+    if name == "soundfile":
+        return _require_soundfile()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 SUPPORTED_AUDIO_EXTENSIONS: tuple[str, ...] = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
 SUPPORTED_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -57,7 +74,7 @@ def probe_audio_info(audio_path: str | pathlib.Path) -> tuple[float, int, int, s
     if not path.is_file():
         return (0.0, 0, 0, ext)
     try:
-        info = soundfile.info(str(path))
+        info = _require_soundfile().info(str(path))
         fmt = str(info.format or ext).upper()
         return (float(info.duration), int(info.samplerate), int(info.channels), fmt)
     except (OSError, RuntimeError, ValueError):
@@ -116,7 +133,7 @@ def upsert_sm_tag(sm_text: str, tag: str, value: str) -> str:
         Updated ``.sm`` content string.
     """
     upper_tag = tag.strip().upper()
-    clean_val = sm_format.sanitize_sm_tag(value)
+    clean_val = sm_media_utils.sanitize_sm_tag(value)
     replacement = f"#{upper_tag}:{clean_val};"
     span = _find_sm_tag_span(sm_text, upper_tag)
     if span is not None:
@@ -214,12 +231,15 @@ def _compute_peak_nps(step_times: list[float]) -> float:
     window = max(
         min(groove_radar.VOLTAGE_WINDOW_SEC, span), groove_radar.MIN_SONG_SECONDS
     )
-    arr = np.asarray(step_times, dtype=np.float64)
-    right = np.searchsorted(
-        arr, arr + window - groove_radar.WINDOW_EPS_SEC, side="left"
-    )
-    counts = right - np.arange(len(arr))
-    return float(np.max(counts)) / window if counts.size else 0.0
+    peak_count = 0
+    for idx, start_t in enumerate(step_times):
+        end_idx = bisect.bisect_left(
+            step_times, start_t + window - groove_radar.WINDOW_EPS_SEC, lo=idx
+        )
+        count = end_idx - idx
+        if count > peak_count:
+            peak_count = count
+    return float(peak_count) / window
 
 
 def _parse_single_note_block(
@@ -576,7 +596,7 @@ def apply_quick_polish(
         ("genre", "GENRE", genre),
     ):
         if value is not None:
-            clean_val = sm_format.sanitize_sm_tag(value)
+            clean_val = sm_media_utils.sanitize_sm_tag(value)
             sm_text = upsert_sm_tag(sm_text, tag, clean_val)
             updated[field] = clean_val
 
@@ -666,7 +686,7 @@ def save_chart_to_folder(
     base_dir = pathlib.Path(clean_out).expanduser().resolve()
     base_dir.mkdir(parents=True, exist_ok=True)
     title = str(chart_record.get("title") or src_sm.stem).strip() or src_sm.stem
-    safe_name = sm_format.sanitize_song_folder_name(title)
+    safe_name = sm_media_utils.sanitize_song_folder_name(title)
     sm_text = src_sm.read_text(encoding="utf-8")
 
     src_song_dir = _resolve_dedicated_song_dir(chart_record)

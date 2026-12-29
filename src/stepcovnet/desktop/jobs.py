@@ -5,23 +5,52 @@ from __future__ import annotations
 import collections.abc
 import contextlib
 import datetime
+import importlib
 import pathlib
 import queue
 import threading
 import time
 import typing
 import uuid
+from typing import TYPE_CHECKING
 
-import torch
-
-from stepcovnet import generator, runtime
-from stepcovnet.core import audio_metadata, download_cancel, pretrained
+from stepcovnet.core import audio_metadata, download_cancel, pretrained, sm_media_utils
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import updates as desktop_updates
-from stepcovnet.generator import preset_loading, presets, sm_format
-from stepcovnet.stage1 import inference as stage1_inference
+from stepcovnet.generator import preset_loading, presets
+
+if TYPE_CHECKING:
+    import torch
+
+    from stepcovnet.stage1 import inference as stage1_inference
+
+_LAZY_MODULES: dict[str, str] = {
+    "generator": "stepcovnet.generator",
+    "runtime": "stepcovnet.runtime",
+    "sm_format": "stepcovnet.generator.sm_format",
+    "stage1_inference": "stepcovnet.stage1.inference",
+    "torch": "torch",
+}
+
+
+def _require_module(alias: str) -> typing.Any:
+    """Return a lazily imported ML/generation module."""
+    existing = globals().get(alias)
+    if existing is not None:
+        return existing
+    mod = importlib.import_module(_LAZY_MODULES[alias])
+    globals()[alias] = mod
+    return mod
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Lazily resolve heavy ML modules on attribute access."""
+    if name in _LAZY_MODULES:
+        return _require_module(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _LOCK_WAIT_POLL_SEC: float = 0.15
 _DL_UI_THROTTLE_SEC: float = 0.12
@@ -113,9 +142,10 @@ def _collect_torch_modules(
     """Collect unique ``torch.nn.Module`` instances from model wrappers."""
     if obj is None or depth > 3:
         return []
+    torch_mod = _require_module("torch")
     visited = seen if seen is not None else set()
     found: list[torch.nn.Module] = []
-    if isinstance(obj, torch.nn.Module):
+    if isinstance(obj, torch_mod.nn.Module):
         obj_id = id(obj)
         if obj_id not in visited:
             visited.add(obj_id)
@@ -136,7 +166,8 @@ def _resolve_difficulty_presets(
     raw_difficulties: typing.Any,
 ) -> tuple[stage1_inference.DifficultyPreset, ...]:
     """Filter ``DEFAULT_DIFFICULTY_PACK`` to the user-selected difficulty names."""
-    pack = stage1_inference.DEFAULT_DIFFICULTY_PACK
+    s1_inf = _require_module("stage1_inference")
+    pack = s1_inf.DEFAULT_DIFFICULTY_PACK
     if not isinstance(raw_difficulties, (list, tuple)):
         return pack
     wanted = {
@@ -155,8 +186,8 @@ def resolve_warm_models(
     on_download_progress: collections.abc.Callable[[str, int, int | None], None]
     | None = None,
     pretrained_mod: typing.Any = pretrained,
-    beat_tracking_mod: typing.Any = stage1_inference,
-    generator_mod: typing.Any = generator,
+    beat_tracking_mod: typing.Any = None,
+    generator_mod: typing.Any = None,
     presets_mod: typing.Any = presets,
     preset_loading_mod: typing.Any = preset_loading,
     desktop_launch_mod: typing.Any = desktop_launch,
@@ -196,8 +227,13 @@ def resolve_warm_models(
             raise JobCancelledError("Cancelled by user.")
 
     _check_cancel()
+    runtime_mod = _require_module("runtime")
+    if beat_tracking_mod is None:
+        beat_tracking_mod = _require_module("stage1_inference")
+    if generator_mod is None:
+        generator_mod = _require_module("generator")
     force_cpu = bool(settings.get("force_cpu", False))
-    device = runtime.resolve_device("cpu" if force_cpu else "auto")
+    device = runtime_mod.resolve_device("cpu" if force_cpu else "auto")
     device_str = str(device)
     onset_override = str(settings.get("onset_model_path") or "").strip()
     arrow_override = str(settings.get("arrow_model_path") or "").strip()
@@ -335,8 +371,8 @@ def execute_single_generation(
     evict_aux_models: bool = True,
     app_root: pathlib.Path | None = None,
     pretrained_mod: typing.Any = pretrained,
-    beat_tracking_mod: typing.Any = stage1_inference,
-    generator_mod: typing.Any = generator,
+    beat_tracking_mod: typing.Any = None,
+    generator_mod: typing.Any = None,
 ) -> dict[str, typing.Any]:
     """Run one end-to-end generation task and return a ``ChartPayload`` dict.
 
@@ -482,9 +518,10 @@ def execute_single_generation(
             bpm_override = int(raw_bpm)
 
         selected_presets = _resolve_difficulty_presets(settings.get("difficulties"))
-        is_full_pack = len(selected_presets) == len(
-            stage1_inference.DEFAULT_DIFFICULTY_PACK
-        )
+        s1_inf = _require_module("stage1_inference")
+        if generator_mod is None:
+            generator_mod = _require_module("generator")
+        is_full_pack = len(selected_presets) == len(s1_inf.DEFAULT_DIFFICULTY_PACK)
         gen_kwargs = dict(preset_kwargs)
         gen_kwargs.update(
             {
@@ -567,7 +604,9 @@ def execute_single_generation(
     if is_saved:
         base_dir = pathlib.Path(clean_out)
         if pack_name and pack_name.strip():
-            base_dir = base_dir / sm_format.sanitize_song_folder_name(pack_name.strip())
+            base_dir = base_dir / sm_media_utils.sanitize_song_folder_name(
+                pack_name.strip()
+            )
     else:
         assert preview_dir is not None
         base_dir = pathlib.Path(preview_dir) / f"preview_{uuid.uuid4().hex[:8]}"
@@ -629,7 +668,7 @@ def execute_single_generation(
             bg_url = bg_url or folder_art.get("bg_url", "")
     else:
         song_dir_str = ""
-        safe_stem = sm_format.sanitize_song_folder_name(resolved_title)
+        safe_stem = sm_media_utils.sanitize_song_folder_name(resolved_title)
         sm_path = base_dir / f"{safe_stem}.sm"
         sm_text = output_data.generate_sm_output(music_filename=src_audio.name)
         desktop_sm.atomic_write_text(sm_path, sm_text)
@@ -689,8 +728,8 @@ class JobManager:
         *,
         app_root: pathlib.Path | None = None,
         preview_dir: pathlib.Path | None = None,
-        generator_mod: typing.Any = generator,
-        beat_tracking_mod: typing.Any = stage1_inference,
+        generator_mod: typing.Any = None,
+        beat_tracking_mod: typing.Any = None,
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
         exec_lock: threading.Lock | None = None,
@@ -1035,8 +1074,8 @@ class QueueManager:
         *,
         app_root: pathlib.Path | None = None,
         preview_dir: pathlib.Path | None = None,
-        generator_mod: typing.Any = generator,
-        beat_tracking_mod: typing.Any = stage1_inference,
+        generator_mod: typing.Any = None,
+        beat_tracking_mod: typing.Any = None,
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
         exec_lock: threading.Lock | None = None,

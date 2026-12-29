@@ -9,9 +9,7 @@ import os
 import pathlib
 from typing import Any
 
-from stepcovnet.stage1.inference import decoding as stage1_decoding
-from stepcovnet.stage2 import evaluation as selection_eval
-from stepcovnet.stage2.evaluation import sampling
+from stepcovnet.core import preset_validators
 
 VALID_S2A_POOL_MODES: tuple[str, ...] = ("geo", "linear")
 DEFAULT_S2A_POOL_MODE: str = "geo"
@@ -775,12 +773,12 @@ def load_preset(
         and s1_extra["s1_intro_preroll_beats"] is not None
     ):
         s1_extra["s1_intro_preroll_beats"] = (
-            stage1_decoding.validate_s1_intro_preroll_beats(
+            preset_validators.validate_s1_intro_preroll_beats(
                 s1_extra["s1_intro_preroll_beats"]
             )
         )
     if "s1_intro_threshold" in s1_extra and s1_extra["s1_intro_threshold"] is not None:
-        s1_extra["s1_intro_threshold"] = stage1_decoding.validate_s1_intro_threshold(
+        s1_extra["s1_intro_threshold"] = preset_validators.validate_s1_intro_threshold(
             s1_extra["s1_intro_threshold"]
         )
     raw_quiet = raw_s1.get("s1_quiet_rel_db")
@@ -807,10 +805,10 @@ def load_preset(
 
     s2_models = _parse_model_specs(raw_s2.get("models"), section="stage2")
     blend_mode = str(raw_s2.get("blend_mode", "probs")).strip()
-    if blend_mode not in selection_eval.VALID_ENSEMBLE_BLEND_MODES:
+    if blend_mode not in preset_validators.VALID_ENSEMBLE_BLEND_MODES:
         raise ValueError(
             f"Invalid stage2.blend_mode={blend_mode!r} in {path} "
-            f"(valid: {selection_eval.VALID_ENSEMBLE_BLEND_MODES})."
+            f"(valid: {preset_validators.VALID_ENSEMBLE_BLEND_MODES})."
         )
     raw_ms = raw_s2.get("meta_stacker_path")
     meta_stacker_path = str(raw_ms).strip() if raw_ms else None
@@ -840,7 +838,7 @@ def load_preset(
         and s2_decoding["selection_kind_planner_pool_weight"] is not None
     ):
         s2_decoding["selection_kind_planner_pool_weight"] = (
-            sampling.validate_s2a_pool_weight(
+            preset_validators.validate_s2a_pool_weight(
                 s2_decoding["selection_kind_planner_pool_weight"]
             )
         )
@@ -849,7 +847,7 @@ def load_preset(
         and s2_decoding["selection_kind_planner_logodds_beta"] is not None
     ):
         s2_decoding["selection_kind_planner_logodds_beta"] = (
-            sampling.validate_s2a_logodds_beta(
+            preset_validators.validate_s2a_logodds_beta(
                 s2_decoding["selection_kind_planner_logodds_beta"]
             )
         )
@@ -858,7 +856,7 @@ def load_preset(
         and s2_decoding["selection_kind_planner_jump_logodds_beta"] is not None
     ):
         s2_decoding["selection_kind_planner_jump_logodds_beta"] = (
-            sampling.validate_s2a_jump_logodds_beta(
+            preset_validators.validate_s2a_jump_logodds_beta(
                 s2_decoding["selection_kind_planner_jump_logodds_beta"]
             )
         )
@@ -876,7 +874,7 @@ def load_preset(
         and s2_decoding["selection_drum_repeat_jack_bonus"] is not None
     ):
         s2_decoding["selection_drum_repeat_jack_bonus"] = (
-            sampling.validate_drum_repeat_jack_bonus(
+            preset_validators.validate_drum_repeat_jack_bonus(
                 s2_decoding["selection_drum_repeat_jack_bonus"]
             )
         )
@@ -891,37 +889,43 @@ def load_preset(
         "selection_trill_penalty" in s2_decoding
         and s2_decoding["selection_trill_penalty"] is not None
     ):
-        s2_decoding["selection_trill_penalty"] = sampling.validate_trill_penalty(
-            s2_decoding["selection_trill_penalty"]
+        s2_decoding["selection_trill_penalty"] = (
+            preset_validators.validate_trill_penalty(
+                s2_decoding["selection_trill_penalty"]
+            )
         )
     if (
         "selection_cycle_penalty" in s2_decoding
         and s2_decoding["selection_cycle_penalty"] is not None
     ):
-        s2_decoding["selection_cycle_penalty"] = sampling.validate_cycle_penalty(
-            s2_decoding["selection_cycle_penalty"]
+        s2_decoding["selection_cycle_penalty"] = (
+            preset_validators.validate_cycle_penalty(
+                s2_decoding["selection_cycle_penalty"]
+            )
         )
     for _ft_key in (
         "selection_fast_jack_penalty",
         "selection_fast_jump_overlap_penalty",
     ):
         if _ft_key in s2_decoding and s2_decoding[_ft_key] is not None:
-            s2_decoding[_ft_key] = sampling.validate_fast_transition_penalty(
+            s2_decoding[_ft_key] = preset_validators.validate_fast_transition_penalty(
                 s2_decoding[_ft_key], name=_ft_key
             )
     if (
         "selection_fast_jack_max_ms" in s2_decoding
         and s2_decoding["selection_fast_jack_max_ms"] is not None
     ):
-        s2_decoding["selection_fast_jack_max_ms"] = sampling.validate_fast_jack_max_ms(
-            s2_decoding["selection_fast_jack_max_ms"]
+        s2_decoding["selection_fast_jack_max_ms"] = (
+            preset_validators.validate_fast_jack_max_ms(
+                s2_decoding["selection_fast_jack_max_ms"]
+            )
         )
     if (
         "selection_fourgram_rep_penalty" in s2_decoding
         and s2_decoding["selection_fourgram_rep_penalty"] is not None
     ):
         s2_decoding["selection_fourgram_rep_penalty"] = (
-            sampling.validate_fourgram_rep_penalty(
+            preset_validators.validate_fourgram_rep_penalty(
                 s2_decoding["selection_fourgram_rep_penalty"]
             )
         )

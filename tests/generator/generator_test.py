@@ -809,6 +809,15 @@ class GeneratorEndToEndTest(unittest.TestCase):
         np.testing.assert_allclose(dual_audio[:, :4], 1.5)
         np.testing.assert_allclose(dual_audio[:, 4:], 2.5)
 
+    def test_lazy_package_exports_dir_private_alias_and_unknown_attr(self) -> None:
+        names = dir(generator)
+        self.assertIn("generate_output_data", names)
+        self.assertIn("_sanitize_sm_tag", names)
+        self.assertIs(generator._sanitize_sm_tag, generator.sanitize_sm_tag)
+        self.assertIsNotNone(generator.beat_tracking)
+        with self.assertRaises(AttributeError):
+            _ = generator.__getattr__("not_a_real_generator_export")
+
 
 if __name__ == "__main__":
     unittest.main()

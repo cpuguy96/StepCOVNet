@@ -30,6 +30,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 
 DEFAULT_CYCLE_PENALTY: float = 0.0
@@ -42,24 +43,7 @@ DEFAULT_CYCLE_MAX_PENALTY: float = 6.0
 _MAX_EXCESS_SCAN: int = 32
 
 
-def validate_cycle_penalty(value: float) -> float:
-    """Validate that ``cycle_penalty`` is finite and non-negative.
-
-    Args:
-        value: Per-step progressive logit penalty strength.
-
-    Returns:
-        Validated non-negative finite float.
-
-    Raises:
-        ValueError: If ``value`` is a ``bool``, non-finite, or negative.
-    """
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"cycle_penalty must be a finite float >= 0.0, got {value!r}")
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        raise ValueError(f"cycle_penalty must be finite and >= 0.0, got {value!r}")
-    return val
+validate_cycle_penalty = preset_validators.validate_cycle_penalty
 
 
 def validate_cycle_max_penalty(value: float) -> float:

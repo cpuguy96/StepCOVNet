@@ -27,6 +27,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 
 __all__ = [
@@ -138,14 +139,7 @@ _ACTIVE_FAST_TRANSITION_GUARD: contextvars.ContextVar[FastTransitionGuardConfig]
 )
 
 
-def validate_fast_transition_penalty(value: float, *, name: str) -> float:
-    """Validate non-negative finite fast-transition logit penalty."""
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be a non-bool float >= 0.0, got {value!r}")
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0:
-        raise ValueError(f"{name} must be finite and >= 0.0, got {value!r}")
-    return val
+validate_fast_transition_penalty = preset_validators.validate_fast_transition_penalty
 
 
 def validate_fast_transition_max_dt_sec(

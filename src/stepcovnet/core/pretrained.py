@@ -5,12 +5,30 @@ Paste Google Drive file ID or full share link below; leave empty to require expl
 --onset_model_path / --arrow_model_path.
 """
 
+import importlib
 import os
 import pathlib
 import re
+import typing
 import zipfile
 
-import gdown
+
+def _require_gdown() -> typing.Any:
+    """Return the ``gdown`` module, importing it lazily on first use."""
+    existing = globals().get("gdown")
+    if existing is not None:
+        return existing
+    mod = importlib.import_module("gdown")
+    globals()["gdown"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Resolve lazily imported optional helpers (``gdown``) on attribute access."""
+    if name == "gdown":
+        return _require_gdown()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Paste Google Drive file ID or full share link below; leave empty to require explicit path.
 # Pure-Pad Stage-1 ITGPT-MERT Arm 1 (hold-calibrated, 94v F1@0.50 = 0.7995)
@@ -109,7 +127,7 @@ def _download_zip_and_extract_checkpoint(
     url = f"https://drive.google.com/uc?id={drive_id}"
     zip_path = default_dir / "_download.zip"
     try:
-        gdown.download(url, str(zip_path), quiet=False)
+        _require_gdown().download(url, str(zip_path), quiet=False)
         if not zip_path.is_file():
             raise RuntimeError(f"Download from Drive did not produce file: {zip_path}")
         with zipfile.ZipFile(zip_path, "r") as zf:

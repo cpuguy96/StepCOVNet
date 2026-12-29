@@ -946,3 +946,51 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
                 {},
                 "file:///etc/passwd",
             )
+
+    def test_gui_launch_skips_accelerator_probe_and_avoids_heavy_ml_imports(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = pathlib.Path(tmp) / "portable"
+            pdir = app_root / "app" / "configs" / "generation"
+            _write_minimal_preset(pdir, kp_rel=None)
+            # GUI launch must not invoke detect_accelerator (avoids torch/CUDA init).
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(
+                    desktop_launch,
+                    "detect_accelerator",
+                    side_effect=AssertionError("detect_accelerator called in GUI mode"),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_launch, "launch_gui", return_value=0, autospec=True
+                ) as mock_gui,
+            ):
+                self.assertEqual(desktop_launch.main(["--app-root", str(app_root)]), 0)
+            mock_gui.assert_called_once_with()
+
+            # Fresh subprocess verifies desktop startup + fast bootstrap never load heavy ML libs.
+            probe_code = (
+                "import json, sys; "
+                "import stepcovnet.desktop.launch, stepcovnet.desktop.ui_app; "
+                "from stepcovnet.desktop import state as ds; "
+                f"st = ds.DesktopState(app_root={str(app_root)!r}, cache_dir={str(app_root / 'cache')!r}); "
+                "bp = st.bootstrap_payload(token='tok'); "
+                "heavy = [m for m in ('torch','numpy','scipy','librosa','fla','transformers','gdown','soundfile') if m in sys.modules]; "
+                "print(json.dumps({'heavy': heavy, 'probing': bp['models']['hardware']['probing']}))"
+            )
+            res = subprocess.run(
+                [sys.executable, "-c", probe_code],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            out = json.loads(res.stdout)
+            self.assertEqual(out["heavy"], [])
+            self.assertTrue(out["probing"])
+
+        self.assertIsNotNone(desktop_launch.__getattr__("runtime"))
+        with self.assertRaises(AttributeError):
+            _ = desktop_launch.__getattr__("does_not_exist")

@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 import numpy as np
 import torch
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants
 
 __all__ = [
@@ -483,7 +484,9 @@ def sample_from_logits(
     return int(rng.choice(probs.shape[0], p=probs))
 
 
-VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
+VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = (
+    preset_validators.VALID_ENSEMBLE_BLEND_MODES
+)
 
 
 def normalize_ensemble_weights(

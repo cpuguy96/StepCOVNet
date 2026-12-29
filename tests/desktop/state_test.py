@@ -653,6 +653,11 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             )
             self.assertNotIn("b0", [c["id"] for c in state.recent_charts.list()])
 
+    def test_lazy_getattr_unknown_attribute_raises(self) -> None:
+        self.assertIsNotNone(desktop_state.__getattr__("sm_media"))
+        with self.assertRaises(AttributeError):
+            _ = desktop_state.__getattr__("not_a_symbol")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1417,6 +1417,48 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(cleared_chart["banner_url"], "")
         self.assertEqual(cleared_chart["bg_url"], "")
 
+    def test_index_inlines_escaped_bootstrap_and_caches_immutable_assets(self) -> None:
+        self.state.update_prefs(
+            {"remember_output_folder": True, "saved_output_dir": str(self.root)}
+        )
+        sm_path = self.root / "xss.sm"
+        sm_path.write_text("#TITLE:Safe;\n#BPMS:0=120;\n", encoding="utf-8")
+        self.state.recent_charts.upsert(
+            {
+                "id": "xss1",
+                "title": "</script><img src=x>&\u2028\u2029",
+                "sm_path": str(sm_path),
+            }
+        )
+        st, _, html_bytes = _request(self.port, "GET", "/")
+        self.assertEqual(st, 200)
+        html = html_bytes.decode("utf-8")
+        self.assertIn("window.__STEPCOVNET_TOKEN__=", html)
+        self.assertIn("window.__STEPCOVNET_BOOTSTRAP__=", html)
+        self.assertNotIn("</script><img", html)
+        self.assertIn("\\u003c/script\\u003e", html)
+
+        assets_dir = self.dist / "assets"
+        assets_dir.mkdir(exist_ok=True)
+        asset_file = assets_dir / "app-abc123.js"
+        asset_file.write_text("console.log('v1');", encoding="utf-8")
+        st1, hdr1, body1 = _request(self.port, "GET", "/assets/app-abc123.js")
+        self.assertEqual(st1, 200)
+        self.assertEqual(
+            hdr1.get("Cache-Control"), "public, max-age=31536000, immutable"
+        )
+        self.assertEqual(body1, b"console.log('v1');")
+
+        # Second request serves from in-memory cache; updating content invalidates it.
+        st2, _, body2 = _request(self.port, "GET", "/assets/app-abc123.js")
+        self.assertEqual(st2, 200)
+        self.assertEqual(body2, b"console.log('v1');")
+
+        asset_file.write_text("console.log('v2-updated');", encoding="utf-8")
+        st3, _, body3 = _request(self.port, "GET", "/assets/app-abc123.js")
+        self.assertEqual(st3, 200)
+        self.assertEqual(body3, b"console.log('v2-updated');")
+
 
 if __name__ == "__main__":
     unittest.main()

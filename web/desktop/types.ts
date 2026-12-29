@@ -46,6 +46,7 @@ export interface HardwareInfo {
   force_cpu: boolean;
   nvidia_gpu_name?: string | null;
   can_install_cuda?: boolean;
+  probing?: boolean;
 }
 
 export interface SessionInfo {
@@ -295,6 +296,7 @@ export interface NativeBridgeApi {
 declare global {
   interface Window {
     __STEPCOVNET_TOKEN__?: string;
+    __STEPCOVNET_BOOTSTRAP__?: BootstrapPayload;
     pywebview?: {
       api?: NativeBridgeApi;
     };
