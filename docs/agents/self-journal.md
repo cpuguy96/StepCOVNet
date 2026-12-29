@@ -45,8 +45,10 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-09](journal/2026-12-28/JRN-20261228-09.md) | 2026-12-28 22:34:20 | steering | Enforce proactive overtraining detection and checked-in precision-telemetry dashboard with coordinator screenshot inspection |
 | [JRN-20261228-08](journal/2026-12-28/JRN-20261228-08.md) | 2026-12-28 23:23:00 | steering | Enforce autonomous monitoring of dispatched GitHub Actions workflows |
 | [JRN-20261228-07](journal/2026-12-28/JRN-20261228-07.md) | 2026-12-28 22:19:00 | steering | Enforce single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets |
+| [JRN-20261228-06](journal/2026-12-28/JRN-20261228-06.md) | 2026-12-28 22:06:35 | steering | Mandate dynamic progressive-disclosure live swarm dashboards delegated to a dedicated coder-dashboard worker with browser verification |
 | [JRN-20261228-05](journal/2026-12-28/JRN-20261228-05.md) | 2026-12-28 20:23:59 | steering | Block fake PR #N and bare #<digits> GitHub auto-links in commit messages via commit-msg hook, PreToolUse guard, and swarm playbook scrub |
 | [JRN-20261228-04](journal/2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 | [JRN-20261228-03](journal/2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
@@ -63,6 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261227-05](journal/2026-12-27/JRN-20261227-05.md) | 2026-12-27 15:52:00 | steering | Fix Desktop Studio walkthrough state awareness, Models false affordances, plain-English copy, header version/update check, and web-ui-design preview gate |
 | [JRN-20261227-04](journal/2026-12-27/JRN-20261227-04.md) | 2026-12-27 13:31:00 | steering | Audit and close Modal GPU image, OTA sync, and backbone preloading gaps with mechanical pyproject desktop-dep parity test |
 | [JRN-20261227-03](journal/2026-12-27/JRN-20261227-03.md) | 2026-12-27 13:06:04 | steering | Block vacuous 0-activation and noise-sculpted post-processing heuristics via candidate_gate.py --postproc-heuristic and research-session-workflow anti-rule-creep ban |
-| [JRN-20261227-02](journal/2026-12-27/JRN-20261227-02.md) | 2026-12-27 12:17:00 | steering | Auto-publish public GitHub weights on preset promotion, auto-pull verified presets/weights in Desktop & CLI, and fix WHATS_NEXT_QUERY_RE stop-hook double response |
-| [JRN-20261227-01](journal/2026-12-27/JRN-20261227-01.md) | 2026-12-27 10:20:45 | steering | Enforce automatic same-wave fast.json parity on champion promotions (promote_champion/preset_staging parity guard + research-session-workflow checklist) and upgrade fast.json to 2026.12.27-fast-drumsim |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

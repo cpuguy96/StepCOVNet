@@ -73,7 +73,7 @@ Every GPU/TPU/post-hoc experiment (zero exemptions for "defaults" or filler runs
 ## Swarm mode (multi-agent autoresearch)
 
 Load **only** the guide matching your role — do not load both into worker contexts:
-- **Coordinator:** [swarm-coordinator.md](references/swarm-coordinator.md) (owns `master`, `EXPERIMENT_LOG.md`, selective `verifier`, dynamic bottleneck scaling, `avg_ctx > 150K` rotation, `audit_swarm_burn.py`, wave meta-loop, and Before/After Scorecard).
+- **Coordinator:** [swarm-coordinator.md](references/swarm-coordinator.md) (owns `master`, `EXPERIMENT_LOG.md`, selective `verifier`, dynamic bottleneck scaling, role-tiered context rotation, `audit_swarm_burn.py`, wave meta-loop, live progress dashboard delegation, and Before/After Scorecard).
 - **Workers (`lane-*`, `coder-*`, `analyst`, `researcher`, `verifier`, `perf-watch`):** [worker-protocol.md](references/worker-protocol.md) (`mentions_only: true`, 1:1 hardware ownership, `flock`, write leases, direct `@verifier` handoffs, VM cleanup, never edit shared journals).
 - If `Goal` or `Budget` is missing on swarm launch, infer the profile and ask **once** before spawning workers.
 
