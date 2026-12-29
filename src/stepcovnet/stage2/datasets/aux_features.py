@@ -8,6 +8,7 @@ import dataclasses
 import gc
 import mmap
 import os
+import threading
 import time
 import warnings
 from collections.abc import Sequence
@@ -620,6 +621,37 @@ def precompute_selection_aux(
     need_drum_sim = bool(dataset_config.use_drum_local_sim_input)
     need_chroma_sim = bool(dataset_config.use_chroma_contour_sim_input)
     need_motif = bool(dataset_config.use_motif_input)
+    missing_chroma_songs: set[str] = set()
+    missing_chroma_charts = 0
+    missing_chroma_lock = threading.Lock()
+    _MAX_MISSING_CHROMA_RATIO = 0.05
+
+    def _validate_missing_chroma() -> None:
+        if not need_chroma_sim or missing_chroma_charts <= 0:
+            return
+        total_songs = len({c.song_key for c in charts})
+        n_miss_songs = len(missing_chroma_songs)
+        sample = sorted(missing_chroma_songs)[:5]
+        msg = (
+            f"[selection_aux] WARNING: missing chroma for {n_miss_songs}/{total_songs} "
+            f"songs ({missing_chroma_charts}/{len(charts)} charts); sample={sample}"
+        )
+        print(msg, flush=True)
+        allow_missing = (
+            os.environ.get("STEPCOVNET_ALLOW_MISSING_CHROMA", "").strip() == "1"
+        )
+        if not allow_missing and (
+            missing_chroma_charts == len(charts)
+            or (n_miss_songs / max(1, total_songs)) > _MAX_MISSING_CHROMA_RATIO
+        ):
+            raise FileNotFoundError(
+                f"{msg}. Colab '*__meta' archives exclude raw audio and '*.npy' sidecars; "
+                "pre-extract '*.chroma.npy' sidecars or provide a pre-built '.core.npz' "
+                "cache containing 'chroma_contour_sim' before enabling "
+                "use_chroma_contour_sim_input=True (set STEPCOVNET_ALLOW_MISSING_CHROMA=1 "
+                "only to explicitly override)."
+            )
+
     need_pooled = bool(
         include_ddcl_mert_pooled
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
@@ -862,6 +894,8 @@ def precompute_selection_aux(
                             last_ch_val = chart._resolve_chroma()
                             last_ch_key = ckey
                         if last_ch_val is None:
+                            missing_chroma_songs.add(chart.song_key)
+                            missing_chroma_charts += 1
                             csim = np.zeros(
                                 (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
                                 dtype=np.float32,
@@ -876,6 +910,7 @@ def precompute_selection_aux(
                         csim.setflags(write=False)
                         chart._chroma_contour_sim_cache = csim
                     last_ch_val = None
+                    _validate_missing_chroma()
                 aux_disk_cache.save_cached_aux(
                     cache_dir,
                     cache_key,
@@ -1054,6 +1089,7 @@ def precompute_selection_aux(
                             chart._drum_local_sim_cache = dsim
 
                     if uncached_chroma_sim:
+                        nonlocal missing_chroma_charts
                         grp_chroma: dict[
                             tuple[str, bool, int, int, int],
                             tuple[np.ndarray, int, int] | None,
@@ -1070,6 +1106,9 @@ def precompute_selection_aux(
                                 grp_chroma[ckey] = chart._resolve_chroma()
                             resolved_ch = grp_chroma[ckey]
                             if resolved_ch is None:
+                                with missing_chroma_lock:
+                                    missing_chroma_songs.add(chart.song_key)
+                                    missing_chroma_charts += 1
                                 csim = np.zeros(
                                     (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
                                     dtype=np.float32,
@@ -1291,6 +1330,7 @@ def precompute_selection_aux(
                             _maybe_log_progress()
 
             _run_song_groups(song_groups, log_progress=True)
+            _validate_missing_chroma()
 
             streamed_pooled = (
                 pooled_writer.finalize() if pooled_writer is not None else False

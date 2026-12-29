@@ -18,7 +18,9 @@ compute_chroma_contour_sim_features = (
 compute_drum_local_sim_features = motif_local_sim.compute_drum_local_sim_features
 compute_local_audio_sim_features = motif_local_sim.compute_local_audio_sim_features
 compute_post_means = motif_local_sim.compute_post_means
+resolve_chroma_disk_cache_dir = motif_local_sim.resolve_chroma_disk_cache_dir
 resolve_chroma_path = motif_local_sim.resolve_chroma_path
+resolve_song_chroma = motif_local_sim.resolve_song_chroma
 _ACCENT_Z_CLIP = 4.0
 
 
@@ -544,5 +546,7 @@ __all__ = [
     "compute_post_means",
     "compute_song_frame_norms",
     "compute_sustain_to_next_features",
+    "resolve_chroma_disk_cache_dir",
     "resolve_chroma_path",
+    "resolve_song_chroma",
 ]

@@ -69,6 +69,10 @@ Commands:
       Stream only files matching <glob> under data/<dataset> into
       data_archives/<archive_name>.tar (great for uploading one MERT layer cache at a time).
 
+  push-data-chroma <dataset>
+      Stream only *.chroma.npy sidecars under data/<dataset> into
+      data_archives/<dataset>__chroma.tar (lightweight archive for Stage-2B chroma_contour_sim).
+
   push-data-patch <dataset> <glob>
       Incrementally upload only matching files under data/<dataset>
       (e.g. bash scripts/colab_sync.sh push-data-patch literature_fraxtil_orig '*.mert_l2_6_10_16.npy').
@@ -357,6 +361,15 @@ cmd_push_data_glob() {
   echo "Archive upload complete: ${target}"
 }
 
+cmd_push_data_chroma() {
+  local dataset="${1:-}"
+  if [[ -z "$dataset" ]]; then
+    echo "ERROR: usage: push-data-chroma <dataset>" >&2
+    exit 1
+  fi
+  cmd_push_data_glob "$dataset" "${dataset}__chroma" "*.chroma.npy"
+}
+
 cmd_push_data_patch() {
   ensure_remote
   local dataset="${1:-}"
@@ -460,6 +473,7 @@ main() {
     push-code) cmd_push_code "$@" ;;
     push-data) cmd_push_data "$@" ;;
     push-data-glob) cmd_push_data_glob "$@" ;;
+    push-data-chroma) cmd_push_data_chroma "$@" ;;
     push-data-patch) cmd_push_data_patch "$@" ;;
     list-runs) cmd_list_runs "$@" ;;
     pull-runs) cmd_pull_runs "$@" ;;

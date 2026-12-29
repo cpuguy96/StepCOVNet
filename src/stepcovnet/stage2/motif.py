@@ -21,7 +21,9 @@ from stepcovnet.stage2.motif_audio import (
     compute_local_audio_sim_features,
     compute_mert_accent_features,
     compute_sustain_to_next_features,
+    resolve_chroma_disk_cache_dir,
     resolve_chroma_path,
+    resolve_song_chroma,
 )
 from stepcovnet.stage2.motif_index import (
     DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS,
@@ -570,6 +572,8 @@ __all__ = [
     "motif_feature_dim",
     "motif_features_for_step",
     "motif_v3_candidates_for_step",
+    "resolve_chroma_disk_cache_dir",
     "resolve_chroma_path",
+    "resolve_song_chroma",
     "update_consec_du",
 ]

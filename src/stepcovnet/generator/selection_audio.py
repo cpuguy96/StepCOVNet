@@ -131,35 +131,15 @@ def arrow_model_requires_chroma(arrow_model: Any) -> bool:
 
 
 def _load_chroma_for_song(audio_path: str) -> np.ndarray | None:
-    """Load 12-bin harmonic chroma once per song, sharing active musicality cache."""
-    if not audio_path:
-        return None
-    from stepcovnet.musicality import audio as musicality_audio  # noqa: PLC0415
+    """Load 12-bin harmonic chroma once per song via shared ``resolve_song_chroma``."""
     from stepcovnet.stage2 import motif_local_sim  # noqa: PLC0415
 
-    sidecar = motif_local_sim.resolve_chroma_path(audio_path)
-    if sidecar is not None:
-        try:
-            arr = np.load(sidecar, allow_pickle=False)
-            if arr.ndim == 2 and arr.shape[0] == 12:
-                return np.asarray(arr, dtype=np.float32)
-        except (OSError, ValueError):
-            pass
-    active_cache = musicality_audio.get_active_musicality_audio_cache()
-    key = str(pathlib.Path(audio_path).resolve()) if active_cache is not None else ""
-    if active_cache is not None and key in active_cache:
-        feats = active_cache[key]
-        return feats.chroma if feats is not None else None
-    disk_dir = musicality_audio.get_active_musicality_audio_cache_dir()
-    feats = musicality_audio.extract_audio_features_for_musicality(
+    resolved = motif_local_sim.resolve_song_chroma(
         audio_path,
-        sr=motif_local_sim.DEFAULT_CHROMA_SR,
-        hop_length=motif_local_sim.DEFAULT_CHROMA_HOP_LENGTH,
-        cache_dir=disk_dir,
+        chroma_sr=motif_local_sim.DEFAULT_CHROMA_SR,
+        chroma_hop_length=motif_local_sim.DEFAULT_CHROMA_HOP_LENGTH,
     )
-    if active_cache is not None and feats is not None:
-        active_cache[key] = feats
-    return feats.chroma if feats is not None else None
+    return resolved[0] if resolved is not None else None
 
 
 def build_selection_chart_for_onsets(

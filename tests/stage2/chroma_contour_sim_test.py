@@ -315,9 +315,42 @@ def test_live_generator_parity_and_single_extraction_per_song(
     )
     assert np.any(aux_train[:, c_sl[0] : c_sl[1]] != 0.0)
 
-    # Disallow sibling chroma returns zeros cleanly.
+    # Disallow sibling chroma returns zeros cleanly (no warning on explicit opt-out).
     ch_dis = _make_chart(times, audio_path=str(wav_path), disallow_sibling_chroma=True)
     assert np.all(ch_dis.get_chroma_contour_sim_features() == 0.0)
+
+    # Shared resolver checks (sr, hop_length) on active_cache and env disk cache dir.
+    wrong_sr = musicality_audio.MusicalityAudioFeatures(
+        chroma=np.ones((12, 50), dtype=np.float32),
+        onset_z=np.zeros((50,), dtype=np.float32),
+        rms_db=np.zeros((50,), dtype=np.float32),
+        sr=16000,
+        hop_length=256,
+    )
+    resolved_key = str(wav_path.resolve())
+    with (
+        musicality_audio.musicality_audio_cache_scope() as scoped,
+        mock.patch.object(
+            musicality_audio,
+            "extract_audio_features_for_musicality",
+            wraps=orig_extract,
+            autospec=True,
+        ) as spy_reextract,
+    ):
+        scoped[resolved_key] = wrong_sr
+        live_ch = selection_audio._load_chroma_for_song(str(wav_path))
+        assert live_ch is not None
+        assert spy_reextract.call_count == 1
+        assert scoped[resolved_key] is not None
+        assert scoped[resolved_key].sr == 22050
+
+    env_cache = tmp_path / "env_mcache"
+    with mock.patch.dict(
+        "os.environ", {"STEPCOVNET_MUSICALITY_AUDIO_CACHE_DIR": str(env_cache)}
+    ):
+        assert motif_local_sim.resolve_chroma_disk_cache_dir() == env_cache
+        assert selection_audio._load_chroma_for_song(str(wav_path)) is not None
+    assert (env_cache / "musicality_audio").is_dir()
 
 
 def test_disk_cache_roundtrip_and_two_tier_base_derivation(
@@ -436,6 +469,81 @@ def test_disk_cache_roundtrip_and_two_tier_base_derivation(
 
     # Presets capability tag includes chroma_contour_sim.
     assert "chroma_contour_sim" in presets.RUNTIME_PRESET_CAPABILITIES
+
+
+def test_missing_chroma_fails_loud_and_extract_script_roundtrip(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
+    cache_dir = tmp_path / "aux_cache_miss"
+    cache_dir.mkdir()
+    monkeypatch.setenv("STEPCOVNET_AUX_CACHE_DIR", str(cache_dir))
+
+    data_root = tmp_path / "corpus"
+    song_dir = data_root / "pack" / "song_miss"
+    song_dir.mkdir(parents=True)
+    missing_audio = song_dir / "song_miss.ogg"
+    times = np.linspace(0.1, 2.0, 8, dtype=np.float64)
+    ch = _make_chart(times, audio_path=str(missing_audio))
+    ds_chroma = config.SelectionDatasetConfig(
+        training_index_path="dummy.json",
+        data_root=str(data_root),
+        audio_feature_type="none",
+        use_chroma_contour_sim_input=True,
+    )
+
+    # No chroma or audio on disk -> build_cache_key returns None (even for audio_type='none').
+    assert aux_disk_cache.build_cache_key([ch], ds_chroma, motif_k=1) is None
+
+    # Direct chart getter warns loudly instead of silent zero-fill.
+    with pytest.warns(RuntimeWarning, match="Missing chroma/audio"):
+        z = ch.get_chroma_contour_sim_features()
+    assert np.all(z == 0.0)
+
+    # Training precompute fails loud and never writes poisoned .core.npz.
+    ch_fail = _make_chart(times, audio_path=str(missing_audio))
+    with pytest.raises(FileNotFoundError, match="missing chroma"):
+        aux_features.precompute_selection_aux([ch_fail], ds_chroma, num_workers=1)
+    assert list(cache_dir.glob("*.core.npz")) == []
+
+    # Explicit opt-in override allows fallback with warning.
+    monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_CHROMA", "1")
+    ch_allow = _make_chart(times, audio_path=str(missing_audio))
+    aux_features.precompute_selection_aux([ch_allow], ds_chroma, num_workers=1)
+    assert ch_allow._chroma_contour_sim_cache is not None
+    assert np.all(ch_allow._chroma_contour_sim_cache == 0.0)
+    monkeypatch.delenv("STEPCOVNET_ALLOW_MISSING_CHROMA")
+
+    # End-to-end check on scripts/extract_chroma_features.py -> float16 *.chroma.npy.
+    sr = 22050
+    t = np.arange(sr, dtype=np.float32) / float(sr)
+    wav_path = song_dir / "song_miss.wav"
+    sf.write(str(wav_path), (0.4 * np.sin(2.0 * np.pi * 440.0 * t)), sr)
+    spec = importlib.util.spec_from_file_location(
+        "extract_chroma_features",
+        pathlib.Path("scripts/extract_chroma_features.py"),
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main(["--dir", str(song_dir), "--workers", "1"]) == 0
+    sidecar = wav_path.with_suffix(".chroma.npy")
+    assert sidecar.is_file()
+    arr = np.load(sidecar)
+    assert arr.dtype == np.float16
+    assert arr.ndim == 2 and arr.shape[0] == 12
+    # Second run skips existing sidecar cleanly.
+    assert mod.main(["--dir", str(song_dir), "--workers", "1"]) == 0
+
+    # Cache key updates when chroma_sr / chroma_hop_length changes.
+    ch_wav_a = _make_chart(times, audio_path=str(wav_path))
+    ch_wav_b = _make_chart(times, audio_path=str(wav_path))
+    ch_wav_b.chroma_sr = 16000
+    assert aux_disk_cache.build_cache_key(
+        [ch_wav_a], ds_chroma, motif_k=1
+    ) != aux_disk_cache.build_cache_key([ch_wav_b], ds_chroma, motif_k=1)
 
 
 def test_tpu_kd_config_validates_and_matches_schema() -> None:

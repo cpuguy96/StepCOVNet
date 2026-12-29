@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 
 import numpy as np
@@ -321,6 +322,74 @@ def resolve_chroma_path(audio_path: str | pathlib.Path) -> pathlib.Path | None:
     return None
 
 
+def resolve_chroma_disk_cache_dir() -> pathlib.Path | None:
+    """Return active ``musicality_audio`` disk cache dir or env fallback."""
+    from stepcovnet.musicality import audio as musicality_audio  # noqa: PLC0415
+
+    disk_dir = musicality_audio.get_active_musicality_audio_cache_dir()
+    if disk_dir is not None:
+        return disk_dir
+    env_dir = os.environ.get("STEPCOVNET_MUSICALITY_AUDIO_CACHE_DIR", "").strip()
+    return pathlib.Path(env_dir) if env_dir else None
+
+
+def resolve_song_chroma(
+    audio_path: str | pathlib.Path | None,
+    *,
+    chroma_sr: int = DEFAULT_CHROMA_SR,
+    chroma_hop_length: int = DEFAULT_CHROMA_HOP_LENGTH,
+    disallow_sibling: bool = False,
+) -> tuple[np.ndarray, int, int] | None:
+    """Resolve 12-bin harmonic chroma ``(chroma, sr, hop)`` shared by train and live decode.
+
+    Checks in order:
+      1. Sibling ``*.chroma.npy`` sidecar with shape ``(12, T)``.
+      2. Active ``musicality_audio_cache_scope`` matching ``(sr, hop_length)``.
+      3. ``musicality_audio.extract_audio_features_for_musicality`` with active
+         or ``STEPCOVNET_MUSICALITY_AUDIO_CACHE_DIR`` disk cache.
+    """
+    if disallow_sibling or not audio_path:
+        return None
+    sr_i = int(chroma_sr)
+    hop_i = int(chroma_hop_length)
+    path_str = str(audio_path)
+    sidecar = resolve_chroma_path(path_str)
+    if sidecar is not None:
+        try:
+            arr = np.load(sidecar, allow_pickle=False)
+            if arr.ndim == 2 and int(arr.shape[0]) == _CHROMA_BINS:
+                return (np.asarray(arr, dtype=np.float32), sr_i, hop_i)
+        except (OSError, ValueError):
+            pass
+    from stepcovnet.musicality import audio as musicality_audio  # noqa: PLC0415
+
+    active_cache = musicality_audio.get_active_musicality_audio_cache()
+    cache_key = (
+        str(pathlib.Path(path_str).resolve()) if active_cache is not None else ""
+    )
+    if active_cache is not None and cache_key in active_cache:
+        feats = active_cache[cache_key]
+        if feats is not None and feats.sr == sr_i and feats.hop_length == hop_i:
+            return (feats.chroma, int(feats.sr), int(feats.hop_length))
+    disk_dir = resolve_chroma_disk_cache_dir()
+    feats = musicality_audio.extract_audio_features_for_musicality(
+        path_str,
+        sr=sr_i,
+        hop_length=hop_i,
+        cache_dir=disk_dir,
+    )
+    if (
+        active_cache is not None
+        and feats is not None
+        and sr_i == DEFAULT_CHROMA_SR
+        and hop_i == DEFAULT_CHROMA_HOP_LENGTH
+    ):
+        active_cache[cache_key] = feats
+    if feats is None:
+        return None
+    return (feats.chroma, int(feats.sr), int(feats.hop_length))
+
+
 def compute_chroma_contour_sim_features(
     chroma: np.ndarray | None,
     times_sec: np.ndarray,
@@ -473,5 +542,7 @@ __all__ = [
     "compute_drum_local_sim_features",
     "compute_local_audio_sim_features",
     "compute_post_means",
+    "resolve_chroma_disk_cache_dir",
     "resolve_chroma_path",
+    "resolve_song_chroma",
 ]

@@ -258,15 +258,38 @@ def build_cache_key(
                 else motif.resolve_chroma_path(chart.audio_path)
             )
             ch_stat = _stat_file(str(chroma_p) if chroma_p is not None else "")
-            entry_stats.append([disallow_chroma_flag, *ch_stat])
-            if ch_stat[1] is not None:
+            mcache_stat: tuple[str, int | None, int | None] = ("", None, None)
+            if chroma_p is None and not disallow_chroma_flag and chart.audio_path:
+                disk_dir = motif.resolve_chroma_disk_cache_dir()
+                if disk_dir is not None:
+                    from stepcovnet.musicality import (  # noqa: PLC0415
+                        audio as musicality_audio,
+                    )
+
+                    mp = musicality_audio._musicality_audio_cache_path(
+                        pathlib.Path(chart.audio_path),
+                        disk_dir,
+                        sr=int(chart.chroma_sr),
+                        hop_length=int(chart.chroma_hop_length),
+                    )
+                    mcache_stat = _stat_file(str(mp) if mp is not None else "")
+            entry_stats.append(
+                [
+                    disallow_chroma_flag,
+                    int(chart.chroma_sr),
+                    int(chart.chroma_hop_length),
+                    *ch_stat,
+                    *mcache_stat,
+                ]
+            )
+            if ch_stat[1] is not None or mcache_stat[1] is not None:
                 any_file_on_disk = True
         audio_stats.append(entry_stats)
 
     if (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
-        and not any_file_on_disk
-    ):
+        or dataset_config.use_chroma_contour_sim_input
+    ) and not any_file_on_disk:
         return None
 
     payload = {
