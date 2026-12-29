@@ -13,7 +13,8 @@ Lab notebook and paper-oriented notes for StepCOVNet research (onset detection a
 | [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md)                     | **Training logs** — TensorBoard scalars and checkpoint gates across PyTorch trainers |
 | [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md)               | **Offline eval** — placement, raw-audio (`Beat This!` vs Oracle), selection, and scoreboards |
 | [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md)                         | **Naming convention** — PyTorch metric keys + `onset_metric_names.py` canonical tiers |
-| [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md)                             | **Recreate corpora** — Fraxtil A/B & SMO prep → manifests → MERT / Beat This! caches |
+| [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md) | **Recreate corpora** — Fraxtil A/B & SMO prep → manifests → MERT / Beat This! caches |
+| [CORPUS_EXPANSION_V2_PLAN.md](CORPUS_EXPANSION_V2_PLAN.md) | **Corpus v2 expansion** — staged `2.2k -> 4k -> 5.5k` multi-genre plan, Wave-1 pack shortlist, quality gates & ROI gate |
 | [DATASET_PREP_PIPELINE.md](DATASET_PREP_PIPELINE.md)                       | **Raw simfile → prepared corpora** — pure-Python parser, schemas, CLIs, P0–P9 (complete) |
 | [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md)                                     | **Authoritative** run log — § Current phase + § Verified findings & falsified hypotheses (`EXP-YYYYMMDD-NN`) |
 | [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md)                                 | Conversation insights — newest first (`NOTE-YYYYMMDD-NN`)     |
