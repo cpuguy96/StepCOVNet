@@ -4,7 +4,7 @@ Decodes multi-candidate Stage-2 placements strictly on in-distribution General-I
 manifests with serve-time guard scopes active, pre-scans raw manifests before
 loading any chart JSON, resolves duplicate-difficulty Stage-2A posteriors in
 collision-free waves, and delegates GT-grounded labeling and strict JSON export
-to :mod:`stepcovnet.musicality.bt_verifier_mining_scoring`.
+to :mod:`stepcovnet.e2e_eval.bt_verifier_mining_scoring`.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import numpy as np
 
 from stepcovnet import beat_tracking, runtime
 from stepcovnet.core import disk_cache, ood_firewall
+from stepcovnet.e2e_eval import bt_verifier_mining_guards as mining_guards
+from stepcovnet.e2e_eval import bt_verifier_mining_scoring as mining_scoring
 from stepcovnet.e2e_eval import dataset as e2e_dataset
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import (
@@ -35,8 +37,6 @@ from stepcovnet.generator import (
 )
 from stepcovnet.musicality import audio as musicality_audio
 from stepcovnet.musicality import bt_verifier
-from stepcovnet.musicality import bt_verifier_mining_guards as mining_guards
-from stepcovnet.musicality import bt_verifier_mining_scoring as mining_scoring
 from stepcovnet.musicality import verifier as musicality_verifier
 from stepcovnet.stage2.evaluation import sampling
 

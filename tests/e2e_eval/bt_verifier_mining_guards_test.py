@@ -8,7 +8,7 @@ import tempfile
 import pytest
 
 from stepcovnet.core import ood_firewall
-from stepcovnet.musicality import bt_verifier_mining_guards
+from stepcovnet.e2e_eval import bt_verifier_mining_guards
 from stepcovnet.stage2.evaluation import sampling
 
 
@@ -47,7 +47,9 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
         tmp_p = pathlib.Path(tmp)
         nonmap = tmp_p / "nonmap.json"
         nonmap.write_text("[]", encoding="utf-8")
-        bt_verifier_mining_guards.prescan_manifest_firewall([nonmap])
+        bt_verifier_mining_guards.prescan_manifest_firewall(
+            [tmp_p / "missing_index.json", nonmap]
+        )
 
         no_entries = tmp_p / "no_entries.json"
         no_entries.write_text(json.dumps({"output_dir": str(tmp_p)}), encoding="utf-8")

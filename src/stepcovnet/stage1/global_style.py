@@ -120,8 +120,7 @@ class GlobalSongStyleRefiner(nn.Module):
         idx_groups = build_subdivision_index_groups(self.n_slots)
         subdiv_mat = torch.zeros((self.n_slots, len(idx_groups)), dtype=torch.float32)
         for col, indices in enumerate(idx_groups):
-            if indices:
-                subdiv_mat[list(indices), col] = 1.0 / float(len(indices))
+            subdiv_mat[list(indices), col] = 1.0 / float(len(indices))
         self.register_buffer("_subdiv_weights", subdiv_mat, persistent=False)
         self._compiled_forward: Any = None
 

@@ -1,5 +1,3 @@
-"""Tests for :mod:`tools.agent.rsi_burn_policy` and live CONTEXT-BUDGET hook."""
-
 from __future__ import annotations
 
 import datetime

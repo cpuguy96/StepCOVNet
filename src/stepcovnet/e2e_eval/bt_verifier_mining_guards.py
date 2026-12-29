@@ -10,8 +10,8 @@ import pathlib
 from typing import Any
 
 from stepcovnet.core import ood_firewall
+from stepcovnet.e2e_eval import bt_verifier_mining_scoring as mining_scoring
 from stepcovnet.e2e_eval import types as e2e_types
-from stepcovnet.musicality import bt_verifier_mining_scoring as mining_scoring
 from stepcovnet.stage2.evaluation import sampling
 
 __all__ = [

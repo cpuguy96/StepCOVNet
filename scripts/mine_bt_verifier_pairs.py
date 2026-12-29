@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 
-from stepcovnet.musicality import bt_verifier_mining
+from stepcovnet.e2e_eval import bt_verifier_mining
 
 if __name__ == "__main__":
     raise SystemExit(bt_verifier_mining.main(sys.argv[1:]))

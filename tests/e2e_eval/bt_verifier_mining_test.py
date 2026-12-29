@@ -11,6 +11,7 @@ import torch
 
 from stepcovnet import beat_tracking, runtime
 from stepcovnet.core import ood_firewall
+from stepcovnet.e2e_eval import bt_verifier_mining
 from stepcovnet.e2e_eval import dataset as e2e_dataset
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import (
@@ -23,7 +24,6 @@ from stepcovnet.generator import (
 )
 from stepcovnet.musicality import (
     bt_verifier_cli,
-    bt_verifier_mining,
     verifier,
 )
 from stepcovnet.stage2.evaluation import sampling
@@ -357,6 +357,32 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
             # Verify serve-time guard scopes were actually entered during decode.
             assert observed_guards[0] == (0.5, 1.0, 1.5, True)
 
+            # Point all CLI/API calls at a tiny synthetic temp manifest so tests
+            # never scan real multi-thousand-chart manifests on disk.
+            synth_idx = pathlib.Path(tmp) / "tiny_training_index.json"
+            synth_idx.write_text(
+                json.dumps(
+                    {
+                        "output_dir": str(tmp),
+                        "entries": [
+                            {
+                                "normalized_bundle": f"id_pack_{i}",
+                                "audio_relpath": f"id_pack_{i}/s/song.ogg",
+                                "chart_relpath": f"id_pack_{i}/s/chart.json",
+                            }
+                            for i in range(3)
+                        ]
+                        + [
+                            {
+                                "normalized_bundle": "mizuki_s_simfiles",
+                                "audio_relpath": "mizuki_s_simfiles/s/song.ogg",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
             out_json = pathlib.Path(tmp) / "mined_id_pairs.json"
             rc = bt_verifier_mining.main(
                 [
@@ -364,6 +390,8 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
                     str(out_json),
                     "--preset",
                     "dummy",
+                    "--index-paths",
+                    str(synth_idx),
                     "--packs",
                     "id_pack_0",
                     "id_pack_1",
@@ -395,7 +423,15 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
             dry_out = pathlib.Path(tmp) / "dry.json"
             assert (
                 bt_verifier_mining.main(
-                    ["--out", str(dry_out), "--candidates-n", "8", "--dry-run"]
+                    [
+                        "--out",
+                        str(dry_out),
+                        "--index-paths",
+                        str(synth_idx),
+                        "--candidates-n",
+                        "8",
+                        "--dry-run",
+                    ]
                 )
                 == 0
             )
@@ -409,6 +445,8 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
                         str(no_filter_out),
                         "--preset",
                         "dummy",
+                        "--index-paths",
+                        str(synth_idx),
                         "--candidates-n",
                         "2",
                     ]
@@ -423,7 +461,10 @@ def test_guard_scopes_dup_diff_s2a_waves_and_cli() -> None:
             with pytest.raises(ValueError, match="at least 5 distinct"):
                 bt_verifier_mining.mine_bt_verifier_pairs(
                     bt_verifier_mining.MiningConfig(
-                        preset="dummy", max_charts=1, candidates_n=2
+                        preset="dummy",
+                        index_paths=(str(synth_idx),),
+                        max_charts=1,
+                        candidates_n=2,
                     ),
                     one_chart_out,
                 )

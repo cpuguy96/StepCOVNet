@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 
 from stepcovnet.core import ood_firewall
+from stepcovnet.e2e_eval import bt_verifier_mining_scoring
 from stepcovnet.musicality import (
     bt_verifier,
     bt_verifier_cli,
-    bt_verifier_mining_scoring,
     metrics,
     s2a,
     verifier,

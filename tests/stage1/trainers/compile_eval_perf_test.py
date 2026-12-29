@@ -243,6 +243,8 @@ def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_f
             hold_event_head=True,
             hold_event_temporal_conv=True,
             hold_active_head=True,
+            use_hierarchical_cascade=True,
+            use_global_song_style=True,
         ),
         run=config.ItgptRunConfig(epoch=1),
     )
@@ -265,6 +267,10 @@ def test_compile_placement_blocks_covers_transient_hold_event_and_bidelta_prep_f
     assert model.transient_stem._compiled_slot48_logit_delta is not None
     assert model.hold_event is not None
     assert model.hold_event._compiled_forward_full is not None
+    assert model.cascade_head is not None
+    assert model.cascade_head._compiled_forward is not None
+    assert model.global_style_refiner is not None
+    assert model.global_style_refiner._compiled_forward is not None
     blk0 = model.blocks[0]
     assert isinstance(blk0, arch_families.AdaLNZeroBiDeltaBlock)
     assert blk0.delta_fwd._compiled_prep is not None

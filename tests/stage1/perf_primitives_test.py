@@ -1,6 +1,6 @@
-"""Unit tests for math-invariant Stage-1 perf & peak-VRAM primitives."""
-
 from __future__ import annotations
+
+from unittest import mock
 
 import pytest
 import torch
@@ -96,11 +96,28 @@ def test_cascade_and_global_style_subdiv_gemm_and_compiled_hook() -> None:
     gs = global_style.GlobalSongStyleRefiner(32)
     assert torch.allclose(gs._compute_subdivision_probs(p), ref, atol=1e-6, rtol=1e-6)
 
-    # Cached musical noise mask returns same tensor object on repeated lookups.
+    # Cached musical noise mask returns same tensor object on repeated lookups,
+    # and compiling mode skips inserting into the cache.
     dev = torch.device("cpu")
-    m1 = cascade_head._get_musical_noise_mask(dev)
-    m2 = cascade_head._get_musical_noise_mask(dev)
-    assert m1 is m2 and m1.shape == (1, 1, 48) and m1.dtype == torch.bool
+    prev_mask = cascade_head._MUSICAL_MASK_CACHE.pop(dev, None)
+    try:
+        with mock.patch.object(
+            torch.compiler, "is_compiling", return_value=True, autospec=True
+        ):
+            m_compiling = cascade_head._get_musical_noise_mask(dev)
+        assert dev not in cascade_head._MUSICAL_MASK_CACHE
+        assert m_compiling.shape == (1, 1, 48) and m_compiling.dtype == torch.bool
+        m1 = cascade_head._get_musical_noise_mask(dev)
+        m2 = cascade_head._get_musical_noise_mask(dev)
+        assert m1 is m2 and m1.shape == (1, 1, 48) and m1.dtype == torch.bool
+    finally:
+        if prev_mask is not None:
+            cascade_head._MUSICAL_MASK_CACHE[dev] = prev_mask
+
+    # Empty subdivision group leaves its weight column zeroed.
+    sw_empty = cascade_head._build_subdivision_weight_matrix(((0, 2), ()), 4)
+    assert sw_empty[:, 1].tolist() == [0.0, 0.0, 0.0, 0.0]
+    assert sw_empty[:, 0].tolist() == [0.5, 0.0, 0.5, 0.0]
 
     # Exercise compiled-hook dispatch path without invoking Inductor on CPU.
     h = torch.randn(2, 8, 32)
@@ -146,6 +163,16 @@ def test_deltanet_fused_ab_proj_matches_unfused_and_bidirectional_runs() -> None
     assert y_f.shape == x.shape and y_b.shape == x.shape
     assert torch.isfinite(y_f).all() and torch.isfinite(y_b).all()
 
+    # Non-Linear a_proj/b_proj falls back to separate projections with parity.
+    orig_a = dn_fwd.a_proj
+    dn_fwd.a_proj = nn.Sequential(orig_a)
+    try:
+        _, _, _, log_a_fb, beta_fb = dn_fwd._prep(x, valid_mask=bm)
+    finally:
+        dn_fwd.a_proj = orig_a
+    assert torch.allclose(log_a_fb, ref_la, atol=1e-6, rtol=1e-6)
+    assert torch.allclose(beta_fb, ref_beta, atol=1e-6, rtol=1e-6)
+
 
 def test_hold_event_temporal_conv_last_channel_matches_conv1d() -> None:
     """Channel-last depthwise temporal conv in ``ItgptHoldEventHead`` matches Conv1d."""
@@ -163,6 +190,12 @@ def test_hold_event_temporal_conv_last_channel_matches_conv1d() -> None:
     ref_conv = head.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
     got_conv = common.depthwise_conv_last_channel(head.temporal_conv, feat)
     assert torch.allclose(ref_conv, got_conv, atol=1e-5, rtol=1e-5)
+
+    # Bias-free temporal_conv also executes cleanly and preserves mask invariance.
+    head.temporal_conv.bias = None
+    hs_nb, he_nb, _, _, delta_nb = head.forward_all(h, beat_mask=bm)
+    assert hs_nb.shape == (2, 12, 48) and he_nb.shape == (2, 12, 48)
+    assert (delta_nb[1, 9:] == 0.0).all()
 
 
 def test_tempo_octave_chunked_double_and_edge_rows() -> None:
@@ -196,6 +229,14 @@ def test_tempo_octave_chunked_double_and_edge_rows() -> None:
     src_imp = row_imp[:68].reshape(68 * 4, 5)
     assert torch.equal(flat_imp[0::2, [1, 4]], src_imp[:, [1, 4]])
     assert (flat_imp[1::2, [1, 4]] == 0).all()
+
+    # _halve_beat_frames with caller-provided out buffer reuses it cleanly.
+    row_h = torch.randn(10, 4, 5)
+    out_h = torch.full_like(row_h, 99.0)
+    got_h = tempo_octave_aug._halve_beat_frames(row_h, 4, out=out_h)
+    ref_h = tempo_octave_aug._halve_beat_frames(row_h, 4)
+    assert got_h is out_h
+    assert torch.equal(got_h, ref_h)
 
     # apply_tempo_octave_aug with precomputed counts, identity row, and edge n_val<=1 / n_src=0
     audio = torch.randn(3, 8, 4, 6)

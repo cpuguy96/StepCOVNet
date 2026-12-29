@@ -1,6 +1,6 @@
 """Non-circular GT alignment scoring, preference pairing, and strict JSON export.
 
-Used by :mod:`stepcovnet.musicality.bt_verifier_mining` to label multi-candidate
+Used by :mod:`stepcovnet.e2e_eval.bt_verifier_mining` to label multi-candidate
 Stage-2 decodes strictly against the human ground-truth chart (Klein-4 invariant
 hold-span F1 and arrow-distribution similarity), prevent ``mean_step_logp``
 shortcut leakage on ``(human_GT, hard_negative)`` pairs, enforce the Blind OOD
