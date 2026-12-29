@@ -23,6 +23,32 @@ from stepcovnet.stage2.evaluation import (
 )
 
 
+def order_chunks_for_warm_graph_reuse(
+    chunk_ranges: collections.abc.Sequence[tuple[int, int]],
+    lengths: collections.abc.Sequence[int],
+    *,
+    enabled: bool,
+) -> list[tuple[int, int]]:
+    """Order chunks by ``(bucket_len, -batch_bucket, start)`` on compiled CUDA.
+
+    Prevents ascending length-sorted splits such as ``[B=16, B=32, B=32]`` from
+    capturing and immediately evicting a smaller CUDA Graph before the larger
+    chunk captures ``(B=32, L)``, allowing trailing smaller chunks to reuse the
+    warm larger bucket instead.
+    """
+    if not enabled or len(chunk_ranges) <= 1:
+        return list(chunk_ranges)
+
+    def _key(rng: tuple[int, int]) -> tuple[int, int, int]:
+        start, end = rng
+        max_len = max((int(lengths[i]) for i in range(start, end)), default=0)
+        bucket_len = 1024 if max_len <= 1024 else ((max_len + 511) // 512) * 512
+        batch_bkt = ensemble_prepare.resolve_batch_bucket_size(end - start)
+        return (bucket_len, -batch_bkt, start)
+
+    return sorted(chunk_ranges, key=_key)
+
+
 def align_optional_prob_sequence(
     probs_seq: collections.abc.Sequence[np.ndarray | None] | None,
     *,
@@ -489,9 +515,13 @@ def decode_pack_solo_chunks(
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
         for band_mode, group_indices in band_groups.items():
             with sampling.rate_control_bands_scope(band_mode):
-                chunk_ranges = ensemble_prepare.plan_bucket_aligned_chunks(
-                    [int(norm_specs[i][0].size) for i in group_indices],
-                    eff_chunk_size,
+                group_lengths = [int(norm_specs[i][0].size) for i in group_indices]
+                chunk_ranges = order_chunks_for_warm_graph_reuse(
+                    ensemble_prepare.plan_bucket_aligned_chunks(
+                        group_lengths, eff_chunk_size
+                    ),
+                    group_lengths,
+                    enabled=bool(use_compiled_cuda_solo),
                 )
                 for start, end in chunk_ranges:
                     chunk_indices = group_indices[start:end]

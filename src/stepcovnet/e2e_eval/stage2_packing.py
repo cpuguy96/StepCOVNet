@@ -401,6 +401,67 @@ def _coalesce_packable_bins(
     return [b for b in bins if b[2] > 0]
 
 
+def _coalesce_oversize_groups(
+    oversize_groups: list[tuple[int, int, int, int, list[types.Phase2Item]]],
+) -> list[tuple[int, int, int, int, list[types.Phase2Item]]]:
+    """Pair adjacent remainder-bearing oversize songs sharing ``(bucket_len, bucket_cap)``.
+
+    Only merges two songs when both have ``song_flat % bucket_cap != 0`` and
+    merging strictly reduces the total number of ``bucket_cap`` chunk passes
+    (e.g. ``80 + 80 = 160 = 5 * 32`` instead of ``3 + 3 = 6`` passes with two
+    half-empty ``B=16`` chunks). Keeps peak VRAM identical (``batch_cap``
+    unchanged) and caps pairs at 2 songs so preloaded audio RAM stays bounded.
+    """
+    if len(oversize_groups) <= 1:
+        return oversize_groups
+    by_key: dict[
+        tuple[int, int], list[tuple[int, int, int, int, list[types.Phase2Item]]]
+    ] = collections.defaultdict(list)
+    for entry in oversize_groups:
+        by_key[(entry[0], entry[1])].append(entry)
+    merged_all: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+    for (bl, cap), entries in by_key.items():
+        if cap <= 0 or len(entries) <= 1:
+            merged_all.extend(entries)
+            continue
+        exact_entries: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+        rem_entries: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+        for entry in entries:
+            if entry[2] % cap == 0:
+                exact_entries.append(entry)
+            else:
+                rem_entries.append(entry)
+        rem_entries.sort(key=lambda e: (e[3], e[2]))
+        paired: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+        idx = 0
+        while idx < len(rem_entries):
+            cur = rem_entries[idx]
+            if idx + 1 < len(rem_entries):
+                nxt = rem_entries[idx + 1]
+                cur_chunks = (cur[2] + cap - 1) // cap
+                nxt_chunks = (nxt[2] + cap - 1) // cap
+                comb_flat = cur[2] + nxt[2]
+                comb_chunks = (comb_flat + cap - 1) // cap
+                if comb_chunks < cur_chunks + nxt_chunks:
+                    paired.append(
+                        (
+                            bl,
+                            cap,
+                            comb_flat,
+                            max(cur[3], nxt[3]),
+                            [*cur[4], *nxt[4]],
+                        )
+                    )
+                    idx += 2
+                    continue
+            paired.append(cur)
+            idx += 1
+        out_bucket = [*exact_entries, *paired]
+        out_bucket.sort(key=lambda e: (e[3], -e[2]))
+        merged_all.extend(out_bucket)
+    return merged_all
+
+
 def _maybe_order_for_warm_graph_reuse(
     groups: list[tuple[int, int, int, int, list[types.Phase2Item]]],
     *,
@@ -566,6 +627,7 @@ def group_phase2_superbatches(
         )
     )
     if is_cuda:
+        oversize_groups = _coalesce_oversize_groups(oversize_groups)
         pack_groups = _maybe_order_for_warm_graph_reuse(
             pack_groups, has_oversize=bool(oversize_groups)
         )

@@ -350,6 +350,73 @@ def test_group_phase2_superbatches_orders_small_oversize_run_descending_on_cuda(
     assert [g[0] for g in groups] == [1536, 1024]
 
 
+def test_coalesce_oversize_groups_pairs_remainder_songs_and_guards_edges() -> None:
+    """Pair adjacent remainder-bearing oversize songs to eliminate half-empty B=16 passes."""
+    # id_mg-like: 4x 80-flat + 1x 48-flat (all mod 32 != 0) + 1x 64-flat (exact) at L=1024,
+    # plus 1x 80-flat at L=1536, plus 1x 80-flat pair that stays unpaired on CPU.
+    items = [
+        _mk_phase2_item("s80_a", 5, 400),
+        _mk_phase2_item("s80_b", 5, 450),
+        _mk_phase2_item("s64_exact", 4, 480),
+        _mk_phase2_item("s48_rem", 3, 500),
+        _mk_phase2_item("s80_c", 5, 520),
+        _mk_phase2_item("s80_d", 5, 540),
+        _mk_phase2_item("s1536_only", 5, 1100),
+    ]
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(7 * 1024**3, 8 * 1024**3),
+            autospec=True,
+        ),
+    ):
+        cuda_groups = stage2_packing.group_phase2_superbatches(
+            items,  # type: ignore[arg-type]
+            modes=("e2e",),
+            n_seeds=2,
+            stage2_batch_size=0,
+            device=torch.device("cuda"),
+            n_variants=8,
+        )
+    # L=1024: (80+80=160), (48+80=128), (64 exact), (80 leftover) -> 12 full B=32 + 1 B=16
+    # vs unmerged 3+3+2+2+3+3 = 16 chunks. L=1536 stays separate.
+    l1024_flats = sorted(
+        sum(len(s.charts) * 16 for s, _g, _o in sb)  # type: ignore[attr-defined]
+        for bl, _cap, sb in cuda_groups
+        if bl == 1024
+    )
+    assert l1024_flats == [64, 80, 128, 160]
+    l1536_flats = [
+        sum(len(s.charts) * 16 for s, _g, _o in sb)  # type: ignore[attr-defined]
+        for bl, _cap, sb in cuda_groups
+        if bl == 1536
+    ]
+    assert l1536_flats == [80]
+
+    # CPU keeps every oversize song separate (exact parity with packable coalescing).
+    cpu_groups = stage2_packing.group_phase2_superbatches(
+        items,  # type: ignore[arg-type]
+        modes=("e2e",),
+        n_seeds=2,
+        stage2_batch_size=32,
+        device=torch.device("cpu"),
+        n_variants=8,
+    )
+    assert len(cpu_groups) == 7
+
+    # Direct guard branches: cap <= 0 and non-strict chunk reduction skip merge.
+    p_a = _mk_phase2_item("g_a", 5, 400)
+    p_b = _mk_phase2_item("g_b", 5, 420)
+    zero_cap = [(1024, 0, 80, 400, [p_a]), (1024, 0, 80, 420, [p_b])]
+    assert stage2_packing._coalesce_oversize_groups(zero_cap) == zero_cap  # type: ignore[arg-type]
+    # 20 + 20 = 40 with cap=32 -> ceil(40/32)=2 == 1+1 (no strict reduction).
+    no_gain = [(1024, 32, 52, 400, [p_a]), (1024, 32, 52, 420, [p_b])]
+    # 52 + 52 = 104 with cap=32 -> ceil(104/32)=4 == 2+2 (no strict reduction).
+    assert stage2_packing._coalesce_oversize_groups(no_gain) == no_gain  # type: ignore[arg-type]
+
+
 def test_stage2_packing_remaining_branches() -> None:
     from stepcovnet.stage2.evaluation import static_runners
 

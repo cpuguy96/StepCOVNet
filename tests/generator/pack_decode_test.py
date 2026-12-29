@@ -820,3 +820,35 @@ class PackDecodeTest(unittest.TestCase):
             )
         self.assertEqual(solo_sizes, [16, 24])
         self.assertEqual(solo_inductor, [True, True])
+
+    def test_order_chunks_for_warm_graph_reuse(self) -> None:
+        """Compiled CUDA orders larger buckets first within each bucket_len."""
+        # Single chunk or disabled returns input order verbatim.
+        self.assertEqual(
+            pack_decode.order_chunks_for_warm_graph_reuse(
+                [(0, 16), (16, 48)], [200] * 48, enabled=False
+            ),
+            [(0, 16), (16, 48)],
+        )
+        self.assertEqual(
+            pack_decode.order_chunks_for_warm_graph_reuse(
+                [(0, 16)], [200] * 16, enabled=True
+            ),
+            [(0, 16)],
+        )
+        # Same L=1024 bucket: [B=16, B=32, B=32] -> [B=32, B=32, B=16].
+        lens_1024 = [150] * 16 + [300] * 32 + [450] * 32
+        self.assertEqual(
+            pack_decode.order_chunks_for_warm_graph_reuse(
+                [(0, 16), (16, 48), (48, 80)], lens_1024, enabled=True
+            ),
+            [(16, 48), (48, 80), (0, 16)],
+        )
+        # Mixed L=1024 and L=1536: keep L=1024 before L=1536 while ordering B=32 first.
+        lens_mixed = [200] * 16 + [500] * 32 + [1100] * 32
+        self.assertEqual(
+            pack_decode.order_chunks_for_warm_graph_reuse(
+                [(0, 16), (16, 48), (48, 80)], lens_mixed, enabled=True
+            ),
+            [(16, 48), (0, 16), (48, 80)],
+        )

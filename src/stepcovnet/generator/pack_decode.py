@@ -27,6 +27,7 @@ _align_optional_prob_sequence = pack_decode_solo.align_optional_prob_sequence
 _align_chart_prob_array = pack_decode_solo.align_chart_prob_array
 decode_arrows_for_onsets = pack_decode_solo.decode_arrows_for_onsets
 plan_bucket_aligned_chunks = ensemble_prepare.plan_bucket_aligned_chunks
+order_chunks_for_warm_graph_reuse = pack_decode_solo.order_chunks_for_warm_graph_reuse
 
 
 def decode_pack_arrows_for_onsets(
@@ -444,9 +445,11 @@ def decode_pack_arrows_for_onsets(
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
         for band_mode, band_indices in band_groups.items():
             with sampling.rate_control_bands_scope(band_mode):
-                chunk_ranges = plan_bucket_aligned_chunks(
-                    [int(norm_specs[i][0].size) for i in band_indices],
-                    eff_chunk_size,
+                band_lengths = [int(norm_specs[i][0].size) for i in band_indices]
+                chunk_ranges = order_chunks_for_warm_graph_reuse(
+                    plan_bucket_aligned_chunks(band_lengths, eff_chunk_size),
+                    band_lengths,
+                    enabled=bool(eff_compile and ens_dev.type == "cuda"),
                 )
                 for start, end in chunk_ranges:
                     chunk_indices = band_indices[start:end]
@@ -696,5 +699,6 @@ def decode_pack_arrows_for_onsets(
 __all__ = [
     "decode_arrows_for_onsets",
     "decode_pack_arrows_for_onsets",
+    "order_chunks_for_warm_graph_reuse",
     "plan_bucket_aligned_chunks",
 ]
