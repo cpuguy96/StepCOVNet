@@ -25,6 +25,6 @@
     "binding": "ASSETS",
     "html_handling": "drop-trailing-slash",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api", "/api/*", "/samples/*.mp3"]
+    "run_worker_first": ["/api", "/api/*", "/samples/*.mp3", "/desktop-verify", "/desktop-verify/"]
   }
 }

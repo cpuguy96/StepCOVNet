@@ -1,0 +1,171 @@
+---
+const turnstileSiteKey =
+  (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY as string | undefined)?.trim() ||
+  "";
+---
+
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="dark" />
+    <title>StepCOVNet Verification</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background: #06080c;
+        color: #e2e8f0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .wrap {
+        width: 100%;
+        max-width: 340px;
+        padding: 16px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 600;
+        color: #f8fafc;
+        margin: 0 0 6px;
+      }
+      .hint {
+        font-size: 12px;
+        color: #94a3b8;
+        margin: 0 0 12px;
+        line-height: 1.45;
+      }
+      #turnstile-host {
+        display: flex;
+        justify-content: center;
+        min-height: 68px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <p class="title">Quick security check</p>
+      <p id="verify-status" class="hint">
+        Verifying your request for online chart generation...
+      </p>
+      <div id="turnstile-host"></div>
+    </main>
+
+    <script is:inline define:vars={{ turnstileSiteKey }}>
+      (function () {
+        var LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/;
+        var params = new URLSearchParams(window.location.search);
+        var rawOrigin = (params.get("origin") || "").trim();
+        var requestId = (params.get("req") || "").trim();
+        var targetOrigin = LOOPBACK_RE.test(rawOrigin) ? rawOrigin : null;
+        var statusEl = document.getElementById("verify-status");
+        var hostEl = document.getElementById("turnstile-host");
+
+        function post(msg) {
+          if (!targetOrigin || !window.parent || window.parent === window) {
+            return;
+          }
+          window.parent.postMessage(
+            Object.assign({ requestId: requestId }, msg),
+            targetOrigin,
+          );
+        }
+
+        function setStatus(text) {
+          if (statusEl) statusEl.textContent = text;
+        }
+
+        if (!targetOrigin) {
+          setStatus("This verification page is only used by StepCOVNet Desktop.");
+          return;
+        }
+
+        if (!turnstileSiteKey) {
+          setStatus("Online verification is not configured on this server.");
+          post({
+            type: "stepcovnet:turnstile:error",
+            code: "missing_site_key",
+            message: "Online verification is not configured yet.",
+          });
+          return;
+        }
+
+        function renderWidget() {
+          if (!window.turnstile || !hostEl) return;
+          post({ type: "stepcovnet:turnstile:ready" });
+          window.turnstile.render(hostEl, {
+            sitekey: turnstileSiteKey,
+            action: "desktop_generate",
+            theme: "dark",
+            appearance: "interaction-only",
+            execution: "render",
+            callback: function (token) {
+              setStatus("Verified.");
+              post({ type: "stepcovnet:turnstile:token", token: token });
+            },
+            "before-interactive-callback": function () {
+              setStatus("Complete the check below to start online generation.");
+              post({ type: "stepcovnet:turnstile:interactive" });
+            },
+            "after-interactive-callback": function () {
+              setStatus("Finishing verification...");
+            },
+            "error-callback": function (code) {
+              setStatus("Verification failed. Please retry.");
+              post({
+                type: "stepcovnet:turnstile:error",
+                code: String(code || "turnstile_error"),
+                message: "Verification failed. Check your connection and retry.",
+              });
+            },
+            "expired-callback": function () {
+              setStatus("Verification expired. Please retry.");
+              post({
+                type: "stepcovnet:turnstile:error",
+                code: "expired",
+                message: "Verification expired. Please retry.",
+              });
+            },
+            "timeout-callback": function () {
+              setStatus("Verification timed out. Please retry.");
+              post({
+                type: "stepcovnet:turnstile:error",
+                code: "timeout",
+                message: "Verification timed out. Please retry.",
+              });
+            },
+          });
+        }
+
+        var script = document.createElement("script");
+        script.src =
+          "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        script.onload = renderWidget;
+        script.onerror = function () {
+          setStatus("Could not reach verification service.");
+          post({
+            type: "stepcovnet:turnstile:error",
+            code: "script_load_failed",
+            message:
+              "Could not reach stepcov.net verification. Check your internet connection.",
+          });
+        };
+        document.head.appendChild(script);
+      })();
+    </script>
+  </body>
+</html>

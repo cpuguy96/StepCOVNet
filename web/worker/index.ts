@@ -1,3 +1,7 @@
+import {
+  handleDesktopJobCreate,
+  handleDesktopJobPoll,
+} from "./routes/desktopJobs";
 import { handleDownload, type DownloadEnv } from "./routes/download";
 import {
   handleJobCreate,
@@ -27,6 +31,24 @@ const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["Referrer-Policy", "strict-origin-when-cross-origin"],
   ["Permissions-Policy", "camera=(), microphone=(), geolocation=()"],
 ];
+
+const DESKTOP_VERIFY_FRAME_ANCESTORS =
+  "frame-ancestors http://127.0.0.1:* http://localhost:* https://stepcov.net";
+
+function withDesktopVerifyHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.delete("X-Frame-Options");
+  headers.set("Content-Security-Policy", DESKTOP_VERIFY_FRAME_ANCESTORS);
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
@@ -88,6 +110,23 @@ async function routeApiRequest(
       return jsonError("Invalid job ID encoding.", 400, request.method);
     }
     return withSecurityHeaders(await handleJobPoll(request, env, id));
+  }
+
+  // Desktop Studio online job submission: /api/desktop/jobs
+  if (pathname === "/api/desktop/jobs" || pathname === "/api/desktop/jobs/") {
+    return withSecurityHeaders(await handleDesktopJobCreate(request, env));
+  }
+
+  // Desktop Studio online job status polling: /api/desktop/jobs/:id
+  const desktopJobMatch = pathname.match(/^\/api\/desktop\/jobs\/([^/]+)\/?$/);
+  if (desktopJobMatch) {
+    let id: string;
+    try {
+      id = decodeURIComponent(desktopJobMatch[1]);
+    } catch {
+      return jsonError("Invalid job ID encoding.", 400, request.method);
+    }
+    return withSecurityHeaders(await handleDesktopJobPoll(request, env, id));
   }
 
   // Mobile app attestation challenge: /api/mobile/challenge
@@ -156,6 +195,10 @@ export default {
         );
         return jsonError("Internal server error.", 500, request.method);
       }
+    }
+
+    if (pathname === "/desktop-verify" || pathname === "/desktop-verify/") {
+      return withDesktopVerifyHeaders(await env.ASSETS.fetch(request));
     }
 
     return env.ASSETS.fetch(request);

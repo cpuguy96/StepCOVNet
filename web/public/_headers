@@ -12,3 +12,8 @@
 
 /paper/*
   Cache-Control: public, max-age=604800
+
+/desktop-verify
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors http://127.0.0.1:* http://localhost:* https://stepcov.net
+  Cache-Control: no-store
