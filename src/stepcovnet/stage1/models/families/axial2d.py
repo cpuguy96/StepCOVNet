@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import cast
 
 import torch
 from torch import nn
@@ -221,26 +220,14 @@ class PhaseAlignedBarConv(nn.Module):
         Returns:
             Updated 2D tensor ``(B, T, 24, d_model)`` zeroed on padded beats.
         """
-        batch_size, n_beats, n_frames, _ = h_2d.shape
+        batch_size, n_beats, _, _ = h_2d.shape
         if m_2d is None:
             m_2d = beat_mask.to(dtype=h_2d.dtype).view(batch_size, n_beats, 1, 1)
-        if m_bt is None:
-            m_bt = (
-                beat_mask.to(dtype=h_2d.dtype)
-                .unsqueeze(1)
-                .expand(batch_size, n_frames, n_beats)
-                .reshape(batch_size * n_frames, 1, n_beats)
-            )
-        x_bt = (
-            (self.norm(h_2d) * m_2d)
-            .permute(0, 2, 3, 1)
-            .reshape(batch_size * n_frames, self.d_model, n_beats)
-        )
-        conv = common.depthwise_conv1d(self.dw, x_bt) * m_bt
-        conv = self.pw(nn_func.gelu(conv)) * m_bt
-        delta = conv.reshape(batch_size, n_frames, self.d_model, n_beats).permute(
-            0, 3, 1, 2
-        )
+        del m_bt
+        x = self.norm(h_2d) * m_2d
+        conv = common.depthwise_conv_last_channel(self.dw, x) * m_2d
+        pw_w = self.pw.weight.squeeze(-1).to(dtype=h_2d.dtype)
+        delta = nn_func.linear(nn_func.gelu(conv), pw_w) * m_2d
         return (h_2d + self.drop(delta)) * m_2d
 
 
@@ -463,13 +450,6 @@ class Axial2DBlock(nn.Module):
             m_1 = beat_mask.to(dtype=h_2d.dtype).unsqueeze(-1)
         if m_24 is None:
             m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
-        if m_bt is None:
-            m_bt = (
-                beat_mask.to(dtype=h_2d.dtype)
-                .unsqueeze(1)
-                .expand(batch_size, n_frames, n_beats)
-                .reshape(batch_size * n_frames, 1, n_beats)
-            )
 
         # 1-4a. Sub-beat axial stages fused with 24->1 phase pool (compile target).
         if self._compiled_subbeat_axial_and_pool is not None:
@@ -479,7 +459,6 @@ class Axial2DBlock(nn.Module):
             common.mark_dynamic_dims(win_attn_mask, 0)
             common.mark_dynamic_dims(m_2d, (0, 1))
             common.mark_dynamic_dims(m_24, (0, 1))
-            common.mark_dynamic_dims(m_bt, (0, 2))
             common.mark_dynamic_dims(m_1, (0, 1))
             h_2d, h_beat = self._compiled_subbeat_axial_and_pool(
                 h_2d,
@@ -731,19 +710,13 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             beat_width=self.d_model,
             use_hierarchical_cascade=use_hierarchical_cascade,
         )
-        n_f = self.subbeat_frames_out
-        win_self_diag = torch.cat(
-            [
-                torch.zeros((n_f, n_f), dtype=torch.bool),
-                torch.eye(n_f, dtype=torch.bool),
-                torch.zeros((n_f, n_f), dtype=torch.bool),
-            ],
-            dim=1,
-        ).view(1, 1, n_f, 3 * n_f)
-        self.register_buffer("_win_self_diag", win_self_diag, persistent=False)
 
     def _build_window_attn_mask(self, beat_mask: torch.Tensor) -> torch.Tensor:
-        """Build ``(B * T, 1, F, 3*F)`` boolean mask for ``±1`` beat windows.
+        """Build ``(B * T, 1, 1, 3*F)`` boolean mask for ``±1`` beat windows.
+
+        Unmasks the center beat for padded query beats so softmax stays finite
+        (their inputs and outputs are zeroed by ``m_2d``), shrinking the mask
+        by ``F``x (e.g. ``48``x) versus ``(B * T, 1, F, 3*F)``.
 
         Args:
             beat_mask: Boolean valid-beat mask ``(B, T)``.
@@ -755,15 +728,14 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         n_f = self.subbeat_frames_out
         m_b = beat_mask.to(dtype=torch.bool)
         m_pad = nn_func.pad(m_b, (1, 1), value=False)
-        win_valid = torch.stack([m_pad[:, :-2], m_pad[:, 1:-1], m_pad[:, 2:]], dim=2)
-        kv_valid = (
+        win_valid = torch.stack(
+            [m_pad[:, :-2], m_pad[:, 1:-1] | (~m_b), m_pad[:, 2:]], dim=2
+        )
+        return (
             win_valid.unsqueeze(-1)
             .expand(batch_size, n_beats, 3, n_f)
             .reshape(batch_size * n_beats, 1, 1, 3 * n_f)
         )
-        q_valid = m_b.reshape(batch_size * n_beats, 1, 1, 1)
-        self_diag = cast(torch.Tensor, self._win_self_diag).to(device=m_b.device)
-        return kv_valid | (self_diag & (~q_valid))
 
     def encode_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
@@ -850,12 +822,6 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(h_sub24.dtype)
         m_1 = beat_mask.to(dtype=h_sub24.dtype).unsqueeze(-1)
         m_2d = beat_mask.to(dtype=h_sub24.dtype).view(batch_size, n_beats, 1, 1)
-        m_bt = (
-            beat_mask.to(dtype=h_sub24.dtype)
-            .unsqueeze(1)
-            .expand(batch_size, n_f, n_beats)
-            .reshape(batch_size * n_f, 1, n_beats)
-        )
 
         if shared_bpm:
             m_24_1 = common.expand_beat_mask(beat_mask_1, n_f).to(h_sub24_1.dtype)
@@ -899,7 +865,6 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
         common.mark_dynamic_dims(win_attn_mask, 0)
         common.mark_dynamic_dims(m_2d, (0, 1))
-        common.mark_dynamic_dims(m_bt, (0, 2))
         for blk in self.blocks:
             common.mark_dynamic_dims(h_2d, (0, 1))
             h_2d = blk(
@@ -911,7 +876,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 m_2d=m_2d,
                 m_1=m_1,
                 m_24=m_24,
-                m_bt=m_bt,
+                m_bt=None,
             )
 
         global_h = (

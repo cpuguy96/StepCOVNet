@@ -116,6 +116,38 @@ def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
     return conv(x)
 
 
+def depthwise_conv_last_channel(
+    conv: nn.Conv1d,
+    x: torch.Tensor,
+) -> torch.Tensor:
+    """Apply odd-kernel dilated depthwise ``Conv1d`` along ``dim=1`` with channels last.
+
+    Avoids NLC-to-NCHW transposes, PyTorch/cuDNN ``float16`` long-sequence
+    ``cudaErrorIllegalAddress`` bugs, and ``depthwise_conv1d`` ``float32``
+    round-trips while preserving exact ``state_dict`` keys and math parity.
+
+    Args:
+        conv: Depthwise ``nn.Conv1d`` with ``groups == in_channels == out_channels``,
+            ``bias is None``, ``stride == (1,)``, and odd ``kernel_size``.
+        x: Channel-last tensor ``(B, L, C)`` or ``(B, L, F, C)``.
+
+    Returns:
+        Convolved tensor matching ``x`` shape and dtype.
+    """
+    k = int(conv.kernel_size[0])
+    d = int(conv.dilation[0])
+    pad = int(conv.padding[0])
+    seq_len = int(x.shape[1])
+    pad_spec = (0, 0, 0, 0, pad, pad) if x.ndim == 4 else (0, 0, pad, pad)
+    xp = nn_func.pad(x, pad_spec)
+    w = conv.weight.squeeze(1).to(dtype=x.dtype)
+    acc = xp[:, :seq_len] * w[:, 0]
+    for idx in range(1, k):
+        off = idx * d
+        acc = acc + xp[:, off : off + seq_len] * w[:, idx]
+    return acc
+
+
 def pool_subbeat_conv1d(
     h_sub: torch.Tensor,
     conv: nn.Conv1d,
@@ -474,11 +506,10 @@ class MaskedDilatedConvBlock(nn.Module):
             Updated tensor ``(B, L, C)`` zeroed on padded positions.
         """
         m = mask.to(x.dtype)
-        m_t = m.transpose(1, 2)
-        h = (self.norm(x) * m).transpose(1, 2)
-        h = depthwise_conv1d(self.dw, h) * m_t
-        h = nn_func.gelu(self.pw1(h))
-        h = self.pw2(h).transpose(1, 2)
+        h = depthwise_conv_last_channel(self.dw, self.norm(x) * m) * m
+        pw1_w = self.pw1.weight.squeeze(-1).to(dtype=h.dtype)
+        pw2_w = self.pw2.weight.squeeze(-1).to(dtype=h.dtype)
+        h = nn_func.linear(nn_func.gelu(nn_func.linear(h, pw1_w)), pw2_w)
         return (x + self.drop(h)) * m
 
 
@@ -512,9 +543,9 @@ class MaskedConvHead(nn.Module):
             Masked beat features ``(B, T, d_model)``.
         """
         m = beat_mask.to(dtype=inputs.dtype).unsqueeze(-1)
-        hidden = (self.norm(inputs) * m).transpose(1, 2)
-        hidden = depthwise_conv1d(self.dw, hidden) * m.transpose(1, 2)
-        hidden = self.pw(nn_func.gelu(hidden)).transpose(1, 2)
+        hidden = depthwise_conv_last_channel(self.dw, self.norm(inputs) * m) * m
+        pw_w = self.pw.weight.squeeze(-1).to(dtype=hidden.dtype)
+        hidden = nn_func.linear(nn_func.gelu(hidden), pw_w)
         return (inputs + self.drop(hidden)) * m
 
 
@@ -532,6 +563,7 @@ __all__ = [
     "SUPPORTED_ARCHES",
     "fp32_linear",
     "depthwise_conv1d",
+    "depthwise_conv_last_channel",
     "pool_subbeat_conv1d",
     "unpool_subbeat_conv_transpose1d",
     "fused_cat_linear",

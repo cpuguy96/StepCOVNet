@@ -50,6 +50,68 @@ class CommonTest(unittest.TestCase):
             tuple(head(torch.randn(1, 2, 8), torch.ones(1, 2)).shape), (1, 2, 8)
         )
 
+    def test_depthwise_conv_last_channel_and_nlc_blocks_parity(self) -> None:
+        torch.manual_seed(11)
+        # 3D (B, L, C) parity vs nn.Conv1d for k=5, d=2.
+        dw5 = torch.nn.Conv1d(
+            8, 8, kernel_size=5, padding=4, dilation=2, groups=8, bias=False
+        )
+        x3 = torch.randn(2, 17, 8, requires_grad=True)
+        x3_ref = x3.detach().clone().requires_grad_(True)
+        y3_fast = common.depthwise_conv_last_channel(dw5, x3)
+        y3_ref = dw5(x3_ref.transpose(1, 2)).transpose(1, 2)
+        self.assertLess(float((y3_fast - y3_ref).abs().max().item()), 1e-6)
+        y3_fast.sum().backward()
+        g_dw_fast = dw5.weight.grad.clone()
+        dw5.zero_grad(set_to_none=True)
+        y3_ref.sum().backward()
+        self.assertLess(float((x3.grad - x3_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((g_dw_fast - dw5.weight.grad).abs().max().item()), 1e-5)
+
+        # 4D (B, T, F, C) parity vs permuted nn.Conv1d for k=3, d=4.
+        dw3 = torch.nn.Conv1d(
+            8, 8, kernel_size=3, padding=4, dilation=4, groups=8, bias=False
+        )
+        x4 = torch.randn(2, 12, 6, 8, requires_grad=True)
+        x4_ref = x4.detach().clone().requires_grad_(True)
+        y4_fast = common.depthwise_conv_last_channel(dw3, x4)
+        y4_ref = (
+            dw3(x4_ref.permute(0, 2, 3, 1).reshape(12, 8, 12))
+            .reshape(2, 6, 8, 12)
+            .permute(0, 3, 1, 2)
+        )
+        self.assertLess(float((y4_fast - y4_ref).abs().max().item()), 1e-6)
+        y4_fast.sum().backward()
+        g4_fast = dw3.weight.grad.clone()
+        dw3.zero_grad(set_to_none=True)
+        y4_ref.sum().backward()
+        self.assertLess(float((x4.grad - x4_ref.grad).abs().max().item()), 1e-6)
+        self.assertLess(float((g4_fast - dw3.weight.grad).abs().max().item()), 1e-5)
+
+        # MaskedDilatedConvBlock NLC parity vs original NCHW Conv1d formula.
+        blk = common.MaskedDilatedConvBlock(8, kernel_size=5, dilation=1, dropout=0.0)
+        mask = torch.ones(2, 16, 1)
+        mask[0, -3:] = 0.0
+        xb = torch.randn(2, 16, 8, requires_grad=True)
+        out_fast = blk(xb, mask)
+        m_t = mask.transpose(1, 2)
+        h_ref = blk.dw((blk.norm(xb) * mask).transpose(1, 2)) * m_t
+        h_ref = blk.pw2(nn_func.gelu(blk.pw1(h_ref))).transpose(1, 2)
+        out_ref = (xb + h_ref) * mask
+        self.assertLess(float((out_fast - out_ref).abs().max().item()), 1e-6)
+        self.assertEqual(float(out_fast[0, -3:].abs().sum().item()), 0.0)
+
+        # MaskedConvHead NLC parity vs original NCHW Conv1d formula.
+        head = common.MaskedConvHead(8, dropout=0.0)
+        bm = torch.tensor([[True, True, True, False], [True, True, True, True]])
+        xh = torch.randn(2, 4, 8)
+        m_h = bm.float().unsqueeze(-1)
+        oh_fast = head(xh, bm)
+        hh = head.dw((head.norm(xh) * m_h).transpose(1, 2)) * m_h.transpose(1, 2)
+        oh_ref = (xh + head.pw(nn_func.gelu(hh)).transpose(1, 2)) * m_h
+        self.assertLess(float((oh_fast - oh_ref).abs().max().item()), 1e-6)
+        self.assertEqual(float(oh_fast[0, 3].abs().sum().item()), 0.0)
+
     def test_depthwise_conv1d_fp16_autocast_guard_with_fp32_input(self) -> None:
         dw = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
         x = torch.randn(1, 8, 12, dtype=torch.float32)

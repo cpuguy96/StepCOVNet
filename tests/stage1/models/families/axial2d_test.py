@@ -105,6 +105,10 @@ class Axial2dTest(unittest.TestCase):
             h_norm = torch.randn(2, 6, constants.CNN_FRAMES_OUT, 16)
             bm = beat_mask.expand(2, 6)
             win_mask = mdl._build_window_attn_mask(bm)
+            self.assertEqual(
+                tuple(win_mask.shape),
+                (12, 1, 1, 3 * constants.CNN_FRAMES_OUT),
+            )
             h_pad = torch.nn.functional.pad(h_norm, (0, 0, 0, 0, 1, 1))
             h_win = torch.cat([h_pad[:, :-2], h_pad[:, 1:-1], h_pad[:, 2:]], dim=2)
             ref = blk.local_grid_attn(
@@ -114,6 +118,35 @@ class Axial2dTest(unittest.TestCase):
             )
             fast = blk.local_grid_attn.forward_beat_grid(h_norm, attn_mask=win_mask)
             self.assertLess(float((ref - fast).abs().max().item()), 1e-6)
+            self.assertTrue(torch.isfinite(fast).all())
+
+        # PhaseAlignedBarConv NLC parity vs original NCHW Conv1d formula + padded zeros.
+        bar = axial2d.PhaseAlignedBarConv(16, dilation=4, dropout=0.0)
+        bm_bar = torch.ones(2, 12, dtype=torch.bool)
+        bm_bar[0, -3:] = False
+        m_2d_b = bm_bar.float().view(2, 12, 1, 1)
+        m_bt_b = (
+            bm_bar.float()
+            .unsqueeze(1)
+            .expand(2, constants.CNN_FRAMES_OUT, 12)
+            .reshape(2 * constants.CNN_FRAMES_OUT, 1, 12)
+        )
+        hb = torch.randn(2, 12, constants.CNN_FRAMES_OUT, 16, requires_grad=True)
+        hb_fast = bar(hb, bm_bar, m_2d=m_2d_b)
+        x_bt_ref = (
+            (bar.norm(hb) * m_2d_b)
+            .permute(0, 2, 3, 1)
+            .reshape(2 * constants.CNN_FRAMES_OUT, 16, 12)
+        )
+        c_ref = bar.pw(torch.nn.functional.gelu(bar.dw(x_bt_ref) * m_bt_b)) * m_bt_b
+        hb_ref = (
+            hb + c_ref.reshape(2, constants.CNN_FRAMES_OUT, 16, 12).permute(0, 3, 1, 2)
+        ) * m_2d_b
+        self.assertLess(float((hb_fast - hb_ref).abs().max().item()), 1e-6)
+        self.assertEqual(float(hb_fast[0, -3:].abs().sum().item()), 0.0)
+        hb_fast.sum().backward()
+        self.assertTrue(hb.grad is not None and torch.isfinite(hb.grad).all())
+        self.assertEqual(float(hb.grad[0, -3:].abs().sum().item()), 0.0)
 
     def test_axial2d_subbeat_factoring_and_selective_compile(self) -> None:
         torch.manual_seed(13)
