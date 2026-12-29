@@ -70,6 +70,8 @@ class KindPlannerConfig:
 
 def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Apply rotary positional embeddings to ``x`` of shape ``(B, H, T, D)``."""
+    cos = cos.to(dtype=x.dtype)
+    sin = sin.to(dtype=x.dtype)
     d_half = x.shape[-1] // 2
     x1 = x[..., :d_half]
     x2 = x[..., d_half:]
@@ -177,7 +179,7 @@ class _BiConformerBlock(nn.Module):
         x: torch.Tensor,
         *,
         valid_mask: torch.Tensor,
-        attn_mask: torch.Tensor | None,
+        attn_mask: torch.Tensor,
         cos: torch.Tensor,
         sin: torch.Tensor,
     ) -> torch.Tensor:
@@ -190,6 +192,8 @@ class _BiConformerBlock(nn.Module):
         q = _apply_rope(q.transpose(1, 2), cos, sin)
         k = _apply_rope(k.transpose(1, 2), cos, sin)
         v = v.transpose(1, 2)
+        if attn_mask.is_floating_point() and attn_mask.dtype != q.dtype:
+            attn_mask = attn_mask.to(dtype=q.dtype)
         attn_out = fn.scaled_dot_product_attention(
             q,
             k,
@@ -353,13 +357,22 @@ class BidirectionalNoteKindPlanner(nn.Module):
 
         seq_len = int(x.shape[1])
         cos, sin = self.rope(seq_len, x.device, x.dtype)
-        # Always pass key padding mask directly (no host sync / dynamo graph break)
-        attn_mask = valid_mask[:, None, None, :]
+        # Always pass key padding mask directly (no host sync / dynamo graph break).
+        # Use an additive floating bias (0 / -inf) instead of bool so Turing SM 7.5
+        # (RTX 2080 / T4) stays on CUTLASS mem_efficient_sdp instead of MATH fallback.
+        # Unmask column 0 on all-masked rows so softmax/grad stay finite (no NaNs).
+        mask_bool = valid_mask[:, None, None, :].to(dtype=torch.bool)
         if self.cfg.causal:
             causal_tri = torch.ones(
                 (seq_len, seq_len), device=x.device, dtype=torch.bool
             ).tril()
-            attn_mask = attn_mask & causal_tri[None, None, :, :]
+            mask_bool = mask_bool & causal_tri[None, None, :, :]
+        no_valid = ~mask_bool.any(dim=-1, keepdim=True)
+        first_col = (torch.arange(seq_len, device=x.device) == 0).view(1, 1, 1, seq_len)
+        mask_bool = mask_bool | (no_valid & first_col)
+        zeros = torch.zeros((), dtype=x.dtype, device=x.device)
+        neg_inf = torch.full((), float("-inf"), dtype=x.dtype, device=x.device)
+        attn_mask = torch.where(mask_bool, zeros, neg_inf)
 
         for block in self.blocks:
             x = block(x, valid_mask=mask_f, attn_mask=attn_mask, cos=cos, sin=sin)

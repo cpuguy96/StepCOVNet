@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -1443,5 +1444,200 @@ def test_release_cached_kind_planners_clears_cache(
         assert to_calls == []
         assert scoped_devs == [torch.device("cuda:0")]
         assert empty_calls == [1, 1]
+
+        # When CUDA is unavailable, release still drops cached cuda entries without empty_cache.
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        kp_model._PLANNER_CACHE[(str(ckpt.resolve()) + "#nocuda", "cuda:0")] = (
+            _FakeCudaPlanner()
+        )  # type: ignore[assignment]
+        assert kp.release_cached_kind_planners() == 1
+        assert empty_calls == [1, 1]
     finally:
         kp.release_cached_kind_planners()
+
+
+def test_additive_float_sdpa_bias_parity_and_all_padded_rows() -> None:
+    # Verify additive 0/-inf bias (SM 7.5 CUTLASS mem_efficient_sdp) matches bool mask
+    # under fp32 and bf16 autocast (fwd+bwd) and keeps all-padded rows finite.
+    orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+    for causal in (False, True):
+        torch.manual_seed(17 + int(causal))
+        cfg = kp.KindPlannerConfig(
+            d_model=32,
+            n_heads=4,
+            n_layers=2,
+            ffn_mult=2,
+            conv_kernel=5,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_stems48=True,
+            use_chart_rate_head=True,
+            causal=causal,
+            muq_dim=24,
+            stems_dim=30,
+        )
+        m_add = kp.BidirectionalNoteKindPlanner(cfg).train()
+        m_bool = kp.BidirectionalNoteKindPlanner(cfg).train()
+        m_bool.load_state_dict(m_add.state_dict())
+
+        rhythm = torch.randn(2, 12, cfg.rhythm_dim)
+        muq = torch.randn(2, 12, cfg.muq_dim)
+        stems = torch.randn(2, 12, cfg.stems_dim)
+        # Row 1 has all-padded steps to confirm no NaNs in softmax/backward.
+        valid = torch.ones(2, 12, dtype=torch.bool)
+        valid[0, 9:] = False
+        valid[1, :] = False
+
+        seen_masks: list[tuple[torch.Tensor | None, torch.dtype]] = []
+
+        def _spy_sdpa(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+            _log: list[tuple[torch.Tensor | None, torch.dtype]] = seen_masks,
+            **kw: object,
+        ) -> torch.Tensor:
+            _log.append((attn_mask, q.dtype))
+            return orig_sdpa(q, k, v, attn_mask=attn_mask, **kw)  # type: ignore[arg-type]
+
+        def _bool_ref_sdpa(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+            **kw: object,
+        ) -> torch.Tensor:
+            # Convert additive float bias back to bool mask for exact parity reference.
+            b_mask = (attn_mask == 0.0) if attn_mask is not None else None
+            return orig_sdpa(q, k, v, attn_mask=b_mask, **kw)  # type: ignore[arg-type]
+
+        # 1. FP32 exact forward + backward parity.
+        m_add.zero_grad(set_to_none=True)
+        with mock.patch.object(
+            torch.nn.functional,
+            "scaled_dot_product_attention",
+            side_effect=_spy_sdpa,
+            autospec=True,
+        ):
+            out_add = m_add(rhythm, muq, valid_mask=valid, stems=stems)
+        loss_add = sum(
+            val[valid].sum() if val.ndim == 3 else val.sum() for val in out_add.values()
+        )
+        assert isinstance(loss_add, torch.Tensor)
+        loss_add.backward()
+
+        assert len(seen_masks) == cfg.n_layers
+        for mask_t, q_dt in seen_masks:
+            assert mask_t is not None
+            assert mask_t.is_floating_point()
+            assert mask_t.dtype == q_dt == torch.float32
+            assert mask_t.shape == ((2, 1, 12, 12) if causal else (2, 1, 1, 12))
+
+        m_bool.zero_grad(set_to_none=True)
+        with mock.patch.object(
+            torch.nn.functional,
+            "scaled_dot_product_attention",
+            side_effect=_bool_ref_sdpa,
+            autospec=True,
+        ):
+            out_bool = m_bool(rhythm, muq, valid_mask=valid, stems=stems)
+        loss_bool = sum(
+            val[valid].sum() if val.ndim == 3 else val.sum()
+            for val in out_bool.values()
+        )
+        assert isinstance(loss_bool, torch.Tensor)
+        loss_bool.backward()
+
+        for key in out_add:
+            assert torch.isfinite(out_add[key]).all(), key
+            assert float((out_add[key] - out_bool[key]).abs().max().item()) < 1e-6, key
+        for (name, p_a), (_, p_b) in zip(
+            m_add.named_parameters(), m_bool.named_parameters(), strict=True
+        ):
+            assert p_a.grad is not None and p_b.grad is not None, name
+            assert torch.isfinite(p_a.grad).all(), name
+            assert float((p_a.grad - p_b.grad).abs().max().item()) < 1e-5, name
+
+        # 2. BF16 autocast: float32 residual/mask aligns to bf16 q.dtype before SDPA.
+        bf16_masks: list[tuple[torch.Tensor | None, torch.dtype]] = []
+
+        def _spy_bf16_sdpa(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+            _log: list[tuple[torch.Tensor | None, torch.dtype]] = bf16_masks,
+            **kw: object,
+        ) -> torch.Tensor:
+            _log.append((attn_mask, q.dtype))
+            return orig_sdpa(q, k, v, attn_mask=attn_mask, **kw)  # type: ignore[arg-type]
+
+        m_add.zero_grad(set_to_none=True)
+        with (
+            torch.autocast("cpu", dtype=torch.bfloat16),
+            mock.patch.object(
+                torch.nn.functional,
+                "scaled_dot_product_attention",
+                side_effect=_spy_bf16_sdpa,
+                autospec=True,
+            ),
+        ):
+            out_bf16 = m_add(rhythm, muq, valid_mask=valid, stems=stems)
+        loss_bf16 = sum(
+            val[valid].float().sum() if val.ndim == 3 else val.float().sum()
+            for val in out_bf16.values()
+        )
+        assert isinstance(loss_bf16, torch.Tensor)
+        loss_bf16.backward()
+
+        assert len(bf16_masks) == cfg.n_layers
+        for mask_t, q_dt in bf16_masks:
+            assert mask_t is not None
+            assert mask_t.is_floating_point()
+            assert mask_t.dtype == q_dt
+        for key, val in out_bf16.items():
+            assert torch.isfinite(val.float()).all(), key
+        for name, param in m_add.named_parameters():
+            assert param.grad is not None and torch.isfinite(param.grad).all(), name
+
+        # 3. Direct block call with fp32 mask + bf16 autocast aligns mask dtype to q.dtype.
+        aligned_masks: list[tuple[torch.Tensor | None, torch.dtype]] = []
+
+        def _spy_align_sdpa(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            attn_mask: torch.Tensor | None = None,
+            _log: list[tuple[torch.Tensor | None, torch.dtype]] = aligned_masks,
+            **kw: object,
+        ) -> torch.Tensor:
+            _log.append((attn_mask, q.dtype))
+            return orig_sdpa(q, k, v, attn_mask=attn_mask, **kw)  # type: ignore[arg-type]
+
+        x_fp32 = torch.randn(2, 12, cfg.d_model, requires_grad=True)
+        mask_fp32 = torch.zeros((2, 1, 1, 12), dtype=torch.float32)
+        mask_fp32[0, :, :, 9:] = float("-inf")
+        cos_f, sin_f = m_add.rope(12, x_fp32.device, torch.float32)
+        with (
+            torch.autocast("cpu", dtype=torch.bfloat16),
+            mock.patch.object(
+                torch.nn.functional,
+                "scaled_dot_product_attention",
+                side_effect=_spy_align_sdpa,
+                autospec=True,
+            ),
+        ):
+            y_align = m_add.blocks[0](
+                x_fp32,
+                valid_mask=valid.float(),
+                attn_mask=mask_fp32,
+                cos=cos_f,
+                sin=sin_f,
+            )
+            y_align.float().sum().backward()
+        assert len(aligned_masks) == 1
+        assert aligned_masks[0][0] is not None
+        assert aligned_masks[0][0].dtype == aligned_masks[0][1] == torch.bfloat16
+        assert torch.isfinite(y_align.float()).all()
+        assert x_fp32.grad is not None and torch.isfinite(x_fp32.grad).all()

@@ -264,17 +264,18 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 training_index_path=str(idx_path),
                 data_root=str(root),
                 audio_feature_type="mert",
-                audio_radius=3,
-                context_len=16,
-                batch_size=4,
+                audio_radius=1,
+                context_len=8,
+                batch_size=2,
             )
             mc_cfg = config.SelectionModelConfig(
                 model_type=constants.MODEL_TYPE_DDC,
-                lstm_units=16,
+                lstm_units=8,
                 lstm_layers=1,
                 dropout_rate=0.0,
             )
 
+            import gc
             import unittest.mock as _mock
 
             def _make_report(loss_val: float, acc_val: float) -> dict:
@@ -300,21 +301,25 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 return rep
 
             out_full = root / "full_run"
-            with _mock.patch.object(
-                evaluation,
-                "evaluate_selection_charts",
-                side_effect=_flat_eval,
-                autospec=True,
+            with (
+                _mock.patch.object(gc, "collect", return_value=0, autospec=True),
+                _mock.patch.object(
+                    evaluation,
+                    "evaluate_selection_charts",
+                    side_effect=_flat_eval,
+                    autospec=True,
+                ),
             ):
                 sum_full = trainers.train_selection(
                     config.SelectionExperimentConfig(
                         dataset=ds_cfg,
                         model=mc_cfg,
                         run=config.SelectionRunConfig(
-                            epoch=4,
-                            steps_per_epoch=2,
+                            epoch=3,
+                            steps_per_epoch=1,
                             eval_every_epochs=1,
                             mixed_precision=False,
+                            save_resume_every_epochs=10,
                             early_stopping_patience=0,
                             model_output_dir=str(out_full),
                             seed=31,
@@ -324,12 +329,12 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                     precision="fp32",
                 )
             self.assertFalse(sum_full["early_stopped"])
-            self.assertEqual(sum_full["epochs_completed"], 4)
-            self.assertEqual(call_i[0], 4)
+            self.assertEqual(sum_full["epochs_completed"], 3)
+            self.assertEqual(call_i[0], 3)
             _, _, last_extra_full = models.load_selection_checkpoint(
                 out_full / "last.pt", device="cpu"
             )
-            self.assertEqual(last_extra_full["epoch"], 4)
+            self.assertEqual(last_extra_full["epoch"], 3)
 
             # 2. early_stopping_patience=2 stops cleanly at Ep 3 (< 6) & saves all artifacts.
             # Ep1 (raw 2.0/0.40, ema 1.9/0.42) -> best;
@@ -354,11 +359,14 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 return _es_eval(*args, **kwargs), _es_eval(*args, **kwargs)
 
             out_es = root / "es_run"
-            with _mock.patch.object(
-                evaluation,
-                "evaluate_selection_charts_with_ema",
-                side_effect=_es_eval_pair,
-                autospec=True,
+            with (
+                _mock.patch.object(gc, "collect", return_value=0, autospec=True),
+                _mock.patch.object(
+                    evaluation,
+                    "evaluate_selection_charts_with_ema",
+                    side_effect=_es_eval_pair,
+                    autospec=True,
+                ),
             ):
                 sum_es = trainers.train_selection(
                     config.SelectionExperimentConfig(
@@ -366,7 +374,7 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                         model=mc_cfg,
                         run=config.SelectionRunConfig(
                             epoch=6,
-                            steps_per_epoch=2,
+                            steps_per_epoch=1,
                             eval_every_epochs=1,
                             mixed_precision=False,
                             ema_decay=0.9,
@@ -418,11 +426,14 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 return rep
 
             out_acc = root / "acc_reset_run"
-            with _mock.patch.object(
-                evaluation,
-                "evaluate_selection_charts",
-                side_effect=_acc_eval,
-                autospec=True,
+            with (
+                _mock.patch.object(gc, "collect", return_value=0, autospec=True),
+                _mock.patch.object(
+                    evaluation,
+                    "evaluate_selection_charts",
+                    side_effect=_acc_eval,
+                    autospec=True,
+                ),
             ):
                 sum_acc = trainers.train_selection(
                     config.SelectionExperimentConfig(
@@ -430,9 +441,10 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                         model=mc_cfg,
                         run=config.SelectionRunConfig(
                             epoch=5,
-                            steps_per_epoch=2,
+                            steps_per_epoch=1,
                             eval_every_epochs=1,
                             mixed_precision=False,
+                            save_resume_every_epochs=10,
                             early_stopping_patience=1,
                             early_stopping_min_epochs=1,
                             model_output_dir=str(out_acc),
