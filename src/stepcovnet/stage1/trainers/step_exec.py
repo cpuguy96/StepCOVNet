@@ -127,6 +127,8 @@ def compute_batch_loss(
         if not is_tpu:
             for key in (
                 "audio",
+                "mask",
+                "beat_mask",
                 "transient",
                 "beat_act",
                 "struct_bar",

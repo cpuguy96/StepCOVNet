@@ -20,6 +20,7 @@ __all__ = [
     "ActiveSlotCalibrationResult",
     "VALID_BLEND_MODES",
     "accumulate_weighted_probs",
+    "blend_cross_family_logits",
     "blend_per_chart_probs",
     "calibrate_active_slots_probs",
     "finalize_blended_probs",
@@ -234,6 +235,101 @@ def blend_per_chart_probs(
         )
     assert accum is not None
     return finalize_blended_probs(accum, blend_mode=blend_mode)
+
+
+def blend_cross_family_logits(
+    base_probs: Sequence[np.ndarray],
+    aux_probs: Sequence[np.ndarray],
+    *,
+    aux_weight: float = 0.5,
+    beat_aux_weights: Sequence[np.ndarray | None] | None = None,
+) -> list[np.ndarray]:
+    """Blend cross-family teacher probabilities in logit space with optional per-beat weights.
+
+    Designed for distilling stronger melodic/drumless teacher families (e.g.
+    ``UNet-DeltaNet`` / ``Conformer``) into ``Axial2D`` students without
+    altering existing uniform ``kdv10`` or ``mg_clean_jit0`` caches.
+
+    Args:
+        base_probs: Per-chart ``(n_beats, 48)`` base teacher probabilities.
+        aux_probs: Per-chart ``(n_beats, 48)`` auxiliary cross-family teacher
+            probabilities (e.g. ``UNet/Conformer`` blend).
+        aux_weight: Default scalar blend weight ``alpha in [0.0, 1.0]`` given
+            to ``aux_probs`` when ``beat_aux_weights`` is ``None`` (or entry is
+            ``None``).
+        beat_aux_weights: Optional per-chart arrays of shape ``(n_beats,)`` or
+            ``(n_beats, 1)`` with values in ``[0.0, 1.0]`` overriding
+            ``aux_weight`` per beat (e.g. higher weight on audible intro or
+            drumless melodic beats).
+
+    Returns:
+        List of blended ``float32`` per-chart probability arrays ``(n_beats, 48)``.
+
+    Raises:
+        ValueError: If inputs are empty, lengths/shapes mismatch, weights fall
+            outside ``[0.0, 1.0]``, or any array contains non-finite values.
+    """
+    if not base_probs:
+        raise ValueError("base_probs must be non-empty")
+    if len(base_probs) != len(aux_probs):
+        raise ValueError(
+            f"base_probs ({len(base_probs)}) and aux_probs ({len(aux_probs)}) "
+            "must have matching lengths"
+        )
+    if beat_aux_weights is not None and len(beat_aux_weights) != len(base_probs):
+        raise ValueError(
+            f"beat_aux_weights ({len(beat_aux_weights)}) must match "
+            f"base_probs ({len(base_probs)})"
+        )
+    default_w = float(aux_weight)
+    if not np.isfinite(default_w) or not (0.0 <= default_w <= 1.0):
+        raise ValueError(f"aux_weight must be finite in [0.0, 1.0], got {aux_weight!r}")
+
+    blended: list[np.ndarray] = []
+    for idx, (raw_base, raw_aux) in enumerate(zip(base_probs, aux_probs, strict=True)):
+        base_arr = np.asarray(raw_base, dtype=np.float64)
+        aux_arr = np.asarray(raw_aux, dtype=np.float64)
+        if base_arr.shape != aux_arr.shape:
+            raise ValueError(
+                f"Chart {idx} shape mismatch: base={base_arr.shape} != aux={aux_arr.shape}"
+            )
+        if not np.all(np.isfinite(base_arr)) or not np.all(np.isfinite(aux_arr)):
+            raise ValueError(f"Chart {idx} contains non-finite teacher probabilities")
+        raw_bw = None if beat_aux_weights is None else beat_aux_weights[idx]
+        if raw_bw is None:
+            alpha: float | np.ndarray = default_w
+        else:
+            bw = np.asarray(raw_bw, dtype=np.float64)
+            if bw.ndim == 1:
+                if bw.shape[0] != base_arr.shape[0]:
+                    raise ValueError(
+                        f"Chart {idx} beat_aux_weights length ({bw.shape[0]}) != "
+                        f"n_beats ({base_arr.shape[0]})"
+                    )
+                alpha = bw[:, None]
+            elif bw.ndim == 2 and bw.shape == (base_arr.shape[0], 1):
+                alpha = bw
+            else:
+                raise ValueError(
+                    f"Chart {idx} beat_aux_weights must have shape "
+                    f"({base_arr.shape[0]},) or ({base_arr.shape[0]}, 1), got {bw.shape}"
+                )
+            if not np.all(np.isfinite(alpha)) or np.any((alpha < 0.0) | (alpha > 1.0)):
+                raise ValueError(
+                    f"Chart {idx} beat_aux_weights must be finite in [0.0, 1.0]"
+                )
+        base_c = np.clip(base_arr, _LOGIT_EPS, 1.0 - _LOGIT_EPS)
+        aux_c = np.clip(aux_arr, _LOGIT_EPS, 1.0 - _LOGIT_EPS)
+        base_logit = np.log(base_c / (1.0 - base_c))
+        aux_logit = np.log(aux_c / (1.0 - aux_c))
+        mixed = np.clip(
+            (1.0 - alpha) * base_logit + alpha * aux_logit,
+            -60.0,
+            60.0,
+        )
+        probs = 1.0 / (1.0 + np.exp(-mixed))
+        blended.append(probs.astype(np.float32))
+    return blended
 
 
 def _precision_recall(counts: slot48_eval.Slot48Counts) -> tuple[float, float]:

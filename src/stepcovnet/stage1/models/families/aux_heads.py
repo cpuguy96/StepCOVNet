@@ -76,12 +76,29 @@ def add_song_progress(
     inputs: dict[str, torch.Tensor],
     beat_mask: torch.Tensor,
 ) -> torch.Tensor:
-    """Add mask-safe song progress projection when enabled."""
+    """Add mask-safe song progress projection when enabled.
+
+    Supports train-only stochastic neutralization (``song_progress_dropout_prob``)
+    and optional deterministic eval neutralization (``eval_neutral_song_progress``)
+    without modifying shipped checkpoint schemas. Defaults remain bit-exact.
+    """
     if self.song_progress_proj is None:
         return global_h
     del inputs
-    # Always compute mask-safe progress from beat_mask so padded beats never shift real progress.
-    progress = audio_context.masked_song_progress(beat_mask)
+    eval_neutral = bool(getattr(self, "eval_neutral_song_progress", False))
+    drop_prob = float(getattr(self, "song_progress_dropout_prob", 0.0) or 0.0)
+    if not self.training and eval_neutral:
+        progress = audio_context.neutral_song_progress(beat_mask)
+    else:
+        # Always compute mask-safe progress from beat_mask so padded beats never shift real progress.
+        progress = audio_context.masked_song_progress(beat_mask)
+        if self.training and drop_prob > 0.0:
+            progress = audio_context.apply_song_progress_dropout(
+                progress,
+                beat_mask,
+                prob=drop_prob,
+                training=True,
+            )
     m = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
     return (global_h + self.song_progress_proj(progress.to(global_h.dtype))) * m
 

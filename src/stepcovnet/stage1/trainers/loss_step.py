@@ -91,6 +91,8 @@ class LossFlags:
     drumless_max_drum_ratio: float = 0.15
     drumless_rel_db: float = -18.0
     stems_drum_dropout_prob: float = 0.0
+    song_progress_dropout_prob: float = 0.0
+    eval_neutral_song_progress: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -297,6 +299,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         drumless_max_drum_ratio=float(r_cfg.drumless_max_drum_ratio),
         drumless_rel_db=float(r_cfg.drumless_rel_db),
         stems_drum_dropout_prob=float(r_cfg.stems_drum_dropout_prob),
+        song_progress_dropout_prob=float(r_cfg.song_progress_dropout_prob),
+        eval_neutral_song_progress=bool(r_cfg.eval_neutral_song_progress),
     )
 
 

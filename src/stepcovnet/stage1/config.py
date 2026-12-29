@@ -709,6 +709,12 @@ class ItgptRunConfig(_DataclassConfigMixin):
             ``audible_intro_neg_weight`` (default ``32``).
         audible_intro_rel_db: Audibility threshold in dB relative to song median
             RMS for ``audible_intro_neg_weight`` (default ``-18.0``).
+        song_progress_dropout_prob: Train-only per-sample probability in
+            ``[0.0, 1.0]`` of replacing ``[frac, 1 - frac]`` song progress with
+            neutral ``[0.5, 0.5]`` (``0.0`` disables, bit-exact).
+        eval_neutral_song_progress: When True, deterministically use neutral
+            ``[0.5, 0.5]`` song progress during ``model.eval()`` / inference
+            (``False`` keeps standard ``[frac, 1 - frac]``, bit-exact).
     """
 
     epoch: int = 8
@@ -818,6 +824,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
     drumless_max_drum_ratio: float = 0.15
     drumless_rel_db: float = -18.0
     stems_drum_dropout_prob: float = 0.0
+    song_progress_dropout_prob: float = 0.0
+    eval_neutral_song_progress: bool = False
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -1094,6 +1102,19 @@ class ItgptRunConfig(_DataclassConfigMixin):
             1.0,
             inclusive_high=True,
         )
+        if not math.isfinite(float(self.song_progress_dropout_prob)):
+            raise ValueError(
+                "song_progress_dropout_prob must be finite, got "
+                f"{self.song_progress_dropout_prob!r}"
+            )
+        _serde.require_in_range(
+            "song_progress_dropout_prob",
+            self.song_progress_dropout_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        self.eval_neutral_song_progress = bool(self.eval_neutral_song_progress)
 
 
 @dataclasses.dataclass

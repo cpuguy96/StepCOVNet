@@ -157,6 +157,10 @@ def save_checkpoint(
             save_extra["beat_hmm_params"] = serialize_beat_hmm_params(parsed_extra)
         else:
             save_extra.pop("beat_hmm_params", None)
+    if "eval_neutral_song_progress" not in save_extra and bool(
+        getattr(pc.unwrap_model(model), "eval_neutral_song_progress", False)
+    ):
+        save_extra["eval_neutral_song_progress"] = True
     return pc.save_checkpoint(model, path, extra=save_extra or None)
 
 
@@ -220,6 +224,8 @@ def load_placement_model(
     embedded_hmm = deserialize_beat_hmm_params(checkpoint.get("beat_hmm_params"))
     if embedded_hmm is not None:
         model.beat_hmm_params = embedded_hmm  # type: ignore[attr-defined]
+    if bool(checkpoint.get("eval_neutral_song_progress", False)):
+        model.eval_neutral_song_progress = True  # type: ignore[attr-defined]
     model.to(target_device)
     model.eval()
     return model

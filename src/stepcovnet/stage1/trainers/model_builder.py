@@ -112,6 +112,20 @@ def set_optimizer_lr(optimizer: torch.optim.Optimizer, lr: float) -> None:
         group["lr"] = base_lr * float(group.get("lr_mult", 1.0))
 
 
+def _attach_song_progress_policy(
+    model: Any,
+    run_config: config.ItgptRunConfig,
+) -> Any:
+    """Attach optional song-progress dropout/eval-neutral flags to a built model."""
+    drop_prob = float(run_config.song_progress_dropout_prob)
+    eval_neutral = bool(run_config.eval_neutral_song_progress)
+    if drop_prob > 0.0:
+        model.song_progress_dropout_prob = drop_prob
+    if eval_neutral:
+        model.eval_neutral_song_progress = True
+    return model
+
+
 def build_model(
     experiment: config.ItgptExperimentConfig,
     *,
@@ -147,6 +161,15 @@ def build_model(
     """
     m_cfg = experiment.model
     d_cfg = experiment.dataset
+    r_cfg = experiment.run
+    if (
+        float(r_cfg.song_progress_dropout_prob) > 0.0
+        or bool(r_cfg.eval_neutral_song_progress)
+    ) and str(m_cfg.model_arch) == constants.MODEL_ARCH_ITGPT:
+        raise ValueError(
+            "song_progress_dropout_prob / eval_neutral_song_progress are not "
+            "supported for legacy model_arch='itgpt'; use an arch_families model"
+        )
     common_kwargs: dict[str, Any] = {
         "cnn_hidden": m_cfg.cnn_hidden,
         "dropout_rate": m_cfg.dropout_rate,
@@ -268,67 +291,79 @@ def build_model(
             **common_kwargs,
         )
     if arch == constants.MODEL_ARCH_ITGPT_V2:
-        return arch_families.build_arch_model(
-            arch,
-            d_model=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_enc_layers=m_cfg.n_enc_layers,
-            max_beats=d_cfg.max_beats,
-            drop_path_rate=m_cfg.drop_path_rate,
-            d_skip=int(m_cfg.subbeat_skip_dim),
-            use_subbeat_skip=m_cfg.use_subbeat_skip,
-            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
-            subbeat_skip_film=m_cfg.subbeat_skip_film,
-            chunk_phase_aug_max_shift=int(m_cfg.chunk_phase_aug_max_shift),
-            use_rope=m_cfg.use_rope,
-            use_abs_pos=m_cfg.use_abs_pos,
-            self_cond_prob=float(m_cfg.self_cond_prob),
-            self_cond_dropout=float(m_cfg.self_cond_dropout),
-            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_model=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_enc_layers=m_cfg.n_enc_layers,
+                max_beats=d_cfg.max_beats,
+                drop_path_rate=m_cfg.drop_path_rate,
+                d_skip=int(m_cfg.subbeat_skip_dim),
+                use_subbeat_skip=m_cfg.use_subbeat_skip,
+                subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+                subbeat_skip_film=m_cfg.subbeat_skip_film,
+                chunk_phase_aug_max_shift=int(m_cfg.chunk_phase_aug_max_shift),
+                use_rope=m_cfg.use_rope,
+                use_abs_pos=m_cfg.use_abs_pos,
+                self_cond_prob=float(m_cfg.self_cond_prob),
+                self_cond_dropout=float(m_cfg.self_cond_dropout),
+                self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
-        return arch_families.build_arch_model(
-            arch,
-            d_beat=2 * int(m_cfg.gru_hidden),
-            gru_layers=int(m_cfg.n_bigru_layers),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_beat=2 * int(m_cfg.gru_hidden),
+                gru_layers=int(m_cfg.n_bigru_layers),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch == constants.MODEL_ARCH_CONFORMER:
-        return arch_families.build_arch_model(
-            arch,
-            d_model=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_layers=m_cfg.n_enc_layers,
-            drop_path_rate=m_cfg.drop_path_rate,
-            d_skip=int(m_cfg.subbeat_skip_dim),
-            use_subbeat_skip=m_cfg.use_subbeat_skip,
-            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
-            subbeat_skip_film=m_cfg.subbeat_skip_film,
-            use_global_song_style=bool(m_cfg.use_global_song_style),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_model=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_layers=m_cfg.n_enc_layers,
+                drop_path_rate=m_cfg.drop_path_rate,
+                d_skip=int(m_cfg.subbeat_skip_dim),
+                use_subbeat_skip=m_cfg.use_subbeat_skip,
+                subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+                subbeat_skip_film=m_cfg.subbeat_skip_film,
+                use_global_song_style=bool(m_cfg.use_global_song_style),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch in (
         constants.MODEL_ARCH_BIGLA_CONFORMER,
         constants.MODEL_ARCH_DELTANET_CONFORMER,
     ):
-        return arch_families.build_arch_model(
-            arch,
-            d_model=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_layers=m_cfg.n_enc_layers,
-            drop_path_rate=m_cfg.drop_path_rate,
-            d_skip=int(m_cfg.subbeat_skip_dim),
-            conformer_interval=m_cfg.conformer_interval,
-            gla_chunk_size=int(m_cfg.gla_chunk_size),
-            use_subbeat_skip=m_cfg.use_subbeat_skip,
-            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
-            subbeat_skip_film=m_cfg.subbeat_skip_film,
-            self_cond_prob=float(m_cfg.self_cond_prob),
-            self_cond_dropout=float(m_cfg.self_cond_dropout),
-            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
-            use_global_song_style=bool(m_cfg.use_global_song_style),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_model=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_layers=m_cfg.n_enc_layers,
+                drop_path_rate=m_cfg.drop_path_rate,
+                d_skip=int(m_cfg.subbeat_skip_dim),
+                conformer_interval=m_cfg.conformer_interval,
+                gla_chunk_size=int(m_cfg.gla_chunk_size),
+                use_subbeat_skip=m_cfg.use_subbeat_skip,
+                subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+                subbeat_skip_film=m_cfg.subbeat_skip_film,
+                self_cond_prob=float(m_cfg.self_cond_prob),
+                self_cond_dropout=float(m_cfg.self_cond_dropout),
+                self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+                use_global_song_style=bool(m_cfg.use_global_song_style),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch in (
         constants.MODEL_ARCH_UNET_BIGLA,
@@ -339,58 +374,67 @@ def build_model(
             if arch == constants.MODEL_ARCH_UNET_DELTANET
             else {}
         )
-        return arch_families.build_arch_model(
-            arch,
-            d_beat=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_layers=m_cfg.n_enc_layers,
-            drop_path_rate=m_cfg.drop_path_rate,
-            conformer_interval=m_cfg.conformer_interval,
-            gla_chunk_size=int(m_cfg.gla_chunk_size),
-            self_cond_prob=float(m_cfg.self_cond_prob),
-            self_cond_dropout=float(m_cfg.self_cond_dropout),
-            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
-            **unet_extra,
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_beat=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_layers=m_cfg.n_enc_layers,
+                drop_path_rate=m_cfg.drop_path_rate,
+                conformer_interval=m_cfg.conformer_interval,
+                gla_chunk_size=int(m_cfg.gla_chunk_size),
+                self_cond_prob=float(m_cfg.self_cond_prob),
+                self_cond_dropout=float(m_cfg.self_cond_dropout),
+                self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+                **unet_extra,
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch == constants.MODEL_ARCH_STAGE1_AXIAL_2D:
-        return arch_families.build_arch_model(
-            arch,
-            d_model=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_layers=m_cfg.n_enc_layers,
-            drop_path_rate=m_cfg.drop_path_rate,
-            d_skip=int(m_cfg.subbeat_skip_dim),
-            conformer_interval=m_cfg.conformer_interval,
-            gla_chunk_size=int(m_cfg.gla_chunk_size),
-            use_subbeat_skip=m_cfg.use_subbeat_skip,
-            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
-            subbeat_skip_film=m_cfg.subbeat_skip_film,
-            self_cond_prob=float(m_cfg.self_cond_prob),
-            self_cond_dropout=float(m_cfg.self_cond_dropout),
-            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
-            use_global_song_style=bool(m_cfg.use_global_song_style),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_model=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_layers=m_cfg.n_enc_layers,
+                drop_path_rate=m_cfg.drop_path_rate,
+                d_skip=int(m_cfg.subbeat_skip_dim),
+                conformer_interval=m_cfg.conformer_interval,
+                gla_chunk_size=int(m_cfg.gla_chunk_size),
+                use_subbeat_skip=m_cfg.use_subbeat_skip,
+                subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+                subbeat_skip_film=m_cfg.subbeat_skip_film,
+                self_cond_prob=float(m_cfg.self_cond_prob),
+                self_cond_dropout=float(m_cfg.self_cond_dropout),
+                self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+                use_global_song_style=bool(m_cfg.use_global_song_style),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     if arch == constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM:
-        return arch_families.build_arch_model(
-            arch,
-            d_model=m_cfg.d_model,
-            n_heads=m_cfg.n_heads,
-            n_layers=m_cfg.n_enc_layers,
-            drop_path_rate=m_cfg.drop_path_rate,
-            d_skip=int(m_cfg.subbeat_skip_dim),
-            ssm_d_state=int(m_cfg.ssm_d_state),
-            ssm_expand=int(m_cfg.ssm_expand),
-            ssm_chunk_size=int(m_cfg.ssm_chunk_size),
-            use_subbeat_skip=m_cfg.use_subbeat_skip,
-            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
-            subbeat_skip_film=m_cfg.subbeat_skip_film,
-            self_cond_prob=float(m_cfg.self_cond_prob),
-            self_cond_dropout=float(m_cfg.self_cond_dropout),
-            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
-            use_global_song_style=bool(m_cfg.use_global_song_style),
-            **arch_common_kwargs,
+        return _attach_song_progress_policy(
+            arch_families.build_arch_model(
+                arch,
+                d_model=m_cfg.d_model,
+                n_heads=m_cfg.n_heads,
+                n_layers=m_cfg.n_enc_layers,
+                drop_path_rate=m_cfg.drop_path_rate,
+                d_skip=int(m_cfg.subbeat_skip_dim),
+                ssm_d_state=int(m_cfg.ssm_d_state),
+                ssm_expand=int(m_cfg.ssm_expand),
+                ssm_chunk_size=int(m_cfg.ssm_chunk_size),
+                use_subbeat_skip=m_cfg.use_subbeat_skip,
+                subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+                subbeat_skip_film=m_cfg.subbeat_skip_film,
+                self_cond_prob=float(m_cfg.self_cond_prob),
+                self_cond_dropout=float(m_cfg.self_cond_dropout),
+                self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+                use_global_song_style=bool(m_cfg.use_global_song_style),
+                **arch_common_kwargs,
+            ),
+            r_cfg,
         )
     raise ValueError(
         f"Unsupported model_arch {arch!r}; expected one of {constants.MODEL_ARCHES}"

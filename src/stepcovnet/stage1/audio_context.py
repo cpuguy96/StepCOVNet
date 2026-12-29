@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch.nn import functional as nn_func
 
@@ -104,6 +106,96 @@ def masked_song_progress(beat_mask: torch.Tensor) -> torch.Tensor:
     frac = torch.clamp(idx / denom, 0.0, 1.0)
     progress = torch.stack([frac, 1.0 - frac], dim=-1)
     return progress * valid_f.unsqueeze(-1)
+
+
+def neutral_song_progress(beat_mask: torch.Tensor) -> torch.Tensor:
+    """Return neutral ``[0.5, 0.5]`` song progress on valid beats, ``[0, 0]`` on pad.
+
+    Keeps ``abs().sum(-1) == 1.0 > 0.5`` on valid beats so downstream mask
+    resolution via :func:`resolve_beat_mask_with_hint` remains exact while
+    removing absolute beat-index position cues.
+
+    Args:
+        beat_mask: Valid-beat mask ``(B, T)``.
+
+    Returns:
+        Float32 tensor of shape ``(B, T, 2)`` equal to ``0.5`` on valid beats
+        and ``0.0`` on padded beats.
+    """
+    valid_f = beat_mask.to(dtype=torch.bool).float().unsqueeze(-1)
+    return (
+        torch.full(
+            (int(beat_mask.shape[0]), int(beat_mask.shape[1]), 2),
+            0.5,
+            dtype=torch.float32,
+            device=beat_mask.device,
+        )
+        * valid_f
+    )
+
+
+def apply_song_progress_dropout(
+    song_progress: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    prob: float = 0.0,
+    training: bool = True,
+    neutralize_all: bool = False,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Stochastically replace ``[frac, 1 - frac]`` with neutral ``[0.5, 0.5]``.
+
+    Compile- and XLA/TPU-safe (no host syncs or Python loops). When
+    ``prob == 0.0`` and ``neutralize_all`` is ``False``, returns
+    ``song_progress`` unchanged for bit-exact backward compatibility.
+
+    Args:
+        song_progress: Song-progress tensor ``(B, T, 2)``.
+        beat_mask: Valid-beat mask ``(B, T)``.
+        prob: Per-sample probability in ``[0.0, 1.0]`` of neutralizing
+            ``song_progress`` during training.
+        training: Whether dropout is active (ignored when ``neutralize_all`` is
+            ``True``).
+        neutralize_all: If ``True``, deterministically replace all valid beats
+            with ``[0.5, 0.5]`` regardless of ``training`` or ``prob``.
+        generator: Optional CPU PyTorch RNG for deterministic sampling.
+
+    Returns:
+        Tensor of shape ``(B, T, 2)`` matching ``song_progress`` dtype/device.
+
+    Raises:
+        ValueError: If ``prob`` is non-finite or outside ``[0.0, 1.0]``.
+    """
+    prob_f = float(prob)
+    if not math.isfinite(prob_f) or not (0.0 <= prob_f <= 1.0):
+        raise ValueError(
+            f"song_progress_dropout_prob must be in [0.0, 1.0], got {prob!r}"
+        )
+    if neutralize_all:
+        return neutral_song_progress(beat_mask).to(
+            dtype=song_progress.dtype, device=song_progress.device
+        )
+    if not training or prob_f <= 0.0:
+        return song_progress
+    batch_size = int(song_progress.shape[0])
+    n_beats = int(song_progress.shape[1])
+    if batch_size == 0 or n_beats == 0:
+        return song_progress
+    neutral = neutral_song_progress(beat_mask).to(
+        dtype=song_progress.dtype, device=song_progress.device
+    )
+    if prob_f >= 1.0:
+        return neutral
+    if generator is not None:
+        rand_vals = torch.rand(
+            (batch_size, 1, 1), dtype=torch.float32, generator=generator
+        ).to(device=song_progress.device)
+    else:
+        rand_vals = torch.rand(
+            (batch_size, 1, 1), dtype=torch.float32, device=song_progress.device
+        )
+    drop_mask = rand_vals < prob_f
+    return torch.where(drop_mask, neutral, song_progress)
 
 
 def _masked_clipped_zscore(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
