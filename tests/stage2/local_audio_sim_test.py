@@ -700,3 +700,90 @@ def test_config_aux_features_and_disk_cache_local_audio_sim(
     assert aux_disk_cache.try_load_cached_aux(
         cache_dir, k_on, [ch3], ds_on, motif_k=1, need_pooled=False
     ) == (False, True)
+
+
+def test_motif_local_sim_vectorized_parity_and_no_step_loops() -> None:
+    """Verify exact EMA/run-length parity and guard against Python step loops."""
+    import ast
+    import inspect
+
+    from stepcovnet.stage2 import motif_local_sim as mls
+
+    rng = np.random.default_rng(101)
+    n_steps = 64
+    times = np.cumsum(rng.choice([0.01, 0.15, 0.25, 2.5], size=n_steps))
+    audio = rng.standard_normal((int(times[-1] * 100) + 20, 8)).astype(np.float32)
+    lsim = mls.compute_local_audio_sim_features(audio, times, radius=3)
+    ema_ref = np.zeros(n_steps, dtype=np.float32)
+    ema_val = 0.0
+    for i in range(1, n_steps):
+        ema_val = 0.6 * ema_val + 0.4 * float(lsim[i, 0])
+        ema_ref[i] = ema_val
+    np.testing.assert_allclose(lsim[:, 5], ema_ref, atol=1e-6)
+
+    stems = rng.standard_normal((80, 48, 36)).astype(np.float32)
+    stems[4, 2, 1] = np.nan
+    beats = np.sort(rng.uniform(0.0, 79.0, n_steps))
+    dsim = mls.compute_drum_local_sim_features(stems, beats)
+    assert np.all(np.isfinite(dsim))
+    dema_ref = np.zeros(n_steps, dtype=np.float32)
+    ema_val = 0.0
+    for i in range(1, n_steps):
+        ema_val = 0.6 * ema_val + 0.4 * float(dsim[i, 0])
+        dema_ref[i] = ema_val
+    np.testing.assert_allclose(dsim[:, 5], dema_ref, atol=1e-6)
+
+    chroma = np.abs(rng.standard_normal((12, int(times[-1] * 100) + 50))).astype(
+        np.float32
+    )
+    chroma[:, 10:15] = 0.0
+    csim = mls.compute_chroma_contour_sim_features(chroma, times)
+    assert np.all(np.isfinite(csim))
+    assert float(csim[:, 5].min()) >= 0.0
+    assert float(csim[:, 5].max()) <= 1.0
+
+    for fn in (
+        mls.compute_local_audio_sim_features,
+        mls.compute_drum_local_sim_features,
+        mls.compute_chroma_contour_sim_features,
+    ):
+        tree = ast.parse(inspect.getsource(fn))
+        loops = [n for n in ast.walk(tree) if isinstance(n, (ast.For, ast.While))]
+        assert loops == [], f"{fn.__name__} reintroduced Python loop(s)"
+
+
+def test_motif_local_sim_chroma_resolver_and_short_edge_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Cover non-existent dir, unique sibling, corrupt/bad-shape sidecar, and n_steps=2."""
+    from stepcovnet.stage2 import motif_local_sim as mls
+
+    # Missing parent directory returns None cleanly.
+    assert mls.resolve_chroma_path(tmp_path / "does_not_exist" / "song.ogg") is None
+
+    # Single differently-named *.chroma.npy sibling resolves; two siblings return None.
+    sib_dir = tmp_path / "sib"
+    sib_dir.mkdir()
+    sib_a = sib_dir / "track_a.chroma.npy"
+    np.save(sib_a, np.zeros((12, 8), dtype=np.float32))
+    assert mls.resolve_chroma_path(sib_dir / "other_name.ogg") == sib_a
+    np.save(sib_dir / "track_b.chroma.npy", np.zeros((12, 8), dtype=np.float32))
+    assert mls.resolve_chroma_path(sib_dir / "other_name.ogg") is None
+
+    # Corrupt sidecar and wrong-shape sidecar fall through cleanly to None (missing audio).
+    bad_dir = tmp_path / "bad_chroma"
+    bad_dir.mkdir()
+    bad_audio = bad_dir / "song.ogg"
+    bad_sidecar = bad_dir / "song.chroma.npy"
+    bad_sidecar.write_bytes(b"not-a-valid-npy")
+    assert mls.resolve_song_chroma(bad_audio) is None
+    np.save(bad_sidecar, np.zeros((4, 8), dtype=np.float32))
+    assert mls.resolve_song_chroma(bad_audio) is None
+
+    # n_steps == 2 takes the len <= 2 branch in compute_chroma_contour_sim_features.
+    chroma = np.ones((12, 40), dtype=np.float32)
+    out2 = mls.compute_chroma_contour_sim_features(
+        chroma, np.array([0.05, 0.25], dtype=np.float64)
+    )
+    assert out2.shape == (2, constants.CHROMA_CONTOUR_SIM_DIM)
+    assert np.all(out2[:, 2] == 0.0)

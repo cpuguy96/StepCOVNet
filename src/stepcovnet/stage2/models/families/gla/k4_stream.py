@@ -369,28 +369,9 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                     max_distance=int(first_cross.max_distance),  # type: ignore[arg-type]
                 )
 
-        shared_inter_tril: torch.Tensor | None = None
-        gla_chunk_ref: int | None = None
-        if seq_len > 0:
-            for block in self.layers:
-                if isinstance(block.mixer, layers.ChunkedGatedLinearAttention):
-                    gla_chunk_ref = block.mixer.chunk_size
-                    n_chunks = (seq_len + gla_chunk_ref - 1) // gla_chunk_ref
-                    shared_inter_tril = self._get_inter_tril(n_chunks, h.device)
-                    break
-
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         for li, block in enumerate(self.layers):
-            if (
-                shared_inter_tril is not None
-                and isinstance(block.mixer, layers.ChunkedGatedLinearAttention)
-                and block.mixer.chunk_size == gla_chunk_ref
-            ):
-                h = block(
-                    h, aux_cond, valid_mask=valid_mask, inter_tril=shared_inter_tril
-                )
-            else:
-                h = block(h, aux_cond, valid_mask=valid_mask)
+            h = block(h, aux_cond, valid_mask=valid_mask)
             cross_idx = self._layer_to_cross_idx.get(li)
             if cross_idx is not None and audio_kv is not None:
                 h = self.cross_layers[cross_idx](

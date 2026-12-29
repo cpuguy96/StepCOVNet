@@ -784,6 +784,8 @@ def precompute_selection_aux(
                     # Pass 1: read base pooled mmap strictly sequentially in chart
                     # order (matching .pooled.npy disk layout) to avoid random
                     # page-fault thrashing across multi-GB caches.
+                    last_oob_song_key: str | None = None
+                    last_oob_song_aud: np.ndarray | None = None
                     for chart in charts:
                         pooled_entry = chart._ddcl_mert_pooled_cache
                         assert pooled_entry is not None
@@ -812,7 +814,10 @@ def precompute_selection_aux(
                                 or int(center_idx.min()) < 0
                                 or int(center_idx.max()) + r_cfg >= n_frames
                             ):
-                                song_aud = chart.load_song_audio()
+                                if chart.song_key != last_oob_song_key:
+                                    last_oob_song_aud = chart.load_song_audio()
+                                    last_oob_song_key = chart.song_key
+                                song_aud = last_oob_song_aud
                                 if song_aud is not None and song_aud.shape[0] > 0:
                                     oob = (center_idx < 0) | (
                                         center_idx + r_cfg >= int(song_aud.shape[0])
@@ -832,6 +837,7 @@ def precompute_selection_aux(
                         chart._local_audio_sim_cache = (r_cfg, lsim)
                         if not need_pooled:
                             chart._ddcl_mert_pooled_cache = None
+                    last_oob_song_aud = None
                 if derive_drum:
                     # Pass 2: group charts by stems48_44k source so each song's
                     # stem array is loaded once instead of once per difficulty.

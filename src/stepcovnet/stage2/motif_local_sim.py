@@ -6,6 +6,7 @@ import os
 import pathlib
 
 import numpy as np
+from scipy import signal
 
 from stepcovnet.stage2 import constants
 
@@ -187,12 +188,14 @@ def compute_local_audio_sim_features(
     l2_z[1:] = _clipped_zscore(l2_diff)
 
     sim_ema = np.zeros((n_steps,), dtype=np.float32)
-    ema_val = 0.0
-    for i in range(1, n_steps):
-        ema_val = _LOCAL_SIM_EMA_DECAY * ema_val + _LOCAL_SIM_EMA_ALPHA * float(
-            cos1_z[i]
-        )
-        sim_ema[i] = ema_val
+    sim_ema[1:] = np.asarray(
+        signal.lfilter(
+            [_LOCAL_SIM_EMA_ALPHA],
+            [1.0, -_LOCAL_SIM_EMA_DECAY],
+            cos1_z[1:].astype(np.float64),
+        ),
+        dtype=np.float32,
+    )
 
     out[:, 0] = cos1_z
     out[:, 1] = cos1
@@ -253,11 +256,7 @@ def compute_drum_local_sim_features(
         int(stems48_44k.shape[2]),
     )
     cols = _DRUM_FULLBAND_COLS if n_ch >= 36 else _DRUM_BASE_COLS
-    drum_flat = np.asarray(stems48_44k[:, :, cols], dtype=np.float32).reshape(
-        n_beats * n_sl, len(cols)
-    )
-    drum_flat = np.where(np.isfinite(drum_flat), drum_flat, 0.0)
-    total_slots = int(drum_flat.shape[0])
+    total_slots = n_beats * n_sl
     scale_slots = float(
         slots_per_beat if (slots_per_beat is not None and slots_per_beat > 0) else n_sl
     )
@@ -267,7 +266,12 @@ def compute_drum_local_sim_features(
     ).astype(np.int64)
     offs = np.arange(-_DRUM_POOL_PRE_SLOTS, _DRUM_POOL_POST_SLOTS + 1, dtype=np.int64)
     pool_idx = np.clip(centers[:, None] + offs[None, :], 0, total_slots - 1)
-    drum_vec = drum_flat[pool_idx].mean(axis=1)  # (N, C_drum)
+    beat_idx, slot_idx = np.divmod(pool_idx, n_sl)
+    # Gather only pooled onset slots before float32 cast & finite sanitization
+    # so we never copy/convert the full song's stems48_44k tensor per chart.
+    sampled = np.asarray(stems48_44k[beat_idx, slot_idx][..., cols], dtype=np.float32)
+    sampled = np.where(np.isfinite(sampled), sampled, 0.0)
+    drum_vec = sampled.mean(axis=1)  # (N, C_drum)
 
     norms = np.linalg.norm(drum_vec, axis=-1)
     safe_norms = np.maximum(norms, _NORM_EPS)
@@ -289,12 +293,14 @@ def compute_drum_local_sim_features(
     energy_z = _clipped_zscore(norms)
 
     sim_ema = np.zeros((n_steps,), dtype=np.float32)
-    ema_val = 0.0
-    for i in range(1, n_steps):
-        ema_val = _LOCAL_SIM_EMA_DECAY * ema_val + _LOCAL_SIM_EMA_ALPHA * float(
-            cos1_z[i]
-        )
-        sim_ema[i] = ema_val
+    sim_ema[1:] = np.asarray(
+        signal.lfilter(
+            [_LOCAL_SIM_EMA_ALPHA],
+            [1.0, -_LOCAL_SIM_EMA_DECAY],
+            cos1_z[1:].astype(np.float64),
+        ),
+        dtype=np.float32,
+    )
 
     out[:, 0] = cos1_z
     out[:, 1] = cos1
@@ -493,31 +499,18 @@ def compute_chroma_contour_sim_features(
     half_bins = _CHROMA_BINS // 2
     signed_dp = np.where(raw_diff > half_bins, raw_diff - _CHROMA_BINS, raw_diff)
     dt_sec = np.diff(safe_t)
+    dt_ok = pair1_ok & (dt_sec > _CHROMA_MIN_DT_SEC) & (dt_sec <= _CHROMA_MAX_DT_SEC)
+    cur_sign = np.where(dt_ok, np.sign(signed_dp).astype(np.int8), np.int8(0))
+    n_diff = n_steps - 1
+    idx = np.arange(n_diff, dtype=np.int64)
+    same_as_prev = np.zeros(n_diff, dtype=bool)
+    same_as_prev[1:] = (cur_sign[1:] != 0) & (cur_sign[1:] == cur_sign[:-1])
+    run_start = np.maximum.accumulate(np.where(~same_as_prev, idx, 0))
+    run_len = np.where(cur_sign != 0, idx - run_start + 1, 0)
     mono_run = np.zeros((n_steps,), dtype=np.float32)
-    prev_sign = 0
-    run_len = 0
-    for i in range(1, n_steps):
-        dt_i = float(dt_sec[i - 1])
-        if (
-            not bool(pair1_ok[i - 1])
-            or dt_i <= _CHROMA_MIN_DT_SEC
-            or dt_i > _CHROMA_MAX_DT_SEC
-        ):
-            prev_sign = 0
-            run_len = 0
-            continue
-        s_dp = int(signed_dp[i - 1])
-        cur_sign = 1 if s_dp > 0 else (-1 if s_dp < 0 else 0)
-        if cur_sign != 0 and cur_sign == prev_sign:
-            run_len += 1
-        elif cur_sign != 0:
-            run_len = 1
-        else:
-            run_len = 0
-        prev_sign = cur_sign
-        mono_run[i] = float(min(run_len, _CHROMA_MONO_RUN_CAP)) / float(
-            _CHROMA_MONO_RUN_CAP
-        )
+    mono_run[1:] = np.minimum(run_len, _CHROMA_MONO_RUN_CAP).astype(np.float32) / float(
+        _CHROMA_MONO_RUN_CAP
+    )
 
     out[:, 0] = cos1_z
     out[:, 1] = cos1
