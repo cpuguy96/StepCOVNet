@@ -223,7 +223,7 @@ if [[ "$DECIMATE_SSL" -gt 1 && "$ATTACH_ONLY" == "0" ]]; then
         echo "ERROR: --decimate-ssl > 1 requires split '<root>__<feature>' archives (monolithic '$_dec_ds' may contain undecimated SSL files)." >&2
         exit 2
       fi
-      if [[ ( "$_dec_ds_l" == *__muq* && "$_dec_ds_l" != *__muq ) || ( "$_dec_ds_l" == *__omar_rq* && "$_dec_ds_l" != *__omar_rq ) ]]; then
+      if [[ ( "$_dec_ds_l" == *__muq* && "$_dec_ds" != *__muq ) || ( "$_dec_ds_l" == *__omar_rq* && "$_dec_ds" != *__omar_rq ) ]]; then
         echo "ERROR: --decimate-ssl > 1 only decimates canonical '*__muq' and '*__omar_rq' archives (got '$_dec_ds')." >&2
         exit 2
       fi
@@ -1429,8 +1429,8 @@ if _check_data_dir.is_dir():
                 raise SystemExit(2)
             if (
                 "__mert" in _nm_l
-                or ("__muq" in _nm_l and not _nm_l.endswith("__muq"))
-                or ("__omar_rq" in _nm_l and not _nm_l.endswith("__omar_rq"))
+                or ("__muq" in _nm_l and not _nm.endswith("__muq"))
+                or ("__omar_rq" in _nm_l and not _nm.endswith("__omar_rq"))
             ):
                 print(
                     f"[remote] ERROR: On-disk archive '{_nm}' is incompatible with "

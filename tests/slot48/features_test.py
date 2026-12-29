@@ -295,6 +295,27 @@ def test_beats_to_multi_ssl_tensor_stride_linear_interp_and_validation(
     np.testing.assert_array_equal(out_3d[0, 0], np.zeros((2, 4), dtype=np.float32))
     np.testing.assert_array_equal(out_3d[1, -1], np.zeros((2, 4), dtype=np.float32))
 
+    # Over-budget memmap fallback (max_copy_bytes=1) for stride=1 and stride=2 + exact knot inf guard.
+    idxs = np.array([0, 1, 2, 4], dtype=np.int64)
+    dst_s1 = np.empty((4, 2), dtype=np.float16)
+    features._gather_ssl_stream_into(p_mm, idxs, dst_s1, eff_stride=1, max_copy_bytes=1)
+    np.testing.assert_array_equal(dst_s1, p_mm[idxs])
+    dst_s2 = np.empty((4, 2), dtype=np.float16)
+    features._gather_ssl_stream_into(p_mm, idxs, dst_s2, eff_stride=2, max_copy_bytes=1)
+    np.testing.assert_allclose(dst_s2[0], p_mm[0], atol=1e-3)
+    inf_arr = np.array([[1.0, 2.0], [np.inf, -np.inf]], dtype=np.float32)
+    dst_inf = np.empty((1, 2), dtype=np.float32)
+    features._gather_ssl_stream_into(
+        inf_arr, np.array([0], dtype=np.int64), dst_inf, eff_stride=2
+    )
+    np.testing.assert_array_equal(dst_inf, np.array([[1.0, 2.0]], dtype=np.float32))
+    # All-non-zero interpolation weights (odd 100 Hz indices only) hits fast all-interp path.
+    dst_odd = np.empty((2, 2), dtype=np.float32)
+    features._gather_ssl_stream_into(
+        prim_100[::2], np.array([1, 3], dtype=np.int64), dst_odd, eff_stride=2
+    )
+    np.testing.assert_allclose(dst_odd, prim_100[[1, 3]], atol=1e-4)
+
     # Validation errors on bad env/explicit stride (including bool/float) + np.integer support.
     dec_np_int = features.beats_to_dual_ssl_tensor(
         prim_100[::2],

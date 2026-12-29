@@ -423,6 +423,62 @@ def _safe_pearson(preds: list[float], targets: list[float]) -> float:
     return float(np.corrcoef(a, b)[0, 1])
 
 
+def _build_eval_groups(
+    pool: kpf.Stage2AChartPool,
+    *,
+    eval_batch_size: int,
+    max_batched_len: int,
+    vram_gib: float | None,
+) -> list[list[int]]:
+    """Group evaluation chart indices by length within the VRAM attention-mask budget.
+
+    Args:
+        pool: Stage-2A chart pool to evaluate.
+        eval_batch_size: Requested maximum charts per eval batch.
+        max_batched_len: Charts longer than this are evaluated singly.
+        vram_gib: Total CUDA device memory in GiB (or ``None`` on CPU).
+
+    Returns:
+        List of index groups whose ``B * T^2`` fits within device VRAM.
+    """
+    eff_bs = max(1, int(eval_batch_size))
+    max_len_b = max(1, int(max_batched_len))
+    n_charts = len(pool.charts)
+    if eff_bs == 1 or n_charts <= 1:
+        return [[i] for i in range(n_charts)]
+    short_idxs = sorted(
+        (i for i in range(n_charts) if pool.charts[i].length <= max_len_b),
+        key=lambda i: pool.charts[i].length,
+    )
+    long_idxs = [i for i in range(n_charts) if pool.charts[i].length > max_len_b]
+    eval_groups: list[list[int]] = []
+    cursor = 0
+    while cursor < len(short_idxs):
+        first_len = pool.charts[short_idxs[cursor]].length
+        chunk_bs = _resolve_eval_chunk_bs(eff_bs, first_len, vram_gib)
+        grp = short_idxs[cursor : cursor + chunk_bs]
+        if vram_gib is not None and len(grp) > 1:
+            while len(grp) > 1:
+                grp_max = pool.charts[grp[-1]].length
+                cap = _resolve_eval_chunk_bs(eff_bs, grp_max, vram_gib)
+                if len(grp) <= cap:
+                    break
+                grp.pop()
+        eval_groups.append(grp)
+        cursor += len(grp)
+    eval_groups.extend([[i] for i in long_idxs])
+    return eval_groups
+
+
+def _query_cuda_vram_gib(device: torch.device) -> float | None:
+    """Return total CUDA device memory in GiB, or ``None`` for non-CUDA devices."""
+    if device.type == "cuda" and torch.cuda.is_available():
+        return float(torch.cuda.get_device_properties(device).total_memory) / float(
+            1024**3
+        )
+    return None
+
+
 @torch.no_grad()
 def evaluate_pool(
     model: nn.Module,
@@ -469,38 +525,13 @@ def evaluate_pool(
     cr_pred_hs: dict[str, list[float]] = {}
     cr_gt_hs: dict[str, list[float]] = {}
 
-    eff_bs = max(1, int(eval_batch_size))
-    max_len_b = max(1, int(max_batched_len))
-    vram_gib: float | None = None
-    if device.type == "cuda" and torch.cuda.is_available():
-        vram_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(
-            1024**3
-        )
-    n_charts = len(pool.charts)
-    if eff_bs == 1 or n_charts <= 1:
-        eval_groups: list[list[int]] = [[i] for i in range(n_charts)]
-    else:
-        short_idxs = sorted(
-            (i for i in range(n_charts) if pool.charts[i].length <= max_len_b),
-            key=lambda i: pool.charts[i].length,
-        )
-        long_idxs = [i for i in range(n_charts) if pool.charts[i].length > max_len_b]
-        eval_groups = []
-        cursor = 0
-        while cursor < len(short_idxs):
-            first_len = pool.charts[short_idxs[cursor]].length
-            chunk_bs = _resolve_eval_chunk_bs(eff_bs, first_len, vram_gib)
-            grp = short_idxs[cursor : cursor + chunk_bs]
-            if vram_gib is not None and len(grp) > 1:
-                while len(grp) > 1:
-                    grp_max = pool.charts[grp[-1]].length
-                    cap = _resolve_eval_chunk_bs(eff_bs, grp_max, vram_gib)
-                    if len(grp) <= cap:
-                        break
-                    grp = grp[:cap]
-            eval_groups.append(grp)
-            cursor += len(grp)
-        eval_groups.extend([[i] for i in long_idxs])
+    vram_gib = _query_cuda_vram_gib(device)
+    eval_groups = _build_eval_groups(
+        pool,
+        eval_batch_size=eval_batch_size,
+        max_batched_len=max_batched_len,
+        vram_gib=vram_gib,
+    )
 
     r_dim = int(pool.rhythm.shape[1])
     for group in eval_groups:
@@ -1287,12 +1318,11 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         flush=True,
     )
     if args.compile and device.type == "cuda" and not pool_preloaded:
-        inductor_cfg = getattr(getattr(torch, "_inductor", None), "config", None)
-        if inductor_cfg is not None and hasattr(inductor_cfg, "compile_threads"):
-            inductor_cfg.compile_threads = min(
-                _CONSTRAINED_RAM_COMPILE_THREADS,
-                max(1, int(os.cpu_count() or 1)),
-            )
+        inductor_cfg: Any = torch._inductor
+        inductor_cfg.config.compile_threads = min(
+            _CONSTRAINED_RAM_COMPILE_THREADS,
+            max(1, int(os.cpu_count() or 1)),
+        )
     train_step_model: Any = (
         torch.compile(model, dynamic=True)
         if (args.compile and device.type == "cuda")

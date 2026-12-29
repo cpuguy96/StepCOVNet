@@ -544,10 +544,13 @@ class PerfInvariantsTest(unittest.TestCase):
 
         eval_src = inspect.getsource(s2a_cli.evaluate_pool)
         self.assertIn("eval_batch_size", eval_src)
-        self.assertIn("_resolve_eval_chunk_bs", eval_src)
+        self.assertIn("_build_eval_groups", eval_src)
         self.assertIn("_read_muq_slice", eval_src)
         self.assertIn(
             "feat_dtype = amp_dtype if rhythm.is_cuda else rhythm.dtype", eval_src
+        )
+        self.assertIn(
+            "_resolve_eval_chunk_bs", inspect.getsource(s2a_cli._build_eval_groups)
         )
 
         main_src = inspect.getsource(s2a_cli.main)

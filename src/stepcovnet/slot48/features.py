@@ -62,6 +62,7 @@ def _gather_ssl_stream_into(
     *,
     eff_stride: int,
     chunk: int = 1024,
+    max_copy_bytes: int = 256 * 1024 * 1024,
 ) -> None:
     """Gather (and optionally linearly interpolate) a 2D/3D SSL stream into ``dest_flat``.
 
@@ -77,19 +78,20 @@ def _gather_ssl_stream_into(
         dest_flat: Pre-allocated destination view ``(N, ...)``.
         eff_stride: Positive integer decimation stride relative to 100 Hz.
         chunk: Maximum number of rows gathered per chunk.
+        max_copy_bytes: Maximum contiguous memmap span copied into RAM at once.
     """
     n_mert_frames = int(arr.shape[0])
     if n_mert_frames == 0:
         dest_flat.fill(0)
         return
-    max_copy_bytes = 256 * 1024 * 1024
+    row_bytes = int(arr.nbytes) // n_mert_frames
     if eff_stride == 1:
         valid = (flat_frame_idxs >= 0) & (flat_frame_idxs < n_mert_frames)
         clipped = np.clip(flat_frame_idxs, 0, n_mert_frames - 1)
         if isinstance(arr, np.memmap) and clipped.size > 0:
             lo = int(clipped.min())
             hi = int(clipped.max())
-            span_bytes = (hi - lo + 1) * int(arr.strides[0])
+            span_bytes = (hi - lo + 1) * row_bytes
             if span_bytes <= max_copy_bytes:
                 # Materialize the bounded [lo:hi+1] memmap span once into RAM so
                 # Linux performs linear readahead without huge 3D RSS spikes.
@@ -122,7 +124,7 @@ def _gather_ssl_stream_into(
     if isinstance(arr, np.memmap) and i0.size > 0:
         lo = int(i0.min())
         hi = int(i1.max())
-        span_bytes = (hi - lo + 1) * int(arr.strides[0])
+        span_bytes = (hi - lo + 1) * row_bytes
         if span_bytes <= max_copy_bytes:
             src_arr = np.array(arr[lo : hi + 1], copy=True)
             g0 = i0 - lo
@@ -139,8 +141,17 @@ def _gather_ssl_stream_into(
         e_i = min(g0.size, s_i + chunk)
         w_c = w[s_i:e_i].reshape(w_shape)
         s0 = src_arr[g0[s_i:e_i]].astype(np.float32)
-        s1 = src_arr[g1[s_i:e_i]].astype(np.float32)
-        interp = np.where(w_c == 0.0, s0, s0 * (1.0 - w_c) + s1 * w_c)
+        nz = (w_c != 0.0).reshape(-1)
+        if bool(nz.all()):
+            s1 = src_arr[g1[s_i:e_i]].astype(np.float32)
+            interp = s0 * (1.0 - w_c) + s1 * w_c
+        else:
+            interp = s0
+            if bool(nz.any()):
+                s1_nz = src_arr[g1[s_i:e_i][nz]].astype(np.float32)
+                w_nz = w_c[nz]
+                interp = s0.copy()
+                interp[nz] = s0[nz] * (1.0 - w_nz) + s1_nz * w_nz
         np.copyto(dest_flat[s_i:e_i], interp, casting="unsafe")
     if not bool(valid.all()):
         dest_flat[~valid] = 0

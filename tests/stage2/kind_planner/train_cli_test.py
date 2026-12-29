@@ -1966,3 +1966,51 @@ def test_stage2a_perf_helpers_song_sharding_and_batched_eval_parity(
     assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 1024, 15.0) == 8
     assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 4096, 24.0) == 2
     assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 2048, 24.0) == 8
+
+    # _build_eval_groups shrinks a mixed-length chunk when tail length exceeds VRAM budget.
+    mixed_pool = _write_tiny_pool(tmp_path / "mixed_grp_pool", n_charts=4, length=1)
+    mixed_pool.charts = [
+        kpf.ChartMeta(
+            offset=0, length=400, audio_path="a.ogg", difficulty="e", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=0, length=500, audio_path="b.ogg", difficulty="e", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=0, length=1200, audio_path="c.ogg", difficulty="e", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=0, length=1400, audio_path="d.ogg", difficulty="e", suite="allpad"
+        ),
+    ]
+    grps_8g = kind_planner_train_cli._build_eval_groups(
+        mixed_pool, eval_batch_size=4, max_batched_len=4096, vram_gib=8.0
+    )
+    assert grps_8g == [[0, 1], [2], [3]]
+    # Also exercise shrinking all the way down to len(grp) == 1.
+    mixed_pool.charts = [
+        kpf.ChartMeta(
+            offset=0, length=500, audio_path="a.ogg", difficulty="e", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=0, length=1500, audio_path="b.ogg", difficulty="e", suite="allpad"
+        ),
+    ]
+    assert kind_planner_train_cli._build_eval_groups(
+        mixed_pool, eval_batch_size=2, max_batched_len=4096, vram_gib=8.0
+    ) == [[0], [1]]
+    assert kind_planner_train_cli._query_cuda_vram_gib(torch.device("cpu")) is None
+    import types
+
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "get_device_properties",
+            return_value=types.SimpleNamespace(total_memory=8 * (1024**3)),
+            autospec=True,
+        ),
+    ):
+        assert (
+            kind_planner_train_cli._query_cuda_vram_gib(torch.device("cuda", 0)) == 8.0
+        )
