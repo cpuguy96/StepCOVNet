@@ -104,10 +104,14 @@ describe("pendingJobStore", () => {
     await env.pending.save(record);
     expect(await env.pending.load()).toEqual(record);
 
+    let savingCalledBeforeMove = false;
     const saved = await resumePendingJob(record, {
       store: env.library,
       pending: env.pending,
       sleepFn: async () => {},
+      onSaving: () => {
+        savingCalledBeforeMove = env.moveCalls.length === 0;
+      },
       cloud: {
         fetchImpl: (async () =>
           new Response(
@@ -122,6 +126,7 @@ describe("pendingJobStore", () => {
       },
     });
 
+    expect(savingCalledBeforeMove).toBe(true);
     expect(saved.title).toBe("Resume Track");
     expect(saved.bpm).toBe(150);
     expect(env.readBinaryCalls).toEqual([]);

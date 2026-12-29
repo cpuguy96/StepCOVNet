@@ -16,7 +16,12 @@ import {
 import { formatBytes } from "../services/audioValidate";
 import type { PendingJobRecord } from "../types/song";
 
-export type GeneratePhase = "idle" | "picking" | "uploading" | "generating";
+export type GeneratePhase =
+  | "idle"
+  | "picking"
+  | "uploading"
+  | "generating"
+  | "saving";
 
 export interface GenerateScreenProps {
   phase: GeneratePhase;
@@ -40,28 +45,21 @@ export interface GenerateScreenProps {
 
 const PIPELINE_STAGES = [
   "Uploading audio",
-  "Beat & stem analysis",
-  "Generating 5 charts & jacket",
+  "Generating 5 charts on cloud GPU",
   "Saving offline",
 ] as const;
 
-function computePipelineProgress(
-  phase: GeneratePhase,
-  elapsedSec: number,
-): { activeIndex: number; pct: number } {
+export function resolvePipelineState(phase: GeneratePhase): {
+  activeIndex: number;
+  indeterminate: boolean;
+} {
   if (phase === "uploading") {
-    return { activeIndex: 0, pct: Math.min(22, 10 + elapsedSec * 3) };
+    return { activeIndex: 0, indeterminate: true };
   }
-  if (elapsedSec < 8) {
-    return { activeIndex: 1, pct: Math.min(48, 25 + elapsedSec * 2.8) };
+  if (phase === "saving") {
+    return { activeIndex: 2, indeterminate: false };
   }
-  if (elapsedSec < 22) {
-    return { activeIndex: 2, pct: Math.min(82, 48 + (elapsedSec - 8) * 2.4) };
-  }
-  return {
-    activeIndex: 3,
-    pct: Math.min(94, 82 + (elapsedSec - 22) * 0.6),
-  };
+  return { activeIndex: 1, indeterminate: true };
 }
 
 export function GenerateScreen({
@@ -83,7 +81,8 @@ export function GenerateScreen({
   onResumePending,
   onDiscardPending,
 }: GenerateScreenProps) {
-  const busy = phase === "uploading" || phase === "generating";
+  const busy =
+    phase === "uploading" || phase === "generating" || phase === "saving";
 
   // Managed preview Audio element & blob URL (cleanly revoked on clear/unmount)
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -188,7 +187,11 @@ export function GenerateScreen({
     }
   };
 
-  const pipeline = computePipelineProgress(phase, elapsedSec);
+  const pipeline = resolvePipelineState(phase);
+  const effectiveHint =
+    phase === "generating" && elapsedSec >= 25
+      ? "Still running on cloud GPU (cold starts can take ~60-90s)."
+      : statusHint;
   const safeDuration = Math.max(
     previewDuration,
     selectedAudio?.durationSec ?? 0,
@@ -344,28 +347,36 @@ export function GenerateScreen({
             </div>
 
             {/* Cover art picker tile */}
-            <div className="flex items-center gap-3 rounded-xl bg-[#070A10] border border-white/[0.08] p-2.5">
-              <div className="w-16 h-16 rounded-lg overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0 flex items-center justify-center text-[#38BDF8]">
-                {customCover?.previewUrl ? (
-                  <img
-                    src={customCover.previewUrl}
-                    alt=""
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <ImageIcon />
-                )}
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
-                  {customCover ? customCover.filename : "Auto cover art"}
+            <div className="flex items-center gap-2.5 rounded-xl bg-[#070A10] border border-white/[0.08] p-2.5">
+              <button
+                type="button"
+                disabled={pickingCover}
+                onClick={() => void handlePickCover()}
+                aria-label={customCover ? "Change custom cover image" : "Choose custom cover image"}
+                className="min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer disabled:opacity-50"
+              >
+                <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0 flex items-center justify-center text-[#38BDF8]">
+                  {customCover?.previewUrl ? (
+                    <img
+                      src={customCover.previewUrl}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon />
+                  )}
                 </div>
-                <div className="text-[12px] text-[#94A3B8]">
-                  {customCover
-                    ? "Custom cover selected"
-                    : "Optional — choose your own photo"}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
+                    {customCover ? customCover.filename : "Auto cover art"}
+                  </div>
+                  <div className="text-[12px] text-[#94A3B8] truncate">
+                    {customCover
+                      ? "Custom cover selected"
+                      : "Optional custom cover"}
+                  </div>
                 </div>
-              </div>
+              </button>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
@@ -417,7 +428,7 @@ export function GenerateScreen({
           </div>
         )}
 
-        {/* Active 4-stage generation pipeline with ONE continuous progress bar */}
+        {/* Honest 3-step live pipeline (no fake timer checkmarks or stalled percentages) */}
         {busy && (
           <div className="space-y-4 pt-1" role="status" aria-live="polite">
             <div className="flex items-center justify-between gap-2 text-[14px]">
@@ -431,16 +442,17 @@ export function GenerateScreen({
 
             <div
               role="progressbar"
-              aria-label="Chart generation progress"
+              aria-label="Chart generation in progress"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={Math.round(pipeline.pct)}
-              className="h-1.5 w-full rounded-full bg-white/[0.1] overflow-hidden"
+              {...(pipeline.indeterminate ? {} : { "aria-valuenow": 100 })}
+              className="relative h-1.5 w-full rounded-full bg-white/[0.1] overflow-hidden"
             >
-              <div
-                className="h-full rounded-full bg-[#38BDF8] transition-[width] duration-700 ease-out"
-                style={{ width: `${pipeline.pct}%` }}
-              />
+              {pipeline.indeterminate ? (
+                <div className="sc-progress-indeterminate absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-[#2563EB] via-[#38BDF8] to-[#7DD3FC]" />
+              ) : (
+                <div className="h-full w-full rounded-full bg-[#34D399] transition-[width] duration-300 ease-out" />
+              )}
             </div>
 
             <ol className="space-y-2.5 pt-1">
@@ -476,7 +488,7 @@ export function GenerateScreen({
             </ol>
 
             <p className="text-[12px] text-[#94A3B8] leading-relaxed">
-              {statusHint} Screen stays awake while generating and resumes automatically if you switch apps.
+              {effectiveHint} Screen stays awake while generating and resumes automatically if you switch apps.
             </p>
           </div>
         )}

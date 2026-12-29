@@ -192,6 +192,22 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("fixed inset-0");
     expect(html).not.toContain("uppercase");
+
+    const easyPrepHtml = renderToStaticMarkup(
+      createElement(SongPrepSheet, {
+        song: SAMPLE_SONGS[1],
+        personalBests: {},
+        defaultScrollSpeed: 1.0,
+        defaultScrollDirection: "down",
+        initialDifficulty: "Easy",
+        onBack: () => {},
+        onPlay: () => {},
+      }),
+    );
+    expect(easyPrepHtml).toContain('aria-pressed="true"');
+    expect(easyPrepHtml).toMatch(
+      /aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*?Easy/,
+    );
   });
 
   it("renders SongEditSheet for user song with cover picker, 16px inputs, offset tuner, and actions", () => {
@@ -270,7 +286,9 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Get ready");
     expect(html).toContain("sc-countdown-pop");
     expect(html).toContain(">3<");
-    expect(html).toContain("100.0%");
+    expect(html).toMatch(/text-\[#94A3B8\][^>]*>--\.-%/);
+    expect(html).toContain("--.-%");
+    expect(html).not.toContain("100.0%");
     expect(html).toContain("Ready");
     expect(html).toContain("sc-safe-top-bar");
     expect(html).toContain('role="progressbar"');
@@ -299,6 +317,25 @@ describe("mobile screen smoke renders", () => {
     expect(easyHtml).toContain("Easy Lv 3");
     expect(easyHtml).toContain("#22C55E");
     expect(easyHtml).not.toContain("#FF3B5C");
+
+    const autoHtml = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Hard",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: true,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(autoHtml).toContain("Autoplay");
+    expect(autoHtml).toContain(">Auto<");
+    expect(autoHtml).not.toContain("--.-%");
   });
 
   it("computes crisp 3-2-1 countdown steps for start and resume countdowns", () => {
@@ -364,6 +401,7 @@ describe("mobile screen smoke renders", () => {
         autoplay: false,
         isNewBest: true,
         onPlayAgain: () => {},
+        onOpenSongSetup: () => {},
         onExportSm: () => {},
         onExitLibrary: () => {},
       }),
@@ -380,8 +418,11 @@ describe("mobile screen smoke renders", () => {
     // Regression guard: ending screen must never expose a one-tap global calibration mutator
     expect(html).not.toMatch(/calibrat|apply/i);
     expect(html).toContain("Play Again");
-    expect(html).toContain("Export .sm");
+    expect(html).toContain("Song Setup");
+    expect(html).toContain("Export");
     expect(html).toContain("Library");
+    expect(html).toContain("my-auto");
+    expect(html).not.toContain("<footer");
   });
 
   it("keeps PlayResultsView free of calibration buttons even on large negative meanOffsetMs", () => {
@@ -457,12 +498,15 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Song Title");
     expect(html).toContain("Artist (optional)");
     expect(html).toContain("Auto cover art");
-    expect(html).toContain("Optional — choose your own photo");
+    expect(html).toContain("Optional custom cover");
+    expect(html).toContain('aria-label="Choose custom cover image"');
+    expect(html).not.toContain("—");
     expect(html).not.toContain("pt-safe-top");
     expect(html).toContain("Generate Chart");
   });
 
-  it("renders GenerateScreen 4-stage pipeline with a single continuous progressbar", () => {
+  it("renders GenerateScreen honest 3-step live pipeline with indeterminate bar and no fake timer completion", () => {
+    // Even at 56s elapsed while cloud GPU is still running, never falsely complete step 2 or show a fake percentage.
     const html = renderToStaticMarkup(
       createElement(GenerateScreen, {
         phase: "generating",
@@ -470,7 +514,7 @@ describe("mobile screen smoke renders", () => {
         customTitle: "Midnight Run",
         customArtist: "",
         customCover: null,
-        elapsedSec: 12,
+        elapsedSec: 56,
         statusHint: "Working on charts.",
         errorMsg: null,
         pendingJob: null,
@@ -485,10 +529,37 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain("Uploading audio");
-    expect(html).toContain("Beat &amp; stem analysis");
-    expect(html).toContain("Generating 5 charts &amp; jacket");
+    expect(html).toContain("Generating 5 charts on cloud GPU");
     expect(html).toContain("Saving offline");
+    expect(html).toContain("sc-progress-indeterminate");
+    expect(html).not.toContain("aria-valuenow");
+    expect(html).toContain("cold starts can take ~60-90s");
     expect(html.match(/role="progressbar"/g)?.length).toBe(1);
+
+    // Only once real saving begins should the bar fill deterministically to 100%
+    const savingHtml = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "saving",
+        selectedAudio: null,
+        customTitle: "Midnight Run",
+        customArtist: "",
+        customCover: null,
+        elapsedSec: 58,
+        statusHint: "Saving your 5 charts and cover art for offline play.",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(savingHtml).not.toContain("sc-progress-indeterminate");
+    expect(savingHtml).toContain('aria-valuenow="100"');
   });
 
   it("renders GenerateScreen with pending-job resume banner and quota/privacy copy", () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
+import { type DifficultyName } from "@chart/SmParser";
 import { type FinishResultMeta } from "@chart/chartConstants";
 import type { GameSummary } from "@chart/GameEngine";
 import { BottomNav } from "./components/BottomNav";
@@ -65,6 +66,8 @@ export default function App() {
   const [storageBytes, setStorageBytes] = useState<number>(0);
   const [loadingLibrary, setLoadingLibrary] = useState<boolean>(true);
   const [prepSong, setPrepSong] = useState<LibrarySong | null>(null);
+  const [prepInitialDifficulty, setPrepInitialDifficulty] =
+    useState<DifficultyName | undefined>(undefined);
   const [editSong, setEditSong] = useState<LibrarySong | null>(null);
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [activePlay, setActivePlay] = useState<ActivePlaySession | null>(null);
@@ -79,7 +82,7 @@ export default function App() {
   const [customCover, setCustomCover] = useState<PickedCoverImage | null>(null);
   const [genElapsedSec, setGenElapsedSec] = useState<number>(0);
   const [genStatusHint, setGenStatusHint] = useState<string>(
-    "Usually 15-30s (up to ~1 min if waking up the cloud GPU).",
+    "Usually 20-45s (up to ~90s if waking a cold cloud GPU).",
   );
   const [genError, setGenError] = useState<string | null>(null);
   const [pendingJob, setPendingJob] = useState<PendingJobRecord | null>(null);
@@ -152,8 +155,12 @@ export default function App() {
   }, [refreshLibrary]);
 
   // Elapsed timer while generating
+  const isGeneratingBusy =
+    genPhase === "uploading" ||
+    genPhase === "generating" ||
+    genPhase === "saving";
   useEffect(() => {
-    if (genPhase !== "uploading" && genPhase !== "generating") {
+    if (!isGeneratingBusy) {
       setGenElapsedSec(0);
       return;
     }
@@ -165,9 +172,6 @@ export default function App() {
     const id = window.setInterval(() => {
       const sec = Math.max(0, Math.floor((Date.now() - started) / 1000));
       setGenElapsedSec(sec);
-      if (sec >= 25) {
-        setGenStatusHint("Finishing 4-panel chart generation on cloud GPU.");
-      }
     }, 1000);
     return () => {
       window.clearInterval(id);
@@ -175,7 +179,7 @@ export default function App() {
         void KeepAwake.allowSleep().catch(() => undefined);
       }
     };
-  }, [genPhase, isNative]);
+  }, [isGeneratingBusy, isNative]);
 
   const runResume = useCallback(
     async (record: PendingJobRecord) => {
@@ -183,9 +187,14 @@ export default function App() {
       resumingRef.current = true;
       setGenPhase("generating");
       setGenError(null);
-      setGenStatusHint("Checking your chart job status.");
+      setGenStatusHint("Usually 20-45s (up to ~90s if waking a cold cloud GPU).");
       try {
-        const savedMeta = await resumePendingJob(record);
+        const savedMeta = await resumePendingJob(record, {
+          onSaving: () => {
+            setGenPhase("saving");
+            setGenStatusHint("Saving your 5 charts and cover art for offline play.");
+          },
+        });
         setPendingJob(null);
         setSelectedAudio(null);
         setCustomTitle("");
@@ -198,6 +207,7 @@ export default function App() {
         if (playable) {
           setActivePlay(null);
           setEditSong(null);
+          setPrepInitialDifficulty(undefined);
           setPrepSong(playable);
         }
       } catch (err) {
@@ -382,6 +392,7 @@ export default function App() {
       await libraryStore.deleteUserSong(song.id);
       if (prepSong?.id === song.id) {
         setPrepSong(null);
+        setPrepInitialDifficulty(undefined);
       }
       if (editSong?.id === song.id) {
         setEditSong(null);
@@ -477,6 +488,7 @@ export default function App() {
       }
       launchCounterRef.current += 1;
       setPrepSong(null);
+      setPrepInitialDifficulty(undefined);
       setEditSong(null);
       setActivePlay({
         song,
@@ -528,7 +540,10 @@ export default function App() {
             songs={songs}
             personalBests={personalBests}
             loading={loadingLibrary}
-            onPlaySong={setPrepSong}
+            onPlaySong={(song) => {
+              setPrepInitialDifficulty(undefined);
+              setPrepSong(song);
+            }}
             onEditSong={setEditSong}
             onGoToGenerate={() => setActiveTab("generate")}
           />
@@ -585,16 +600,21 @@ export default function App() {
 
       {prepSong && !activePlay && (
         <SongPrepSheet
+          key={prepSong.id}
           song={prepSong}
           personalBests={personalBests}
           defaultScrollSpeed={settings.scrollSpeed}
           defaultScrollDirection={settings.scrollDirection}
+          initialDifficulty={prepInitialDifficulty}
           exporting={exportingSongId === prepSong.id}
           onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
           onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
           onEditSong={setEditSong}
           onExportSong={(s) => void handleExportSong(s)}
-          onBack={() => setPrepSong(null)}
+          onBack={() => {
+            setPrepSong(null);
+            setPrepInitialDifficulty(undefined);
+          }}
           onPlay={handleLaunchPlay}
         />
       )}
@@ -636,7 +656,9 @@ export default function App() {
           onStatusToast={showToast}
           onOpenSongSetup={() => {
             const song = activePlay.song;
+            const prevDiff = activePlay.config.difficulty;
             setActivePlay(null);
+            setPrepInitialDifficulty(prevDiff);
             setPrepSong(song);
           }}
           onExit={() => setActivePlay(null)}

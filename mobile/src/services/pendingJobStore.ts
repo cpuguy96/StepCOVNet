@@ -139,6 +139,7 @@ export async function resumePendingJob(
     cloud?: CloudClientOptions;
     signal?: AbortSignal;
     onProgress?: (info: { attempt: number; status: JobPollResponse["status"] }) => void;
+    onSaving?: () => void;
     pollIntervalMs?: number;
     maxAttempts?: number;
     sleepFn?: (ms: number) => Promise<void>;
@@ -156,6 +157,7 @@ export async function resumePendingJob(
       maxAttempts: deps.maxAttempts,
       sleepFn: deps.sleepFn,
     });
+    deps.onSaving?.();
     return await finalizePendingJob(record, completed, { store, pending });
   } catch (err) {
     if (isTerminalPendingJobError(err)) {

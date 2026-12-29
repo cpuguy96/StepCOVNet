@@ -142,6 +142,19 @@ body {
   animation: scCountdownPop 360ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
 }
 
+@keyframes scProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.sc-progress-indeterminate {
+  animation: scProgressSlide 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 .sc-card-elev {
   background-color: var(--sc-surface-elev);
   border: 1px solid var(--sc-border-strong);
@@ -294,5 +307,11 @@ input[type="range"].sc-seek-range::-webkit-slider-thumb {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .sc-progress-indeterminate {
+    animation: none !important;
+    width: 100%;
+    opacity: 0.55;
   }
 }

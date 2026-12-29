@@ -194,7 +194,7 @@ export function PlayAlongScreen({
   const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(null);
   const [isNewBest, setIsNewBest] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
-  const [hudAccuracy, setHudAccuracy] = useState<number>(100);
+  const [hudAccuracy, setHudAccuracy] = useState<number | null>(null);
   const [hudCombo, setHudCombo] = useState<number>(0);
   const [progressPct, setProgressPct] = useState<number>(0);
 
@@ -389,7 +389,7 @@ export function PlayAlongScreen({
 
     setResultsSummary(summary);
     setProgressPct(100);
-    setHudAccuracy(summary.accuracyPct);
+    setHudAccuracy(summary.judgedCount > 0 ? summary.accuracyPct : null);
     setHudCombo(summary.combo);
     phaseRef.current = "results";
     setPhase("results");
@@ -415,7 +415,7 @@ export function PlayAlongScreen({
       resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
       setResultsSummary(null);
       setIsNewBest(false);
-      setHudAccuracy(100);
+      setHudAccuracy(null);
       setHudCombo(0);
       setProgressPct(0);
 
@@ -848,7 +848,11 @@ export function PlayAlongScreen({
       if (nowMs - lastHudPaintMsRef.current >= 66) {
         lastHudPaintMsRef.current = nowMs;
         if (!autoplay) {
-          setHudAccuracy(computeAccuracyPct(gameStateRef.current));
+          setHudAccuracy(
+            gameStateRef.current.judgedCount > 0
+              ? computeAccuracyPct(gameStateRef.current)
+              : null,
+          );
           setHudCombo(gameStateRef.current.combo);
         }
         const pct = Math.max(
@@ -978,8 +982,18 @@ export function PlayAlongScreen({
             </div>
 
             <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
-              <div className="text-[16px] font-bold text-[#F8FAFC] leading-none">
-                {autoplay ? "Auto" : `${hudAccuracy.toFixed(1)}%`}
+              <div
+                className={`text-[16px] font-bold leading-none ${
+                  !autoplay && hudAccuracy === null
+                    ? "text-[#94A3B8]"
+                    : "text-[#F8FAFC]"
+                }`}
+              >
+                {autoplay
+                  ? "Auto"
+                  : hudAccuracy !== null
+                    ? `${hudAccuracy.toFixed(1)}%`
+                    : "--.-%"}
               </div>
               <div className="text-[11px] font-medium text-[#94A3B8] mt-1 leading-none">
                 {autoplay ? `${activeDifficulty} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "Ready"}
@@ -1148,6 +1162,7 @@ export function PlayAlongScreen({
           isNewBest={isNewBest}
           exporting={exporting}
           onPlayAgain={() => startPlaybackRun(false)}
+          onOpenSongSetup={onOpenSongSetup}
           onExportSm={() => void handleExportSm()}
           onExitLibrary={onExit}
         />
