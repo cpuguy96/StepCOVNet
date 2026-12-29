@@ -10,6 +10,7 @@ import torch
 from stepcovnet import runtime
 from stepcovnet.stacking import meta_stacker_features
 from stepcovnet.stacking.meta_stacker import model as model_mod
+from stepcovnet.stage2.models import factory as stage2_factory
 
 __all__ = [
     "is_meta_stacker_checkpoint",
@@ -79,7 +80,7 @@ def save_meta_stacker_checkpoint(
     }
     if extra is not None:
         payload["extra"] = extra
-    torch.save(payload, out_path)
+    stage2_factory.atomic_torch_save(payload, out_path)
     return out_path
 
 

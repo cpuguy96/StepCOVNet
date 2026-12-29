@@ -147,6 +147,19 @@ class StreamingPooledWriter:
         with self._lock:
             return chart_idx in self._written_indices
 
+    def read_chart(self, chart_idx: int) -> np.ndarray | None:
+        """Return a copied pooled slice for ``chart_idx`` when streamed, else ``None``."""
+        with self._lock:
+            if (
+                self._mode != "stream"
+                or self._mm is None
+                or chart_idx not in self._written_indices
+            ):
+                return None
+            start = int(self._offsets[chart_idx])
+            end = int(self._offsets[chart_idx + 1])
+            return np.array(self._mm[start:end], copy=True)
+
     def _close_memmap(self) -> None:
         if self._mm is not None:
             with contextlib.suppress(OSError, ValueError):

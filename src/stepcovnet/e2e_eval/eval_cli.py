@@ -159,6 +159,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output path to save the full JSON evaluation report.",
     )
     parser.add_argument(
+        "--resume_partial",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Resume completed songs from sibling <output>.partial.jsonl when "
+            "matching config fingerprint exists (default: enabled)."
+        ),
+    )
+    parser.add_argument(
         "--preset",
         type=str,
         default=None,

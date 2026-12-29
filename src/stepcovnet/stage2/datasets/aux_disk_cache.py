@@ -520,11 +520,17 @@ def save_cached_aux(
     motif_k: int,
     need_pooled: bool,
     force_mmap_pooled: bool = False,
+    protected_filenames: Sequence[pathlib.Path] = (),
 ) -> tuple[bool, bool]:
     """Persist computed aux/motif and optional pooled caches atomically to disk."""
     r_key = int(dataset_config.audio_radius)
     step_counts = np.asarray([c.n_steps for c in charts], dtype=np.int64)
     core_path = cache_dir / f"{cache_key}.core.npz"
+    all_protected = (
+        core_path,
+        cache_dir / f"{cache_key}.pooled.npy",
+        *protected_filenames,
+    )
     max_cache_bytes = disk_cache.resolve_cache_max_bytes(
         AUX_CACHE_MAX_GIB_ENV_VAR, DEFAULT_AUX_CACHE_MAX_GIB
     )
@@ -576,7 +582,7 @@ def save_cached_aux(
                             cache_dir,
                             max_bytes=max(0, effective_max_bytes - pooled_nbytes),
                             suffixes=_AUX_CACHE_SUFFIXES,
-                            protected_filenames=(core_path, pooled_path),
+                            protected_filenames=all_protected,
                         )
                         try:
                             free_bytes = int(shutil.disk_usage(cache_dir).free)
@@ -656,7 +662,7 @@ def save_cached_aux(
             cache_dir,
             max_bytes=max_cache_bytes,
             suffixes=_AUX_CACHE_SUFFIXES,
-            protected_filenames=(core_path, pooled_path),
+            protected_filenames=all_protected,
         )
 
     return core_saved, pooled_saved

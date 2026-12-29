@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import argparse
 import copy
-import json
 import pathlib
 from typing import Any
 
 import numpy as np
 
 from stepcovnet import runtime
-from stepcovnet.stacking import meta_stacker, meta_stacker_training
+from stepcovnet.stacking import meta_stacker, meta_stacker_resume, meta_stacker_training
 from stepcovnet.stacking.ensemble import cache as ensemble_cache
 from stepcovnet.stage2 import datasets
 
@@ -253,6 +252,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="auto")
+    parser.add_argument(
+        "--resume_folds",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Resume completed CV folds from sibling .{stem}_fold_{k}.pt files "
+            "when fingerprint matches (default: enabled)."
+        ),
+    )
     return parser
 
 
@@ -319,41 +327,50 @@ def main(argv: list[str] | None = None) -> int:
     chart_sig = ensemble_cache.chart_keys_signature(ref_charts)
 
     per_model_charts: list[list[np.ndarray]] = []
+    logits_cache_paths: list[pathlib.Path] = []
     for ckpt_p in ckpt_paths:
         c_path, arrs = _find_cached_k4_logits(ckpt_p, cache_dir, ref_charts, chart_sig)
         print(f"Loaded cache: {c_path.name} ({len(arrs)} charts)")
+        logits_cache_paths.append(c_path)
         per_model_charts.append(arrs)
 
     stage1_aux_mode = meta_stacker.normalize_stage1_aux_mode(args.stage1_aux_mode)
     s1_aux_per_chart: list[np.ndarray] | None = None
+    resolved_planner_ckpt: pathlib.Path | None = None
+    resolved_jump_npzs: list[pathlib.Path] = []
+    resolved_hold_npzs: list[pathlib.Path] = []
     if stage1_aux_mode == "stage2a":
         if not args.stage2a_planner_checkpoint:
             raise ValueError(
                 "--stage1_aux_mode='stage2a' requires --stage2a_planner_checkpoint"
             )
-        planner_ckpt = _resolve_repo_path(args.stage2a_planner_checkpoint)
+        resolved_planner_ckpt = _resolve_repo_path(args.stage2a_planner_checkpoint)
         print(
             f"Extracting Stage-2A posteriors over {len(ref_charts)} charts from "
-            f"{planner_ckpt} (device={device})..."
+            f"{resolved_planner_ckpt} (device={device})..."
         )
         s1_aux_per_chart = meta_stacker.extract_stage2a_posteriors_for_charts(
             ref_charts,
-            planner_ckpt_path=planner_ckpt,
+            planner_ckpt_path=resolved_planner_ckpt,
             device=device,
         )
     elif stage1_aux_mode != "none":
-        jump_npzs = [_resolve_repo_path(p) for p in (args.stage1_jump_probs_npz or [])]
-        hold_npzs = [_resolve_repo_path(p) for p in (args.stage1_hold_probs_npz or [])]
-        if not jump_npzs:
+        resolved_jump_npzs = [
+            _resolve_repo_path(p) for p in (args.stage1_jump_probs_npz or [])
+        ]
+        resolved_hold_npzs = [
+            _resolve_repo_path(p) for p in (args.stage1_hold_probs_npz or [])
+        ]
+        if not resolved_jump_npzs:
             raise ValueError(
                 f"--stage1_aux_mode={stage1_aux_mode!r} requires --stage1_jump_probs_npz"
             )
-        if stage1_aux_mode == "jump_hold" and not hold_npzs:
-            hold_npzs = list(jump_npzs)
+        if stage1_aux_mode == "jump_hold" and not resolved_hold_npzs:
+            resolved_hold_npzs = list(resolved_jump_npzs)
         s1_aux_per_chart = meta_stacker.align_stage1_npz_aux_probs(
             ref_charts,
-            jump_npz_paths=jump_npzs,
-            hold_npz_paths=hold_npzs if stage1_aux_mode == "jump_hold" else (),
+            jump_npz_paths=resolved_jump_npzs,
+            hold_npz_paths=resolved_hold_npzs if stage1_aux_mode == "jump_hold" else (),
             jump_weights=args.stage1_jump_weights,
             hold_weights=args.stage1_hold_weights
             if args.stage1_hold_probs_npz
@@ -422,39 +439,114 @@ def main(argv: list[str] | None = None) -> int:
     for it in items:
         it["fold"] = song_to_fold[str(it["song_key"])]
 
+    out_ckpt = _resolve_repo_path(args.output_checkpoint)
+    fold_fp = meta_stacker_resume.compute_fold_resume_fingerprint(
+        checkpoint_paths=ckpt_paths,
+        logits_cache_paths=logits_cache_paths,
+        weights=weights,
+        model_families=model_families,
+        model_backbones=model_backbones,
+        chart_keys_sig=chart_sig,
+        stage1_aux_mode=stage1_aux_mode,
+        stage2a_planner_checkpoint=resolved_planner_ckpt,
+        stage1_jump_probs_npz=resolved_jump_npzs,
+        stage1_hold_probs_npz=resolved_hold_npzs,
+        stage1_jump_weights=args.stage1_jump_weights,
+        stage1_hold_weights=args.stage1_hold_weights,
+        flags={
+            "top_k": int(args.top_k),
+            "seq_dim": int(args.seq_dim),
+            "epochs": int(args.epochs),
+            "folds": int(args.folds),
+            "lr": float(args.lr),
+            "weight_decay": float(args.weight_decay),
+            "dropout": float(args.dropout),
+            "batch_charts": int(args.batch_charts),
+            "hs_target_weight": float(args.hs_target_weight),
+            "jmp_target_weight": float(args.jmp_target_weight),
+            "hold_span_bonus": float(args.hold_span_bonus),
+            "kind_ce_weight": float(args.kind_ce_weight),
+            "dpo_weight": float(args.dpo_weight),
+            "dpo_beta": float(args.dpo_beta),
+            "hs_dpo_weight": float(args.hs_dpo_weight),
+            "jmp_dpo_weight": float(args.jmp_dpo_weight),
+            "other_dpo_weight": float(args.other_dpo_weight),
+            "tap_confusion_penalty": float(args.tap_confusion_penalty),
+            "rollout_ss_prob": float(args.rollout_ss_prob),
+            "rollout_chart_frac": float(args.rollout_chart_frac),
+            "rollout_stochastic": bool(args.rollout_stochastic),
+            "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
+            "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
+            "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
+            "use_kind_calibration_features": bool(args.use_kind_calibration_features),
+            "select_metric": str(args.select_metric),
+            "early_stopping_patience": int(args.early_stopping_patience),
+            "early_stopping_min_delta": float(args.early_stopping_min_delta),
+            "early_stopping_min_epochs": int(args.early_stopping_min_epochs),
+            "seed": int(args.seed),
+        },
+    )
+
     oof_by_epoch: list[list[np.ndarray | None]] = [
         [None] * len(items) for _ in range(int(args.epochs))
     ]
     for fold_idx in range(int(args.folds)):
         tr_items = [it for it in items if it["fold"] != fold_idx]
         va_items = [it for it in items if it["fold"] == fold_idx]
-        _, ep_va_list, _ = meta_stacker_training.train_meta_stacker_fold(
-            tr_items,
-            va_items,
-            n_models=n_models,
-            top_k=args.top_k,
-            seq_dim=args.seq_dim,
-            model_families=model_families,
-            model_backbones=model_backbones,
-            use_kind_calibration_features=bool(args.use_kind_calibration_features),
-            stage1_aux_mode=stage1_aux_mode,
-            weights=weights,
-            epochs=args.epochs,
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-            dropout=args.dropout,
-            batch_charts=args.batch_charts,
-            seed=int(args.seed) + fold_idx * 50,
-            device=device,
-            loss_cfg=loss_cfg,
-            rollout_ss_prob=float(args.rollout_ss_prob),
-            rollout_chart_frac=float(args.rollout_chart_frac),
-            rollout_stochastic=bool(args.rollout_stochastic),
-            stage1_jitter_cfg=stage1_jitter_cfg,
-            early_stopping_patience=int(args.early_stopping_patience),
-            early_stopping_min_delta=float(args.early_stopping_min_delta),
-            early_stopping_min_epochs=int(args.early_stopping_min_epochs),
-        )
+        va_indices = [int(it["chart_idx"]) for it in va_items]
+        fold_path = meta_stacker_resume.fold_checkpoint_path(out_ckpt, fold_idx)
+        ep_va_list: list[list[np.ndarray]] | None = None
+        if bool(args.resume_folds):
+            ep_va_list = meta_stacker_resume.load_fold_checkpoint(
+                fold_path,
+                fingerprint=fold_fp,
+                fold_idx=fold_idx,
+                n_folds=int(args.folds),
+                max_epochs=int(args.epochs),
+                va_chart_indices=va_indices,
+            )
+            if ep_va_list is not None:
+                print(
+                    f"  [fold-resume] Restored fold {fold_idx + 1}/{args.folds} "
+                    f"from {fold_path.name} ({len(ep_va_list)} epochs)"
+                )
+        if ep_va_list is None:
+            _, ep_va_list, _ = meta_stacker_training.train_meta_stacker_fold(
+                tr_items,
+                va_items,
+                n_models=n_models,
+                top_k=args.top_k,
+                seq_dim=args.seq_dim,
+                model_families=model_families,
+                model_backbones=model_backbones,
+                use_kind_calibration_features=bool(args.use_kind_calibration_features),
+                stage1_aux_mode=stage1_aux_mode,
+                weights=weights,
+                epochs=args.epochs,
+                lr=args.lr,
+                weight_decay=args.weight_decay,
+                dropout=args.dropout,
+                batch_charts=args.batch_charts,
+                seed=int(args.seed) + fold_idx * 50,
+                device=device,
+                loss_cfg=loss_cfg,
+                rollout_ss_prob=float(args.rollout_ss_prob),
+                rollout_chart_frac=float(args.rollout_chart_frac),
+                rollout_stochastic=bool(args.rollout_stochastic),
+                stage1_jitter_cfg=stage1_jitter_cfg,
+                early_stopping_patience=int(args.early_stopping_patience),
+                early_stopping_min_delta=float(args.early_stopping_min_delta),
+                early_stopping_min_epochs=int(args.early_stopping_min_epochs),
+            )
+            meta_stacker_resume.save_fold_checkpoint(
+                fold_path,
+                fingerprint=fold_fp,
+                fold_idx=fold_idx,
+                n_folds=int(args.folds),
+                max_epochs=int(args.epochs),
+                va_chart_indices=va_indices,
+                ep_va_list=ep_va_list,
+            )
         for ep_i, ep_va in enumerate(ep_va_list):
             for local_i, it in enumerate(va_items):
                 oof_by_epoch[ep_i][it["chart_idx"]] = ep_va[local_i]
@@ -528,7 +620,6 @@ def main(argv: list[str] | None = None) -> int:
         rollout_stochastic=bool(args.rollout_stochastic),
         stage1_jitter_cfg=stage1_jitter_cfg,
     )
-    out_ckpt = _resolve_repo_path(args.output_checkpoint)
     saved_path = meta_stacker.save_meta_stacker_checkpoint(
         out_ckpt,
         final_mdl,
@@ -548,38 +639,33 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
     report_path = _resolve_repo_path(args.output_report)
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(
-        json.dumps(
-            {
-                "best_epoch": best_ep,
-                "base_metrics": base_metrics,
-                "oof_metrics": best_metrics,
-                "delta_nll": delta_nll,
-                "delta_top1_acc": best_metrics["top1_acc"] - base_metrics["top1_acc"],
-                "delta_kind_acc": best_metrics["kind_acc"] - base_metrics["kind_acc"],
-                "delta_hold_acc": best_metrics["hold_acc"] - base_metrics["hold_acc"],
-                "delta_jump_acc": best_metrics["jump_acc"] - base_metrics["jump_acc"],
-                "alpha": float(final_mdl.alpha.item()),
-                "use_kind_calibration_features": bool(
-                    args.use_kind_calibration_features
-                ),
-                "stage1_aux_mode": stage1_aux_mode,
-                "stage2a_planner_checkpoint": args.stage2a_planner_checkpoint,
-                "model_backbones": list(model_backbones),
-                "rollout_ss_prob": float(args.rollout_ss_prob),
-                "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
-                "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
-                "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
-                "early_stopping_patience": int(args.early_stopping_patience),
-                "early_stopping_min_delta": float(args.early_stopping_min_delta),
-                "early_stopping_min_epochs": int(args.early_stopping_min_epochs),
-                "checkpoint": str(saved_path),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    meta_stacker_resume.atomic_write_json(
+        report_path,
+        {
+            "best_epoch": best_ep,
+            "base_metrics": base_metrics,
+            "oof_metrics": best_metrics,
+            "delta_nll": delta_nll,
+            "delta_top1_acc": best_metrics["top1_acc"] - base_metrics["top1_acc"],
+            "delta_kind_acc": best_metrics["kind_acc"] - base_metrics["kind_acc"],
+            "delta_hold_acc": best_metrics["hold_acc"] - base_metrics["hold_acc"],
+            "delta_jump_acc": best_metrics["jump_acc"] - base_metrics["jump_acc"],
+            "alpha": float(final_mdl.alpha.item()),
+            "use_kind_calibration_features": bool(args.use_kind_calibration_features),
+            "stage1_aux_mode": stage1_aux_mode,
+            "stage2a_planner_checkpoint": args.stage2a_planner_checkpoint,
+            "model_backbones": list(model_backbones),
+            "rollout_ss_prob": float(args.rollout_ss_prob),
+            "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
+            "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
+            "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
+            "early_stopping_patience": int(args.early_stopping_patience),
+            "early_stopping_min_delta": float(args.early_stopping_min_delta),
+            "early_stopping_min_epochs": int(args.early_stopping_min_epochs),
+            "checkpoint": str(saved_path),
+        },
     )
+    meta_stacker_resume.cleanup_fold_checkpoints(out_ckpt, int(args.folds))
     print(
         f"Saved meta-stacker checkpoint to {saved_path} "
         f"(alpha={float(final_mdl.alpha.item()):.4f}) and report to {report_path}"

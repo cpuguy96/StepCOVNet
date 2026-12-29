@@ -17,6 +17,7 @@ from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import (
     multi_suite,
+    partial_resume,
     stage1_cache,
     stage_helpers,
     superbatch,
@@ -977,6 +978,40 @@ def _evaluate_dataset_for_cli(
         }
         if run_signature:
             meta["multi_suite_signature"] = run_signature
+        partial_path = (
+            partial_resume.partial_jsonl_path(output_path)
+            if output_path is not None
+            else None
+        )
+        config_fp = (
+            partial_resume.compute_eval_config_fingerprint(
+                training_index_paths=training_index_paths,
+                preset=args.preset,
+                split=args.split,
+                exclude_normalized_ids=excluded,
+                exclude_bundles=excluded_bundles,
+                exclude_difficulties=excluded_difficulties,
+                max_songs=int(args.max_songs),
+                difficulties=args.difficulties,
+                modes=args.modes,
+                seeds=args.seeds,
+                check_silence_fp=bool(args.check_silence_fp),
+                onset_paths=onset_paths,
+                onset_weights=args.onset_weights,
+                onset_hold_weights=args.onset_hold_weights,
+                onset_jump_weights=args.onset_jump_weights,
+                onset_intro_weights=getattr(args, "onset_intro_weights", None),
+                onset_combiner_path=getattr(args, "onset_combiner_path", None),
+                arrow_paths=arrow_paths,
+                arrow_weights=args.arrow_weights,
+                arrow_blend_mode=args.arrow_blend_mode,
+                arrow_meta_stacker_path=args.arrow_meta_stacker_path,
+                selection_weight_int8=bool(args.selection_weight_int8),
+                decoding=decoding,
+            )
+            if partial_path is not None
+            else ""
+        )
         pipe_kw: dict[str, Any] = {
             "modes": args.modes,
             "decoding": decoding,
@@ -991,6 +1026,10 @@ def _evaluate_dataset_for_cli(
             "stage2_batch_size": int(args.stage2_batch_size),
             "metadata": meta,
         }
+        if partial_path is not None:
+            pipe_kw["partial_output_path"] = partial_path
+            pipe_kw["resume_partial"] = bool(getattr(args, "resume_partial", True))
+            pipe_kw["config_fingerprint"] = config_fp
         if not restore_onset_device:
             pipe_kw["restore_onset_device"] = False
         report = e2e_eval.evaluate_e2e_pipeline(
@@ -1003,6 +1042,7 @@ def _evaluate_dataset_for_cli(
     _print_summary(report)
     if output_path is not None:
         multi_suite.atomic_write_json(output_path, report)
+        partial_resume.partial_jsonl_path(output_path).unlink(missing_ok=True)
     return report
 
 

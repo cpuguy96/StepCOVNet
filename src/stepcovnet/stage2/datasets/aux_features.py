@@ -32,6 +32,7 @@ from stepcovnet.stage2 import (
 )
 from stepcovnet.stage2.datasets import (
     audio,
+    aux_checkpoint,
     aux_disk_cache,
     aux_pooled_stream,
     aux_ram_cache,
@@ -1094,7 +1095,7 @@ def precompute_selection_aux(
 
             def _warm_song_group(
                 group: list[tuple[int, chart_mod.SelectionChart]],
-            ) -> None:
+            ) -> bool:
                 group_charts = [c for _, c in group]
                 omp_ctx = (
                     threadpoolctl.threadpool_limits(limits=1, user_api="openmp")
@@ -1106,7 +1107,7 @@ def precompute_selection_aux(
                         for mode in modes:
                             chart.get_mirrored_arrow_codes(mode)
                     if not need_any_audio:
-                        return
+                        return False
 
                     uncached_acc = (
                         [
@@ -1193,7 +1194,7 @@ def precompute_selection_aux(
                         or uncached_motif
                         or uncached_pooled
                     ):
-                        return
+                        return False
 
                     if uncached_drum_sim:
                         nonlocal missing_drum_charts
@@ -1262,7 +1263,7 @@ def precompute_selection_aux(
                         or uncached_motif
                         or uncached_pooled
                     ):
-                        return
+                        return True
 
                     first_chart = (
                         uncached_acc
@@ -1401,6 +1402,75 @@ def precompute_selection_aux(
                             else:
                                 pooled.setflags(write=False)
                                 chart._ddcl_mert_pooled_cache = (r_cfg, pooled)
+                return True
+
+            ckpt_every = (
+                aux_checkpoint.resolve_aux_checkpoint_every_songs()
+                if (need_any_audio and cache_dir is not None and cache_key is not None)
+                else 0
+            )
+            ckpt_enabled = (
+                cache_dir is not None
+                and cache_key is not None
+                and ckpt_every > 0
+                and len(song_groups) > ckpt_every
+            )
+            ckpt_seq = (
+                aux_checkpoint.next_checkpoint_seq(cache_dir, cache_key)
+                if (ckpt_enabled and cache_dir is not None and cache_key is not None)
+                else 1
+            )
+            pending_ckpt_charts: list[tuple[int, chart_mod.SelectionChart]] = []
+            pending_ckpt_songs = 0
+
+            def _maybe_flush_checkpoint(
+                grp: list[tuple[int, chart_mod.SelectionChart]],
+                warmed_any: bool,
+            ) -> None:
+                nonlocal ckpt_enabled, ckpt_seq, pending_ckpt_songs
+                if not (
+                    ckpt_enabled
+                    and warmed_any
+                    and cache_dir is not None
+                    and cache_key is not None
+                ):
+                    return
+                pending_ckpt_charts.extend(grp)
+                pending_ckpt_songs += 1
+                if pending_ckpt_songs >= ckpt_every:
+                    c_ok, p_ok = aux_checkpoint.flush_checkpoint_shard(
+                        cache_dir,
+                        cache_key,
+                        ckpt_seq,
+                        pending_ckpt_charts,
+                        dataset_config,
+                        motif_k=motif_k,
+                        need_pooled=need_pooled,
+                        pooled_slice_fn=(
+                            pooled_writer.read_chart
+                            if pooled_writer is not None
+                            else None
+                        ),
+                    )
+                    if c_ok:
+                        kind_note = "" if (not need_pooled or p_ok) else " [core-only]"
+                        print(
+                            f"[selection_aux] checkpointed shard {ckpt_seq:04d} "
+                            f"({pending_ckpt_songs} songs, "
+                            f"{len(pending_ckpt_charts)} charts){kind_note}",
+                            flush=True,
+                        )
+                        ckpt_seq += 1
+                    else:
+                        warnings.warn(
+                            f"[selection_aux] checkpoint shard {ckpt_seq:04d} flush "
+                            "failed; disabling incremental checkpoints for this run.",
+                            RuntimeWarning,
+                            stacklevel=2,
+                        )
+                        ckpt_enabled = False
+                    pending_ckpt_charts.clear()
+                    pending_ckpt_songs = 0
 
             progress_step = (
                 int(progress_every_songs)
@@ -1436,6 +1506,7 @@ def precompute_selection_aux(
                 groups: list[list[tuple[int, chart_mod.SelectionChart]]],
                 *,
                 log_progress: bool,
+                allow_checkpoint: bool = False,
             ) -> None:
                 nonlocal done_songs
                 if eff_workers > 1:
@@ -1450,20 +1521,26 @@ def precompute_selection_aux(
                             max_workers=eff_workers
                         ) as pool,
                     ):
-                        futs = [pool.submit(_warm_song_group, grp) for grp in groups]
+                        futs = {
+                            pool.submit(_warm_song_group, grp): grp for grp in groups
+                        }
                         for fut in concurrent.futures.as_completed(futs):
-                            fut.result()
+                            warmed_any = fut.result()
+                            if allow_checkpoint:
+                                _maybe_flush_checkpoint(futs[fut], warmed_any)
                             if log_progress:
                                 done_songs += 1
                                 _maybe_log_progress()
                 else:
                     for grp in groups:
-                        _warm_song_group(grp)
+                        warmed_any = _warm_song_group(grp)
+                        if allow_checkpoint:
+                            _maybe_flush_checkpoint(grp, warmed_any)
                         if log_progress:
                             done_songs += 1
                             _maybe_log_progress()
 
-            _run_song_groups(song_groups, log_progress=True)
+            _run_song_groups(song_groups, log_progress=True, allow_checkpoint=True)
             _validate_missing_drum_stems()
             _validate_missing_chroma()
 
@@ -1512,8 +1589,15 @@ def precompute_selection_aux(
                     need_pooled and save_pooled_to_disk and not pooled_committed
                 ),
                 force_mmap_pooled=force_mmap_pooled,
+                protected_filenames=aux_checkpoint.list_checkpoint_shards(
+                    cache_dir, cache_key
+                ),
             )
             pooled_saved = bool(pooled_committed or disk_pooled_saved)
+            if (core_hit or core_saved) and (
+                not need_pooled or not save_pooled_to_disk or pooled_saved
+            ):
+                aux_checkpoint.cleanup_checkpoint_shards(cache_dir, cache_key)
             elapsed = time.monotonic() - t_start
             print(
                 f"[selection_aux] cache MISS (key={cache_key[:12]}, "

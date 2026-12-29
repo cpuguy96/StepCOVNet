@@ -17,6 +17,7 @@ from stepcovnet import runtime
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
+    partial_resume,
     stage1_cache,
     stage_helpers,
     superbatch,
@@ -100,6 +101,9 @@ def evaluate_e2e_pipeline(
     max_sec_per_song: float = 0.0,
     stage2_batch_size: int = 0,
     restore_onset_device: bool = True,
+    partial_output_path: str | pathlib.Path | None = None,
+    resume_partial: bool = True,
+    config_fingerprint: str = "",
 ) -> dict[str, Any]:
     """Run end-to-end audio-to-chart evaluation in O(1)-song RAM with profiling & attribution.
 
@@ -170,6 +174,69 @@ def evaluate_e2e_pipeline(
         m: collections.defaultdict(list) for m in modes
     }
 
+    partial_store: partial_resume.PartialEvalStore | None = None
+    active_song_groups = list(song_groups)
+    if partial_output_path is not None:
+        eff_fp = config_fingerprint or partial_resume.compute_eval_config_fingerprint(
+            training_index_paths=(),
+            preset=None,
+            split="",
+            exclude_normalized_ids=(),
+            exclude_bundles=(),
+            exclude_difficulties=(),
+            max_songs=0,
+            difficulties=None,
+            modes=modes,
+            seeds=seed_list,
+            check_silence_fp=bool(check_silence_fp),
+            onset_paths=(),
+            onset_weights=None,
+            onset_hold_weights=None,
+            onset_jump_weights=None,
+            onset_intro_weights=None,
+            onset_combiner_path=None,
+            arrow_paths=(),
+            arrow_weights=None,
+            arrow_blend_mode="",
+            arrow_meta_stacker_path=None,
+            selection_weight_int8=bool(cfg.selection_weight_int8),
+            decoding=cfg,
+            onset_fingerprint=onset_fingerprint,
+            song_manifest=[(s.song_key, len(s.charts)) for s in song_groups],
+        )
+        partial_store = partial_resume.PartialEvalStore(
+            pathlib.Path(partial_output_path),
+            config_fingerprint=eff_fp,
+            modes=modes,
+        )
+        if resume_partial:
+            n_restored = partial_store.load()
+            if n_restored > 0:
+                valid_song_keys = {s.song_key for s in song_groups}
+                restored_keys: set[str] = set()
+                for s_key, entry in partial_store.entries.items():
+                    if s_key not in valid_song_keys:
+                        continue
+                    restored_keys.add(s_key)
+                    for mode in modes:
+                        records_by_mode[mode].extend(entry.records_by_mode[mode])
+                        counts_by_mode[mode][s_key].extend(entry.counts_by_mode[mode])
+                    for tk, tv in entry.timings.items():
+                        if tk in timings:
+                            timings[tk] += float(tv)
+                if restored_keys:
+                    active_song_groups = [
+                        s for s in song_groups if s.song_key not in restored_keys
+                    ]
+                    if progress:
+                        print(
+                            f"[e2e-resume] Restored {len(restored_keys)}/{len(song_groups)} "
+                            f"song(s) from {partial_store.path}",
+                            flush=True,
+                        )
+        else:
+            partial_store.clear()
+
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
@@ -213,17 +280,21 @@ def evaluate_e2e_pipeline(
         or want_kind_planner_spectral48_44k
         or bool(check_silence_fp)
     )
-    if needs_phase1_gpu and stage_helpers.phase1_is_fully_cached(
-        song_groups,
-        modes=modes,
-        decoding=cfg,
-        onset_model=onset_model,
-        cache=cache,
-        check_silence_fp=bool(check_silence_fp),
-        want_slot_grids=(slot_prob_grids_by_song is not None),
-        want_stems48_44k=want_kind_planner_stems48,
-        want_accomp_hpss48=want_kind_planner_accomp_hpss48,
-        want_spectral48_44k=want_kind_planner_spectral48_44k,
+    if (
+        needs_phase1_gpu
+        and active_song_groups
+        and stage_helpers.phase1_is_fully_cached(
+            active_song_groups,
+            modes=modes,
+            decoding=cfg,
+            onset_model=onset_model,
+            cache=cache,
+            check_silence_fp=bool(check_silence_fp),
+            want_slot_grids=(slot_prob_grids_by_song is not None),
+            want_stems48_44k=want_kind_planner_stems48,
+            want_accomp_hpss48=want_kind_planner_accomp_hpss48,
+            want_spectral48_44k=want_kind_planner_spectral48_44k,
+        )
     ):
         needs_phase1_gpu = False
     offloaded_stage2 = False
@@ -240,99 +311,117 @@ def evaluate_e2e_pipeline(
         else None
     )
     try:
-        if needs_phase1_gpu:
-            offloaded_stage2 = stage_helpers.offload_stage2_for_phase1(
-                arrow_model, target_device
-            )
-            moved_onset_to_cuda = True
-            stage_helpers.set_onset_model_device(onset_model, target_device)
+        if not active_song_groups:
+            silence_grounding = {
+                "checked": False,
+                "silence_n_pred": 0,
+                "passed": True,
+            }
+            if check_silence_fp:
+                if is_cuda:
+                    offloaded_stage2 = stage_helpers.offload_stage2_for_phase1(
+                        arrow_model, target_device
+                    )
+                    moved_onset_to_cuda = True
+                    stage_helpers.set_onset_model_device(onset_model, target_device)
+                silence_grounding = diagnostics.check_stage1_silence_fp(
+                    onset_model,
+                    threshold=cfg.threshold,
+                    device=target_device,
+                    s1_density_clamp_band=cfg.s1_density_clamp_band,
+                    s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+                    s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+                )
+        else:
+            if needs_phase1_gpu:
+                offloaded_stage2 = stage_helpers.offload_stage2_for_phase1(
+                    arrow_model, target_device
+                )
+                moved_onset_to_cuda = True
+                stage_helpers.set_onset_model_device(onset_model, target_device)
 
-        phase1_kw: dict[str, Any] = {}
-        if slot_prob_grids_by_song is not None:
-            phase1_kw["out_slot_prob_grids_by_song"] = slot_prob_grids_by_song
-        if stems48_44k_by_song is not None:
-            phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
-        if accomp_hpss48_by_song is not None:
-            phase1_kw["out_accomp_hpss48_by_song"] = accomp_hpss48_by_song
-        if spectral48_44k_by_song is not None:
-            phase1_kw["out_spectral48_44k_by_song"] = spectral48_44k_by_song
-        phase1_items = stage_helpers.resolve_phase1_for_songs(
-            song_groups,
-            modes=modes,
-            decoding=cfg,
-            onset_model=onset_model,
-            cache=cache,
-            device=target_device,
-            timings_targets=(timings,),
-            watchdog=watchdog,
-            progress=progress,
-            out_hold_probs_by_song=hold_probs_by_song,
-            out_hold_end_probs_by_song=hold_end_probs_by_song,
-            out_jump_probs_by_song=jump_probs_by_song,
-            beat_hmm_params=hmm_params,
-            **phase1_kw,
-        )
-
-        silence_grounding: dict[str, Any] = {
-            "checked": False,
-            "silence_n_pred": 0,
-            "passed": True,
-        }
-        if check_silence_fp:
-            silence_grounding = diagnostics.check_stage1_silence_fp(
-                onset_model,
-                threshold=cfg.threshold,
+            phase1_kw: dict[str, Any] = {}
+            if slot_prob_grids_by_song is not None:
+                phase1_kw["out_slot_prob_grids_by_song"] = slot_prob_grids_by_song
+            if stems48_44k_by_song is not None:
+                phase1_kw["out_stems48_44k_by_song"] = stems48_44k_by_song
+            if accomp_hpss48_by_song is not None:
+                phase1_kw["out_accomp_hpss48_by_song"] = accomp_hpss48_by_song
+            if spectral48_44k_by_song is not None:
+                phase1_kw["out_spectral48_44k_by_song"] = spectral48_44k_by_song
+            phase1_items = stage_helpers.resolve_phase1_for_songs(
+                active_song_groups,
+                modes=modes,
+                decoding=cfg,
+                onset_model=onset_model,
+                cache=cache,
                 device=target_device,
-                s1_density_clamp_band=cfg.s1_density_clamp_band,
-                s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
-                s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+                timings_targets=(timings,),
+                watchdog=watchdog,
+                progress=progress,
+                out_hold_probs_by_song=hold_probs_by_song,
+                out_hold_end_probs_by_song=hold_end_probs_by_song,
+                out_jump_probs_by_song=jump_probs_by_song,
+                beat_hmm_params=hmm_params,
+                **phase1_kw,
             )
 
-        if is_cuda:
-            flushing_phase1_caches = True
-            stage_helpers.set_onset_model_device(onset_model, "cpu")
-            moved_onset_to_cuda = False
-            offloaded_stage1 = True
-            stage_helpers.release_beat_this_cuda_cache()
-            stage_helpers.release_hdemucs_cuda_cache()
-        ssl_features.release_cached_ssl_models(intentional=True)
-        watchdog_mod.release_cuda_stage_cache(target_device)
-        flushing_phase1_caches = False
-        if is_cuda:
-            offloaded_stage2 = False
-            restoring_arrow = True
-            stage_helpers.set_arrow_model_device(arrow_model, target_device)
-            restoring_arrow = False
+            silence_grounding = {
+                "checked": False,
+                "silence_n_pred": 0,
+                "passed": True,
+            }
+            if check_silence_fp:
+                silence_grounding = diagnostics.check_stage1_silence_fp(
+                    onset_model,
+                    threshold=cfg.threshold,
+                    device=target_device,
+                    s1_density_clamp_band=cfg.s1_density_clamp_band,
+                    s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+                    s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+                )
 
-        sorted_phase2 = sorted(
-            phase1_items,
-            key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
-        )
-        eff_best_of_n = (
-            1 if cfg.selection_greedy else max(1, int(cfg.selection_best_of_n))
-        )
-        eff_repeats = len(seed_list) * eff_best_of_n
-        superbatches = stage_helpers.group_phase2_superbatches(
-            sorted_phase2,
-            modes=modes,
-            n_seeds=eff_repeats,
-            stage2_batch_size=stage2_batch_size,
-            device=target_device,
-        )
-        _run_phase2_superbatches(
-            superbatches,
-            modes=modes,
-            per_chart_repeats=eff_repeats,
-            arrow_model=arrow_model,
-            base_cfg=cfg,
-            timings_targets=(timings,),
-            target_device=target_device,
-            watchdog=watchdog,
-            progress=progress,
-            max_sec_per_song=max_sec_per_song,
-            cache_dir=cache_dir,
-            eval_fn=lambda sb_items, batch_cap, preloaded_sb, use_inductor: (
-                superbatch.evaluate_superbatch_with_decoding(
+            if is_cuda:
+                flushing_phase1_caches = True
+                stage_helpers.set_onset_model_device(onset_model, "cpu")
+                moved_onset_to_cuda = False
+                offloaded_stage1 = True
+                stage_helpers.release_beat_this_cuda_cache()
+                stage_helpers.release_hdemucs_cuda_cache()
+            ssl_features.release_cached_ssl_models(intentional=True)
+            watchdog_mod.release_cuda_stage_cache(target_device)
+            flushing_phase1_caches = False
+            if is_cuda:
+                offloaded_stage2 = False
+                restoring_arrow = True
+                stage_helpers.set_arrow_model_device(arrow_model, target_device)
+                restoring_arrow = False
+
+            sorted_phase2 = sorted(
+                phase1_items,
+                key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
+            )
+            eff_best_of_n = (
+                1 if cfg.selection_greedy else max(1, int(cfg.selection_best_of_n))
+            )
+            eff_repeats = len(seed_list) * eff_best_of_n
+            superbatches = stage_helpers.group_phase2_superbatches(
+                sorted_phase2,
+                modes=modes,
+                n_seeds=eff_repeats,
+                stage2_batch_size=stage2_batch_size,
+                device=target_device,
+            )
+
+            def _eval_and_checkpoint(
+                sb_items: list[types.Phase2Item],
+                batch_cap: int,
+                preloaded_sb: list[Any],
+                use_inductor: bool,
+            ) -> tuple[float, int, int, int, float]:
+                prev_lens = {m: len(records_by_mode[m]) for m in modes}
+                prev_timings = dict(timings)
+                result = superbatch.evaluate_superbatch_with_decoding(
                     sb_items,
                     modes=modes,
                     cfg=cfg,
@@ -356,8 +445,57 @@ def evaluate_e2e_pipeline(
                     accomp_hpss48_by_song=accomp_hpss48_by_song,
                     spectral48_44k_by_song=spectral48_44k_by_song,
                 )
-            ),
-        )
+                if partial_store is not None and sb_items:
+                    n_sb = float(len(sb_items))
+                    delta_timings = {
+                        k: (timings[k] - prev_timings.get(k, 0.0)) / n_sb
+                        for k in timings
+                        if timings[k] != prev_timings.get(k, 0.0)
+                    }
+                    new_entries: list[partial_resume.PartialSongEntry] = []
+                    for sb_song, _sb_grid, _sb_onsets in sb_items:
+                        s_key = sb_song.song_key
+                        s_recs = {
+                            m: [
+                                r
+                                for r in records_by_mode[m][prev_lens[m] :]
+                                if str(r.get("song_key", "")) == s_key
+                            ]
+                            for m in modes
+                        }
+                        if all(
+                            len(s_recs[m]) == len(sb_song.charts) * len(seed_list)
+                            for m in modes
+                        ):
+                            new_entries.append(
+                                partial_resume.PartialSongEntry(
+                                    song_key=s_key,
+                                    config_fingerprint=partial_store.config_fingerprint,
+                                    records_by_mode=s_recs,
+                                    counts_by_mode={
+                                        m: list(counts_by_mode[m].get(s_key, ()))
+                                        for m in modes
+                                    },
+                                    timings=delta_timings,
+                                )
+                            )
+                    partial_store.record_songs(new_entries)
+                return result
+
+            _run_phase2_superbatches(
+                superbatches,
+                modes=modes,
+                per_chart_repeats=eff_repeats,
+                arrow_model=arrow_model,
+                base_cfg=cfg,
+                timings_targets=(timings,),
+                target_device=target_device,
+                watchdog=watchdog,
+                progress=progress,
+                max_sec_per_song=max_sec_per_song,
+                cache_dir=cache_dir,
+                eval_fn=_eval_and_checkpoint,
+            )
     finally:
         _finalize_cuda_stage_devices(
             onset_model=onset_model,
@@ -375,6 +513,15 @@ def evaluate_e2e_pipeline(
     t_agg = time.monotonic()
     mode_summaries: dict[str, dict[str, Any]] = {}
     for mode in modes:
+        if partial_store is not None:
+            records_by_mode[mode].sort(
+                key=lambda r: (
+                    str(r.get("song_key", "")),
+                    str(r.get("difficulty", "")),
+                    int(r.get("meter", 0)),
+                    int(r.get("seed_value", 0)),
+                )
+            )
         summary = aggregation.aggregate_mode_results(
             records_by_mode[mode],
             song_chart_counts=counts_by_mode[mode],
