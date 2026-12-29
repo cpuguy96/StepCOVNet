@@ -207,16 +207,38 @@ export default function DesktopApp() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [walkthroughOpen, setWalkthroughOpen] = useState(
-    Boolean(initialBoot && !initialBoot.prefs.walkthrough_completed),
+    Boolean(initialBoot && !initialBoot.prefs?.walkthrough_completed),
   );
   const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStep>(0);
   const [hardwareMenuOpen, setHardwareMenuOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [logsMounted, setLogsMounted] = useState(false);
   const [logEntries, setLogEntries] = useState<ConsoleLogEntry[]>([]);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(0);
+  const modelsReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const applyModels = useCallback((next: ModelsOverview) => {
+    modelsReqSeqRef.current += 1;
+    setModels(next);
+  }, []);
+  const refreshModels = useCallback(() => {
+    const seq = ++modelsReqSeqRef.current;
+    return getModelsOverview().then((next) => {
+      if (mountedRef.current && seq === modelsReqSeqRef.current) {
+        setModels(next);
+      }
+      return next;
+    });
+  }, []);
   const jobUnsubRef = useRef<(() => void) | null>(null);
   const dlUnsubRef = useRef<(() => void) | null>(null);
   const accelUnsubRef = useRef<(() => void) | null>(null);
@@ -274,23 +296,17 @@ export default function DesktopApp() {
               ev.chart.saved === false ? "Preview ready" : "Chart ready",
               "success",
             );
-            void getModelsOverview()
-              .then(setModels)
-              .catch(() => {});
+            void refreshModels().catch(() => {});
           } else if (ev.status === "error") {
             jobUnsubRef.current?.();
             jobUnsubRef.current = null;
             pushToast(ev.error || "Generation failed", "error");
-            void getModelsOverview()
-              .then(setModels)
-              .catch(() => {});
+            void refreshModels().catch(() => {});
           } else if (ev.status === "cancelled") {
             jobUnsubRef.current?.();
             jobUnsubRef.current = null;
             pushToast("Cancelled", "info");
-            void getModelsOverview()
-              .then(setModels)
-              .catch(() => {});
+            void refreshModels().catch(() => {});
           }
         },
         () => {
@@ -331,11 +347,7 @@ export default function DesktopApp() {
           attachJobStream(preloaded.active_job.job_id);
         }
         if (preloaded.models?.hardware?.probing) {
-          void getModelsOverview()
-            .then((fullModels) => {
-              if (mounted) setModels(fullModels);
-            })
-            .catch(() => {});
+          void refreshModels().catch(() => {});
         }
         return;
       }
@@ -347,7 +359,7 @@ export default function DesktopApp() {
         }
         setPrefs(data.prefs);
         setRecent(data.recent_charts ?? []);
-        setModels(data.models);
+        applyModels(data.models);
         const initialQueue = data.queue ?? EMPTY_QUEUE;
         for (const item of initialQueue.items) {
           if (item.status === "done" && item.chart) {
@@ -376,11 +388,7 @@ export default function DesktopApp() {
           setWalkthroughStep(0);
         }
         if (data.models?.hardware?.probing) {
-          void getModelsOverview()
-            .then((fullModels) => {
-              if (mounted) setModels(fullModels);
-            })
-            .catch(() => {});
+          void refreshModels().catch(() => {});
         }
       } catch (err) {
         if (mounted) {
@@ -480,16 +488,8 @@ export default function DesktopApp() {
   // Refresh model readiness whenever entering Models view or opening Hardware popover
   useEffect(() => {
     if (view !== "models" && !hardwareMenuOpen) return;
-    let active = true;
-    void getModelsOverview()
-      .then((next) => {
-        if (active) setModels(next);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [view, hardwareMenuOpen]);
+    void refreshModels().catch(() => {});
+  }, [view, hardwareMenuOpen, refreshModels]);
 
   // Non-blocking background update check (6-hour cached server-side; silent offline)
   useEffect(() => {
@@ -1022,7 +1022,7 @@ export default function DesktopApp() {
     setModelsBusy(true);
     try {
       const res = await unloadModels();
-      setModels(res.models);
+      applyModels(res.models);
       pushToast("Models unloaded", "info");
     } catch (err) {
       pushToast(
@@ -1032,18 +1032,20 @@ export default function DesktopApp() {
     } finally {
       setModelsBusy(false);
     }
-  }, [pushToast]);
+  }, [applyModels, pushToast]);
 
-  const handleToggleForceCpu = useCallback((next: boolean) => {
-    setPrefs((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, force_cpu: next },
-    }));
-    void savePrefs({ settings: { force_cpu: next } })
-      .then(() => getModelsOverview())
-      .then(setModels)
-      .catch(() => {});
-  }, []);
+  const handleToggleForceCpu = useCallback(
+    (next: boolean) => {
+      setPrefs((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, force_cpu: next },
+      }));
+      void savePrefs({ settings: { force_cpu: next } })
+        .then(() => refreshModels())
+        .catch(() => {});
+    },
+    [refreshModels],
+  );
 
   const handleEnableGpu = useCallback(async () => {
     if (hardwareLocked) return;
@@ -1223,7 +1225,10 @@ export default function DesktopApp() {
               setWalkthroughStep(0);
               setWalkthroughOpen(true);
             }}
-            onToggleLogs={() => setLogsOpen((v) => !v)}
+            onToggleLogs={() => {
+              setLogsMounted(true);
+              setLogsOpen((v) => !v);
+            }}
             onCheckUpdate={() => void handleCheckUpdate()}
             onOpenUpdate={(info) => void handleOpenUpdate(info)}
           />
@@ -1364,7 +1369,7 @@ export default function DesktopApp() {
                 setModelsBusy(true);
                 try {
                   const res = await importModelsFolder(folder);
-                  setModels(res.models);
+                  applyModels(res.models);
                   pushToast(`Imported ${res.imported_files}`, "success");
                 } finally {
                   setModelsBusy(false);
@@ -1382,7 +1387,7 @@ export default function DesktopApp() {
                   if (ev.status === "done") {
                     dlUnsubRef.current?.();
                     dlUnsubRef.current = null;
-                    void getModelsOverview().then(setModels);
+                    void refreshModels().catch(() => {});
                     pushToast("Preset ready", "success");
                   } else if (ev.status === "error") {
                     dlUnsubRef.current?.();
@@ -1398,7 +1403,7 @@ export default function DesktopApp() {
               setModelsBusy(true);
               try {
                 const res = await removeInstalledModels(preset);
-                setModels(res.models);
+                applyModels(res.models);
                 pushToast(
                   res.removed_files > 0
                     ? `Removed ${res.removed_files} files (${formatBytes(res.freed_bytes)})`
@@ -1456,7 +1461,7 @@ export default function DesktopApp() {
               setModelsBusy(true);
               try {
                 const res = await clearModelCache();
-                setModels(res.models);
+                applyModels(res.models);
                 if (Array.isArray(res.recent_charts)) {
                   setRecent(res.recent_charts);
                 }
@@ -1482,7 +1487,7 @@ export default function DesktopApp() {
         </Suspense>
       )}
 
-      {logsOpen && (
+      {logsMounted && (
         <Suspense fallback={null}>
           <ConsoleLogsDrawer
             open={logsOpen}

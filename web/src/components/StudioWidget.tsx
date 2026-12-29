@@ -56,6 +56,7 @@ export default function StudioWidget({
   const [tab, setTab] = useState<"studio" | "upload">("studio");
   const [sampleIdx, setSampleIdx] = useState(0);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
+  const [isStudioPlaying, setIsStudioPlaying] = useState(false);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [isGeneratingUpload, setIsGeneratingUpload] = useState(false);
   const [uploadedTrack, setUploadedTrack] =
@@ -162,7 +163,7 @@ export default function StudioWidget({
             <TrackSwitcherMenu
               tracks={fullStageTracks}
               activeTrackId={activeTrackId}
-              isPlaying={false}
+              isPlaying={isStudioPlaying}
               onSelectTrack={handleSelectTrackById}
             />
 
@@ -341,6 +342,7 @@ export default function StudioWidget({
             jacketFilename={activeUploaded?.jacketFilename}
             playMode={playMode}
             onPlayModeChange={setPlayMode}
+            onPlayingChange={setIsStudioPlaying}
             onStatusToast={showToast}
             downloadTriggerRef={downloadZipRef}
             onDownloadingChange={setIsDownloadingZip}

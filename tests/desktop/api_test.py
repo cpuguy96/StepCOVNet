@@ -1459,6 +1459,12 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(st3, 200)
         self.assertEqual(body3, b"console.log('v2-updated');")
 
+        # Normalized path check: /assets/../favicon.svg must NOT receive immutable Cache-Control.
+        (self.dist / "favicon.svg").write_text("<svg/>", encoding="utf-8")
+        st4, hdr4, _ = _request(self.port, "GET", "/assets/../favicon.svg")
+        self.assertEqual(st4, 200)
+        self.assertIsNone(hdr4.get("Cache-Control"))
+
 
 if __name__ == "__main__":
     unittest.main()

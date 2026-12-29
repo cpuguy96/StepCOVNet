@@ -7,6 +7,7 @@ import contextlib
 import gc
 import importlib
 import json
+import math
 import os
 import pathlib
 import queue
@@ -53,6 +54,17 @@ def __getattr__(name: str) -> typing.Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _safe_torch_cuda_available(torch_mod: typing.Any) -> bool:
+    """Return True if a loaded ``torch`` module has CUDA available, ignoring partial imports."""
+    cuda = getattr(torch_mod, "cuda", None)
+    if cuda is None:
+        return False
+    try:
+        return bool(cuda.is_available())
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def release_aux_feature_models(*, evict: bool = True) -> None:
     """Release cached auxiliary SSL and stem-separation models from VRAM/RAM.
 
@@ -92,7 +104,7 @@ def release_aux_feature_models(*, evict: bool = True) -> None:
             with contextlib.suppress(Exception):
                 kp_mod.release_cached_kind_planners()
     torch_mod = _get_loaded_module("torch")
-    if torch_mod is not None and torch_mod.cuda.is_available():
+    if torch_mod is not None and _safe_torch_cuda_available(torch_mod):
         with contextlib.suppress(Exception):
             torch_mod.cuda.empty_cache()
 
@@ -208,7 +220,7 @@ class ModelSessionCache:
         vram_mb = 0.0
         vram_total_mb: float | None = None
         torch_mod = _get_loaded_module("torch")
-        if torch_mod is not None and torch_mod.cuda.is_available():
+        if torch_mod is not None and _safe_torch_cuda_available(torch_mod):
             try:
                 allocated = float(torch_mod.cuda.memory_allocated())
                 reserved = float(torch_mod.cuda.memory_reserved())
@@ -566,7 +578,7 @@ def _hardware_probe_cache_key(root: pathlib.Path) -> dict[str, typing.Any]:
         "python_executable": sys.executable,
         "app_root": str(root),
         "stamp_mtime_ns": stamp_mtime_ns,
-        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES", ""),
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
     }
 
 
@@ -585,9 +597,14 @@ def _read_hardware_probe_cache(
     if not isinstance(payload, dict):
         return None
     saved_at = payload.get("saved_at")
-    if not isinstance(saved_at, (int, float)) or (
-        time.time() - float(saved_at) > _HARDWARE_PROBE_CACHE_TTL_SEC
+    if (
+        isinstance(saved_at, bool)
+        or not isinstance(saved_at, (int, float))
+        or not math.isfinite(saved_at)
     ):
+        return None
+    age = time.time() - float(saved_at)
+    if age < 0.0 or age > _HARDWARE_PROBE_CACHE_TTL_SEC:
         return None
     if payload.get("key") != _hardware_probe_cache_key(root):
         return None

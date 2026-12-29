@@ -411,7 +411,22 @@ describe("Customer-facing website copy hygiene", () => {
       path.join(WEB_SRC, "pages", "index.astro"),
       "utf-8",
     );
-    expect(indexSrc).toContain('href="https://www.stepmania.com/"');
+    for (const url of [
+      "https://www.stepmania.com/",
+      "https://www.itgmania.com/",
+      "https://projectoutfox.com/",
+    ]) {
+      const linkRe = new RegExp(
+        `<a\\b[^>]*href="${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>`,
+        "g",
+      );
+      const matches = indexSrc.match(linkRe) ?? [];
+      expect(matches.length, `Missing homepage link for ${url}`).toBeGreaterThanOrEqual(1);
+      for (const tag of matches) {
+        expect(tag).toContain('target="_blank"');
+        expect(tag).toContain('rel="noopener noreferrer"');
+      }
+    }
     expect(indexSrc).toMatch(/Play a live chart right here/i);
   });
 

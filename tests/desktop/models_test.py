@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -1637,11 +1638,12 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                         cache, app_root=root, fast=True, cache_dir=cache_dir
                     )["hardware"]["probing"]
                 )
+                key = desktop_models._hardware_probe_cache_key(root)
                 probe_file.write_text(
                     json.dumps(
                         {
-                            "saved_at": 1e12,
-                            "key": desktop_models._hardware_probe_cache_key(root),
+                            "saved_at": time.time(),
+                            "key": key,
                             "hardware": "not-a-dict",
                         }
                     ),
@@ -1652,8 +1654,36 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                         cache, app_root=root, fast=True, cache_dir=cache_dir
                     )["hardware"]["probing"]
                 )
+                # Reject bool, NaN, Infinity, and future saved_at timestamps.
+                for bad_ts in ("true", "NaN", "Infinity", str(time.time() + 3600.0)):
+                    probe_file.write_text(
+                        f'{{"saved_at": {bad_ts}, "key": {json.dumps(key)}, "hardware": {{"device": "cpu"}}}}',
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(
+                        desktop_models.get_models_overview(
+                            cache, app_root=root, fast=True, cache_dir=cache_dir
+                        )["hardware"]["probing"]
+                    )
+                # Unset vs empty CUDA_VISIBLE_DEVICES must not collide in the cache key.
+                probe_file.write_text(
+                    json.dumps(
+                        {
+                            "saved_at": time.time(),
+                            "key": {**key, "cuda_visible_devices": None},
+                            "hardware": {"device": "cuda"},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
+                    self.assertTrue(
+                        desktop_models.get_models_overview(
+                            cache, app_root=root, fast=True, cache_dir=cache_dir
+                        )["hardware"]["probing"]
+                    )
 
-        # 4. Lazy __getattr__ raises AttributeError on unknown names & release/status skip unloaded modules.
+        # 4. Lazy __getattr__ raises AttributeError on unknown names & release/status handle partial torch imports.
         with self.assertRaises(AttributeError):
             _ = desktop_models.__getattr__("no_such_module")
         lazy_names = (
@@ -1682,10 +1712,23 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
                 desktop_models.release_aux_feature_models(evict=True)
                 desktop_models.release_aux_feature_models(evict=False)
                 st = desktop_models.ModelSessionCache().status()
+            # Partial torch import (no .cuda attribute yet or raising AttributeError).
+            with mock.patch.dict(sys.modules, {"torch": types.SimpleNamespace()}):
+                desktop_models.release_aux_feature_models(evict=True)
+                st_partial = desktop_models.ModelSessionCache().status()
+            broken_cuda = types.SimpleNamespace(
+                is_available=lambda: (_ for _ in ()).throw(RuntimeError("init race"))
+            )
+            with mock.patch.dict(
+                sys.modules, {"torch": types.SimpleNamespace(cuda=broken_cuda)}
+            ):
+                st_err = desktop_models.ModelSessionCache().status()
         finally:
             desktop_models.__dict__.update(saved_attrs)
         self.assertEqual(st["vram_mb"], 0.0)
         self.assertIsNone(st["vram_total_mb"])
+        self.assertEqual(st_partial["vram_mb"], 0.0)
+        self.assertEqual(st_err["vram_mb"], 0.0)
 
 
 if __name__ == "__main__":

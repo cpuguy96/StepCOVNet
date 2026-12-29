@@ -282,7 +282,7 @@ def _inject_token_into_html(
         else ""
     )
     snippet = (
-        f"<script>window.__STEPCOVNET_TOKEN__={json.dumps(token)};"
+        f"<script>window.__STEPCOVNET_TOKEN__={_json_for_inline_script(token)};"
         f"{bootstrap_js}{reload_js}</script>"
     )
     lower = html.lower()
@@ -534,7 +534,8 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
-            if cleaned.startswith("assets/"):
+            rel_parts = candidate.relative_to(dist).parts
+            if len(rel_parts) > 1 and rel_parts[0] == "assets":
                 self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Connection", "close")

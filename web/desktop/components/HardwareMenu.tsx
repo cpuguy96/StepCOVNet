@@ -187,7 +187,9 @@ export function HardwareMenu({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] sc-mono text-[#94A3B8] tabular-nums pl-4">
-              <span>PyTorch {hw?.torch_version ?? "..."}</span>
+              <span>
+                PyTorch {hw?.torch_version || (hwProbing ? "Detecting…" : "...")}
+              </span>
               <span>
                 {session?.warm_preset
                   ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
