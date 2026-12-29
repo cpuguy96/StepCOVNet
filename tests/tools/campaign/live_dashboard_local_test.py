@@ -216,6 +216,15 @@ class LiveDashboardLocalTest(unittest.TestCase):
             self.assertEqual(ldl.tail_log_lines(p_tmp, lines=2), ["l2", "l3"])
             self.assertEqual(ldl.tail_log_lines(root / "missing.log", lines=5), [])
             self.assertEqual(ldl._safe_mtime(root / "missing.log"), 0.0)
+            self.assertFalse(
+                ldl.is_active_gpu_proc(
+                    "python scripts/extract_beat_sync_48slot_features.py"
+                )
+            )
+            self.assertTrue(ldl.is_active_gpu_proc("python scripts/extract_mert.py"))
+            self.assertFalse(
+                ldl.is_active_gpu_proc("pytest tests/eval_e2e_charts_test.py")
+            )
 
 
 if __name__ == "__main__":

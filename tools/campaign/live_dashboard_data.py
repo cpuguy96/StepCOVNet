@@ -195,6 +195,8 @@ def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
 
     rc_ps, out_ps = _run_cmd(["ps", "-eo", "pid,pcpu,pmem,etime,args"], timeout=3.0)
     if rc_ps == 0:
+        gpu_procs: list[str] = []
+        other_procs: list[str] = []
         for line in out_ps.splitlines():
             low = line.lower()
             if (
@@ -202,9 +204,12 @@ def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
                 and "live_dashboard" not in low
                 and "ps -eo" not in low
             ):
-                sys_info["active_procs"].append(line.strip()[:180])
-                if len(sys_info["active_procs"]) >= 8:
-                    break
+                trimmed = line.strip()[:180]
+                if live_dashboard_local.is_active_gpu_proc(trimmed):
+                    gpu_procs.append(trimmed)
+                else:
+                    other_procs.append(trimmed)
+        sys_info["active_procs"] = (gpu_procs + other_procs)[:8]
 
     rc_h, out_h = _run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo_root)
     rc_b, out_b = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)

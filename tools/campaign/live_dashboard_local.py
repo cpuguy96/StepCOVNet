@@ -23,7 +23,9 @@ _ACTIVE_GPU_PROC_HINTS: tuple[str, ...] = (
     "train_kind_planner",
     "train_meta_stacker",
     "cache_phase3_distill_targets.py",
-    "extract_",
+    "extract_beat_this",
+    "extract_mert",
+    "extract_stems48",
     "generate_charts",
 )
 _EXCLUDED_PROC_HINTS: tuple[str, ...] = (
@@ -32,6 +34,14 @@ _EXCLUDED_PROC_HINTS: tuple[str, ...] = (
     "watch_run_perf",
     "audit_",
 )
+
+
+def is_active_gpu_proc(cmd: str) -> bool:
+    """Return True when ``cmd`` matches a StepCOVNet GPU runner script."""
+    low = cmd.lower()
+    return any(hint in low for hint in _ACTIVE_GPU_PROC_HINTS) and not any(
+        excl in low for excl in _EXCLUDED_PROC_HINTS
+    )
 
 
 def _safe_mtime(path: pathlib.Path) -> float:
@@ -214,12 +224,7 @@ def detect_local_active_job(
     _ = gpu_info
     now = time.time()
     gpu_lock_held = any("gpu" in lk.lower() for lk in (locks or []))
-    ml_procs = [
-        p
-        for p in (active_procs or [])
-        if any(hint in p.lower() for hint in _ACTIVE_GPU_PROC_HINTS)
-        and not any(excl in p.lower() for excl in _EXCLUDED_PROC_HINTS)
-    ]
+    ml_procs = [p for p in (active_procs or []) if is_active_gpu_proc(p)]
     if not gpu_lock_held and not ml_procs:
         return {
             "active": False,

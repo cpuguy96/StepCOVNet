@@ -205,6 +205,9 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
                     rows = [
                         f"10{i} 10 2 01:00 python stepcovnet_job_{i}" for i in range(10)
                     ]
+                    rows.append(
+                        "999 40 5 00:10 python /home/cpuguy/StepCOVNet/scripts/eval_e2e_charts.py"
+                    )
                     return subprocess.CompletedProcess(cmd, 0, "\n".join(rows), "")
                 if cmd[0] == "git" and "rev-list" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, "3\n", "")
@@ -223,6 +226,7 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
             self.assertNotIn("power_w", sys_snap["gpu"])
             self.assertEqual(len(sys_snap["locks"]), 1)
             self.assertEqual(len(sys_snap["active_procs"]), 8)
+            self.assertIn("eval_e2e_charts.py", sys_snap["active_procs"][0])
             self.assertEqual(sys_snap["git"]["ahead_of_origin"], 3)
             self.assertEqual(sys_snap["git"]["dirty_count"], 1)
 

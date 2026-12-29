@@ -146,8 +146,12 @@ class LiveDashboardE2ETest(unittest.TestCase):
                 op.parent.mkdir(parents=True, exist_ok=True)
                 op.write_text(json.dumps(_sample_e2e_json(0.8910)), encoding="utf-8")
             self.assertTrue(lde.is_blind_ood_name("_tmp/e2e_cand_ood.json"))
-            self.assertTrue(lde.is_blind_ood_name("experiments/e2e/eval_ood.v2/eval_e2e.json"))
-            self.assertFalse(lde.is_blind_ood_name("experiments/e2e/good_run/eval_e2e.json"))
+            self.assertTrue(
+                lde.is_blind_ood_name("experiments/e2e/eval_ood.v2/eval_e2e.json")
+            )
+            self.assertFalse(
+                lde.is_blind_ood_name("experiments/e2e/good_run/eval_e2e.json")
+            )
 
             bad_p = root / "_tmp" / "e2e_bad.json"
             bad_p.write_text("{bad", encoding="utf-8")
