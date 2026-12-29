@@ -1,11 +1,10 @@
-"""General-ID Bradley-Terry UWO verifier pair-mining module and CLI.
+"""General-ID Bradley-Terry UWO verifier pair-mining orchestration and CLI.
 
 Decodes multi-candidate Stage-2 placements strictly on in-distribution General-ID
-manifests (enforcing :func:`ood_firewall.assert_inner_search_allowed` on every
-input path, output path, pack filter, song bundle, and emitted pair), ranks
-candidates against the human ground-truth chart on matching onsets without
-circularity against the linear verifier score, and emits JSON paired features
-directly consumable by ``scripts/train_bt_verifier.py``.
+manifests with serve-time guard scopes active, pre-scans raw manifests before
+loading any chart JSON, resolves duplicate-difficulty Stage-2A posteriors in
+collision-free waves, and delegates GT-grounded labeling and strict JSON export
+to :mod:`stepcovnet.musicality.bt_verifier_mining_scoring`.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ import collections.abc
 import contextlib
 import dataclasses
 import inspect
-import json
 import math
 import pathlib
 from typing import Any
@@ -26,7 +24,6 @@ import numpy as np
 from stepcovnet import beat_tracking, runtime
 from stepcovnet.core import disk_cache, ood_firewall
 from stepcovnet.e2e_eval import dataset as e2e_dataset
-from stepcovnet.e2e_eval import scoring as e2e_scoring
 from stepcovnet.e2e_eval import types as e2e_types
 from stepcovnet.generator import (
     arrow_models,
@@ -38,10 +35,23 @@ from stepcovnet.generator import (
 )
 from stepcovnet.musicality import audio as musicality_audio
 from stepcovnet.musicality import bt_verifier
-from stepcovnet.musicality import metrics as musicality_metrics
+from stepcovnet.musicality import bt_verifier_mining_guards as mining_guards
+from stepcovnet.musicality import bt_verifier_mining_scoring as mining_scoring
 from stepcovnet.musicality import verifier as musicality_verifier
-from stepcovnet.stage2 import constants as selection_constants
 from stepcovnet.stage2.evaluation import sampling
+
+GtAlignmentScore = mining_scoring.GtAlignmentScore
+DEFAULT_EXCLUDED_BUNDLES = mining_scoring.DEFAULT_EXCLUDED_BUNDLES
+MIN_DISTINCT_PACKS = mining_scoring.MIN_DISTINCT_PACKS
+DEFAULT_MIN_MARGIN = mining_scoring.DEFAULT_MIN_MARGIN
+DEFAULT_MAX_CAND_PAIRS_PER_CHART = mining_scoring.DEFAULT_MAX_CAND_PAIRS_PER_CHART
+DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART = mining_scoring.DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART
+build_chart_preference_pairs = mining_scoring.build_chart_preference_pairs
+compute_gt_alignment_score = mining_scoring.compute_gt_alignment_score
+compute_hold_span_f1 = mining_scoring.compute_hold_span_f1
+prescan_manifest_firewall = mining_guards.prescan_manifest_firewall
+select_charts_round_robin = mining_guards.select_charts_round_robin
+validate_and_write_pairs_json = mining_scoring.validate_and_write_pairs_json
 
 __all__ = [
     "DEFAULT_CANDIDATES_N",
@@ -62,6 +72,7 @@ __all__ = [
     "main",
     "mine_bt_verifier_pairs",
     "mine_song_group_pairs",
+    "prescan_manifest_firewall",
     "select_charts_round_robin",
     "validate_and_write_pairs_json",
 ]
@@ -71,49 +82,9 @@ DEFAULT_GENERAL_ID_INDEX_PATHS: tuple[str, ...] = (
     "data/literature_fraxtil_orig/training_index_standard.json",
     "data/multigenre/training_index_clean.json",
 )
-DEFAULT_EXCLUDED_BUNDLES: tuple[str, ...] = ("mizuki_s_simfiles",)
-MIN_DISTINCT_PACKS: int = 5
 DEFAULT_CANDIDATES_N: int = 12
-DEFAULT_MIN_MARGIN: float = 0.05
-DEFAULT_MAX_CAND_PAIRS_PER_CHART: int = 4
-DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART: int = 2
 DEFAULT_SEED: int = 42
 DEFAULT_SEED_STRIDE: int = 10007
-
-MATCH_TOLERANCE_SEC: float = 0.02
-GT_WEIGHT_KIND_MATCH: float = 0.35
-GT_WEIGHT_HOLD_SPAN_F1: float = 0.25
-GT_WEIGHT_ARROW_DIST: float = 0.20
-GT_WEIGHT_FEEL_PROXIMITY: float = 0.20
-
-FEEL_SCALE_WANDERING: float = 0.50
-FEEL_SCALE_STAIRCASE: float = 0.50
-FEEL_SCALE_FLOW_COST: float = 1.0
-FEEL_SCALE_HOLD_SUSTAIN_DB: float = 2.0
-FEEL_SCALE_PITCH_LIFT: float = 0.10
-
-
-@dataclasses.dataclass(frozen=True)
-class GtAlignmentScore:
-    """Non-circular human-GT alignment score for one decoded candidate.
-
-    Attributes:
-        hard_violations: Total ``n_violations + n_hands + sm_tick_collisions``.
-        hard_valid: ``True`` iff ``hard_violations == 0``.
-        kind_acc: Note-kind accuracy on 20 ms matched onsets.
-        hold_span_f1: Klein-4-invariant ``(start, end)`` hold-span F1 vs GT.
-        arrow_dist_sim: ``1 - JSD`` arrow-code distribution similarity vs GT.
-        feel_proximity: Mean bounded proximity to GT structural/audio feel.
-        quality: Weighted composite GT-alignment quality in ``[0.0, 1.0]``.
-    """
-
-    hard_violations: int
-    hard_valid: bool
-    kind_acc: float
-    hold_span_f1: float
-    arrow_dist_sim: float
-    feel_proximity: float
-    quality: float
 
 
 @dataclasses.dataclass(frozen=True)
@@ -155,18 +126,16 @@ class MiningConfig:
 
     def validated(self) -> MiningConfig:
         """Validate types, numeric bounds, and Blind OOD firewall rules."""
+        mining_scoring.assert_path_allowed(self.preset, context="preset")
         if not self.index_paths:
             raise ValueError("index_paths must contain at least one manifest path")
         for idx, raw in enumerate(self.index_paths):
-            _assert_path_allowed(raw, context=f"index_paths[{idx}]")
+            mining_scoring.assert_path_allowed(raw, context=f"index_paths[{idx}]")
         if self.split not in ("val", "train"):
             raise ValueError(f"split must be 'val' or 'train', got {self.split!r}")
         if self.packs is not None:
             for idx, pack in enumerate(self.packs):
-                clean = pack.strip()
-                if not clean:
-                    raise ValueError(f"packs[{idx}] must be a non-empty pack name")
-                ood_firewall.assert_inner_search_allowed(clean, context=f"packs[{idx}]")
+                mining_scoring.assert_pack_allowed(pack, context=f"packs[{idx}]")
         _require_int_ge("max_charts", self.max_charts, 0)
         _require_int_ge("candidates_n", self.candidates_n, 2)
         _require_int_ge("max_cand_pairs_per_chart", self.max_cand_pairs_per_chart, 0)
@@ -197,31 +166,6 @@ def _require_int_ge(name: str, value: Any, minimum: int) -> int:
     return int(value)
 
 
-def _assert_path_allowed(raw_path: str | pathlib.Path, *, context: str) -> pathlib.Path:
-    """Enforce Blind OOD firewall on raw and symlink-resolved paths."""
-    path_obj = pathlib.Path(raw_path)
-    ood_firewall.assert_inner_search_allowed(path_obj, context=context)
-    resolved = path_obj.resolve()
-    ood_firewall.assert_inner_search_allowed(resolved, context=f"{context}.resolved")
-    return resolved
-
-
-def _pack_from_song_key(song_key: str) -> str:
-    """Return the validated pack bundle prefix extracted from ``song_key``."""
-    pack = song_key.split("/", 1)[0].strip()
-    if not pack:
-        raise ValueError(f"Cannot extract pack name from song_key={song_key!r}")
-    ood_firewall.assert_inner_search_allowed(pack, context="song_pack")
-    return pack
-
-
-def _normalized_excludes(extra: collections.abc.Sequence[str]) -> tuple[str, ...]:
-    """Return sorted excluded bundle names always containing ``DEFAULT_EXCLUDED_BUNDLES``."""
-    merged = {b.strip().lower() for b in DEFAULT_EXCLUDED_BUNDLES}
-    merged.update(b.strip().lower() for b in extra if b.strip())
-    return tuple(sorted(merged))
-
-
 def _beats_for_times(
     times_sec: np.ndarray,
     grid: beat_tracking.BeatGrid,
@@ -230,330 +174,6 @@ def _beats_for_times(
     if times_sec.size == 0:
         return np.zeros((0,), dtype=np.float64)
     return np.asarray(grid.times_to_beats(times_sec), dtype=np.float64)
-
-
-def compute_hold_span_f1(
-    cand_codes: np.ndarray,
-    cand_times: np.ndarray,
-    gt_codes: np.ndarray,
-    gt_times: np.ndarray,
-    *,
-    tolerance_sec: float = MATCH_TOLERANCE_SEC,
-) -> float:
-    """Compute Klein-4-invariant greedy 1-to-1 hold-span F1 against human GT.
-
-    Args:
-        cand_codes: Candidate quaternary arrow codes aligned with ``cand_times``.
-        cand_times: Candidate note timestamps in seconds.
-        gt_codes: Ground-truth quaternary arrow codes aligned with ``gt_times``.
-        gt_times: Ground-truth note timestamps in seconds.
-        tolerance_sec: Maximum start- and end-time error for a span match.
-
-    Returns:
-        Hold-span F1 in ``[0.0, 1.0]`` (``1.0`` when both charts have zero holds).
-    """
-    cand_spans = sorted(
-        musicality_metrics.extract_hold_spans_from_codes(cand_codes, cand_times)
-    )
-    gt_spans = sorted(
-        musicality_metrics.extract_hold_spans_from_codes(gt_codes, gt_times)
-    )
-    if not cand_spans and not gt_spans:
-        return 1.0
-    if not cand_spans or not gt_spans:
-        return 0.0
-    used_gt: set[int] = set()
-    tp = 0
-    for c_start, c_end in cand_spans:
-        best_idx = -1
-        best_err = math.inf
-        for g_idx, (g_start, g_end) in enumerate(gt_spans):
-            if g_idx in used_gt:
-                continue
-            ds = abs(c_start - g_start)
-            de = abs(c_end - g_end)
-            if ds <= tolerance_sec and de <= tolerance_sec:
-                err = ds + de
-                if err < best_err:
-                    best_err = err
-                    best_idx = g_idx
-        if best_idx >= 0:
-            used_gt.add(best_idx)
-            tp += 1
-    fp = len(cand_spans) - tp
-    fn = len(gt_spans) - tp
-    return e2e_scoring.binary_f1(tp, fp, fn)
-
-
-def _compute_feel_proximity(
-    cand_metrics: musicality_metrics.ChartMusicalityMetrics,
-    gt_metrics: musicality_metrics.ChartMusicalityMetrics,
-) -> float:
-    """Compute bounded mean proximity between candidate and GT feel metrics."""
-    terms: list[float] = []
-    pairs = (
-        (
-            cand_metrics.wandering_tap_frac,
-            gt_metrics.wandering_tap_frac,
-            FEEL_SCALE_WANDERING,
-        ),
-        (
-            cand_metrics.generic_staircase_rate,
-            gt_metrics.generic_staircase_rate,
-            FEEL_SCALE_STAIRCASE,
-        ),
-        (
-            cand_metrics.viterbi_flow_cost,
-            gt_metrics.viterbi_flow_cost,
-            FEEL_SCALE_FLOW_COST,
-        ),
-        (
-            cand_metrics.hold_sustain_db,
-            gt_metrics.hold_sustain_db,
-            FEEL_SCALE_HOLD_SUSTAIN_DB,
-        ),
-        (
-            cand_metrics.pitch_repeat_jack_lift,
-            gt_metrics.pitch_repeat_jack_lift,
-            FEEL_SCALE_PITCH_LIFT,
-        ),
-    )
-    for c_val, g_val, scale in pairs:
-        if c_val is None or g_val is None:
-            continue
-        fc, fg = float(c_val), float(g_val)
-        if not (math.isfinite(fc) and math.isfinite(fg)):
-            continue
-        dist = abs(fc - fg) / scale
-        terms.append(max(0.0, 1.0 - dist))
-    return float(sum(terms) / len(terms)) if terms else 1.0
-
-
-def compute_gt_alignment_score(
-    cand_times: np.ndarray,
-    cand_codes: np.ndarray,
-    gt_times: np.ndarray,
-    gt_codes: np.ndarray,
-    cand_score: musicality_verifier.CandidateMusicalityScore,
-    gt_score: musicality_verifier.CandidateMusicalityScore,
-    *,
-    tolerance_sec: float = MATCH_TOLERANCE_SEC,
-) -> GtAlignmentScore:
-    """Score a decoded candidate strictly against the human GT chart.
-
-    Never reads ``cand_score.score`` so preference labels remain non-circular
-    with respect to the linear verifier weights.
-
-    Args:
-        cand_times: Candidate note timestamps in seconds.
-        cand_codes: Candidate quaternary arrow codes ``0..255``.
-        gt_times: Ground-truth note timestamps in seconds.
-        gt_codes: Ground-truth quaternary arrow codes ``0..255``.
-        cand_score: :class:`CandidateMusicalityScore` for the candidate.
-        gt_score: :class:`CandidateMusicalityScore` for the human GT chart.
-        tolerance_sec: Onset and hold-span match tolerance in seconds.
-
-    Returns:
-        :class:`GtAlignmentScore` capturing hard validity and GT proximity.
-    """
-    hard_violations = (
-        int(cand_score.n_violations)
-        + int(cand_score.n_hands)
-        + int(cand_score.sm_tick_collisions)
-    )
-    c_times = np.asarray(cand_times, dtype=np.float64).reshape(-1)
-    c_codes = np.clip(
-        np.asarray(cand_codes, dtype=np.int64).reshape(-1),
-        0,
-        selection_constants.N_ARROW_CLASSES - 1,
-    )
-    g_times = np.asarray(gt_times, dtype=np.float64).reshape(-1)
-    g_codes = np.clip(
-        np.asarray(gt_codes, dtype=np.int64).reshape(-1),
-        0,
-        selection_constants.N_ARROW_CLASSES - 1,
-    )
-    _cnt, p_idx, g_idx = e2e_scoring.match_times_pair(
-        c_times, g_times, tolerance_sec=tolerance_sec
-    )
-    if p_idx.size > 0:
-        kind_acc = float(
-            np.mean(
-                selection_constants.ARROW_TO_NOTE_KIND[c_codes[p_idx]]
-                == selection_constants.ARROW_TO_NOTE_KIND[g_codes[g_idx]]
-            )
-        )
-    else:
-        kind_acc = 0.0
-    hold_span_f1 = compute_hold_span_f1(
-        c_codes, c_times, g_codes, g_times, tolerance_sec=tolerance_sec
-    )
-    c_hist = np.bincount(c_codes, minlength=selection_constants.N_ARROW_CLASSES).astype(
-        np.float64
-    )
-    g_hist = np.bincount(g_codes, minlength=selection_constants.N_ARROW_CLASSES).astype(
-        np.float64
-    )
-    arrow_dist_sim = e2e_scoring.jsd_similarity_from_counts(c_hist, g_hist)
-    feel_prox = _compute_feel_proximity(cand_score.metrics, gt_score.metrics)
-    quality = (
-        GT_WEIGHT_KIND_MATCH * kind_acc
-        + GT_WEIGHT_HOLD_SPAN_F1 * hold_span_f1
-        + GT_WEIGHT_ARROW_DIST * arrow_dist_sim
-        + GT_WEIGHT_FEEL_PROXIMITY * feel_prox
-    )
-    return GtAlignmentScore(
-        hard_violations=hard_violations,
-        hard_valid=(hard_violations == 0),
-        kind_acc=kind_acc,
-        hold_span_f1=hold_span_f1,
-        arrow_dist_sim=arrow_dist_sim,
-        feel_proximity=feel_prox,
-        quality=float(max(0.0, min(1.0, quality))),
-    )
-
-
-def _rank_key(align: GtAlignmentScore) -> tuple[int, int, float]:
-    """Return lexicographic ordering key (hard validity first, then GT quality)."""
-    return (1 if align.hard_valid else 0, -align.hard_violations, align.quality)
-
-
-def build_chart_preference_pairs(
-    *,
-    pack: str,
-    gt_score: musicality_verifier.CandidateMusicalityScore,
-    cand_scores: collections.abc.Sequence[musicality_verifier.CandidateMusicalityScore],
-    cand_alignments: collections.abc.Sequence[GtAlignmentScore],
-    min_margin: float = DEFAULT_MIN_MARGIN,
-    max_cand_pairs: int = DEFAULT_MAX_CAND_PAIRS_PER_CHART,
-    max_gt_neg_pairs: int = DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART,
-) -> tuple[list[dict[str, Any]], int, int]:
-    """Construct non-circular GT-grounded preference pairs for one chart.
-
-    Args:
-        pack: Pack bundle name (validated against the Blind OOD firewall).
-        gt_score: Verifier score record for the human GT chart.
-        cand_scores: Verifier score records for decoded candidates.
-        cand_alignments: GT alignment scores matching ``cand_scores``.
-        min_margin: Minimum quality gap required between same-validity candidates.
-        max_cand_pairs: Cap on candidate-vs-candidate pairs emitted for this chart.
-        max_gt_neg_pairs: Cap on ``(human_GT, hard_negative)`` pairs for this chart.
-
-    Returns:
-        Tuple ``(pairs, n_cand_vs_cand, n_gt_vs_neg)``.
-
-    Raises:
-        ValueError: If candidate score and alignment sequence lengths differ.
-    """
-    ood_firewall.assert_inner_search_allowed(pack, context="emitted_pack")
-    if len(cand_scores) != len(cand_alignments):
-        raise ValueError(
-            f"cand_scores ({len(cand_scores)}) and cand_alignments "
-            f"({len(cand_alignments)}) length mismatch"
-        )
-    if not cand_scores:
-        return [], 0, 0
-
-    cand_feats = [bt_verifier.extract_candidate_feature_dict(sc) for sc in cand_scores]
-    gt_feats = bt_verifier.extract_candidate_feature_dict(gt_score)
-    order = sorted(
-        range(len(cand_scores)),
-        key=lambda i: _rank_key(cand_alignments[i]),
-        reverse=True,
-    )
-
-    cand_pair_rows: list[tuple[float, dict[str, Any]]] = []
-    if max_cand_pairs > 0:
-        for pos_w, idx_w in enumerate(order):
-            al_w = cand_alignments[idx_w]
-            for idx_l in order[pos_w + 1 :]:
-                al_l = cand_alignments[idx_l]
-                if al_w.hard_violations < al_l.hard_violations:
-                    priority = float(1 + al_l.hard_violations - al_w.hard_violations)
-                elif al_w.quality - al_l.quality >= min_margin:
-                    priority = al_w.quality - al_l.quality
-                else:
-                    continue
-                cand_pair_rows.append(
-                    (
-                        priority,
-                        {
-                            "pack": pack,
-                            "win": dict(cand_feats[idx_w]),
-                            "lose": dict(cand_feats[idx_l]),
-                        },
-                    )
-                )
-        cand_pair_rows.sort(key=lambda item: item[0], reverse=True)
-        cand_pair_rows = cand_pair_rows[:max_cand_pairs]
-
-    gt_pair_rows: list[dict[str, Any]] = []
-    gt_hard_viol = (
-        int(gt_score.n_violations)
-        + int(gt_score.n_hands)
-        + int(gt_score.sm_tick_collisions)
-    )
-    if max_gt_neg_pairs > 0 and gt_hard_viol == 0:
-        neg_indices = [
-            idx
-            for idx in order
-            if (not cand_alignments[idx].hard_valid)
-            or (1.0 - cand_alignments[idx].quality >= min_margin)
-        ]
-        for idx_l in neg_indices[:max_gt_neg_pairs]:
-            gt_pair_rows.append(
-                {
-                    "pack": pack,
-                    "win": dict(gt_feats),
-                    "lose": dict(cand_feats[idx_l]),
-                }
-            )
-
-    pairs = [row for _, row in cand_pair_rows] + gt_pair_rows
-    return pairs, len(cand_pair_rows), len(gt_pair_rows)
-
-
-def select_charts_round_robin(
-    songs: collections.abc.Sequence[e2e_types.E2eSongGroup],
-    *,
-    max_charts: int,
-) -> dict[str, list[int]]:
-    """Select chart indices per song round-robin across packs up to ``max_charts``.
-
-    Args:
-        songs: Loaded General-ID song groups.
-        max_charts: Maximum total charts to select (``0`` keeps all charts).
-
-    Returns:
-        Mapping from ``song_key`` to sorted list of selected chart indices.
-    """
-    if max_charts <= 0:
-        return {song.song_key: list(range(len(song.charts))) for song in songs}
-    by_pack: dict[str, collections.deque[tuple[str, int]]] = collections.defaultdict(
-        collections.deque
-    )
-    for song in songs:
-        pack = _pack_from_song_key(song.song_key)
-        for chart_idx in range(len(song.charts)):
-            by_pack[pack].append((song.song_key, chart_idx))
-    pack_order = sorted(by_pack)
-    selected: dict[str, list[int]] = collections.defaultdict(list)
-    total = 0
-    while total < max_charts:
-        progressed = False
-        for pack in pack_order:
-            queue = by_pack[pack]
-            if not queue:
-                continue
-            song_key, chart_idx = queue.popleft()
-            selected[song_key].append(chart_idx)
-            total += 1
-            progressed = True
-            if total >= max_charts:
-                break
-        if not progressed:
-            break
-    return {k: sorted(v) for k, v in selected.items()}
 
 
 def _filter_pack_decode_kwargs(raw_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -569,29 +189,41 @@ def _resolve_song_stage2a_posteriors(
     preloaded: selection_audio.PreloadedSelectionAudio,
     device: Any,
 ) -> list[np.ndarray | None] | None:
-    """Predict Stage-2A posteriors once per song when configured by the preset."""
+    """Predict Stage-2A posteriors in collision-free waves per difficulty label."""
     if not kp_path:
         return None
-    specs = [
-        (
-            song.charts[i].difficulty,
-            song.charts[i].gt_times_sec,
-            int(song.charts[i].meter),
-            float(song.charts[i].target_density),
+    waves: list[list[tuple[int, int]]] = []
+    seen_counts: dict[str, int] = collections.defaultdict(int)
+    for pos, chart_idx in enumerate(chart_indices):
+        diff = song.charts[chart_idx].difficulty
+        wave_idx = seen_counts[diff]
+        seen_counts[diff] += 1
+        if wave_idx == len(waves):
+            waves.append([])
+        waves[wave_idx].append((pos, chart_idx))
+
+    results: list[np.ndarray | None] = [None] * len(chart_indices)
+    for wave in waves:
+        specs = [
+            (
+                song.charts[c_idx].difficulty,
+                song.charts[c_idx].gt_times_sec,
+                int(song.charts[c_idx].meter),
+                float(song.charts[c_idx].target_density),
+            )
+            for _pos, c_idx in wave
+        ]
+        out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
+            kp_path,
+            chart_specs=specs,
+            beat_grid=song.oracle_grid,
+            audio_path=song.audio_path,
+            preloaded=preloaded,
+            device=device,
         )
-        for i in chart_indices
-    ]
-    out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
-        kp_path,
-        chart_specs=specs,
-        beat_grid=song.oracle_grid,
-        audio_path=song.audio_path,
-        preloaded=preloaded,
-        device=device,
-    )
-    return [
-        out.posteriors_by_diff.get(song.charts[i].difficulty) for i in chart_indices
-    ]
+        for pos, c_idx in wave:
+            results[pos] = out.posteriors_by_diff.get(song.charts[c_idx].difficulty)
+    return results
 
 
 def mine_song_group_pairs(
@@ -600,6 +232,7 @@ def mine_song_group_pairs(
     *,
     arrow_model: Any,
     decode_kwargs: dict[str, Any],
+    guard_kwargs: collections.abc.Mapping[str, Any] | None = None,
     kind_planner_path: str | None = None,
     candidates_n: int = DEFAULT_CANDIDATES_N,
     min_margin: float = DEFAULT_MIN_MARGIN,
@@ -616,6 +249,7 @@ def mine_song_group_pairs(
         chart_indices: Indices of charts inside ``song.charts`` to mine.
         arrow_model: Loaded Stage-2 model or ensemble wrapper.
         decode_kwargs: Preset-derived kwargs for ``decode_pack_arrows_for_onsets``.
+        guard_kwargs: Optional full preset decoding dict for context guard scopes.
         kind_planner_path: Optional resolved Stage-2A checkpoint path.
         candidates_n: Number of sampled candidates per chart.
         min_margin: Minimum GT-alignment gap for non-validity preference pairs.
@@ -628,8 +262,15 @@ def mine_song_group_pairs(
     Returns:
         Tuple ``(pairs, n_cand_vs_cand, n_gt_vs_neg)``.
     """
-    pack = _pack_from_song_key(song.song_key)
-    ood_firewall.assert_inner_search_allowed(song.audio_path, context="song_audio")
+    pack = mining_scoring.assert_pack_allowed(
+        song.song_key.split("/", 1)[0], context="song_pack"
+    )
+    if not mining_guards.check_resolved_bundle_allowed(
+        song.audio_path,
+        excludes=set(mining_guards.normalized_excludes(())),
+        context="song_audio",
+    ):
+        return [], 0, 0
     if not chart_indices:
         return [], 0, 0
 
@@ -665,7 +306,9 @@ def mine_song_group_pairs(
     if exp_s2a is not None:
         call_kwargs["stage2a_posteriors"] = exp_s2a
 
-    with sampling.pack_logp_collector_scope() as exp_logps:
+    with contextlib.ExitStack() as stack:
+        mining_guards.enter_preset_guard_scopes(stack, guard_kwargs or decode_kwargs)
+        exp_logps = stack.enter_context(sampling.pack_logp_collector_scope())
         exp_decoded = pack_decode.decode_pack_arrows_for_onsets(
             exp_specs,
             arrow_model=arrow_model,
@@ -686,7 +329,6 @@ def mine_song_group_pairs(
         cands = exp_decoded[lo:hi]
         cand_logps = exp_logps[lo:hi] if len(exp_logps) == len(exp_decoded) else None
         s2a_post = s2a_by_pos[pos] if s2a_by_pos is not None else None
-
         gt_beats = _beats_for_times(chart.gt_times_sec, song.oracle_grid)
         gt_score = musicality_verifier.score_candidate_musicality(
             chart.gt_arrow_codes,
@@ -697,7 +339,6 @@ def mine_song_group_pairs(
             orig_onsets=chart.gt_times_sec,
             stage2a_posteriors=s2a_post,
         )
-
         cand_scores: list[musicality_verifier.CandidateMusicalityScore] = []
         cand_alignments: list[GtAlignmentScore] = []
         for cand_k, (c_times, c_codes) in enumerate(cands):
@@ -723,7 +364,6 @@ def mine_song_group_pairs(
                     gt_score,
                 )
             )
-
         pairs, n_cc, n_gn = build_chart_preference_pairs(
             pack=pack,
             gt_score=gt_score,
@@ -739,11 +379,11 @@ def mine_song_group_pairs(
     return all_pairs, total_cand, total_gt
 
 
-def _load_general_id_songs(
-    cfg: MiningConfig,
-) -> list[e2e_types.E2eSongGroup]:
-    """Load General-ID songs enforcing firewall, bundle exclusions, and pack filter."""
-    eff_excludes = _normalized_excludes(cfg.exclude_bundles)
+def _load_general_id_songs(cfg: MiningConfig) -> list[e2e_types.E2eSongGroup]:
+    """Pre-scan manifests and load General-ID songs clear of OOD/exclusions."""
+    eff_excludes = mining_guards.normalized_excludes(cfg.exclude_bundles)
+    exclude_set = set(eff_excludes)
+    prescan_manifest_firewall(cfg.index_paths, exclude_bundles=eff_excludes)
     raw_songs = e2e_dataset.load_e2e_song_groups(
         cfg.index_paths,
         split=cfg.split,  # type: ignore[arg-type]
@@ -754,75 +394,18 @@ def _load_general_id_songs(
     )
     songs: list[e2e_types.E2eSongGroup] = []
     for song in raw_songs:
-        pack = _pack_from_song_key(song.song_key)
-        pack_l = pack.lower()
-        if pack_l in eff_excludes:
+        pack = song.song_key.split("/", 1)[0].strip()
+        ood_firewall.assert_inner_search_allowed(pack, context="song_pack")
+        if pack.lower() in exclude_set:
             continue
-        if allowed_packs is not None and pack_l not in allowed_packs:
+        if not mining_guards.check_resolved_bundle_allowed(
+            song.audio_path, excludes=exclude_set, context="song_audio"
+        ):
             continue
-        ood_firewall.assert_inner_search_allowed(song.audio_path, context="song_audio")
+        if allowed_packs is not None and pack.lower() not in allowed_packs:
+            continue
         songs.append(song)
     return songs
-
-
-def validate_and_write_pairs_json(
-    pairs: collections.abc.Sequence[collections.abc.Mapping[str, Any]],
-    out_path: str | pathlib.Path,
-    *,
-    metadata: collections.abc.Mapping[str, Any] | None = None,
-    min_packs: int = MIN_DISTINCT_PACKS,
-) -> pathlib.Path:
-    """Validate firewall, pack diversity, and feature schema, then write JSON.
-
-    Args:
-        pairs: Sequence of ``{"pack": ..., "win": {...}, "lose": {...}}`` records.
-        out_path: Destination JSON file path.
-        metadata: Optional firewall-clean metadata dictionary.
-        min_packs: Minimum required distinct General-ID pack count.
-
-    Returns:
-        Resolved output path.
-
-    Raises:
-        ValueError: If pairs are empty, feature keys drift, or fewer than
-            ``min_packs`` distinct packs are present.
-    """
-    resolved_out = _assert_path_allowed(out_path, context="out")
-    if not pairs:
-        raise ValueError("Refusing to write empty BT verifier pairs dataset")
-    expected_keys = set(bt_verifier.DEFAULT_FEATURE_NAMES)
-    distinct_packs: set[str] = set()
-    clean_pairs: list[dict[str, Any]] = []
-    for idx, item in enumerate(pairs):
-        pack = str(item.get("pack", "")).strip()
-        if not pack:
-            raise ValueError(f"Empty pack name at pair index {idx}")
-        ood_firewall.assert_inner_search_allowed(pack, context=f"pairs[{idx}].pack")
-        win = dict(item["win"])
-        lose = dict(item["lose"])
-        if set(win.keys()) != expected_keys or set(lose.keys()) != expected_keys:
-            raise ValueError(
-                f"Feature key mismatch at pair index {idx}: "
-                f"expected {len(expected_keys)} DEFAULT_FEATURE_NAMES keys"
-            )
-        distinct_packs.add(pack)
-        clean_pairs.append({"pack": pack, "win": win, "lose": lose})
-
-    if len(distinct_packs) < min_packs:
-        raise ValueError(
-            f"Need at least {min_packs} distinct General-ID packs before writing, "
-            f"got {len(distinct_packs)}: {sorted(distinct_packs)}"
-        )
-
-    payload: dict[str, Any] = {
-        "feature_names": list(bt_verifier.DEFAULT_FEATURE_NAMES),
-        "metadata": dict(metadata) if metadata is not None else {},
-        "pairs": clean_pairs,
-    }
-    ood_firewall.assert_inner_search_allowed_payload(payload, source=resolved_out)
-    resolved_out.parent.mkdir(parents=True, exist_ok=True)
-    resolved_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return resolved_out
 
 
 def mine_bt_verifier_pairs(
@@ -839,16 +422,15 @@ def mine_bt_verifier_pairs(
         Summary metadata dictionary describing mined pairs and packs.
     """
     valid_cfg = cfg.validated()
-    _assert_path_allowed(out_path, context="out")
+    mining_scoring.assert_path_allowed(out_path, context="out")
     songs = _load_general_id_songs(valid_cfg)
     selected = select_charts_round_robin(songs, max_charts=valid_cfg.max_charts)
     n_charts = sum(len(v) for v in selected.values())
 
     preset = presets.load_preset(valid_cfg.preset)
     cli_defaults = preset_loading.preset_cli_defaults(preset)
-    decode_kwargs = _filter_pack_decode_kwargs(
-        preset_loading.preset_generate_kwargs(preset)
-    )
+    raw_gen_kwargs = preset_loading.preset_generate_kwargs(preset)
+    decode_kwargs = _filter_pack_decode_kwargs(raw_gen_kwargs)
     kp_path = kind_planner_runtime.resolve_kind_planner_path(
         cli_defaults.get("selection_kind_planner_path")
     )
@@ -878,6 +460,7 @@ def mine_bt_verifier_pairs(
                 chart_indices,
                 arrow_model=arrow_model,
                 decode_kwargs=decode_kwargs,
+                guard_kwargs=raw_gen_kwargs,
                 kind_planner_path=kp_path,
                 candidates_n=valid_cfg.candidates_n,
                 min_margin=valid_cfg.min_margin,
@@ -906,7 +489,9 @@ def mine_bt_verifier_pairs(
         "n_gt_vs_neg_pairs": n_gt_pairs,
         "packs": distinct_packs,
         "training_index_paths": list(valid_cfg.index_paths),
-        "excluded_bundles": list(_normalized_excludes(valid_cfg.exclude_bundles)),
+        "excluded_bundles": list(
+            mining_guards.normalized_excludes(valid_cfg.exclude_bundles)
+        ),
     }
     saved = validate_and_write_pairs_json(
         all_pairs, out_path, metadata=metadata, min_packs=valid_cfg.min_packs
@@ -923,84 +508,34 @@ def build_parser() -> argparse.ArgumentParser:
             "scripts/train_bt_verifier.py."
         )
     )
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--preset", default="fast")
     parser.add_argument(
-        "--out",
-        required=True,
-        help="Destination JSON path compatible with scripts/train_bt_verifier.py.",
+        "--index-paths", nargs="+", default=list(DEFAULT_GENERAL_ID_INDEX_PATHS)
     )
+    parser.add_argument("--split", choices=("val", "train"), default="val")
+    parser.add_argument("--packs", nargs="+", default=None)
     parser.add_argument(
-        "--preset",
-        default="fast",
-        help="Generation preset name or JSON path (default: fast).",
+        "--exclude-bundles", nargs="*", default=list(DEFAULT_EXCLUDED_BUNDLES)
     )
-    parser.add_argument(
-        "--index-paths",
-        nargs="+",
-        default=list(DEFAULT_GENERAL_ID_INDEX_PATHS),
-        help="General-ID training_index*.json paths.",
-    )
-    parser.add_argument(
-        "--split",
-        choices=("val", "train"),
-        default="val",
-        help="Dataset split to mine (default: val).",
-    )
-    parser.add_argument(
-        "--packs",
-        nargs="+",
-        default=None,
-        help="Optional General-ID pack allowlist.",
-    )
-    parser.add_argument(
-        "--exclude-bundles",
-        nargs="*",
-        default=list(DEFAULT_EXCLUDED_BUNDLES),
-        help="Bundle names to exclude (mizuki_s_simfiles is always excluded).",
-    )
-    parser.add_argument(
-        "--max-charts",
-        type=int,
-        default=0,
-        help="Optional cap on total charts mined (round-robin across packs).",
-    )
-    parser.add_argument(
-        "--candidates-n",
-        type=int,
-        default=DEFAULT_CANDIDATES_N,
-        help="Number of sampled candidates decoded per chart (default: 12).",
-    )
-    parser.add_argument(
-        "--min-margin",
-        type=float,
-        default=DEFAULT_MIN_MARGIN,
-        help="Minimum GT-alignment quality margin for non-validity pairs.",
-    )
+    parser.add_argument("--max-charts", type=int, default=0)
+    parser.add_argument("--candidates-n", type=int, default=DEFAULT_CANDIDATES_N)
+    parser.add_argument("--min-margin", type=float, default=DEFAULT_MIN_MARGIN)
     parser.add_argument(
         "--max-cand-pairs-per-chart",
         type=int,
         default=DEFAULT_MAX_CAND_PAIRS_PER_CHART,
-        help="Max candidate-vs-candidate pairs emitted per chart.",
     )
     parser.add_argument(
         "--max-gt-neg-pairs-per-chart",
         type=int,
         default=DEFAULT_MAX_GT_NEG_PAIRS_PER_CHART,
-        help="Max (human_GT, hard_negative) pairs emitted per chart.",
     )
-    parser.add_argument(
-        "--min-packs",
-        type=int,
-        default=MIN_DISTINCT_PACKS,
-        help="Minimum distinct General-ID packs required before writing.",
-    )
+    parser.add_argument("--min-packs", type=int, default=MIN_DISTINCT_PACKS)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--seed-stride", type=int, default=DEFAULT_SEED_STRIDE)
     parser.add_argument("--device", default="auto")
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate firewall, config, and manifest plan without GPU decoding.",
-    )
+    parser.add_argument("--dry-run", action="store_true")
     return parser
 
 
@@ -1023,19 +558,19 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         seed_stride=int(args.seed_stride),
         device=str(args.device),
     ).validated()
-    _assert_path_allowed(args.out, context="out")
+    mining_scoring.assert_path_allowed(args.out, context="out")
 
     if args.dry_run:
-        with contextlib.nullcontext():
-            print(
-                f"[bt_pair_mine] DRY RUN preset={cfg.preset} split={cfg.split} "
-                f"N={cfg.candidates_n} min_margin={cfg.min_margin} "
-                f"max_charts={cfg.max_charts} min_packs={cfg.min_packs} "
-                f"indexes={list(cfg.index_paths)} "
-                f"excludes={list(_normalized_excludes(cfg.exclude_bundles))} "
-                f"out={args.out}",
-                flush=True,
-            )
+        prescan_manifest_firewall(cfg.index_paths, exclude_bundles=cfg.exclude_bundles)
+        print(
+            f"[bt_pair_mine] DRY RUN preset={cfg.preset} split={cfg.split} "
+            f"N={cfg.candidates_n} min_margin={cfg.min_margin} "
+            f"max_charts={cfg.max_charts} min_packs={cfg.min_packs} "
+            f"indexes={list(cfg.index_paths)} "
+            f"excludes={list(mining_guards.normalized_excludes(cfg.exclude_bundles))} "
+            f"out={args.out}",
+            flush=True,
+        )
         return 0
 
     summary = mine_bt_verifier_pairs(cfg, args.out)
