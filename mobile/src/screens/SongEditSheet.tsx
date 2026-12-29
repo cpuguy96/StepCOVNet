@@ -155,7 +155,7 @@ export function SongEditSheet({
       role="dialog"
       aria-modal="true"
       aria-label={song.isStarter ? `${song.title} info` : `Edit ${song.title}`}
-      className="absolute inset-0 z-50 flex flex-col justify-end"
+      className="absolute inset-0 z-50 pt-[calc(var(--sc-safe-top)+1.5rem)] flex flex-col justify-end"
     >
       {/* Frosted tap-to-close backdrop */}
       <button

@@ -938,49 +938,52 @@ export function PlayAlongScreen({
   return (
     <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col overflow-hidden select-none">
       {/* Minimal immersive top HUD strip (~52px + safe-area top) */}
-      <header className="relative z-20 shrink-0 bg-[#06080C]/90 border-b border-white/[0.08] pt-safe-top">
-        {/* Topmost 3px glowing progress bar */}
-        <div
-          role="progressbar"
-          aria-valuenow={Math.round(progressPct)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Song progress"
-          className="absolute top-0 left-0 right-0 h-[3px] bg-white/[0.08]"
-        >
+      <header className="relative z-20 shrink-0 bg-[#06080C]/90 border-b border-white/[0.08]">
+        <div className="sc-safe-top-bar" aria-hidden="true" />
+        <div className="relative">
+          {/* Topmost 3px glowing progress bar below Android/iOS status bar */}
           <div
-            className="h-full bg-gradient-to-r from-[#38BDF8] to-[#3B82F6] shadow-[0_0_8px_rgba(56,189,248,0.8)] transition-[width] duration-75"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-
-        <div className="h-[52px] px-2.5 flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handlePause}
-            aria-label="Pause game"
-            className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            role="progressbar"
+            aria-valuenow={Math.round(progressPct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Song progress"
+            className="absolute top-0 left-0 right-0 h-[3px] bg-white/[0.08]"
           >
-            <PauseIcon />
-          </button>
-
-          <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
-            <span
-              className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold sc-mono tabular-nums leading-none ${diffBadgeTone}`}
-            >
-              {diffBadge}
-            </span>
-            <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-snug">
-              {song.title}
-            </span>
+            <div
+              className="h-full bg-gradient-to-r from-[#38BDF8] to-[#3B82F6] shadow-[0_0_8px_rgba(56,189,248,0.8)] transition-[width] duration-75"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
 
-          <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
-            <div className="text-[16px] font-bold text-[#F8FAFC] leading-none">
-              {autoplay ? "Auto" : `${hudAccuracy.toFixed(1)}%`}
+          <div className="min-h-[52px] pt-[5px] pb-[3px] px-2.5 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handlePause}
+              aria-label="Pause game"
+              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            >
+              <PauseIcon />
+            </button>
+
+            <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
+              <span
+                className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold sc-mono tabular-nums leading-none ${diffBadgeTone}`}
+              >
+                {diffBadge}
+              </span>
+              <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-snug">
+                {song.title}
+              </span>
             </div>
-            <div className="text-[11px] font-medium text-[#94A3B8] mt-1 leading-none">
-              {autoplay ? `${activeDifficulty} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "Ready"}
+
+            <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
+              <div className="text-[16px] font-bold text-[#F8FAFC] leading-none">
+                {autoplay ? "Auto" : `${hudAccuracy.toFixed(1)}%`}
+              </div>
+              <div className="text-[11px] font-medium text-[#94A3B8] mt-1 leading-none">
+                {autoplay ? `${activeDifficulty} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "Ready"}
+              </div>
             </div>
           </div>
         </div>
@@ -1022,9 +1025,9 @@ export function PlayAlongScreen({
         <div
           role="dialog"
           aria-label="Paused"
-          className="absolute inset-0 z-30 bg-[#06080C]/85 backdrop-blur-md flex flex-col justify-center px-5 py-6"
+          className="absolute inset-0 z-30 bg-[#06080C]/85 backdrop-blur-md flex flex-col px-5 pt-safe-top pb-safe-nav sc-scroll"
         >
-          <div className="rounded-3xl bg-[#0C1019]/95 border border-white/[0.12] p-5 space-y-4 shadow-2xl">
+          <div className="my-auto rounded-3xl bg-[#0C1019]/95 border border-white/[0.12] p-5 space-y-4 shadow-2xl">
             <div className="text-center">
               <div className="text-[13px] font-semibold text-[#38BDF8]">
                 Paused

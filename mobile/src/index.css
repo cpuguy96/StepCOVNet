@@ -16,6 +16,22 @@
   --sc-violet: #a855f7;
   --sc-amber: #f59e0b;
   --sc-emerald: #10b981;
+  --sc-safe-top: max(
+    env(safe-area-inset-top, 0px),
+    var(--safe-area-inset-top, 0px)
+  );
+  --sc-safe-bottom: max(
+    env(safe-area-inset-bottom, 0px),
+    var(--safe-area-inset-bottom, 0px)
+  );
+  --sc-safe-left: max(
+    env(safe-area-inset-left, 0px),
+    var(--safe-area-inset-left, 0px)
+  );
+  --sc-safe-right: max(
+    env(safe-area-inset-right, 0px),
+    var(--safe-area-inset-right, 0px)
+  );
 }
 
 html,
@@ -221,12 +237,21 @@ input[type="range"].sc-seek-range::-webkit-slider-thumb {
   scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
 }
 
+.sc-safe-top-bar {
+  height: var(--sc-safe-top);
+  background-color: var(--sc-bg);
+}
+
 .pb-safe-nav {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--sc-safe-bottom) + 0.5rem);
 }
 
 .pt-safe-top {
-  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-top: calc(var(--sc-safe-top) + 0.75rem);
+}
+
+.sc-toast-offset {
+  bottom: calc(5rem + var(--sc-safe-bottom));
 }
 
 :where(a, button, input, select, textarea):focus-visible {

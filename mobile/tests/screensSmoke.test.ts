@@ -138,6 +138,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain('src="./samples/cyberpunk-moonlight-banner.png"');
     expect(html).toContain('src="file:///songs/user-1/jacket.jpg"');
     expect(html).not.toContain('src="file:///songs/user-1/banner.png"');
+    expect(html).not.toContain("pt-safe-top");
   });
 
   it("renders add-your-own-song prompt when there are zero saved user songs", () => {
@@ -271,6 +272,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain(">3<");
     expect(html).toContain("100.0%");
     expect(html).toContain("Ready");
+    expect(html).toContain("sc-safe-top-bar");
     expect(html).toContain('role="progressbar"');
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("GET READY");
@@ -454,7 +456,9 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("my-song.mp3");
     expect(html).toContain("Song Title");
     expect(html).toContain("Artist (optional)");
-    expect(html).toContain("Auto-generated 512×512 jacket");
+    expect(html).toContain("Auto cover art");
+    expect(html).toContain("Optional — choose your own photo");
+    expect(html).not.toContain("pt-safe-top");
     expect(html).toContain("Generate Chart");
   });
 
@@ -550,5 +554,6 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain('role="switch"');
     expect(html).toContain("2 saved songs (4.0 MB)");
     expect(html).toContain("https://stepcov.net/privacy");
+    expect(html).not.toContain("pt-safe-top");
   });
 });

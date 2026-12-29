@@ -40,6 +40,22 @@ interface PlayIntegrityDecodeResponse {
 export interface PlayIntegrityVerifyResult {
   ok: boolean;
   reason?: string;
+  detail?: string;
+}
+
+/**
+ * Normalize base64 / base64url nonce strings before comparison.
+ * Google Play Integrity decodeIntegrityToken may return trailing "=" padding
+ * or standard base64 alphabet characters for a 32-byte unpadded base64url
+ * challenge issued by GET /api/mobile/challenge.
+ */
+export function normalizeBase64UrlNonce(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/={0,2}$/, "");
 }
 
 let cachedToken: CachedAccessToken | null = null;
@@ -277,21 +293,55 @@ export async function verifyPlayIntegrityToken(
     return { ok: false, reason: "missing_token_payload" };
   }
 
-  if (payload.requestDetails?.requestPackageName !== PLAY_INTEGRITY_PACKAGE_NAME) {
-    return { ok: false, reason: "package_name_mismatch" };
+  const returnedPkg = payload.requestDetails?.requestPackageName;
+  if (returnedPkg !== PLAY_INTEGRITY_PACKAGE_NAME) {
+    return {
+      ok: false,
+      reason: "package_name_mismatch",
+      detail:
+        typeof returnedPkg === "string"
+          ? returnedPkg.slice(0, 64)
+          : "missing",
+    };
   }
-  if (payload.requestDetails?.nonce !== trimmedNonce) {
-    return { ok: false, reason: "nonce_mismatch" };
+  const returnedNonce = normalizeBase64UrlNonce(payload.requestDetails?.nonce);
+  const expectedNormalized = normalizeBase64UrlNonce(trimmedNonce);
+  if (
+    !returnedNonce ||
+    !expectedNormalized ||
+    !(await constantTimeEqual(returnedNonce, expectedNormalized))
+  ) {
+    return {
+      ok: false,
+      reason: "nonce_mismatch",
+      detail: `returned_len=${returnedNonce.length},expected_len=${expectedNormalized.length}`,
+    };
   }
-  if (payload.appIntegrity?.appRecognitionVerdict !== "PLAY_RECOGNIZED") {
-    return { ok: false, reason: "app_not_recognized" };
+  const appVerdict = payload.appIntegrity?.appRecognitionVerdict;
+  if (appVerdict !== "PLAY_RECOGNIZED") {
+    return {
+      ok: false,
+      reason: "app_not_recognized",
+      detail:
+        typeof appVerdict === "string" ? appVerdict.slice(0, 64) : "missing",
+    };
   }
   const deviceVerdicts = payload.deviceIntegrity?.deviceRecognitionVerdict;
   if (
     !Array.isArray(deviceVerdicts) ||
     !deviceVerdicts.includes("MEETS_DEVICE_INTEGRITY")
   ) {
-    return { ok: false, reason: "device_integrity_failed" };
+    return {
+      ok: false,
+      reason: "device_integrity_failed",
+      detail: Array.isArray(deviceVerdicts)
+        ? deviceVerdicts
+            .filter((v): v is string => typeof v === "string")
+            .slice(0, 8)
+            .map((v) => v.slice(0, 64))
+            .join(",") || "empty"
+        : "missing",
+    };
   }
 
   return { ok: true };

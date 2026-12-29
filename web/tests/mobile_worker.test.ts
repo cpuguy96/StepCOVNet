@@ -5,6 +5,7 @@ import {
   constantTimeEqual,
   generateMobileNonce,
   GOOGLE_OAUTH_TOKEN_URL,
+  normalizeBase64UrlNonce,
   PLAY_INTEGRITY_DECODE_URL,
   PLAY_INTEGRITY_PACKAGE_NAME,
   PLAY_INTEGRITY_SCOPE,
@@ -328,6 +329,56 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
     expect(mock401.getStats().oauthCalls).toBe(2);
   });
 
+  it("normalizes padded and standard base64 nonces from Play Integrity decode responses", async () => {
+    expect(normalizeBase64UrlNonce("abc+def/ghi==")).toBe("abc-def_ghi");
+    expect(normalizeBase64UrlNonce("  Q7Kcw2cOdaHLhlpH5u2eeCayLC12AfGT7FFIK0Uja54=  ")).toBe(
+      "Q7Kcw2cOdaHLhlpH5u2eeCayLC12AfGT7FFIK0Uja54",
+    );
+    expect(normalizeBase64UrlNonce(null)).toBe("");
+    expect(normalizeBase64UrlNonce(123)).toBe("");
+
+    // Exact real-world failure mode: 32-byte unpadded base64url challenge (43 chars)
+    // returned by Google decodeIntegrityToken with trailing "=" padding (44 chars).
+    const unpadded32 = "Q7Kcw2cOdaHLhlpH5u2eeCayLC12AfGT7FFIK0Uja54";
+    const paddedMock = makePlayIntegrityFetch({ nonce: `${unpadded32}=` });
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok-padded",
+        unpadded32,
+        paddedMock.fetchMock,
+      ),
+    ).toEqual({ ok: true });
+
+    // Also accepts standard base64 alphabet (+, /) with trailing "=" padding
+    const urlSafe = "ab-cd_ef1234567890-1234_5678901234567890123";
+    const standardPadded = "ab+cd/ef1234567890+1234/5678901234567890123=";
+    const stdMock = makePlayIntegrityFetch({ nonce: standardPadded });
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok-standard",
+        urlSafe,
+        stdMock.fetchMock,
+      ),
+    ).toEqual({ ok: true });
+
+    // Rejects empty/whitespace returned nonce
+    const emptyNonceMock = makePlayIntegrityFetch({ nonce: "   " });
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok-empty",
+        unpadded32,
+        emptyNonceMock.fetchMock,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "nonce_mismatch",
+      detail: "returned_len=0,expected_len=43",
+    });
+  });
+
   it("rejects mismatched package name, nonce, app verdict, device verdict, and malformed configs", async () => {
     const badPkg = makePlayIntegrityFetch({
       packageName: "com.evil.clone",
@@ -340,7 +391,11 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
         "expected-nonce-123456",
         badPkg.fetchMock,
       ),
-    ).toEqual({ ok: false, reason: "package_name_mismatch" });
+    ).toEqual({
+      ok: false,
+      reason: "package_name_mismatch",
+      detail: "com.evil.clone",
+    });
 
     const badNonce = makePlayIntegrityFetch({ nonce: "other-nonce-999999" });
     expect(
@@ -350,7 +405,11 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
         "expected-nonce-123456",
         badNonce.fetchMock,
       ),
-    ).toEqual({ ok: false, reason: "nonce_mismatch" });
+    ).toEqual({
+      ok: false,
+      reason: "nonce_mismatch",
+      detail: "returned_len=18,expected_len=21",
+    });
 
     const badApp = makePlayIntegrityFetch({
       nonce: "expected-nonce-123456",
@@ -363,7 +422,11 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
         "expected-nonce-123456",
         badApp.fetchMock,
       ),
-    ).toEqual({ ok: false, reason: "app_not_recognized" });
+    ).toEqual({
+      ok: false,
+      reason: "app_not_recognized",
+      detail: "UNRECOGNIZED_VERSION",
+    });
 
     const badDevice = makePlayIntegrityFetch({
       nonce: "expected-nonce-123456",
@@ -376,7 +439,11 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
         "expected-nonce-123456",
         badDevice.fetchMock,
       ),
-    ).toEqual({ ok: false, reason: "device_integrity_failed" });
+    ).toEqual({
+      ok: false,
+      reason: "device_integrity_failed",
+      detail: "MEETS_BASIC_INTEGRITY",
+    });
 
     const emptyPayload = makePlayIntegrityFetch({ omitPayload: true });
     expect(
@@ -773,7 +840,8 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
     const { nonce } = (await challengeRes.json()) as { nonce: string };
     expect(store.has(`mob:nonce:${nonce}`)).toBe(true);
 
-    const piMock = makePlayIntegrityFetch({ nonce });
+    // Google Play Integrity decodeIntegrityToken pads 32-byte base64url nonces with "=".
+    const piMock = makePlayIntegrityFetch({ nonce: `${nonce}=` });
     const combinedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "https://modal.example/jobs") {

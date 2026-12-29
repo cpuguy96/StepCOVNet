@@ -34,7 +34,7 @@ export function SettingsScreen({
   onClearCache,
 }: SettingsScreenProps) {
   return (
-    <div className="px-4 pt-safe-top pb-6 max-w-lg mx-auto space-y-4">
+    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-4">
       <header className="pt-1">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Settings

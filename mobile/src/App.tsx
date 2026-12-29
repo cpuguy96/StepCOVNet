@@ -521,6 +521,7 @@ export default function App() {
         isNative ? "w-full h-[100dvh]" : "sc-phone-shell"
       } relative flex flex-col sc-stage-bg text-[#F8FAFC] overflow-hidden`}
     >
+      <div className="shrink-0 sc-safe-top-bar" aria-hidden="true" />
       <main className="flex-1 min-h-0 sc-scroll">
         {activeTab === "library" && (
           <LibraryScreen
@@ -646,7 +647,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="absolute bottom-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
+          className="sc-toast-offset absolute left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
         >
           {toast}
         </div>

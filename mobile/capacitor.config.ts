@@ -11,6 +11,11 @@ const config: CapacitorConfig = {
     ScreenOrientation: {
       defaultOrientation: "portrait",
     },
+    SystemBars: {
+      style: "DARK",
+      insetsHandling: "css",
+      initialViewportFitValueHint: "cover",
+    },
   },
 };
 

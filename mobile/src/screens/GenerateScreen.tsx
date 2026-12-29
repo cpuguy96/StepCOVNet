@@ -196,7 +196,7 @@ export function GenerateScreen({
   );
 
   return (
-    <div className="px-4 pt-safe-top pb-6 max-w-lg mx-auto space-y-5">
+    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-5">
       <header className="pt-1">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Add Song
@@ -358,14 +358,12 @@ export function GenerateScreen({
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
-                  {customCover
-                    ? customCover.filename
-                    : "Auto-generated 512×512 jacket"}
+                  {customCover ? customCover.filename : "Auto cover art"}
                 </div>
                 <div className="text-[12px] text-[#94A3B8]">
                   {customCover
                     ? "Custom cover selected"
-                    : "Tap to use your own cover photo"}
+                    : "Optional — choose your own photo"}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">

@@ -212,7 +212,7 @@ export function LibraryScreen({
   ];
 
   return (
-    <div className="px-4 pt-safe-top pb-6 max-w-lg mx-auto space-y-4">
+    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-4">
       {/* Studio header */}
       <header className="flex items-center justify-between gap-3 pt-1">
         <div className="flex items-center gap-2.5 min-w-0">

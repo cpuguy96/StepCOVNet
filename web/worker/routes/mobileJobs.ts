@@ -145,6 +145,7 @@ interface MobileAuthResult {
   error?: string;
   method?: "dev_secret" | "play_integrity";
   reason?: string;
+  detail?: string;
 }
 
 async function authenticateMobileRequest(
@@ -256,6 +257,7 @@ async function authenticateMobileRequest(
       status: 403,
       error: "Device verification failed.",
       reason: verdict.reason ?? "play_integrity_failed",
+      ...(verdict.detail ? { detail: verdict.detail } : {}),
     };
   }
 
@@ -425,6 +427,7 @@ export async function handleMobileJobCreate(
         .trim()
         .toLowerCase(),
       reason: auth.reason ?? "unknown",
+      ...(auth.detail ? { detail: auth.detail } : {}),
     });
     return jsonResponse(
       { error: auth.error ?? "Device verification failed." },
