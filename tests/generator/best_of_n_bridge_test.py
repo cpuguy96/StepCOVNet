@@ -736,3 +736,120 @@ def test_best_of_n_bridge_xdg_musicality_cache_and_inductor_forwarding(
         _call_bridge(use_mert_cache=True)
         assert len(outer_map) == 1
         assert len(list((outer_dir / "musicality_audio").glob("*.npz"))) == 1
+
+
+def test_bridge_preloads_and_forwards_learned_verifier_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    from stepcovnet.musicality import bt_verifier
+
+    mdl, exp = _build_tiny_itgpt_model()
+    wrap = arrow_models.SelectionArrowModelWrapper(model=mdl, experiment=exp)
+    preloaded = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(mdl, exp), sel_ens=None, song_audio=None, song_audio_map=None
+    )
+    grid = beat_tracking.BeatGrid(
+        beat_times=np.arange(0.0, 6.0, 0.5, dtype=np.float64),
+        downbeat_times=np.array([0.0, 2.0, 4.0], dtype=np.float64),
+        bpm=120.0,
+        tracker="oracle",
+    )
+    onsets = np.arange(6, dtype=np.float64) * 0.5 + 0.5
+    ens = bt_verifier.BTVerifierEnsemble(n_members=2, hidden_dim=8, dropout=0.0)
+    ckpt = tmp_path / "bt_bridge.pt"
+    bt_verifier.save_bt_verifier(ens, ckpt)
+    bt_verifier.clear_bt_verifier_cache()
+
+    def _run(
+        *,
+        best_of_n: int = 2,
+        selection_greedy: bool = False,
+        selection_learned_verifier_blend: float = 0.5,
+    ) -> list[list[tuple[str, str]]]:
+        return best_of_n_bridge.decode_best_of_n_notes_for_charts(
+            [(onsets, "challenge", 10, 2.0)],
+            best_of_n=best_of_n,
+            arrow_model=wrap,
+            preloaded=preloaded,
+            audio_path="",
+            bpm=120,
+            beat_grid=grid,
+            s1_hold_start_probs=None,
+            s1_hold_end_probs=None,
+            s1_jump_probs=None,
+            s1_slot_probs=None,
+            stage2a_posteriors=None,
+            selection_greedy=selection_greedy,
+            selection_temperature=1.0,
+            selection_top_p=0.95,
+            selection_kind_preserving_top_p=True,
+            selection_hold_bias=0.0,
+            selection_rep_penalty=1.07,
+            selection_rate_control=True,
+            selection_crossover_penalty=0.0,
+            selection_crossover_deadband=0.0,
+            selection_doublestep_penalty=3.0,
+            selection_s1_hold_prior_alpha=0.0,
+            selection_s1_hold_prior_center=0.25,
+            selection_s1_hold_prior_per_diff=False,
+            selection_s1_hold_prior_jump_guard="none",
+            s1_hold_end_alpha=0.0,
+            s1_hold_end_center=0.85,
+            selection_s1_jump_prior_alpha=0.0,
+            selection_s1_jump_prior_center=0.25,
+            selection_s1_slot_prob_gate=0.0,
+            selection_s1_slot_prob_gate_width=0.15,
+            selection_rate_control_bands="v4",
+            selection_s1_hold_rate_control=0.0,
+            selection_s1_hold_rc_gate=0.0,
+            selection_note_kind_temperature=1.0,
+            selection_precision=None,
+            compile_selection_step=False,
+            use_mert_cache=False,
+            selection_hold_lookahead=0,
+            selection_mbr_beam=4,
+            selection_mbr_mode="mbr",
+            selection_hold_lookahead_margin=0.0,
+            selection_hold_lookahead_diverse_hold_states=False,
+            beam_config=None,
+            selection_motif_alpha=0.0,
+            selection_roll_threshold=2.0,
+            selection_learned_verifier_path=str(ckpt),
+            selection_learned_verifier_mode="wco",
+            selection_learned_verifier_blend=selection_learned_verifier_blend,
+            seed=42,
+        )
+
+    with (
+        mock.patch.object(
+            bt_verifier,
+            "load_bt_verifier",
+            wraps=bt_verifier.load_bt_verifier,
+            autospec=True,
+        ) as spy_load,
+        mock.patch.object(
+            musicality_rerank,
+            "decode_pack_with_best_of_n",
+            wraps=musicality_rerank.decode_pack_with_best_of_n,
+            autospec=True,
+        ) as spy_rerank,
+    ):
+        # N=1, greedy=True, and blend=0.0 must NOT load BT verifier from disk.
+        _run(best_of_n=1)
+        _run(selection_greedy=True)
+        _run(selection_learned_verifier_blend=0.0)
+        assert spy_load.call_count == 0
+        assert all(
+            c.kwargs["learned_verifier"] is None for c in spy_rerank.call_args_list
+        )
+        spy_rerank.reset_mock()
+        _run()
+        _run()
+        assert spy_load.call_count == 1
+        assert spy_rerank.call_count == 2
+        for call in spy_rerank.call_args_list:
+            v_cfg = call.kwargs["verifier_config"]
+            assert v_cfg.learned_verifier_mode == "wco"
+            assert v_cfg.learned_verifier_blend == 0.5
+            assert call.kwargs["learned_verifier"] is not None
+    bt_verifier.clear_bt_verifier_cache()

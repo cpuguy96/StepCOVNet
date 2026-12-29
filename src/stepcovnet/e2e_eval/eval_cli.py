@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from stepcovnet import beat_tracking, e2e_eval
+from stepcovnet.core import preset_validators
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.e2e_eval import eval_cli_helpers as e2e_eval_cli_helpers
 from stepcovnet.generator import preset_loading
@@ -912,6 +913,34 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Optional override for w_logp inside Best-of-N musicality reranking "
             "(default None uses MusicalityVerifierConfig calibrated default)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_learned_verifier_path",
+        type=str,
+        default=None,
+        help=(
+            "Optional trained Bradley-Terry verifier ensemble checkpoint (.pt) "
+            "for Stage-B Best-of-N reranking (disabled when omitted)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_learned_verifier_mode",
+        type=str,
+        choices=list(preset_validators.VALID_LEARNED_VERIFIER_MODES),
+        default=preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+        help=(
+            "Uncertainty aggregation mode for the learned BT verifier: "
+            "'uwo' (default), 'wco', or 'mean'."
+        ),
+    )
+    parser.add_argument(
+        "--selection_learned_verifier_blend",
+        type=float,
+        default=preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
+        help=(
+            "Convex blend weight alpha in [0.0, 1.0] for the learned BT verifier "
+            "(1.0 = pure BT score, <1.0 = z-scored (1-alpha)*linear + alpha*bt)."
         ),
     )
     parser.add_argument(

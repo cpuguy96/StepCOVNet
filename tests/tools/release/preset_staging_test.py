@@ -347,6 +347,30 @@ class PresetStagingTest(unittest.TestCase):
         self.assertEqual(len(non_date_drifts), 1)
         self.assertIn("version:", non_date_drifts[0])
 
+        # Champion enabling BT verifier does not trigger fast parity drift when fast is N=1.
+        champ_bt = _make_preset(
+            name="champion",
+            version="2026.12.29-bt",
+            s1_paths=["s1_a.pt"],
+            s2_paths=["s2_a.pt"],
+            decoding={
+                "selection_best_of_n": 8,
+                "selection_learned_verifier_path": "models/release/musicality/bt.pt",
+                "selection_learned_verifier_mode": "uwo",
+                "selection_learned_verifier_blend": 0.5,
+            },
+        )
+        fast_no_bt = _make_preset(
+            name="fast",
+            version="2026.12.29-fast",
+            s1_paths=["s1_a.pt"],
+            s2_paths=["s2_a.pt"],
+            decoding={"selection_best_of_n": 1},
+        )
+        self.assertEqual(
+            preset_staging.audit_fast_preset_parity(champ_bt, fast_no_bt), []
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

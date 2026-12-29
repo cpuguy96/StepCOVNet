@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import math
+import numbers
 import sys
 
 VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
+VALID_LEARNED_VERIFIER_MODES: tuple[str, ...] = ("uwo", "wco", "mean")
+DEFAULT_LEARNED_VERIFIER_MODE: str = "uwo"
+DEFAULT_LEARNED_VERIFIER_BLEND: float = 1.0
 DEFAULT_S1_INTRO_PREROLL_BEATS: int = 0
 DEFAULT_S1_INTRO_THRESHOLD_BEATS: int = 16
 MAX_S1_INTRO_PREROLL_BEATS: int = 64
@@ -209,16 +213,58 @@ def validate_fourgram_rep_penalty(value: float) -> float:
     return val
 
 
+def validate_learned_verifier_path(value: object) -> str | None:
+    """Validate optional learned BT verifier checkpoint path (``None`` or non-empty str)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"selection_learned_verifier_path must be None or str, got {value!r}"
+        )
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
+def validate_learned_verifier_mode(value: object) -> str:
+    """Validate learned BT verifier uncertainty aggregation mode."""
+    if not isinstance(value, str) or value not in VALID_LEARNED_VERIFIER_MODES:
+        raise ValueError(
+            f"learned_verifier_mode must be one of "
+            f"{VALID_LEARNED_VERIFIER_MODES}, got {value!r}"
+        )
+    return value
+
+
+def validate_learned_verifier_blend(value: object) -> float:
+    """Validate convex BT verifier blend weight ``alpha`` in ``[0.0, 1.0]``."""
+    if _is_bool_like(value) or not isinstance(value, numbers.Real):
+        raise ValueError(
+            f"learned_verifier_blend must be a finite float in [0.0, 1.0], got {value!r}"
+        )
+    val = float(value)
+    if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+        raise ValueError(
+            f"learned_verifier_blend must be a finite float in [0.0, 1.0], got {value!r}"
+        )
+    return val
+
+
 __all__ = [
+    "DEFAULT_LEARNED_VERIFIER_BLEND",
+    "DEFAULT_LEARNED_VERIFIER_MODE",
     "DEFAULT_S1_INTRO_PREROLL_BEATS",
     "DEFAULT_S1_INTRO_THRESHOLD_BEATS",
     "MAX_S1_INTRO_PREROLL_BEATS",
     "VALID_ENSEMBLE_BLEND_MODES",
+    "VALID_LEARNED_VERIFIER_MODES",
     "validate_cycle_penalty",
     "validate_drum_repeat_jack_bonus",
     "validate_fast_jack_max_ms",
     "validate_fast_transition_penalty",
     "validate_fourgram_rep_penalty",
+    "validate_learned_verifier_blend",
+    "validate_learned_verifier_mode",
+    "validate_learned_verifier_path",
     "validate_s1_intro_preroll_beats",
     "validate_s1_intro_threshold",
     "validate_s2a_jump_logodds_beta",

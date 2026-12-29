@@ -240,9 +240,10 @@ def decode_pack_with_best_of_n(
     raw_s2a = pack_decode_kwargs.get("stage2a_posteriors")
     diag_buf = get_active_best_of_n_diagnostics()
     local_audio_cache: dict[str, Any] = {}
-    active_bt = learned_verifier
-    if active_bt is None and cfg.learned_verifier_path is not None:
-        active_bt, _ = bt_verifier.load_bt_verifier(cfg.learned_verifier_path)
+    bt_enabled = float(cfg.learned_verifier_blend) > 0.0
+    active_bt = learned_verifier if bt_enabled else None
+    if active_bt is None and bt_enabled and cfg.learned_verifier_path is not None:
+        active_bt, _ = bt_verifier.load_bt_verifier_cached(cfg.learned_verifier_path)
 
     for orig_idx in active_indices:
         pos = pos_by_orig[orig_idx]

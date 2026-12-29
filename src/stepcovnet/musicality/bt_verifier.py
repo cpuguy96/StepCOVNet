@@ -9,17 +9,21 @@ and Worst-Case Optimization (``WCO``: ``min``) epistemic-uncertainty penalties.
 
 from __future__ import annotations
 
+import collections
 import collections.abc
 import math
 import os
 import pathlib
 import tempfile
+import threading
 from typing import Any
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
+
+from stepcovnet.core import preset_validators
 
 __all__ = [
     "BTVerifierEnsemble",
@@ -28,10 +32,12 @@ __all__ = [
     "DEFAULT_FEATURE_NAMES",
     "VALID_UNCERTAINTY_MODES",
     "bradley_terry_loss",
+    "clear_bt_verifier_cache",
     "compute_linear_baseline_scores",
     "compute_pairwise_metrics",
     "extract_candidate_feature_dict",
     "load_bt_verifier",
+    "load_bt_verifier_cached",
     "save_bt_verifier",
     "train_bt_member",
     "validate_bt_verifier_payload",
@@ -39,7 +45,9 @@ __all__ = [
 
 BT_VERIFIER_FORMAT: str = "stepcovnet_bt_verifier_v1"
 BT_VERIFIER_SCHEMA_VERSION: int = 1
-VALID_UNCERTAINTY_MODES: tuple[str, ...] = ("uwo", "wco", "mean")
+VALID_UNCERTAINTY_MODES: tuple[str, ...] = (
+    preset_validators.VALID_LEARNED_VERIFIER_MODES
+)
 DEFAULT_FEATURE_NAMES: tuple[str, ...] = (
     "hold_sustain_db",
     "pitch_repeat_jack_lift",
@@ -724,3 +732,57 @@ def load_bt_verifier(
     raw_meta = payload.get("metadata")
     metadata = dict(raw_meta) if isinstance(raw_meta, collections.abc.Mapping) else {}
     return ensemble, metadata
+
+
+_BT_CACHE_LOCK = threading.Lock()
+_BT_CACHE_MAX_ENTRIES: int = 16
+_BT_VERIFIER_CACHE: collections.OrderedDict[
+    tuple[str, int, int, str], tuple[BTVerifierEnsemble, dict[str, Any]]
+] = collections.OrderedDict()
+
+
+def clear_bt_verifier_cache() -> None:
+    """Clear the process-local ``load_bt_verifier_cached`` checkpoint cache."""
+    with _BT_CACHE_LOCK:
+        _BT_VERIFIER_CACHE.clear()
+
+
+def load_bt_verifier_cached(
+    path: str | pathlib.Path,
+    *,
+    map_location: str = "cpu",
+    max_entries: int = _BT_CACHE_MAX_ENTRIES,
+) -> tuple[BTVerifierEnsemble, dict[str, Any]]:
+    """Load a :class:`BTVerifierEnsemble` once per ``(resolved_path, mtime, size, device)``.
+
+    Calls :func:`load_bt_verifier` on cache miss, evicts superseded stat entries
+    for the same resolved path, caps total cached checkpoints with LRU eviction,
+    and returns a shallow copy of ``metadata`` so callers cannot mutate the cache.
+    """
+    cap = _validate_positive_int("max_entries", max_entries)
+    resolved = pathlib.Path(path).resolve()
+    stat = resolved.stat()
+    resolved_str = str(resolved)
+    dev_str = str(map_location)
+    key = (resolved_str, int(stat.st_mtime_ns), int(stat.st_size), dev_str)
+    with _BT_CACHE_LOCK:
+        cached = _BT_VERIFIER_CACHE.get(key)
+        if cached is not None:
+            _BT_VERIFIER_CACHE.move_to_end(key)
+            return cached[0], dict(cached[1])
+    loaded = load_bt_verifier(resolved, map_location=map_location)
+    with _BT_CACHE_LOCK:
+        stale_keys = [
+            existing
+            for existing in _BT_VERIFIER_CACHE
+            if existing[0] == resolved_str
+            and existing[3] == dev_str
+            and existing != key
+        ]
+        for stale in stale_keys:
+            del _BT_VERIFIER_CACHE[stale]
+        _BT_VERIFIER_CACHE[key] = (loaded[0], dict(loaded[1]))
+        _BT_VERIFIER_CACHE.move_to_end(key)
+        while len(_BT_VERIFIER_CACHE) > cap:
+            _BT_VERIFIER_CACHE.popitem(last=False)
+    return loaded[0], dict(loaded[1])

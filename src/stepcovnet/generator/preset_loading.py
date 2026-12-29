@@ -90,6 +90,9 @@ def preset_checkpoints_available(
         kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
         if kp_path:
             presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
+        lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
+        if lv_path:
+            presets.resolve_checkpoint_path(str(lv_path), base_dir=base_dir)
     except (FileNotFoundError, ValueError, OSError):
         return False
     return True
@@ -146,6 +149,13 @@ def preset_cli_defaults(
         )
     elif "selection_kind_planner_path" in defaults:
         defaults["selection_kind_planner_path"] = None
+    raw_lv_path = defaults.get("selection_learned_verifier_path")
+    if raw_lv_path:
+        defaults["selection_learned_verifier_path"] = str(
+            presets.resolve_checkpoint_path(str(raw_lv_path), base_dir=base_dir)
+        )
+    elif "selection_learned_verifier_path" in defaults:
+        defaults["selection_learned_verifier_path"] = None
     if len(s1_paths) == 1:
         if preset.stage1.combiner_path:
             raise ValueError(
@@ -248,6 +258,10 @@ def verify_preset_hashes(
     if kp_path:
         resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
         verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
+    lv_path = preset.stage2.decoding.get("selection_learned_verifier_path")
+    if lv_path:
+        resolved_lv = presets.resolve_checkpoint_path(str(lv_path), base_dir=base_dir)
+        verify_file_sha256(resolved_lv, preset.stage2.learned_verifier_sha256)
 
 
 def load_preset_stage1_model(
@@ -366,6 +380,11 @@ def load_preset_stage2_model(
     ):
         resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
         verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
+    if verify_sha256 and (
+        lv_path := preset.stage2.decoding.get("selection_learned_verifier_path")
+    ):
+        resolved_lv = presets.resolve_checkpoint_path(str(lv_path), base_dir=base_dir)
+        verify_file_sha256(resolved_lv, preset.stage2.learned_verifier_sha256)
     if len(paths) == 1:
         return generator_mod.load_arrow_model_auto(paths[0], device=device)
     ms_path: str | None = None

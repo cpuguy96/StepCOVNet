@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.core import disk_cache
+from stepcovnet.core import disk_cache, preset_validators
 from stepcovnet.generator import (
     arrow_models,
     kind_planner_runtime,
@@ -23,6 +23,9 @@ from stepcovnet.generator import (
 )
 from stepcovnet.musicality import (
     audio as musicality_audio,
+)
+from stepcovnet.musicality import (
+    bt_verifier,
 )
 from stepcovnet.musicality import (
     verifier as musicality_verifier,
@@ -248,6 +251,10 @@ def decode_best_of_n_notes_for_charts(
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
     selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
+    selection_learned_verifier_path: str | None = None,
+    selection_learned_verifier_mode: str = preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+    selection_learned_verifier_blend: float = preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
+    learned_verifier: bt_verifier.BTVerifierEnsemble | None = None,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
     use_mert_cache: bool = True,
@@ -256,11 +263,31 @@ def decode_best_of_n_notes_for_charts(
 ) -> list[list[tuple[str, str]]]:
     """Decode one or more charts via Stage-B Best-of-N musicality reranking."""
     validated_n = presets.validate_selection_best_of_n(best_of_n)
+    lv_path = preset_validators.validate_learned_verifier_path(
+        selection_learned_verifier_path
+    )
+    lv_mode = preset_validators.validate_learned_verifier_mode(
+        selection_learned_verifier_mode
+    )
+    lv_blend = preset_validators.validate_learned_verifier_blend(
+        selection_learned_verifier_blend
+    )
 
     n_charts = len(chart_specs)
     cfg = musicality_verifier.MusicalityVerifierConfig(
-        best_of_n=validated_n
+        best_of_n=validated_n,
+        learned_verifier_path=lv_path,
+        learned_verifier_mode=lv_mode,
+        learned_verifier_blend=lv_blend,
     ).validated()
+    bt_enabled = (
+        validated_n > 1
+        and not selection_greedy
+        and float(cfg.learned_verifier_blend) > 0.0
+    )
+    active_bt = learned_verifier if bt_enabled else None
+    if active_bt is None and bt_enabled and cfg.learned_verifier_path is not None:
+        active_bt, _ = bt_verifier.load_bt_verifier_cached(cfg.learned_verifier_path)
     stems_kw: dict[str, Any] = {}
     if stems48_44k is not None:
         stems_kw["stems48_44k_list"] = [stems48_44k] * n_charts
@@ -281,6 +308,7 @@ def decode_best_of_n_notes_for_charts(
         decoded = musicality_rerank.decode_pack_with_best_of_n(
             chart_specs,
             verifier_config=cfg,
+            learned_verifier=active_bt,
             arrow_model=arrow_model,
             audio_path=audio_path,
             bpm=int(bpm),

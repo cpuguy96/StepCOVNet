@@ -202,6 +202,9 @@ def iter_manifest_entries(
     kp_path = manifest.stage2.decoding.get("selection_kind_planner_path")
     if kp_path:
         _record(str(kp_path), manifest.stage2.kind_planner_sha256)
+    lv_path = manifest.stage2.decoding.get("selection_learned_verifier_path")
+    if lv_path:
+        _record(str(lv_path), manifest.stage2.learned_verifier_sha256)
 
     return [(rel, seen[rel]) for rel in ordered_paths]
 

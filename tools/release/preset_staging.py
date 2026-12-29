@@ -24,6 +24,7 @@ _GENERIC_PARENT_NAMES: frozenset[str] = frozenset(
         "stage2",
         "stage2a",
         "meta",
+        "musicality",
         "stage1_combiner",
     }
 )
@@ -37,12 +38,17 @@ _ENSEMBLE_ONLY_DECODING_KEYS: frozenset[str] = frozenset(
     {
         "selection_best_of_n",
         "selection_kind_planner_logodds_beta",
+        "selection_learned_verifier_path",
+        "selection_learned_verifier_mode",
+        "selection_learned_verifier_blend",
     }
 )
 _DECODING_PARENT_GATES: dict[str, str] = {
     "selection_drum_repeat_jack_bonus": "selection_drum_repeat_guard",
     "selection_hold_lookahead_diverse_hold_states": "selection_hold_lookahead",
     "selection_hold_lookahead_margin": "selection_hold_lookahead",
+    "selection_learned_verifier_blend": "selection_learned_verifier_path",
+    "selection_learned_verifier_mode": "selection_learned_verifier_path",
     "selection_s1_hold_rc_gate": "selection_s1_hold_rate_control",
     "selection_s1_jump_prior_center": "selection_s1_jump_prior_alpha",
     "selection_s1_slot_prob_gate_width": "selection_s1_slot_prob_gate",

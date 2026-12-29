@@ -467,6 +467,7 @@ class SyncGenerationModelsTest(unittest.TestCase):
 
             # Collect and deduplicate stage2.decoding.selection_kind_planner_path.
             kp_sha = _sha256_bytes(b"kp")
+            lv_sha = _sha256_bytes(b"lv")
             kp_p = gen_dir / "kp.json"
             kp_p.write_text(
                 json.dumps(
@@ -484,7 +485,11 @@ class SyncGenerationModelsTest(unittest.TestCase):
                                 {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
                             ],
                             "kind_planner_sha256": kp_sha,
-                            "decoding": {"selection_kind_planner_path": "m/kp.pt"},
+                            "learned_verifier_sha256": lv_sha,
+                            "decoding": {
+                                "selection_kind_planner_path": "m/kp.pt",
+                                "selection_learned_verifier_path": "m/lv.pt",
+                            },
                         },
                     }
                 ),
@@ -497,6 +502,7 @@ class SyncGenerationModelsTest(unittest.TestCase):
                 [(e.rel_path, e.sha256) for e in kp_entries],
                 [
                     ("m/kp.pt", kp_sha),
+                    ("m/lv.pt", lv_sha),
                     ("m/w.pt", w_sha),
                     ("m/z.pt", z_sha),
                 ],

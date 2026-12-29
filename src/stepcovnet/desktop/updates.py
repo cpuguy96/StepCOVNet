@@ -117,6 +117,9 @@ def prune_superseded_release_checkpoints(
         kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
         if kp_path:
             rels.append(str(kp_path))
+        lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
+        if lv_path:
+            rels.append(str(lv_path))
         for rel in rels:
             pure = pathlib.PurePosixPath(rel.replace("\\", "/"))
             if pure.is_absolute() or ".." in pure.parts:

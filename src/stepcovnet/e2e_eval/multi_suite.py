@@ -189,6 +189,9 @@ def compute_suite_run_signature(
                     "selection_kind_planner_path": _path_stat_tag(
                         c.selection_kind_planner_path
                     ),
+                    "selection_learned_verifier_path": _path_stat_tag(
+                        c.selection_learned_verifier_path
+                    ),
                 }
                 for c in sweep_cfgs
             ]
@@ -197,6 +200,9 @@ def compute_suite_run_signature(
                 **dataclasses.asdict(decoding),
                 "selection_kind_planner_path": _path_stat_tag(
                     decoding.selection_kind_planner_path
+                ),
+                "selection_learned_verifier_path": _path_stat_tag(
+                    decoding.selection_learned_verifier_path
                 ),
             }
         ),

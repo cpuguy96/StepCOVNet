@@ -404,6 +404,10 @@ class PromoteChampionTest(unittest.TestCase):
             self.assertEqual(p_stage_nohash.stage2.kind_planner_sha256, "")
 
             # Promoting champion with newer settings emits [FAST-PARITY] drift warning.
+            lv = root / "experiments" / "musicality" / "bt_id_5f.pt"
+            lv.parent.mkdir(parents=True, exist_ok=True)
+            lv.write_bytes(b"bt-weights")
+            lv_sha = preset_loading.compute_file_sha256(lv)
             champ_e2e = root / "champ_e2e.json"
             champ_e2e.write_text(
                 json.dumps(
@@ -425,6 +429,9 @@ class PromoteChampionTest(unittest.TestCase):
                             "selection_drum_repeat_jack_bonus": 0.6,
                             "selection_fast_jump_overlap_penalty": 1.5,
                             "selection_best_of_n": 8,
+                            "selection_learned_verifier_path": str(lv),
+                            "selection_learned_verifier_mode": "uwo",
+                            "selection_learned_verifier_blend": 0.5,
                             "s1_hold_end_alpha": 1.0,
                         },
                     }
@@ -445,6 +452,12 @@ class PromoteChampionTest(unittest.TestCase):
                     repo_root=root,
                 )
             self.assertEqual(rc_champ, 0)
+            promoted_champ = presets.load_preset("champion", presets_dir=pdir)
+            self.assertEqual(
+                promoted_champ.stage2.decoding["selection_learned_verifier_path"],
+                "models/release/musicality/bt_id_5f.pt",
+            )
+            self.assertEqual(promoted_champ.stage2.learned_verifier_sha256, lv_sha)
             out_txt = buf.getvalue()
             self.assertIn("[FAST-PARITY]", out_txt)
             self.assertIn("stage1.models", out_txt)
@@ -452,8 +465,9 @@ class PromoteChampionTest(unittest.TestCase):
             self.assertIn("stage1.threshold", out_txt)
             self.assertIn("stage1.s1_gap4_nms_prob_cap", out_txt)
             self.assertIn("stage2.decoding.selection_drum_repeat_guard", out_txt)
-            # Ensemble-only selection_best_of_n=8 must NOT be flagged as fast drift.
+            # Ensemble-only selection_best_of_n=8 and BT verifier must NOT be flagged as fast drift.
             self.assertNotIn("selection_best_of_n", out_txt)
+            self.assertNotIn("selection_learned_verifier", out_txt)
 
             # Once fast.json is promoted with same-day companion tag and matching
             # non-ensemble keys (keeping N=1), audit is clean.

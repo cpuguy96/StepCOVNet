@@ -189,12 +189,23 @@ def build_preset_from_e2e_json(
         stage_release=stage_release,
         release_dir=release_dir,
     )
+    lv_rel, lv_sha = _stage_and_hash_optional_checkpoint(
+        s2_decoding.get("selection_learned_verifier_path"),
+        stage_subdir="musicality",
+        root=base_root,
+        compute_hashes=compute_hashes,
+        stage_release=stage_release,
+        release_dir=release_dir,
+    )
+    if lv_rel is not None:
+        s2_decoding["selection_learned_verifier_path"] = lv_rel
     stage2 = presets.Stage2Spec(
         models=s2_models,
         blend_mode=str(meta.get("arrow_blend_mode", "probs")),
         meta_stacker_path=ms_rel,
         meta_stacker_sha256=ms_sha,
         kind_planner_sha256=kp_sha,
+        learned_verifier_sha256=lv_sha,
         decoding=s2_decoding,
     )
 

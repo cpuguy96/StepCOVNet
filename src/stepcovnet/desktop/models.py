@@ -475,6 +475,9 @@ def _preset_resolved_paths(
     kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
     if kp_path:
         rels.append(str(kp_path))
+    lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
+    if lv_path:
+        rels.append(str(lv_path))
     local_files: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for rel in dict.fromkeys(rels):
@@ -545,6 +548,9 @@ def _preset_file_stats(
     kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
     if kp_path:
         paths.append(str(kp_path))
+    lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
+    if lv_path:
+        paths.append(str(lv_path))
     unique_rels = list(dict.fromkeys(paths))
     ready_count = 0
     total_bytes = 0
@@ -1019,6 +1025,9 @@ def _collect_known_manifest_targets(
         kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
         if kp_path:
             entries.append((str(kp_path), loaded.stage2.kind_planner_sha256))
+        lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
+        if lv_path:
+            entries.append((str(lv_path), loaded.stage2.learned_verifier_sha256))
         for rel, sha in entries:
             clean_rel = pathlib.PurePosixPath(rel.replace("\\", "/")).as_posix()
             if sha:

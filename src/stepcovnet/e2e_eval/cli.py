@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import beat_tracking, e2e_eval, generator, runtime
-from stepcovnet.core import pretrained, wsl_gpu
+from stepcovnet.core import preset_validators, pretrained, wsl_gpu
 from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import eval_cli as e2e_eval_cli
 from stepcovnet.e2e_eval import (
@@ -710,6 +710,25 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
             None
             if getattr(args, "selection_best_of_n_logp_weight", None) is None
             else float(args.selection_best_of_n_logp_weight)
+        ),
+        selection_learned_verifier_path=(
+            preset_validators.validate_learned_verifier_path(
+                getattr(args, "selection_learned_verifier_path", None)
+            )
+        ),
+        selection_learned_verifier_mode=preset_validators.validate_learned_verifier_mode(
+            getattr(
+                args,
+                "selection_learned_verifier_mode",
+                preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+            )
+        ),
+        selection_learned_verifier_blend=preset_validators.validate_learned_verifier_blend(
+            getattr(
+                args,
+                "selection_learned_verifier_blend",
+                preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
+            )
         ),
         seed=int(args.seed),
     )

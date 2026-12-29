@@ -206,3 +206,17 @@ def test_print_summary_and_load_sweep_configs_errors(
     bad_field.write_text(json.dumps([{"unknown_key": 1}]), encoding="utf-8")
     with pytest.raises(ValueError, match="Unknown decoding config"):
         eval_cli_helpers.load_sweep_configs(str(bad_field), base_cfg)
+
+    bad_lv_mode = tmp_path / "bad_lv_mode.json"
+    bad_lv_mode.write_text(
+        json.dumps([{"selection_learned_verifier_mode": "invalid"}]), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="learned_verifier_mode"):
+        eval_cli_helpers.load_sweep_configs(str(bad_lv_mode), base_cfg)
+
+    bad_lv_blend = tmp_path / "bad_lv_blend.json"
+    bad_lv_blend.write_text(
+        json.dumps([{"selection_learned_verifier_blend": 1.5}]), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="learned_verifier_blend"):
+        eval_cli_helpers.load_sweep_configs(str(bad_lv_blend), base_cfg)

@@ -156,6 +156,9 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_hold_lookahead_biomech_w",
         "selection_hold_lookahead_motif_alpha",
         "selection_best_of_n",
+        "selection_learned_verifier_path",
+        "selection_learned_verifier_mode",
+        "selection_learned_verifier_blend",
         "selection_roll_threshold",
         "intro_holds",
         "intro_notes",
@@ -215,6 +218,7 @@ class Stage2Spec:
         meta_stacker_path: Optional ``CausalEnsembleMetaStacker`` checkpoint path.
         meta_stacker_sha256: Optional lowercase hex SHA-256 of the meta-stacker.
         kind_planner_sha256: Optional lowercase hex SHA-256 of ``selection_kind_planner_path``.
+        learned_verifier_sha256: Optional lowercase hex SHA-256 of ``selection_learned_verifier_path``.
         decoding: Validated Stage-2 decoding kwargs for ``generate_output_data``.
     """
 
@@ -223,6 +227,7 @@ class Stage2Spec:
     meta_stacker_path: str | None = None
     meta_stacker_sha256: str = ""
     kind_planner_sha256: str = ""
+    learned_verifier_sha256: str = ""
     decoding: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -933,12 +938,50 @@ def load_preset(
         s2_decoding["selection_best_of_n"] = validate_selection_best_of_n(
             s2_decoding["selection_best_of_n"]
         )
+    if "selection_learned_verifier_path" in s2_decoding:
+        s2_decoding["selection_learned_verifier_path"] = (
+            preset_validators.validate_learned_verifier_path(
+                s2_decoding["selection_learned_verifier_path"]
+            )
+        )
+    if "selection_learned_verifier_mode" in s2_decoding:
+        raw_lv_mode = s2_decoding["selection_learned_verifier_mode"]
+        s2_decoding["selection_learned_verifier_mode"] = (
+            preset_validators.DEFAULT_LEARNED_VERIFIER_MODE
+            if raw_lv_mode is None
+            else preset_validators.validate_learned_verifier_mode(raw_lv_mode)
+        )
+    if "selection_learned_verifier_blend" in s2_decoding:
+        raw_lv_blend = s2_decoding["selection_learned_verifier_blend"]
+        s2_decoding["selection_learned_verifier_blend"] = (
+            preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND
+            if raw_lv_blend is None
+            else preset_validators.validate_learned_verifier_blend(raw_lv_blend)
+        )
+    raw_lv_sha = raw_s2.get("learned_verifier_sha256")
+    if raw_lv_sha is None:
+        learned_verifier_sha256 = ""
+    elif isinstance(raw_lv_sha, str):
+        learned_verifier_sha256 = raw_lv_sha.strip().lower()
+    else:
+        raise ValueError(
+            f"Preset {path} field stage2.learned_verifier_sha256 must be a string "
+            f"or null, got {raw_lv_sha!r}."
+        )
+    if learned_verifier_sha256 and not s2_decoding.get(
+        "selection_learned_verifier_path"
+    ):
+        raise ValueError(
+            f"Preset {path} sets stage2.learned_verifier_sha256 without "
+            "stage2.decoding.selection_learned_verifier_path."
+        )
     stage2 = Stage2Spec(
         models=s2_models,
         blend_mode=blend_mode,
         meta_stacker_path=meta_stacker_path,
         meta_stacker_sha256=str(raw_s2.get("meta_stacker_sha256", "")).strip().lower(),
         kind_planner_sha256=str(raw_s2.get("kind_planner_sha256", "")).strip().lower(),
+        learned_verifier_sha256=learned_verifier_sha256,
         decoding=s2_decoding,
     )
 
@@ -1002,6 +1045,8 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
         stage2_dict["meta_stacker_sha256"] = preset.stage2.meta_stacker_sha256
     if preset.stage2.kind_planner_sha256:
         stage2_dict["kind_planner_sha256"] = preset.stage2.kind_planner_sha256
+    if preset.stage2.learned_verifier_sha256:
+        stage2_dict["learned_verifier_sha256"] = preset.stage2.learned_verifier_sha256
 
     return {
         "schema_version": preset.schema_version,

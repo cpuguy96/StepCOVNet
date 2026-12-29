@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.beat_tracking import onset_envelope
-from stepcovnet.core import audio_metadata
+from stepcovnet.core import audio_metadata, preset_validators
 from stepcovnet.generator import (
     arrow_models,
     best_of_n_bridge,
@@ -121,9 +121,21 @@ def generate_pack_output_data(
     selection_drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
     selection_extreme_twist_penalty: float = kind_planner_runtime.DEFAULT_EXTREME_TWIST_PENALTY,
     selection_best_of_n: int = 1,
+    selection_learned_verifier_path: str | None = None,
+    selection_learned_verifier_mode: str = preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+    selection_learned_verifier_blend: float = preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
 ) -> sm_format.OutputData:
     """Generate a multi-difficulty StepMania pack in a single Stage-1/Stage-2 pass."""
     best_of_n_val = generator_presets.validate_selection_best_of_n(selection_best_of_n)
+    lv_path = preset_validators.validate_learned_verifier_path(
+        selection_learned_verifier_path
+    )
+    lv_mode = preset_validators.validate_learned_verifier_mode(
+        selection_learned_verifier_mode
+    )
+    lv_blend = preset_validators.validate_learned_verifier_blend(
+        selection_learned_verifier_blend
+    )
     presets = (
         tuple(difficulties)
         if difficulties is not None
@@ -386,6 +398,9 @@ def generate_pack_output_data(
                 selection_kind_planner_pool_mode=selection_kind_planner_pool_mode,
                 selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
                 selection_extreme_twist_penalty=selection_extreme_twist_penalty,
+                selection_learned_verifier_path=lv_path,
+                selection_learned_verifier_mode=lv_mode,
+                selection_learned_verifier_blend=lv_blend,
                 stems48_44k=pack_stems48,
                 disallow_sibling_stems48=True,
                 seed=int(seed),

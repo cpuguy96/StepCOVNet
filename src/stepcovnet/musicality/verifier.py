@@ -19,6 +19,7 @@ import pathlib
 
 import numpy as np
 
+from stepcovnet.core import preset_validators
 from stepcovnet.musicality import (
     audio as musicality_audio,
 )
@@ -100,6 +101,7 @@ class MusicalityVerifierConfig:
     min_motif_k4_lift: float | None = None
     learned_verifier_path: str | None = None
     learned_verifier_mode: str = "uwo"
+    learned_verifier_blend: float = 1.0
     uwo_lambda: float = 0.5
     require_zero_sm_collisions: bool = False
 
@@ -182,11 +184,8 @@ class MusicalityVerifierConfig:
             raise ValueError(
                 f"max_two_panel_trill_rate must be in [0, 1], got {self.max_two_panel_trill_rate}"
             )
-        if self.learned_verifier_mode not in bt_verifier.VALID_UNCERTAINTY_MODES:
-            raise ValueError(
-                f"learned_verifier_mode must be one of "
-                f"{bt_verifier.VALID_UNCERTAINTY_MODES}, got {self.learned_verifier_mode!r}"
-            )
+        preset_validators.validate_learned_verifier_mode(self.learned_verifier_mode)
+        preset_validators.validate_learned_verifier_blend(self.learned_verifier_blend)
         if (
             isinstance(self.uwo_lambda, (bool, np.bool_))
             or not math.isfinite(float(self.uwo_lambda))
@@ -332,7 +331,11 @@ def score_candidate_musicality(
     if cfg.require_zero_hands and n_hands > 0:
         failures.append(f"hands({n_hands})")
     if (
-        cfg.require_zero_sm_collisions or cfg.learned_verifier_path is not None
+        cfg.require_zero_sm_collisions
+        or (
+            cfg.learned_verifier_path is not None
+            and float(cfg.learned_verifier_blend) > 0.0
+        )
     ) and sm_collisions > 0:
         failures.append(f"sm_tick_collisions({sm_collisions})")
     if (
@@ -500,53 +503,112 @@ def _group_feature_specs(
     ]
 
 
+def _compute_linear_group_totals(
+    scores: list[CandidateMusicalityScore],
+    cfg: MusicalityVerifierConfig,
+) -> np.ndarray:
+    """Compute linear (optionally z-scored) verifier totals for a candidate group."""
+    use_z = cfg.score_mode == "zscore" and len(scores) >= 2
+    totals = np.zeros((len(scores),), dtype=np.float64)
+    for weight, vals, lower_b, upper_b in _group_feature_specs(scores, cfg):
+        if weight == 0.0:
+            continue
+        finite = [float(v) for v in vals if v is not None and math.isfinite(float(v))]
+        if not finite:
+            continue
+        impute = (
+            min(lower_b, min(finite)) if weight >= 0.0 else max(upper_b, max(finite))
+        )
+        arr = np.asarray(
+            [
+                float(v) if (v is not None and math.isfinite(float(v))) else impute
+                for v in vals
+            ],
+            dtype=np.float64,
+        )
+        if use_z:
+            sd = float(np.std(arr))
+            sd_floor = 1e-4 if (lower_b == 0.0 and upper_b == 1.0) else 1e-5
+            if math.isfinite(sd) and sd >= sd_floor:
+                totals += weight * np.clip(
+                    (arr - float(np.mean(arr))) / sd, -cfg.z_clip, cfg.z_clip
+                )
+        else:
+            totals += weight * arr
+    return totals
+
+
+def _zscore_group_scores(
+    arr: np.ndarray,
+    *,
+    feasible_mask: np.ndarray | None = None,
+    sd_floor: float = 1e-6,
+) -> np.ndarray:
+    """Standardize a 1D score array within a candidate group (overflow-safe).
+
+    Computes ``(mean, std)`` over feasible finite candidates when at least two
+    exist, falling back to all finite candidates otherwise. Scales values before
+    squaring inside ``np.std`` to prevent ``float64`` overflow on extreme inputs.
+    """
+    vals = np.asarray(arr, dtype=np.float64)
+    if vals.size < 2:
+        return np.zeros_like(vals)
+    finite_mask = np.isfinite(vals)
+    if int(np.sum(finite_mask)) < 2:
+        out = np.zeros_like(vals)
+        out[~finite_mask] = vals[~finite_mask]
+        return out
+    stats_mask = finite_mask
+    if feasible_mask is not None:
+        feas_finite = finite_mask & np.asarray(feasible_mask, dtype=bool)
+        if int(np.sum(feas_finite)) >= 2:
+            stats_mask = feas_finite
+    stats_vals = vals[stats_mask]
+    scale = float(np.max(np.abs(stats_vals)))
+    if not math.isfinite(scale) or scale == 0.0:
+        out = np.zeros_like(vals)
+        out[~finite_mask] = vals[~finite_mask]
+        return out
+    scaled_stats = stats_vals / scale
+    mean_scaled = float(np.mean(scaled_stats))
+    sd_scaled = float(np.std(scaled_stats))
+    if not math.isfinite(sd_scaled) or (sd_scaled * scale) < sd_floor:
+        out = np.zeros_like(vals)
+        out[~finite_mask] = vals[~finite_mask]
+        return out
+    out = np.empty_like(vals)
+    out[finite_mask] = ((vals[finite_mask] / scale) - mean_scaled) / sd_scaled
+    out[~finite_mask] = vals[~finite_mask]
+    return out
+
+
 def _score_candidate_group(
     scores: list[CandidateMusicalityScore],
     cfg: MusicalityVerifierConfig,
     *,
     learned_verifier: bt_verifier.BTVerifierEnsemble | None = None,
 ) -> list[CandidateMusicalityScore]:
-    """Score a candidate group with anti-gaming missing imputation or BT UWO/WCO."""
-    n_c = len(scores)
-    if learned_verifier is not None:
+    """Score a candidate group with linear, BT UWO/WCO, or z-scored convex blend."""
+    alpha = float(cfg.learned_verifier_blend)
+    if learned_verifier is not None and alpha > 0.0:
         feat_rows = [bt_verifier.extract_candidate_feature_dict(sc) for sc in scores]
-        totals = learned_verifier.score_feature_dicts(
+        bt_totals = learned_verifier.score_feature_dicts(
             feat_rows,
             uncertainty_mode=cfg.learned_verifier_mode,
             uwo_lambda=cfg.uwo_lambda,
         )
+        if alpha == 1.0:
+            totals = bt_totals
+        else:
+            linear_totals = _compute_linear_group_totals(scores, cfg)
+            feasible_mask = np.asarray(
+                [sc.guardrails_pass for sc in scores], dtype=bool
+            )
+            totals = (1.0 - alpha) * _zscore_group_scores(
+                linear_totals, feasible_mask=feasible_mask
+            ) + alpha * _zscore_group_scores(bt_totals, feasible_mask=feasible_mask)
     else:
-        use_z = cfg.score_mode == "zscore" and n_c >= 2
-        totals = np.zeros((n_c,), dtype=np.float64)
-        for weight, vals, lower_b, upper_b in _group_feature_specs(scores, cfg):
-            if weight == 0.0:
-                continue
-            finite = [
-                float(v) for v in vals if v is not None and math.isfinite(float(v))
-            ]
-            if not finite:
-                continue
-            impute = (
-                min(lower_b, min(finite))
-                if weight >= 0.0
-                else max(upper_b, max(finite))
-            )
-            arr = np.asarray(
-                [
-                    float(v) if (v is not None and math.isfinite(float(v))) else impute
-                    for v in vals
-                ],
-                dtype=np.float64,
-            )
-            if use_z:
-                sd = float(np.std(arr))
-                sd_floor = 1e-4 if (lower_b == 0.0 and upper_b == 1.0) else 1e-5
-                if math.isfinite(sd) and sd >= sd_floor:
-                    totals += weight * np.clip(
-                        (arr - float(np.mean(arr))) / sd, -cfg.z_clip, cfg.z_clip
-                    )
-            else:
-                totals += weight * arr
+        totals = _compute_linear_group_totals(scores, cfg)
 
     missing_checks = (
         (
@@ -608,9 +670,10 @@ def select_best_musicality_candidate(
             f"mean_step_logps ({len(mean_step_logps)}) must match candidates ({n_cands})"
         )
     cfg = (config if config is not None else MusicalityVerifierConfig()).validated()
-    active_bt = learned_verifier
-    if active_bt is None and cfg.learned_verifier_path is not None:
-        active_bt, _ = bt_verifier.load_bt_verifier(cfg.learned_verifier_path)
+    bt_enabled = float(cfg.learned_verifier_blend) > 0.0
+    active_bt = learned_verifier if bt_enabled else None
+    if active_bt is None and bt_enabled and cfg.learned_verifier_path is not None:
+        active_bt, _ = bt_verifier.load_bt_verifier_cached(cfg.learned_verifier_path)
     eff_cfg = (
         dataclasses.replace(
             cfg,

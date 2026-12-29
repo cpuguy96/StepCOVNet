@@ -601,6 +601,42 @@ class AppUpdateCheckTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_prune_preserves_active_learned_verifier_checkpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = pathlib.Path(tmp)
+            pdir = app_root / "configs" / "generation"
+            pdir.mkdir(parents=True, exist_ok=True)
+            s1 = app_root / "models" / "release" / "s1.pt"
+            s2 = app_root / "models" / "release" / "s2.pt"
+            lv = app_root / "models" / "release" / "musicality" / "bt.pt"
+            stale = app_root / "models" / "release" / "musicality" / "old_bt.pt"
+            for f in (s1, s2, lv, stale):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b"weights")
+            (pdir / "btp.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "btp",
+                        "version": "v1",
+                        "stage1": {"models": [{"path": "models/release/s1.pt"}]},
+                        "stage2": {
+                            "models": [{"path": "models/release/s2.pt"}],
+                            "decoding": {
+                                "selection_learned_verifier_path": "models/release/musicality/bt.pt"
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            removed, _bytes = desktop_updates.prune_superseded_release_checkpoints(
+                app_root=app_root, only_if_portable=False
+            )
+            self.assertEqual(removed, 1)
+            self.assertTrue(lv.is_file())
+            self.assertFalse(stale.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

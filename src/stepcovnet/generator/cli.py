@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 from stepcovnet import beat_tracking, generator, runtime
-from stepcovnet.core import pretrained, wsl_gpu
+from stepcovnet.core import preset_validators, pretrained, wsl_gpu
 from stepcovnet.generator import media as generator_media
 from stepcovnet.generator import preset_loading, preset_sync
 from stepcovnet.generator import presets as generator_presets
@@ -858,6 +858,34 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_learned_verifier_path",
+    type=str,
+    default=None,
+    help=(
+        "Optional trained Bradley-Terry verifier ensemble checkpoint (.pt) "
+        "used during Stage-B Best-of-N reranking (disabled when omitted)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_learned_verifier_mode",
+    type=str,
+    choices=list(preset_validators.VALID_LEARNED_VERIFIER_MODES),
+    default=preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+    help=(
+        "Epistemic uncertainty aggregation mode for the learned BT verifier: "
+        "'uwo' (default), 'wco', or 'mean'."
+    ),
+)
+PARSER.add_argument(
+    "--selection_learned_verifier_blend",
+    type=float,
+    default=preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
+    help=(
+        "Convex blend weight alpha in [0.0, 1.0] for the learned BT verifier "
+        "(1.0 = pure BT score, <1.0 = z-scored (1-alpha)*linear + alpha*bt)."
+    ),
+)
+PARSER.add_argument(
     "--selection_roll_threshold",
     type=float,
     default=0.5,
@@ -973,6 +1001,15 @@ def _validate_cli_scalar_args(args: argparse.Namespace) -> None:
             args.selection_extreme_twist_penalty
         )
         generator_presets.validate_selection_best_of_n(args.selection_best_of_n)
+        preset_validators.validate_learned_verifier_path(
+            args.selection_learned_verifier_path
+        )
+        preset_validators.validate_learned_verifier_mode(
+            args.selection_learned_verifier_mode
+        )
+        preset_validators.validate_learned_verifier_blend(
+            args.selection_learned_verifier_blend
+        )
     except ValueError as exc:
         PARSER.error(str(exc))
     try:
@@ -1245,6 +1282,9 @@ def main(argv: list[str] | None = None) -> int:
         intro_holds=args.intro_holds,
         intro_notes=args.intro_notes,
         selection_best_of_n=args.selection_best_of_n,
+        selection_learned_verifier_path=args.selection_learned_verifier_path,
+        selection_learned_verifier_mode=args.selection_learned_verifier_mode,
+        selection_learned_verifier_blend=args.selection_learned_verifier_blend,
         selection_roll_threshold=args.selection_roll_threshold,
         seed=args.seed,
     )

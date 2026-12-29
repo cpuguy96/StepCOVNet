@@ -1727,6 +1727,49 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
         self.assertEqual(st["vram_mb"], 0.0)
         self.assertIsNone(st["vram_total_mb"])
 
+    def test_learned_verifier_local_files_stats_and_import_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = pathlib.Path(tmp)
+            pdir = app_root / "configs" / "generation"
+            s1 = app_root / "models" / "s1.pt"
+            s2 = app_root / "models" / "s2.pt"
+            lv = app_root / "models" / "release" / "musicality" / "bt.pt"
+            for f in (s1, s2, lv):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(f.name.encode("utf-8"))
+            lv_sha = hashlib.sha256(lv.read_bytes()).hexdigest()
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "btp.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "btp",
+                        "version": "v1",
+                        "stage1": {"models": [{"path": "models/s1.pt"}]},
+                        "stage2": {
+                            "models": [{"path": "models/s2.pt"}],
+                            "learned_verifier_sha256": lv_sha,
+                            "decoding": {
+                                "selection_learned_verifier_path": "models/release/musicality/bt.pt"
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            local_files = desktop_models._preset_resolved_paths(
+                "btp", app_root=app_root
+            )
+            self.assertIn(lv.resolve(), local_files)
+            stats = desktop_models._preset_file_stats("btp", app_root=app_root)
+            self.assertTrue(stats[0])
+            self.assertEqual(stats[1], 3)
+            sha_map, name_map = desktop_models._collect_known_manifest_targets(
+                app_root=app_root
+            )
+            self.assertEqual(sha_map[lv_sha], "models/release/musicality/bt.pt")
+            self.assertEqual(name_map["bt.pt"], ["models/release/musicality/bt.pt"])
+
 
 if __name__ == "__main__":
     unittest.main()

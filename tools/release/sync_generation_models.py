@@ -184,6 +184,13 @@ def collect_preset_checkpoints(
                 str(stage2.get("kind_planner_sha256") or ""),
                 label,
             )
+        lv_path = decoding.get("selection_learned_verifier_path")
+        if lv_path:
+            _record(
+                str(lv_path),
+                str(stage2.get("learned_verifier_sha256") or ""),
+                label,
+            )
 
     return [
         CheckpointEntry(

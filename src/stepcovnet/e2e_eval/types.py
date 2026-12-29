@@ -9,6 +9,7 @@ import hashlib
 import numpy as np
 
 from stepcovnet import beat_tracking
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2.evaluation import sampling
 
 SCHEMA_VERSION = "e2e_eval_v1"
@@ -230,6 +231,12 @@ class E2eDecodingConfig:
             the reference-free musicality verifier (``1`` disables reranking).
         selection_best_of_n_logp_weight: Weight on length-normalized Stage-2
             chosen-action log-probability inside Best-of-N reranking.
+        selection_learned_verifier_path: Optional Bradley-Terry verifier
+            checkpoint path (``.pt``) used during Stage-B Best-of-N reranking.
+        selection_learned_verifier_mode: Uncertainty aggregation mode
+            (``"uwo"``, ``"wco"``, or ``"mean"``) for the learned BT verifier.
+        selection_learned_verifier_blend: Convex blend weight ``alpha`` in
+            ``[0.0, 1.0]`` (``1.0`` = pure BT, ``<1.0`` = z-scored blend).
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -322,6 +329,13 @@ class E2eDecodingConfig:
     joint_rerank_max_candidates: int = 8
     selection_best_of_n: int = 1
     selection_best_of_n_logp_weight: float | None = None
+    selection_learned_verifier_path: str | None = None
+    selection_learned_verifier_mode: str = (
+        preset_validators.DEFAULT_LEARNED_VERIFIER_MODE
+    )
+    selection_learned_verifier_blend: float = (
+        preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND
+    )
     seed: int = 42
 
     def keep_s1_priors_with_kind_planner(self) -> bool:

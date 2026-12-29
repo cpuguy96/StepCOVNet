@@ -1036,3 +1036,214 @@ class SuperbatchTest(unittest.TestCase):
                 records_by_mode={"e2e": []},  # type: ignore[arg-type]
                 counts_by_mode={"e2e": {"pack/s1": []}},
             )
+
+    def test_best_of_n_learned_verifier_preloaded_once_and_cli_wired(self) -> None:
+        import pathlib
+        import tempfile
+
+        from stepcovnet.e2e_eval import cli as e2e_cli
+        from stepcovnet.e2e_eval import eval_cli, multi_suite
+        from stepcovnet.generator import best_of_n_rerank as musicality_rerank
+        from stepcovnet.musicality import bt_verifier
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        onsets = np.array([0.0, 0.5], dtype=np.float64)
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s1",
+            normalized_id="s1",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=onsets,
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=3,
+            target_density=1.0,
+            gt_beats=np.array([0.0, 1.0], dtype=np.float64),
+        )
+        song1 = types.E2eSongGroup(
+            song_key="pack/s1",
+            normalized_id="s1",
+            audio_path="s1.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        song2 = types.E2eSongGroup(
+            song_key="pack/s2",
+            normalized_id="s2",
+            audio_path="s2.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None, sel_ens=None, song_audio=None, song_audio_map=None
+        )
+        ens = bt_verifier.BTVerifierEnsemble(n_members=2, hidden_dim=8, dropout=0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = pathlib.Path(tmp) / "bt_e2e.pt"
+            bt_verifier.save_bt_verifier(ens, ckpt)
+            bt_verifier.clear_bt_verifier_cache()
+
+            parser = eval_cli.build_parser()
+            args = parser.parse_args(
+                [
+                    "--training_index_paths",
+                    "dummy.json",
+                    "--selection_best_of_n",
+                    "2",
+                    "--selection_learned_verifier_path",
+                    str(ckpt),
+                    "--selection_learned_verifier_mode",
+                    "wco",
+                    "--selection_learned_verifier_blend",
+                    "0.5",
+                ]
+            )
+            eval_cli.validate_cli_args(parser, args)
+            cfg = e2e_cli._build_decoding_from_args(args)
+            self.assertEqual(cfg.selection_learned_verifier_path, str(ckpt))
+            self.assertEqual(cfg.selection_learned_verifier_mode, "wco")
+            self.assertEqual(cfg.selection_learned_verifier_blend, 0.5)
+            suite = multi_suite.SuiteSpec(
+                name="id", training_index_paths=("dummy.json",)
+            )
+            sig1 = multi_suite.compute_suite_run_signature(
+                suite=suite,
+                split="val",
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                max_songs=0,
+                difficulties=None,
+                exclude_normalized_ids=(),
+                exclude_bundles=(),
+                exclude_difficulties=(),
+                onset_paths=["s1.pt"],
+                onset_weights=None,
+                onset_hold_weights=None,
+                onset_jump_weights=None,
+                onset_intro_weights=None,
+                onset_combiner_path=None,
+                arrow_paths=["s2.pt"],
+                arrow_weights=None,
+                arrow_blend_mode="probs",
+                arrow_meta_stacker_path=None,
+                selection_weight_int8=False,
+                decoding=cfg,
+                sweep_cfgs=[cfg],
+                run_name="bt",
+            )
+            self.assertEqual(len(sig1), 32)
+            cfg_no_lv = types.E2eDecodingConfig(selection_best_of_n=2)
+            sig2 = multi_suite.compute_suite_run_signature(
+                suite=suite,
+                split="val",
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                max_songs=0,
+                difficulties=None,
+                exclude_normalized_ids=(),
+                exclude_bundles=(),
+                exclude_difficulties=(),
+                onset_paths=["s1.pt"],
+                onset_weights=None,
+                onset_hold_weights=None,
+                onset_jump_weights=None,
+                onset_intro_weights=None,
+                onset_combiner_path=None,
+                arrow_paths=["s2.pt"],
+                arrow_weights=None,
+                arrow_blend_mode="probs",
+                arrow_meta_stacker_path=None,
+                selection_weight_int8=False,
+                decoding=cfg_no_lv,
+                sweep_cfgs=None,
+                run_name="bt",
+            )
+            self.assertNotEqual(sig1, sig2)
+
+            items = [
+                (song1, {"e2e": grid}, {"e2e": [onsets]}),
+                (song2, {"e2e": grid}, {"e2e": [onsets]}),
+            ]
+            with (
+                mock.patch.object(
+                    bt_verifier,
+                    "load_bt_verifier",
+                    wraps=bt_verifier.load_bt_verifier,
+                    autospec=True,
+                ) as spy_load,
+                mock.patch.object(
+                    musicality_rerank,
+                    "decode_pack_with_best_of_n",
+                    side_effect=lambda specs, **_kw: [
+                        (onsets, np.array([1, 4], dtype=np.int64)) for _ in specs
+                    ],
+                    autospec=True,
+                ) as spy_rerank,
+            ):
+                superbatch.evaluate_superbatch_with_decoding(
+                    items,
+                    modes=("e2e",),
+                    cfg=cfg,
+                    seed_list=(42,),
+                    preloaded_per_song=[preloaded, preloaded],
+                    arrow_model=object(),
+                    max_batch_size=16,
+                    timings={
+                        "stage2_s": 0.0,
+                        "scoring_s": 0.0,
+                        "mode_elapsed:e2e": 0.0,
+                    },
+                    records_by_mode={"e2e": []},  # type: ignore[arg-type]
+                    counts_by_mode={"e2e": {"pack/s1": [], "pack/s2": []}},
+                )
+                superbatch.evaluate_song_with_decoding(
+                    song1,
+                    modes=("e2e",),
+                    cfg=cfg,
+                    seed_list=(42,),
+                    grids_by_mode={"e2e": grid},
+                    onsets_by_mode={"e2e": [onsets]},
+                    preloaded=preloaded,
+                    arrow_model=object(),
+                    timings={
+                        "stage2_s": 0.0,
+                        "scoring_s": 0.0,
+                        "mode_elapsed:e2e": 0.0,
+                    },
+                    records_by_mode={"e2e": []},  # type: ignore[arg-type]
+                    counts_by_mode={"e2e": {"pack/s1": []}},
+                )
+                self.assertEqual(spy_load.call_count, 1)
+                self.assertEqual(spy_rerank.call_count, 2)
+                for call in spy_rerank.call_args_list:
+                    self.assertIsNotNone(call.kwargs["learned_verifier"])
+                    v_cfg = call.kwargs["verifier_config"]
+                    self.assertEqual(v_cfg.learned_verifier_mode, "wco")
+                    self.assertEqual(v_cfg.learned_verifier_blend, 0.5)
+
+                # Greedy mode and blend=0.0 skip loading BT verifier even when path is set.
+                bt_verifier.clear_bt_verifier_cache()
+                for skip_cfg in (
+                    types.E2eDecodingConfig(
+                        selection_best_of_n=2,
+                        selection_greedy=True,
+                        selection_learned_verifier_path=str(ckpt),
+                    ),
+                    types.E2eDecodingConfig(
+                        selection_best_of_n=2,
+                        selection_learned_verifier_path=str(ckpt),
+                        selection_learned_verifier_blend=0.0,
+                    ),
+                ):
+                    _, active_bt = superbatch._resolve_best_of_n_verifier(skip_cfg)
+                    self.assertIsNone(active_bt)
+                self.assertEqual(spy_load.call_count, 1)
+            bt_verifier.clear_bt_verifier_cache()

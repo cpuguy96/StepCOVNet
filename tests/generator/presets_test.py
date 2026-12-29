@@ -443,6 +443,222 @@ def test_selection_best_of_n_preset_validation(tmp_path: pathlib.Path) -> None:
             )
 
 
+def test_selection_learned_verifier_preset_loading_and_cli(
+    tmp_path: pathlib.Path,
+) -> None:
+    from stepcovnet.generator import preset_downloads
+
+    s1 = tmp_path / "a.pt"
+    s2 = tmp_path / "b.pt"
+    lv = tmp_path / "bt.pt"
+    s1.write_bytes(b"a")
+    s2.write_bytes(b"b")
+    lv.write_bytes(b"bt-weights")
+    lv_sha = preset_loading.compute_file_sha256(lv)
+
+    preset_file = tmp_path / "bt_preset.json"
+    preset_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "learned_verifier_sha256": lv_sha,
+                    "decoding": {
+                        "selection_best_of_n": 4,
+                        "selection_learned_verifier_path": "bt.pt",
+                        "selection_learned_verifier_mode": "wco",
+                        "selection_learned_verifier_blend": 0.5,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = presets.load_preset(preset_file)
+    assert loaded.stage2.learned_verifier_sha256 == lv_sha
+    assert loaded.stage2.decoding["selection_learned_verifier_path"] == "bt.pt"
+    assert loaded.stage2.decoding["selection_learned_verifier_mode"] == "wco"
+    assert loaded.stage2.decoding["selection_learned_verifier_blend"] == 0.5
+    ser = presets.preset_to_dict(loaded)
+    assert ser["stage2"]["learned_verifier_sha256"] == lv_sha
+    assert preset_loading.preset_checkpoints_available(
+        loaded.source_path, base_dir=tmp_path
+    )
+    preset_loading.verify_preset_hashes(loaded, base_dir=tmp_path)
+    artifacts = dict(preset_downloads.iter_manifest_entries(loaded))
+    assert artifacts["bt.pt"] == lv_sha
+
+    argv_def = ["--audio_path", "song.ogg", "--output_file", "out.sm"]
+    ns_def = cli.PARSER.parse_args(argv_def)
+    preset_loading.apply_preset_to_cli_args(
+        ns_def, loaded, parser=cli.PARSER, argv=argv_def, base_dir=tmp_path
+    )
+    assert ns_def.selection_learned_verifier_path == str(lv.resolve())
+    assert ns_def.selection_learned_verifier_mode == "wco"
+    assert ns_def.selection_learned_verifier_blend == 0.5
+
+    argv_ovr = [
+        *argv_def,
+        "--selection_learned_verifier_mode",
+        "mean",
+        "--selection_learned_verifier_blend",
+        "0.25",
+    ]
+    ns_ovr = cli.PARSER.parse_args(argv_ovr)
+    preset_loading.apply_preset_to_cli_args(
+        ns_ovr, loaded, parser=cli.PARSER, argv=argv_ovr, base_dir=tmp_path
+    )
+    assert ns_ovr.selection_learned_verifier_mode == "mean"
+    assert ns_ovr.selection_learned_verifier_blend == 0.25
+
+    # Explicit null path stays None in preset_cli_defaults.
+    null_file = tmp_path / "bt_null.json"
+    null_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "decoding": {"selection_learned_verifier_path": None},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    null_loaded = presets.load_preset(null_file)
+    null_defaults = preset_loading.preset_cli_defaults(null_loaded, base_dir=tmp_path)
+    assert null_defaults["selection_learned_verifier_path"] is None
+    assert (
+        "learned_verifier_sha256" not in presets.preset_to_dict(null_loaded)["stage2"]
+    )
+    assert preset_loading.preset_checkpoints_available(
+        null_loaded.source_path, base_dir=tmp_path
+    )
+    preset_loading.verify_preset_hashes(null_loaded, base_dir=tmp_path)
+    assert set(dict(preset_downloads.iter_manifest_entries(null_loaded))) == {
+        "a.pt",
+        "b.pt",
+    }
+
+    # sha256 without path fails validation.
+    bad_sha_file = tmp_path / "bt_bad_sha.json"
+    bad_sha_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "learned_verifier_sha256": lv_sha,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="learned_verifier_sha256"):
+        presets.load_preset(bad_sha_file)
+
+    # Invalid mode/blend CLI flags exit non-zero.
+    for extra in (
+        ["--selection_learned_verifier_blend", "1.5"],
+        ["--selection_learned_verifier_mode", "bad"],
+    ):
+        with pytest.raises(SystemExit):
+            cli.main(["--audio_path", "song.ogg", "--output_file", "out.sm", *extra])
+
+    # Explicit null mode/blend/sha normalize cleanly to defaults; non-str sha rejected.
+    null_opts_file = tmp_path / "bt_null_opts.json"
+    null_opts_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "learned_verifier_sha256": None,
+                    "decoding": {
+                        "selection_learned_verifier_path": "bt.pt",
+                        "selection_learned_verifier_mode": None,
+                        "selection_learned_verifier_blend": None,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    null_opts = presets.load_preset(null_opts_file)
+    assert null_opts.stage2.learned_verifier_sha256 == ""
+    assert null_opts.stage2.decoding["selection_learned_verifier_mode"] == "uwo"
+    assert null_opts.stage2.decoding["selection_learned_verifier_blend"] == 1.0
+
+    bad_sha_type = tmp_path / "bt_bad_sha_type.json"
+    bad_sha_type.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "learned_verifier_sha256": 123,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="must be a string or null"):
+        presets.load_preset(bad_sha_type)
+
+    # load_preset_stage2_model(verify_sha256=True) verifies learned_verifier_sha256.
+    class _FakeGen:
+        @staticmethod
+        def load_arrow_model_auto(_path: str, *, device: object) -> str:
+            return f"loaded:{device}"
+
+    assert (
+        preset_loading.load_preset_stage2_model(
+            loaded,
+            device="cpu",
+            generator_mod=_FakeGen,
+            base_dir=tmp_path,
+            verify_sha256=True,
+        )
+        == "loaded:cpu"
+    )
+    assert (
+        preset_loading.load_preset_stage2_model(
+            null_loaded,
+            device="cpu",
+            generator_mod=_FakeGen,
+            base_dir=tmp_path,
+            verify_sha256=True,
+        )
+        == "loaded:cpu"
+    )
+    bad_hash_preset = presets.GenerationPreset(
+        schema_version=1,
+        name="bad",
+        version="v1",
+        description="",
+        stage1=loaded.stage1,
+        stage2=presets.Stage2Spec(
+            models=loaded.stage2.models,
+            learned_verifier_sha256="0" * 64,
+            decoding=loaded.stage2.decoding,
+        ),
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        preset_loading.load_preset_stage2_model(
+            bad_hash_preset,
+            device="cpu",
+            generator_mod=_FakeGen,
+            base_dir=tmp_path,
+            verify_sha256=True,
+        )
+
+
 def test_portable_app_root_and_models_base_dir_resolution(
     tmp_path: pathlib.Path,
 ) -> None:

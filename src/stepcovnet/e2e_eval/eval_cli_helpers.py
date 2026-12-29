@@ -14,6 +14,7 @@ from typing import Any
 import torch
 
 from stepcovnet import e2e_eval
+from stepcovnet.core import preset_validators
 from stepcovnet.e2e_eval import multi_suite
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage1.inference import phrase_consistency
@@ -258,6 +259,9 @@ def validate_decoding_knobs(
     trill_penalty: float = sampling.DEFAULT_TRILL_PENALTY,
     cycle_penalty: float = sampling.DEFAULT_CYCLE_PENALTY,
     drum_repeat_jack_bonus: float = sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
+    learned_verifier_path: str | None = None,
+    learned_verifier_mode: str = preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+    learned_verifier_blend: float = preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
 ) -> None:
     """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
     stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
@@ -268,6 +272,9 @@ def validate_decoding_knobs(
     sampling.validate_s2a_pool_weight(s2a_kind_pool_weight)
     sampling.validate_s2a_pool_mode(s2a_kind_pool_mode)
     sampling.validate_extreme_twist_penalty(extreme_twist_penalty)
+    preset_validators.validate_learned_verifier_path(learned_verifier_path)
+    preset_validators.validate_learned_verifier_mode(learned_verifier_mode)
+    preset_validators.validate_learned_verifier_blend(learned_verifier_blend)
     if fast_jack_penalty is not None:
         sampling.validate_fast_transition_penalty(
             fast_jack_penalty, name="selection_fast_jack_penalty"
@@ -588,6 +595,19 @@ def validate_cli_args(
                     sampling.DEFAULT_DRUM_REPEAT_JACK_BONUS,
                 )
             ),
+            learned_verifier_path=getattr(
+                args, "selection_learned_verifier_path", None
+            ),
+            learned_verifier_mode=getattr(
+                args,
+                "selection_learned_verifier_mode",
+                preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+            ),
+            learned_verifier_blend=getattr(
+                args,
+                "selection_learned_verifier_blend",
+                preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
+            ),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -727,6 +747,9 @@ def load_sweep_configs(
             trill_penalty=cfg.selection_trill_penalty,
             cycle_penalty=cfg.selection_cycle_penalty,
             drum_repeat_jack_bonus=cfg.selection_drum_repeat_jack_bonus,
+            learned_verifier_path=cfg.selection_learned_verifier_path,
+            learned_verifier_mode=cfg.selection_learned_verifier_mode,
+            learned_verifier_blend=cfg.selection_learned_verifier_blend,
             threshold=cfg.threshold,
             joint_rerank_lambda=cfg.joint_rerank_lambda,
             joint_rerank_top_m=cfg.joint_rerank_top_m,

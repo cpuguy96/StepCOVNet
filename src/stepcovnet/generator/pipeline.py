@@ -12,7 +12,7 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import onset_envelope
-from stepcovnet.core import audio_metadata
+from stepcovnet.core import audio_metadata, preset_validators
 from stepcovnet.generator import (
     arrow_models,
     best_of_n_bridge,
@@ -331,6 +331,9 @@ def generate_output_data(
     intro_notes: bool = False,
     selection_motif_alpha: float = 0.0,
     selection_best_of_n: int = 1,
+    selection_learned_verifier_path: str | None = None,
+    selection_learned_verifier_mode: str = preset_validators.DEFAULT_LEARNED_VERIFIER_MODE,
+    selection_learned_verifier_blend: float = preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND,
     selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     seed: int = 42,
 ) -> sm_format.OutputData:
@@ -453,6 +456,15 @@ def generate_output_data(
         selection_extreme_twist_penalty
     )
     best_of_n_val = presets.validate_selection_best_of_n(selection_best_of_n)
+    lv_path = preset_validators.validate_learned_verifier_path(
+        selection_learned_verifier_path
+    )
+    lv_mode = preset_validators.validate_learned_verifier_mode(
+        selection_learned_verifier_mode
+    )
+    lv_blend = preset_validators.validate_learned_verifier_blend(
+        selection_learned_verifier_blend
+    )
     trill_penalty_val = sampling.validate_trill_penalty(selection_trill_penalty)
     cycle_penalty_val = sampling.validate_cycle_penalty(selection_cycle_penalty)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
@@ -645,6 +657,9 @@ def generate_output_data(
                 intro_notes=intro_notes,
                 selection_motif_alpha=selection_motif_alpha,
                 selection_best_of_n=best_of_n_val,
+                selection_learned_verifier_path=lv_path,
+                selection_learned_verifier_mode=lv_mode,
+                selection_learned_verifier_blend=lv_blend,
                 selection_roll_threshold=selection_roll_threshold,
                 seed=seed,
             )
@@ -906,6 +921,9 @@ def generate_output_data(
                 selection_kind_planner_pool_mode=s2a_pool_mode,
                 selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
                 selection_extreme_twist_penalty=twist_penalty,
+                selection_learned_verifier_path=lv_path,
+                selection_learned_verifier_mode=lv_mode,
+                selection_learned_verifier_blend=lv_blend,
                 stems48_44k=single_stems48,
                 disallow_sibling_stems48=True,
                 seed=int(seed),

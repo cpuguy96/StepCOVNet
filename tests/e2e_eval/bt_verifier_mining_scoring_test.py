@@ -257,6 +257,33 @@ def test_build_pairs_masks_gt_logp_and_enforces_rules() -> None:
     )
     assert cc_only == 0 and gn_zero == 0
 
+    # max_gt_neg_pairs=0 cleanly emits candidate-only pairs (no gt_neg rows).
+    from stepcovnet.e2e_eval import bt_verifier_mining
+
+    cand_only_pairs, cc_n, gn_n = (
+        bt_verifier_mining_scoring.build_chart_preference_pairs(
+            pack="id_pack_0",
+            gt_score=gt_sc,
+            cand_scores=[c0, c1, c2, c3],
+            cand_alignments=[a0, a1, a2, a3],
+            min_margin=0.05,
+            max_cand_pairs=4,
+            max_gt_neg_pairs=0,
+        )
+    )
+    assert cc_n == 4 and gn_n == 0 and len(cand_only_pairs) == 4
+    assert all(p["win"]["mean_step_logp"] is not None for p in cand_only_pairs)
+    parsed = bt_verifier_mining.build_parser().parse_args(
+        ["--max-gt-neg-pairs-per-chart", "0"]
+    )
+    assert parsed.max_gt_neg_pairs_per_chart == 0
+    assert (
+        bt_verifier_mining.MiningConfig(max_gt_neg_pairs_per_chart=0)
+        .validated()
+        .max_gt_neg_pairs_per_chart
+        == 0
+    )
+
 
 def test_validate_and_write_pairs_json_strict_finite_values() -> None:
     sc_win = bt_verifier.extract_candidate_feature_dict(

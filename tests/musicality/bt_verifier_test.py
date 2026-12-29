@@ -7,6 +7,7 @@ import time
 import warnings
 import wave
 from typing import TypedDict
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -1026,3 +1027,187 @@ def test_best_of_n_rerank_learned_verifier_passthrough() -> None:
         )
         np.testing.assert_array_equal(out_path[0][0], out_pre[0][0])
         np.testing.assert_array_equal(out_path[0][1], out_pre[0][1])
+
+
+def test_learned_verifier_validators_cache_and_zscore_blend(
+    tmp_path: pathlib.Path,
+) -> None:
+    from stepcovnet.core import preset_validators
+
+    # Zero-dependency validator edge cases.
+    assert preset_validators.validate_learned_verifier_path(None) is None
+    assert preset_validators.validate_learned_verifier_path("   ") is None
+    assert preset_validators.validate_learned_verifier_path("  foo.pt ") == "foo.pt"
+    with pytest.raises(ValueError, match="selection_learned_verifier_path"):
+        preset_validators.validate_learned_verifier_path(123)
+    for mode in ("uwo", "wco", "mean"):
+        assert preset_validators.validate_learned_verifier_mode(mode) == mode
+    for bad_mode in ("UWO", "bad", 1, None):
+        with pytest.raises(ValueError, match="learned_verifier_mode"):
+            preset_validators.validate_learned_verifier_mode(bad_mode)
+    for good_blend in (0, 0.0, 0.25, 0.5, 1.0, np.float32(0.5)):
+        assert (
+            0.0 <= preset_validators.validate_learned_verifier_blend(good_blend) <= 1.0
+        )
+    for bad_blend in (
+        True,
+        np.True_,
+        "0.5",
+        None,
+        -0.01,
+        1.01,
+        float("nan"),
+        float("inf"),
+    ):
+        with pytest.raises(ValueError, match="learned_verifier_blend"):
+            preset_validators.validate_learned_verifier_blend(bad_blend)
+
+    # _zscore_group_scores degenerate cases.
+    np.testing.assert_array_equal(
+        verifier._zscore_group_scores(np.array([5.0])), np.array([0.0])
+    )
+    np.testing.assert_array_equal(
+        verifier._zscore_group_scores(np.array([5.0, float("-inf")])),
+        np.array([0.0, float("-inf")]),
+    )
+    np.testing.assert_array_equal(
+        verifier._zscore_group_scores(np.array([2.0, 2.0, float("-inf")])),
+        np.array([0.0, 0.0, float("-inf")]),
+    )
+    z_mix = verifier._zscore_group_scores(np.array([1.0, 3.0, float("-inf")]))
+    np.testing.assert_allclose(z_mix[:2], np.array([-1.0, 1.0]))
+    assert z_mix[2] == float("-inf")
+
+    # Caching reloads only when checkpoint stat changes, evicts stale entries,
+    # enforces LRU cap, and returns a shallow metadata copy.
+    ens_a = _build_linear_feature_ensemble("generic_staircase_rate", +10.0)
+    ens_b = _build_linear_feature_ensemble("generic_staircase_rate", -10.0)
+    ckpt = tmp_path / "bt_cached.pt"
+    ckpt2 = tmp_path / "bt_cached_2.pt"
+    bt_verifier.save_bt_verifier(ens_a, ckpt, metadata={"tag": "a"})
+    bt_verifier.save_bt_verifier(ens_b, ckpt2, metadata={"tag": "b"})
+    bt_verifier.clear_bt_verifier_cache()
+    with mock.patch.object(
+        bt_verifier,
+        "load_bt_verifier",
+        wraps=bt_verifier.load_bt_verifier,
+        autospec=True,
+    ) as spy_load:
+        loaded1, meta1 = bt_verifier.load_bt_verifier_cached(ckpt, max_entries=1)
+        meta1["tag"] = "mutated"
+        loaded2, meta2 = bt_verifier.load_bt_verifier_cached(ckpt, max_entries=1)
+        assert loaded1 is loaded2
+        assert meta2["tag"] == "a"
+        assert spy_load.call_count == 1
+        # Rewrite with different size triggers stale-key eviction for same path.
+        ens_b_big = bt_verifier.BTVerifierEnsemble(
+            hidden_dim=ens_b.hidden_dim + 4, n_members=2
+        )
+        bt_verifier.save_bt_verifier(ens_b_big, ckpt, metadata={"tag": "big"})
+        loaded3, meta3 = bt_verifier.load_bt_verifier_cached(ckpt, max_entries=1)
+        assert loaded3 is not loaded1
+        assert meta3["tag"] == "big"
+        assert spy_load.call_count == 2
+        assert len(bt_verifier._BT_VERIFIER_CACHE) == 1
+        # Loading second path with max_entries=1 evicts first (LRU cap).
+        loaded4, _ = bt_verifier.load_bt_verifier_cached(ckpt2, max_entries=1)
+        assert loaded4 is not loaded3
+        assert len(bt_verifier._BT_VERIFIER_CACHE) == 1
+    bt_verifier.clear_bt_verifier_cache()
+
+    # Overflow-safe feasible-only _zscore_group_scores (finite >1e155 would overflow (x-mu)**2).
+    huge = np.array([0.5e308, 1.5e308, 1.7e308], dtype=np.float64)
+    z_huge = verifier._zscore_group_scores(
+        huge, feasible_mask=np.array([True, True, False], dtype=bool)
+    )
+    np.testing.assert_allclose(z_huge[:2], np.array([-1.0, 1.0]), atol=1e-12)
+    assert np.isfinite(z_huge[2])
+    # Fewer than 2 feasible candidates falls back to all finite candidates.
+    z_fallback = verifier._zscore_group_scores(
+        np.array([1.0, 3.0, 5.0]),
+        feasible_mask=np.array([True, False, False], dtype=bool),
+    )
+    np.testing.assert_allclose(z_fallback[0], -z_fallback[2], atol=1e-12)
+    # All-zero finite array yields zeros without division by zero.
+    np.testing.assert_array_equal(
+        verifier._zscore_group_scores(np.array([0.0, 0.0])), np.array([0.0, 0.0])
+    )
+    # Convex blend alpha in {0.0, 0.25, 0.75, 1.0} between linear (prefers clean) and BT (prefers stair).
+    times = np.arange(8, dtype=np.float64) * 0.5
+    beats = np.arange(8, dtype=np.float64)
+    clean = np.asarray(
+        [
+            _code("1000"),
+            _code("0001"),
+            _code("0100"),
+            _code("0010"),
+            _code("1001"),
+            _code("0100"),
+            _code("0010"),
+            _code("1000"),
+        ],
+        dtype=np.int64,
+    )
+    stair = np.asarray(
+        [_code("1000"), _code("0100"), _code("0010"), _code("0001")] * 2,
+        dtype=np.int64,
+    )
+    bt_verifier.save_bt_verifier(ens_a, ckpt)
+    # blend=0.0 does zero disk I/O and matches path=None bit-exact (including sm_tick_collisions).
+    colliding_beats = np.array([0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    idx_lin, sc_lin = verifier.select_best_musicality_candidate(
+        [(times, clean), (times, stair)],
+        beats_per_candidate=[colliding_beats, beats],
+    )
+    with mock.patch.object(
+        bt_verifier,
+        "load_bt_verifier",
+        side_effect=AssertionError("blend=0.0 must not load BT checkpoint"),
+        autospec=True,
+    ):
+        idx_b0, sc_b0 = verifier.select_best_musicality_candidate(
+            [(times, clean), (times, stair)],
+            beats_per_candidate=[colliding_beats, beats],
+            config=verifier.MusicalityVerifierConfig(
+                learned_verifier_path=str(tmp_path / "does_not_exist.pt"),
+                learned_verifier_blend=0.0,
+            ),
+        )
+    assert idx_b0 == idx_lin == 0
+    assert sc_b0[0].guardrails_pass == sc_lin[0].guardrails_pass
+    np.testing.assert_allclose(
+        [s.score for s in sc_b0], [s.score for s in sc_lin], atol=1e-12
+    )
+    idx_b1, sc_b1 = verifier.select_best_musicality_candidate(
+        [(times, clean), (times, stair)],
+        beats_per_candidate=[beats, beats],
+        config=verifier.MusicalityVerifierConfig(
+            learned_verifier_path=str(ckpt), learned_verifier_blend=1.0
+        ),
+    )
+    assert idx_b1 == 1
+    idx_b25, sc_b25 = verifier.select_best_musicality_candidate(
+        [(times, clean), (times, stair)],
+        beats_per_candidate=[beats, beats],
+        config=verifier.MusicalityVerifierConfig(
+            learned_verifier_path=str(ckpt), learned_verifier_blend=0.25
+        ),
+    )
+    idx_b75, sc_b75 = verifier.select_best_musicality_candidate(
+        [(times, clean), (times, stair)],
+        beats_per_candidate=[beats, beats],
+        config=verifier.MusicalityVerifierConfig(
+            learned_verifier_path=str(ckpt), learned_verifier_blend=0.75
+        ),
+    )
+    assert idx_b25 == 0
+    assert idx_b75 == 1
+    z_lin = verifier._zscore_group_scores(np.array([s.score for s in sc_lin]))
+    z_bt = verifier._zscore_group_scores(np.array([s.score for s in sc_b1]))
+    np.testing.assert_allclose(
+        [s.score for s in sc_b25], 0.75 * z_lin + 0.25 * z_bt, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        [s.score for s in sc_b75], 0.25 * z_lin + 0.75 * z_bt, atol=1e-12
+    )
+    bt_verifier.clear_bt_verifier_cache()
