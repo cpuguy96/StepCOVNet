@@ -14,6 +14,7 @@ from typing import Any
 
 from tools.agent import rsi_hang_guard, rsi_swarm_guard
 from tools.agent import rsi_hook_helpers as _h
+from tools.ci import audit_commit_msg
 
 # Re-exported for compatibility with tests and downstream threshold checks.
 _DATA_STALL_MAX_RATIO = _h.DATA_STALL_MAX_RATIO
@@ -207,6 +208,10 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     cmd = str(args.get("CommandLine", ""))
     if not cmd:
         return {"decision": "allow"}
+
+    commit_res = audit_commit_msg.check_commit_command(cmd)
+    if commit_res.get("decision") == "deny":
+        return commit_res
 
     if _h.needs_blind_audit_for_push(cmd):
         transcript_path = str(payload.get("transcriptPath", "")).strip()

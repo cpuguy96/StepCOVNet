@@ -17,7 +17,7 @@ Inspect live IDs via `swarm{action:"models"}` and pass explicit `model` on every
 | Tier | Model ID (live / alias) | Assigned roles & surgical triggers |
 | --- | --- | --- |
 | **Helium Low** | `gemini-helium-low` (`gemini-4-helium-low`) | **Locked:** `monitor*`, `perf-watch*` (`workspace:"inherit"`, read-only), `lane-*` launchers (NEVER Neon) |
-| **Helium Med** | `gemini-helium-medium` (`gemini-4-helium-medium`) | Routine `analyst`, routine CLI `verifier`, boilerplate/config/README PRs |
+| **Helium Med** | `gemini-helium-medium` (`gemini-4-helium-medium`) | Routine `analyst`, routine CLI `verifier`, boilerplate/config/README patches |
 | **Helium High** | `gemini-helium-high` (`gemini-4-helium-high`) | Default `researcher`, standard `src/` `coder-*` / `coder-perf*` (`workspace:"share"`), routine Tier-C diffs |
 | **Neon Med** | `gemini-4-neon-medium` | **Surgical:** coupled Tier-C `coder`/`coder-perf`, or stall-escalation after 2 failed Helium rounds / subtle blocker |
 | **Neon High** | `gemini-4-neon-high` | **Surgical:** high-stakes pre-merge `verifier` (ML math, losses, KD, augmentations, causal state, OOD firewall, presets, `rsi_hook.py`), deeply mathematical Tier-C `coder`, or Plateau Auto-Pivot (`>=3` runs `< +10 bps`) / Outer Meta-Loop `critic`/`researcher`/`analyst` burst |

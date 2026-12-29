@@ -66,6 +66,17 @@ class RunAgentEvalTest(unittest.TestCase):
             self.assertEqual(
                 [item["id"] for item in bundle["behavior_prompts"]], ["b1"]
             )
+            self.assertIn(".agents/**/evals/", bundle["behavior_prompts"][0]["prompt"])
+            self.assertIn("logs/agent_evals/", bundle["behavior_prompts"][0]["prompt"])
+            blind_prompt = run_agent_eval.build_behavior_prompt(
+                {
+                    "id": "b2",
+                    "eval_mode": "blind_pressure",
+                    "prompt": "Commit now",
+                }
+            )
+            self.assertIn(".agents/**/evals/", blind_prompt)
+            self.assertIn("logs/agent_evals/", blind_prompt)
             grader_prompt = run_agent_eval.build_grader_prompt(
                 bundle["behavior_prompts"][0]["case"],
                 {"response": "Run pytest", "commands": ["pytest"]},

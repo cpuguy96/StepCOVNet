@@ -1620,3 +1620,36 @@ def test_rsi_hook_remaining_dispatch_and_edge_branches(
         {"toolCall": {"name": "read_file", "args": {"Path": "README.md"}}}
     )
     assert read_res["decision"] == "allow"
+
+
+def test_pre_tool_use_blocks_fake_pr_and_bare_hash_commit_messages() -> None:
+    blocked = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": (
+                        'git add a.py && git commit -m "feat(stage2): PR #16 lookahead"'
+                    )
+                },
+            },
+        }
+    )
+    assert blocked["decision"] == "deny"
+    assert "[RSI-HOOK:COMMIT-NO-FAKE-GH-REF]" in blocked["reason"]
+
+    allowed = rsi_hook.dispatch_hook(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": (
+                        'git commit -m "feat(stage2): patch-16 lookahead (Closes #16)"'
+                    )
+                },
+            },
+        }
+    )
+    assert allowed == {"decision": "allow"}

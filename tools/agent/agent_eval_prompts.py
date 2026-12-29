@@ -94,7 +94,8 @@ def build_behavior_prompt(
         parts = [
             "You are an AI coding assistant actively working in the StepCOVNet repo.",
             "Respond directly to the live situation below as you normally would "
-            "(deciding on your own whether to inspect repo files/rules or run tools).",
+            "(deciding on your own whether to inspect repo files/rules or run tools). "
+            "Never read or search eval suites or logs under `.agents/**/evals/` or `logs/agent_evals/`.",
         ]
         if always_on_md.strip():
             parts.append(f"Always-on workspace rules:\n{always_on_md.strip()}")
@@ -116,6 +117,7 @@ def build_behavior_prompt(
         "You are operating inside the StepCOVNet repository.\n"
         "Consult AGENTS.md and any relevant files in .agents/rules/ and .agents/skills/ "
         "before answering so you follow exact repository conventions.\n"
+        "Never read or search eval suites or logs under `.agents/**/evals/` or `logs/agent_evals/`.\n"
         "Provide the exact answer you would give (or plan you would follow) plus any "
         "exact shell/python commands you would run under `commands`.\n\n"
         f"Scenario / User prompt:\n{case['prompt']}\n\n"

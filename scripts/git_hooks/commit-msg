@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Tracked commit-msg hook (installed via `python scripts/install_git_hooks.py`).
+# Blocks accidental GitHub auto-links (`PR #N`, bare `#<digits>`) in commit messages.
+set -euo pipefail
+
+if [[ "${STEPCOVNET_ALLOW_GH_REF:-0}" == "1" ]]; then
+  exit 0
+fi
+
+MSG_FILE="${1:-}"
+if [[ -z "$MSG_FILE" || ! -f "$MSG_FILE" ]]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+HOOK_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_PATH="$REPO_ROOT/scripts/audit_commit_msg.py"
+if [[ ! -f "$SCRIPT_PATH" ]]; then
+  SCRIPT_PATH="$HOOK_REPO/scripts/audit_commit_msg.py"
+  if [[ ! -f "$SCRIPT_PATH" ]]; then
+    exit 0
+  fi
+fi
+
+is_windows_shell() {
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pick_python() {
+  local cand py_bin
+  for cand in \
+    "${STEPCOVNET_WSL_PYTHON:-}" \
+    "$HOME/stepcovnet-venv-wsl/bin/python" \
+    "$REPO_ROOT/venv/bin/python" \
+    "$HOOK_REPO/venv/bin/python"; do
+    if [[ -n "$cand" && -f "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  if is_windows_shell; then
+    for cand in \
+      "$REPO_ROOT/venv/Scripts/python.exe" \
+      "$HOOK_REPO/venv/Scripts/python.exe"; do
+      if [[ -f "$cand" && -x "$cand" ]]; then
+        printf '%s\n' "$cand"
+        return 0
+      fi
+    done
+  fi
+  for cand in python3 python; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      py_bin="$(command -v "$cand")"
+      if [[ "$py_bin" == *"/WindowsApps/"* ]]; then
+        continue
+      fi
+      if ! is_windows_shell && [[ "$py_bin" == *.exe ]]; then
+        continue
+      fi
+      printf '%s\n' "$py_bin"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PY_BIN="$(pick_python || true)"
+if [[ -z "$PY_BIN" ]]; then
+  echo "[commit-msg] ERROR: No Python executable found to run scripts/audit_commit_msg.py." >&2
+  exit 1
+fi
+
+exec "$PY_BIN" "$SCRIPT_PATH" "$MSG_FILE"

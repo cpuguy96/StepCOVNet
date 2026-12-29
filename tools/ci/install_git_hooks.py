@@ -44,9 +44,15 @@ def ensure_hooks_installed(
     )
     current_val = cur.stdout.strip() if cur.returncode == 0 else ""
 
+    present_hooks = [
+        repo_root / EXPECTED_HOOKS_PATH / name
+        for name in ("commit-msg", "pre-push", "post-commit", "post-merge")
+        if (repo_root / EXPECTED_HOOKS_PATH / name).is_file()
+    ]
+
     if check_only:
         ok = current_val == EXPECTED_HOOKS_PATH and (
-            os.name == "nt" or os.access(hook_file, os.X_OK)
+            os.name == "nt" or all(os.access(p, os.X_OK) for p in present_hooks)
         )
         if not ok:
             print(
@@ -59,10 +65,8 @@ def ensure_hooks_installed(
             print(f"Git hooks active: core.hooksPath={current_val}")
         return ok
 
-    for hook_name in ("pre-push", "post-commit", "post-merge"):
-        cand = repo_root / EXPECTED_HOOKS_PATH / hook_name
-        if cand.is_file():
-            cand.chmod(cand.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    for cand in present_hooks:
+        cand.chmod(cand.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     res = subprocess.run(
         ["git", "config", "core.hooksPath", EXPECTED_HOOKS_PATH],
         cwd=repo_root,
