@@ -158,6 +158,80 @@ class SelectionGlaBlocksTest(unittest.TestCase):
             rtol=1e-6,
         )
 
+    def test_local_causal_attention_4d_sdpa_dispatch_and_pad_r_branches(self) -> None:
+        torch.manual_seed(43)
+        seen_shapes: list[tuple[int, ...]] = []
+        orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+
+        def _spy_sdpa(*args: object, **kwargs: object) -> torch.Tensor:
+            q_arg = args[0]
+            self.assertIsInstance(q_arg, torch.Tensor)
+            if isinstance(q_arg, torch.Tensor):
+                seen_shapes.append(tuple(q_arg.shape))
+            return orig_sdpa(*args, **kwargs)  # type: ignore[arg-type]
+
+        # Cover seq_len > 2*w with pad_r==0, pad_r>0 (unmasked), and valid_mask!=None.
+        w = 8
+        local = blocks._LocalCausalAttention(
+            d_model=16, n_heads=4, window_size=w, dropout=0.0
+        ).eval()
+        for seq_len, use_vm in ((24, False), (27, False), (27, True), (24, True)):
+            seen_shapes.clear()
+            x = torch.randn(2, seq_len, 16, requires_grad=True)
+            x_ref = x.detach().clone().requires_grad_(True)
+            vm = None
+            if use_vm:
+                vm = torch.ones((2, seq_len), dtype=torch.bool)
+                vm[0, :3] = False
+                vm[1, -5:] = False
+
+            with mock.patch.object(
+                torch.nn.functional,
+                "scaled_dot_product_attention",
+                side_effect=_spy_sdpa,
+                autospec=True,
+            ):
+                y = local(x, valid_mask=vm)
+            n_chunks = (seq_len + w - 1) // w
+            self.assertEqual(seen_shapes, [(2 * n_chunks, 4, w, 4)])
+
+            # Explicit dense O(L^2) sliding-window SDPA reference for fwd+bwd parity.
+            q_r, k_r, v_r = (
+                local.qkv(x_ref)
+                .view(2, seq_len, 3, local.n_heads, local.head_dim)
+                .permute(2, 0, 3, 1, 4)
+            )
+            idx = torch.arange(seq_len)
+            diff = idx[:, None] - idx[None, :]
+            keep = (diff >= 0) & (diff < w)
+            if vm is not None:
+                diag = torch.eye(seq_len, dtype=torch.bool).view(1, 1, seq_len, seq_len)
+                dense_mask = (
+                    keep.view(1, 1, seq_len, seq_len) & vm.view(2, 1, 1, seq_len)
+                ) | (diag & (~vm.view(2, 1, seq_len, 1)))
+            else:
+                dense_mask = keep
+            out_r = orig_sdpa(q_r, k_r, v_r, attn_mask=dense_mask, dropout_p=0.0)
+            y_ref = local.out_drop(
+                local.out_proj(out_r.transpose(1, 2).reshape(2, seq_len, 16))
+            )
+
+            torch.testing.assert_close(y, y_ref, atol=1e-5, rtol=1e-5)
+            grad_out = torch.randn_like(y)
+            (y * grad_out).sum().backward()
+            (y_ref * grad_out).sum().backward()
+            assert x.grad is not None and x_ref.grad is not None
+            self.assertTrue(torch.isfinite(x.grad).all())
+            torch.testing.assert_close(x.grad, x_ref.grad, atol=1e-5, rtol=1e-5)
+
+        # Verify training dropout path executes cleanly through 4D SDPA.
+        local_drop = blocks._LocalCausalAttention(
+            d_model=16, n_heads=4, window_size=w, dropout=0.1
+        ).train()
+        y_drop = local_drop(torch.randn(2, 27, 16))
+        self.assertEqual(y_drop.shape, (2, 27, 16))
+        self.assertTrue(torch.isfinite(y_drop).all())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet.nn import gla_fla
+
 __all__ = [
     "ChunkedGatedLinearAttention",
     "bidirectional_chunked_gla_forward",
@@ -133,6 +135,8 @@ class ChunkedGatedLinearAttention(nn.Module):
         *,
         valid_mask: torch.Tensor | None = None,
         qkv_dtype: torch.dtype = torch.float32,
+        blhd: bool = False,
+        prescale_q: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project Q/K/V and log-decay gates with optional padding masking.
 
@@ -140,9 +144,12 @@ class ChunkedGatedLinearAttention(nn.Module):
             x: Input tensor ``(B, L, D)``.
             valid_mask: Optional boolean mask ``(B, L)``.
             qkv_dtype: Compute dtype for Q/K/V tensors.
+            blhd: When ``True``, keep native ``(B, L, H, D_h)`` layout for ``fla-core``.
+            prescale_q: When ``True``, multiply ``q`` by ``head_dim ** -0.5``.
 
         Returns:
-            Tuple ``(q, k, v, log_a)`` of shape ``(B, H, L, D_h)``.
+            Tuple ``(q, k, v, log_a)`` in ``(B, L, H, D_h)`` if ``blhd`` else
+            ``(B, H, L, D_h)``.
         """
         b, seq_len, _ = x.shape
         can_cache = (
@@ -165,72 +172,87 @@ class ChunkedGatedLinearAttention(nn.Module):
                 qkv_w = self._eval_qkv_w
             else:
                 qkv_w = torch.cat(
-                    (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+                    (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), 0
                 ).to(x.dtype)
-                self._eval_qkv_key = qkv_key
-                self._eval_qkv_w = qkv_w
+                self._eval_qkv_key, self._eval_qkv_w = qkv_key, qkv_w
         else:
             qkv_w = torch.cat(
-                (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+                (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), 0
             ).to(x.dtype)
+        qkv_5d = nn_func.linear(x, qkv_w).view(
+            b, seq_len, 3, self.n_heads, self.head_dim
+        )
+        g_raw = nn_func.logsigmoid(self.g_proj(x).float()).view(
+            b, seq_len, self.n_heads, self.head_dim
+        )
         q, k, v = (
-            nn_func.linear(x, qkv_w)
-            .view(b, seq_len, 3, self.n_heads, self.head_dim)
-            .permute(2, 0, 3, 1, 4)
+            qkv_5d.permute(2, 0, 1, 3, 4) if blhd else qkv_5d.permute(2, 0, 3, 1, 4)
         )
-        log_a = (
-            nn_func.logsigmoid(self.g_proj(x).float())
-            .view(b, seq_len, self.n_heads, self.head_dim)
-            .transpose(1, 2)
-        )
-        scale = float(self.head_dim) ** -0.5
-        q = (
-            (q.to(qkv_dtype) * scale)
-            if qkv_dtype == torch.bfloat16
-            else (q.float() * scale)
-        )
-        k = k.to(qkv_dtype)
-        v = v.to(qkv_dtype)
+        log_a = g_raw if blhd else g_raw.transpose(1, 2)
+        if prescale_q:
+            scale = float(self.head_dim) ** -0.5
+            q = (
+                (q.to(qkv_dtype) * scale)
+                if qkv_dtype == torch.bfloat16
+                else (q.float() * scale)
+            )
+        else:
+            q = q if q.dtype == qkv_dtype else q.to(qkv_dtype)
+        k = k if k.dtype == qkv_dtype else k.to(qkv_dtype)
+        v = v if v.dtype == qkv_dtype else v.to(qkv_dtype)
         if valid_mask is not None:
-            invalid_mask = ~valid_mask.to(torch.bool).view(b, 1, seq_len, 1)
-            k = k.masked_fill(invalid_mask, 0.0)
-            v = v.masked_fill(invalid_mask, 0.0)
-            log_a = log_a.masked_fill(invalid_mask, 0.0)
+            inv = (
+                ~valid_mask.to(torch.bool).view(b, seq_len, 1, 1)
+                if blhd
+                else ~valid_mask.to(torch.bool).view(b, 1, seq_len, 1)
+            )
+            k, v, log_a = (
+                k.masked_fill(inv, 0.0),
+                v.masked_fill(inv, 0.0),
+                log_a.masked_fill(inv, 0.0),
+            )
         return q, k, v, log_a
 
-    def _finish_output(self, o: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        """Apply fp32 group norm, sigmoid output gate, projection, and dropout.
+    def _finish_output(
+        self, o: torch.Tensor, x: torch.Tensor, *, blhd: bool = False
+    ) -> torch.Tensor:
+        """Apply group norm, sigmoid output gate, projection, and dropout.
 
         Args:
-            o: Attention output ``(B, H, L, D_h)``.
+            o: Attention output ``(B, L, H, D_h)`` if ``blhd`` else ``(B, H, L, D_h)``.
             x: Original input ``(B, L, D)``.
+            blhd: When ``True``, ``o`` is already in ``(B, L, H, D_h)`` layout.
 
         Returns:
             Projected output ``(B, L, D)``.
         """
         b, seq_len, _ = x.shape
-        # Compute LayerNorm stats in fp32 so large unnormalized GLA states do
-        # not overflow fp16 variance (x^2 > 65504) before normalizing.
+        # fp16/fp32 LayerNorm stats stay fp32 to avoid fp16 variance overflow (x^2 > 65504);
+        # bf16 shares fp32 exponent range and skips the full-tensor .float() round-trip.
+        dev_type = (
+            x.device.type if x.device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+        )
+        ln_dtype = torch.bfloat16 if o.dtype == torch.bfloat16 else torch.float32
+        o_in = o if o.dtype == ln_dtype else o.to(ln_dtype)
         w = (
-            self.group_norm.weight.float()
+            self.group_norm.weight.to(ln_dtype)
             if self.group_norm.weight is not None
             else None
         )
         bias = (
-            self.group_norm.bias.float() if self.group_norm.bias is not None else None
+            self.group_norm.bias.to(ln_dtype)
+            if self.group_norm.bias is not None
+            else None
         )
-        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
             o_norm = nn_func.layer_norm(
-                o.float(),
-                self.group_norm.normalized_shape,
-                w,
-                bias,
-                self.group_norm.eps,
+                o_in, self.group_norm.normalized_shape, w, bias, self.group_norm.eps
             )
-        o_cast = o_norm.to(x.dtype)
-        o_flat = o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
-        gated = o_flat * torch.sigmoid(self.out_gate(x))
-        return self.out_drop(self.out_proj(gated))
+        o_cast = o_norm if o_norm.dtype == x.dtype else o_norm.to(x.dtype)
+        o_flat = (o_cast if blhd else o_cast.transpose(1, 2)).reshape(
+            b, seq_len, self.d_model
+        )
+        return self.out_drop(self.out_proj(o_flat * torch.sigmoid(self.out_gate(x))))
 
     def forward_recurrent(
         self,
@@ -371,12 +393,28 @@ class ChunkedGatedLinearAttention(nn.Module):
         if seq_len == 0:
             return x
         dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x)
-        q, k, v, log_a = self._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
+        tc_dtype = torch.float16 if is_fp16 else compute_dtype
+        o_fla, fb = gla_fla.dispatch_gla_scan(
+            lambda: self._prep(
+                x,
+                valid_mask=valid_mask,
+                qkv_dtype=tc_dtype,
+                blhd=True,
+                prescale_q=False,
+            ),
+            lambda: self._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype),
+            device=x.device,
+            seq_len=seq_len,
+            head_dim=self.head_dim,
+            dev_type=dev_type,
+            is_fp16=is_fp16,
+            compute_dtype=compute_dtype,
+        )
+        if o_fla is not None:
+            return self._finish_output(o_fla, x, blhd=True)
+        assert fb is not None
         o = _chunked_gla_scan(
-            q,
-            k,
-            v,
-            log_a,
+            *fb,
             seq_len=seq_len,
             chunk_size=self.chunk_size,
             n_heads=self.n_heads,
@@ -548,13 +586,43 @@ def bidirectional_chunked_gla_forward(
         )
 
     dev_type, is_fp16, compute_dtype = gla_fwd._resolve_scan_mode(x)
-    qf, kf, vf, la_f = gla_fwd._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
-    qb, kb, vb, la_b = gla_bwd._prep(bwd_in, valid_mask=m_rev, qkv_dtype=compute_dtype)
+    tc_dtype = torch.float16 if is_fp16 else compute_dtype
+
+    def _pack(
+        blhd: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        dt, dim = (tc_dtype, 2) if blhd else (compute_dtype, 1)
+        f = gla_fwd._prep(
+            x, valid_mask=valid_mask, qkv_dtype=dt, blhd=blhd, prescale_q=not blhd
+        )
+        r = gla_bwd._prep(
+            bwd_in, valid_mask=m_rev, qkv_dtype=dt, blhd=blhd, prescale_q=not blhd
+        )
+        return (
+            torch.cat([f[0], r[0]], dim),
+            torch.cat([f[1], r[1]], dim),
+            torch.cat([f[2], r[2]], dim),
+            torch.cat([f[3], r[3]], dim),
+        )
+
+    o_fla, fb = gla_fla.dispatch_gla_scan(
+        lambda: _pack(True),
+        lambda: _pack(False),
+        device=x.device,
+        seq_len=seq_len,
+        head_dim=gla_fwd.head_dim,
+        dev_type=dev_type,
+        is_fp16=is_fp16,
+        compute_dtype=compute_dtype,
+    )
+    if o_fla is not None:
+        o_f, o_b = o_fla.split(gla_fwd.n_heads, dim=2)
+        return gla_fwd._finish_output(o_f, x, blhd=True), torch.flip(
+            gla_bwd._finish_output(o_b, bwd_in, blhd=True), dims=[1]
+        )
+    assert fb is not None
     o_pack = _chunked_gla_scan(
-        torch.cat([qf, qb], dim=1),
-        torch.cat([kf, kb], dim=1),
-        torch.cat([vf, vb], dim=1),
-        torch.cat([la_f, la_b], dim=1),
+        *fb,
         seq_len=seq_len,
         chunk_size=gla_fwd.chunk_size,
         n_heads=2 * gla_fwd.n_heads,
@@ -565,6 +633,6 @@ def bidirectional_chunked_gla_forward(
         compute_dtype=compute_dtype,
     )
     o_f, o_b = o_pack.split(gla_fwd.n_heads, dim=1)
-    fwd_out = gla_fwd._finish_output(o_f, x)
-    bwd_out = torch.flip(gla_bwd._finish_output(o_b, bwd_in), dims=[1])
-    return fwd_out, bwd_out
+    return gla_fwd._finish_output(o_f, x), torch.flip(
+        gla_bwd._finish_output(o_b, bwd_in), dims=[1]
+    )

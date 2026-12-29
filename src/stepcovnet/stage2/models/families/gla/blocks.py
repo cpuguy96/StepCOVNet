@@ -70,7 +70,7 @@ class _LocalCausalAttention(nn.Module):
         q, k, v = (
             self.qkv(x)
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
-            .permute(2, 0, 3, 1, 4)
+            .permute(2, 0, 1, 3, 4)
         )
         w = self.window_size
         if seq_len > 2 * w:
@@ -82,17 +82,21 @@ class _LocalCausalAttention(nn.Module):
             pad_r = (blk - (seq_len % blk)) % blk
             padded_len = seq_len + pad_r
             n_chunks = padded_len // blk
-            q_pad = nn_func.pad(q, (0, 0, 0, pad_r)) if pad_r > 0 else q
-            q_c = q_pad.view(b, self.n_heads, n_chunks, blk, self.head_dim)
-            k_w = (
-                nn_func.pad(k, (0, 0, w, pad_r))
-                .unfold(2, kw_len, blk)
-                .transpose(-2, -1)
+            q_pad = nn_func.pad(q, (0, 0, 0, 0, 0, pad_r)) if pad_r > 0 else q
+            q_4d = q_pad.reshape(
+                b * n_chunks, blk, self.n_heads, self.head_dim
+            ).transpose(1, 2)
+            k_4d = (
+                nn_func.pad(k, (0, 0, 0, 0, w, pad_r))
+                .unfold(1, kw_len, blk)
+                .permute(0, 1, 2, 4, 3)
+                .reshape(b * n_chunks, self.n_heads, kw_len, self.head_dim)
             )
-            v_w = (
-                nn_func.pad(v, (0, 0, w, pad_r))
-                .unfold(2, kw_len, blk)
-                .transpose(-2, -1)
+            v_4d = (
+                nn_func.pad(v, (0, 0, 0, 0, w, pad_r))
+                .unfold(1, kw_len, blk)
+                .permute(0, 1, 2, 4, 3)
+                .reshape(b * n_chunks, self.n_heads, kw_len, self.head_dim)
             )
             if blk == w:
                 win_mask = self._win_mask
@@ -107,31 +111,33 @@ class _LocalCausalAttention(nn.Module):
                 :, None
             ] + torch.arange(kw_len, device=x.device)[None, :]
             key_in_bounds = ((key_pos >= w) & (key_pos < (w + seq_len))).view(
-                1, 1, n_chunks, 1, kw_len
+                1, n_chunks, 1, 1, kw_len
             )
             mask_c = win_mask & key_in_bounds
             if valid_mask is not None:
                 vm_pad = nn_func.pad(valid_mask.to(torch.bool), (w, pad_r), value=False)
-                vm_k = vm_pad.unfold(1, kw_len, blk).view(b, 1, n_chunks, 1, kw_len)
-                vm_q = vm_pad[:, w:].view(b, 1, n_chunks, blk, 1)
+                vm_k = vm_pad.unfold(1, kw_len, blk).view(b, n_chunks, 1, 1, kw_len)
+                vm_q = vm_pad[:, w:].view(b, n_chunks, 1, blk, 1)
                 mask_c = (mask_c & vm_k) | (win_self_mask & (~vm_q))
             elif pad_r > 0:
                 q_in_bounds = (
                     torch.arange(padded_len, device=x.device) < seq_len
-                ).view(1, 1, n_chunks, blk, 1)
+                ).view(1, n_chunks, 1, blk, 1)
                 mask_c = mask_c | (win_self_mask & (~q_in_bounds))
-            scores = torch.matmul(q_c, k_w.transpose(-2, -1)) * (
-                float(self.head_dim) ** -0.5
+            mask_4d = mask_c.expand(b, n_chunks, 1, blk, kw_len).reshape(
+                b * n_chunks, 1, blk, kw_len
             )
-            scores_s = scores.float().masked_fill(~mask_c, -1e9)
-            probs = nn_func.softmax(scores_s, dim=-1).to(q.dtype)
-            if self.training and self.dropout > 0.0:
-                probs = nn_func.dropout(probs, p=self.dropout, training=True)
-            out = torch.matmul(probs, v_w).reshape(
-                b, self.n_heads, padded_len, self.head_dim
+            out_4d = models._tpu_or_sdpa_attention(
+                q_4d,
+                k_4d,
+                v_4d,
+                attn_mask=mask_4d,
+                dropout_p=self.dropout,
+                training=self.training,
             )
+            out_flat = out_4d.transpose(1, 2).reshape(b, padded_len, self.d_model)
             if pad_r > 0:
-                out = out[:, :, :seq_len, :]
+                out_flat = out_flat[:, :seq_len, :]
         else:
             idx = torch.arange(seq_len, device=x.device)
             diff = idx[:, None] - idx[None, :]
@@ -148,14 +154,14 @@ class _LocalCausalAttention(nn.Module):
             else:
                 attn_mask = keep
             out = models._tpu_or_sdpa_attention(
-                q,
-                k,
-                v,
+                q.transpose(1, 2),
+                k.transpose(1, 2),
+                v.transpose(1, 2),
                 attn_mask=attn_mask,
                 dropout_p=self.dropout,
                 training=self.training,
             )
-        out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
+            out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(out_flat))
 
     def init_static_kv(
