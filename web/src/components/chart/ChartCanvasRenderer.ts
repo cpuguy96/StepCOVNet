@@ -574,20 +574,22 @@ export function computeReceptorY(
   isDesktop: boolean,
   fullStage = false,
   scrollDirection: ScrollDirection = "up",
+  mode: "watch" | "play" = "play",
 ): number {
   const upY =
     height < 240
       ? Math.max(44, Math.round(height * 0.25))
       : Math.max(
-          Math.round(arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 34)),
-          isDesktop ? Math.round(height * 0.115) : 78,
+          Math.round(arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 44)),
+          isDesktop ? Math.round(height * 0.115) : 90,
         );
   if (scrollDirection !== "down") {
     return upY;
   }
-  const safeBottomPad = Math.round(
-    arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 22),
-  );
+  const safeBottomPad =
+    !fullStage && mode === "watch"
+      ? Math.round(arrowSize * 0.58 + (isDesktop ? 58 : 64))
+      : Math.round(arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 22));
   const maxDownY = Math.max(0, Math.round(height - safeBottomPad));
   const minDownY = Math.round(height * 0.55);
   const mirrored = Math.round(height - upY);
@@ -751,6 +753,7 @@ export function drawChartCanvas({
     isDesktop,
     fullStage,
     scrollDirection,
+    mode,
   );
   const edgeClearance = Math.max(12, isDown ? H - receptorY : receptorY);
   const pxPerBeat = computePxPerBeat(

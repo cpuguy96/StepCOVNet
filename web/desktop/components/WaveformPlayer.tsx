@@ -211,6 +211,7 @@ export function WaveformPlayer({
         ref={audioRef}
         src={authedUrl}
         preload="metadata"
+        playsInline
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
@@ -264,10 +265,18 @@ export function WaveformPlayer({
             if (!audio || duration <= 0) return;
             if (e.key === "ArrowRight") {
               e.preventDefault();
-              audio.currentTime = Math.min(duration, audio.currentTime + 5);
+              try {
+                audio.currentTime = Math.min(duration, audio.currentTime + 5);
+              } catch {
+                // Ignore pre-metadata seeks
+              }
             } else if (e.key === "ArrowLeft") {
               e.preventDefault();
-              audio.currentTime = Math.max(0, audio.currentTime - 5);
+              try {
+                audio.currentTime = Math.max(0, audio.currentTime - 5);
+              } catch {
+                // Ignore pre-metadata seeks
+              }
             }
           }}
           className={`flex-1 min-w-0 flex items-center gap-[2px] ${compact ? "h-11" : "h-16"} ${isSweep ? "" : "cursor-pointer"} select-none`}

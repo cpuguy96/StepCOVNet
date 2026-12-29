@@ -547,4 +547,46 @@ describe("Scroll direction toggle SSR rendering", () => {
     );
     expect(previewerDown).toContain("Scroll direction: Downscroll. Switch to Upscroll");
   });
+
+  it("clears mobile h-[38px] speed pill in inline Upscroll and bottom Watch CTA bar in inline Downscroll", () => {
+    // Mobile 390px inline Watch Upscroll: top-2 (8px) + h-[38px] pill ends at y=46px
+    const mobileGeo = computeLaneGeometry(390, false, false, 340);
+    const mobileUpY = computeReceptorY(340, mobileGeo.arrowSize, false, false, "up", "watch");
+    expect(mobileUpY - mobileGeo.arrowSize / 2).toBeGreaterThanOrEqual(60);
+
+    // Mobile 390px inline Watch Downscroll: bottom-2.5 (10px) + min-h-[40px] CTA starts at y=290px
+    const mobileWatchDownY = computeReceptorY(
+      340,
+      mobileGeo.arrowSize,
+      false,
+      false,
+      "down",
+      "watch",
+    );
+    expect(mobileWatchDownY + mobileGeo.arrowSize / 2).toBeLessThanOrEqual(276);
+
+    // Desktop 590px inline Watch Downscroll: bottom-3 (12px) + ~36px CTA starts at y=292px
+    const desktopGeo = computeLaneGeometry(590, true, false, 340);
+    const desktopWatchDownY = computeReceptorY(
+      340,
+      desktopGeo.arrowSize,
+      true,
+      false,
+      "down",
+      "watch",
+    );
+    expect(desktopWatchDownY + desktopGeo.arrowSize / 2).toBeLessThanOrEqual(280);
+
+    // Full-stage Play Along Downscroll has no Watch CTA overlay and keeps full runway near bottom
+    const fullPlayGeo = computeLaneGeometry(390, false, true, 617);
+    const fullPlayDownY = computeReceptorY(
+      617,
+      fullPlayGeo.arrowSize,
+      false,
+      true,
+      "down",
+      "play",
+    );
+    expect(fullPlayDownY).toBeGreaterThan(500);
+  });
 });

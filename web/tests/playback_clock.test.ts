@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  applyAudioSeekIfReady,
   computeLeadInSec,
+  configurePlaybackAudioSession,
   DEFAULT_VOLUME,
+  isNotAllowedMediaError,
+  needsAudioReload,
+  primeAudioElementForGesture,
+  resetAudioToStart,
   resolveTransportShortcut,
   stepTrackIndex,
 } from "../src/components/chart/chartConstants";
@@ -276,5 +282,383 @@ describe("SmoothAudioClock PLL (mobile 60/120Hz smoothness)", () => {
     // Explicit reset snaps immediately
     resetSmoothAudioClock(clock, 5.0, 12_000, false);
     expect(advanceSmoothAudioClock(clock, 5.0, 12_050, 1, true, true)).toBe(5.0);
+  });
+});
+
+function installMediaConstants(): void {
+  if (typeof globalThis.HTMLMediaElement === "undefined") {
+    Object.defineProperty(globalThis, "HTMLMediaElement", {
+      value: {
+        NETWORK_EMPTY: 0,
+        NETWORK_IDLE: 1,
+        NETWORK_LOADING: 2,
+        NETWORK_NO_SOURCE: 3,
+      },
+      configurable: true,
+    });
+  }
+}
+
+function makeFakeAudio(overrides: Partial<{
+  error: MediaError | null;
+  readyState: number;
+  networkState: number;
+  duration: number;
+  currentTime: number;
+  paused: boolean;
+  muted: boolean;
+  volume: number;
+  seekable: TimeRanges;
+  rejectCurrentTimeSet: boolean;
+  ignoreCurrentTimeSet: boolean;
+  playImpl: () => Promise<void>;
+}> = {}) {
+  installMediaConstants();
+  let curTime = overrides.currentTime ?? 0;
+  let paused = overrides.paused ?? true;
+  let muted = overrides.muted ?? false;
+  let volume = overrides.volume ?? 1;
+  const events: string[] = [];
+
+  const audio = {
+    error: overrides.error ?? null,
+    readyState: overrides.readyState ?? 4,
+    networkState: overrides.networkState ?? 1,
+    duration: overrides.duration ?? 48,
+    seekable:
+      overrides.seekable ??
+      ({
+        length: 1,
+        start: () => 0,
+        end: () => overrides.duration ?? 48,
+      } as unknown as TimeRanges),
+    get currentTime() {
+      return curTime;
+    },
+    set currentTime(val: number) {
+      events.push(`seek:${val}`);
+      if (overrides.rejectCurrentTimeSet) {
+        const err = new Error("InvalidStateError");
+        err.name = "InvalidStateError";
+        throw err;
+      }
+      if (!overrides.ignoreCurrentTimeSet) {
+        curTime = val;
+      }
+    },
+    get paused() {
+      return paused;
+    },
+    get muted() {
+      return muted;
+    },
+    set muted(val: boolean) {
+      muted = val;
+      events.push(`muted:${val}`);
+    },
+    get volume() {
+      return volume;
+    },
+    set volume(val: number) {
+      volume = val;
+      events.push(`volume:${val}`);
+    },
+    play: vi.fn(() => {
+      events.push(`play(muted=${muted},vol=${volume})`);
+      paused = false;
+      if (overrides.playImpl) return overrides.playImpl();
+      return Promise.resolve();
+    }),
+    pause: vi.fn(() => {
+      events.push("pause");
+      paused = true;
+    }),
+    load: vi.fn(() => {
+      events.push("load");
+    }),
+  };
+
+  return { audio: audio as unknown as HTMLAudioElement, events };
+}
+
+describe("iOS Safari / WKWebView audio lifecycle helpers", () => {
+  it("needsAudioReload never triggers destructive reload on healthy iOS NETWORK_IDLE readyState===0", () => {
+    installMediaConstants();
+    const { audio: iosIdle } = makeFakeAudio({
+      readyState: 0,
+      networkState: HTMLMediaElement.NETWORK_IDLE,
+      error: null,
+    });
+    expect(needsAudioReload(iosIdle)).toBe(false);
+
+    const { audio: loading } = makeFakeAudio({
+      readyState: 0,
+      networkState: HTMLMediaElement.NETWORK_LOADING,
+      error: null,
+    });
+    expect(needsAudioReload(loading)).toBe(false);
+
+    const { audio: empty } = makeFakeAudio({
+      readyState: 0,
+      networkState: HTMLMediaElement.NETWORK_EMPTY,
+      error: null,
+    });
+    expect(needsAudioReload(empty)).toBe(false);
+
+    const { audio: noSource } = makeFakeAudio({
+      readyState: 0,
+      networkState: HTMLMediaElement.NETWORK_NO_SOURCE,
+      error: null,
+    });
+    expect(needsAudioReload(noSource)).toBe(true);
+
+    const { audio: errored } = makeFakeAudio({
+      readyState: 2,
+      networkState: HTMLMediaElement.NETWORK_IDLE,
+      error: { code: 4 } as MediaError,
+    });
+    expect(needsAudioReload(errored)).toBe(true);
+  });
+
+  it("configurePlaybackAudioSession sets navigator.audioSession.type to playback when present", () => {
+    const audioSession = { type: "auto" };
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, "navigator", {
+      value: { audioSession },
+      configurable: true,
+    });
+    try {
+      configurePlaybackAudioSession();
+      expect(audioSession.type).toBe("playback");
+    } finally {
+      Object.defineProperty(globalThis, "navigator", {
+        value: origNav,
+        configurable: true,
+      });
+    }
+  });
+
+  it("resetAudioToStart avoids InvalidStateError at readyState===0 and skips redundant seeks", () => {
+    const { audio: unloaded, events: unloadedEvents } = makeFakeAudio({
+      readyState: 0,
+      rejectCurrentTimeSet: true,
+    });
+    expect(() => resetAudioToStart(unloaded)).not.toThrow();
+    expect(unloadedEvents).toEqual([]);
+
+    const { audio: alreadyZero, events: zeroEvents } = makeFakeAudio({
+      readyState: 4,
+      currentTime: 0,
+    });
+    resetAudioToStart(alreadyZero);
+    expect(zeroEvents).toEqual([]);
+
+    const { audio: midSong } = makeFakeAudio({
+      readyState: 4,
+      currentTime: 12.5,
+    });
+    resetAudioToStart(midSong);
+    expect(midSong.currentTime).toBe(0);
+
+    const { audio: throwing } = makeFakeAudio({
+      readyState: 1,
+      currentTime: 5,
+      rejectCurrentTimeSet: true,
+    });
+    expect(() => resetAudioToStart(throwing)).not.toThrow();
+  });
+
+  it("applyAudioSeekIfReady keeps pending seeks on iOS empty seekable or silent ignore until media can seek", () => {
+    const emptySeekable = { length: 0, start: () => 0, end: () => 0 } as unknown as TimeRanges;
+
+    // readyState === 0 -> keep pending
+    const { audio: rs0 } = makeFakeAudio({ readyState: 0, seekable: emptySeekable });
+    expect(applyAudioSeekIfReady(rs0, 8.4)).toBe(false);
+
+    // iOS loadedmetadata with empty seekable -> keep pending
+    const { audio: rs1Empty } = makeFakeAudio({ readyState: 1, seekable: emptySeekable });
+    expect(applyAudioSeekIfReady(rs1Empty, 8.4)).toBe(false);
+
+    // iOS silently drops seek at readyState 2 (currentTime stays 0) -> keep pending
+    const { audio: rs2Ignored } = makeFakeAudio({
+      readyState: 2,
+      ignoreCurrentTimeSet: true,
+    });
+    expect(applyAudioSeekIfReady(rs2Ignored, 8.4)).toBe(false);
+
+    // iOS progressive 206 stream at readyState===3 with partial seekable [0, 4] seeking to 18s -> keep pending (never clamp early)
+    const partialSeekable = {
+      length: 1,
+      start: () => 0,
+      end: () => 4,
+    } as unknown as TimeRanges;
+    const { audio: rs3Partial } = makeFakeAudio({
+      readyState: 3,
+      duration: 48,
+      seekable: partialSeekable,
+    });
+    expect(applyAudioSeekIfReady(rs3Partial, 18)).toBe(false);
+    expect(rs3Partial.currentTime).toBe(0);
+
+    // At readyState===4 (HAVE_ENOUGH_DATA), partial seekable clamps to maxEnd and clears pending
+    const { audio: rs4Partial } = makeFakeAudio({
+      readyState: 4,
+      duration: 48,
+      seekable: partialSeekable,
+    });
+    expect(applyAudioSeekIfReady(rs4Partial, 18)).toBe(true);
+    expect(rs4Partial.currentTime).toBe(4);
+
+    // Backward seek (20s -> 0.3s) silently ignored by WebKit -> keep pending at readyState < 4
+    const { audio: rs2BackIgnored } = makeFakeAudio({
+      readyState: 2,
+      currentTime: 20,
+      ignoreCurrentTimeSet: true,
+    });
+    expect(applyAudioSeekIfReady(rs2BackIgnored, 0.3)).toBe(false);
+
+    // Seek succeeds once buffered/seekable -> clears pending
+    const { audio: rs3Ok } = makeFakeAudio({ readyState: 3, duration: 48 });
+    expect(applyAudioSeekIfReady(rs3Ok, 8.4)).toBe(true);
+    expect(rs3Ok.currentTime).toBeCloseTo(8.4, 5);
+
+    // Never traps forever at HAVE_ENOUGH_DATA even if server disallows range seeking
+    const { audio: rs4NoRange } = makeFakeAudio({
+      readyState: 4,
+      ignoreCurrentTimeSet: true,
+    });
+    expect(applyAudioSeekIfReady(rs4NoRange, 8.4)).toBe(true);
+  });
+
+  it("primeAudioElementForGesture unlocks unmuted at volume=0 on desktop and protects against late settle", async () => {
+    let resolvePlay!: () => void;
+    const { audio, events } = makeFakeAudio({
+      readyState: 4,
+      volume: 0.6,
+      muted: true,
+      playImpl: () =>
+        new Promise<void>((resolve) => {
+          resolvePlay = resolve;
+        }),
+    });
+    const onSuppressPrimePause = vi.fn();
+    const onUnlocked = vi.fn();
+    const onSettled = vi.fn();
+
+    const p = primeAudioElementForGesture(audio, {
+      volumeAdjustable: true,
+      shouldStayPaused: () => true,
+      isIntentActive: () => true,
+      restoreVolume: () => 0.6,
+      restoreMuted: () => false,
+      onSuppressPrimePause,
+      onUnlocked,
+      onSettled,
+    });
+    expect(events).toContain("play(muted=false,vol=0)");
+    resolvePlay();
+    await p;
+
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+    expect(onSuppressPrimePause).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(audio.paused).toBe(true);
+    expect(audio.volume).toBe(0.6);
+    expect(audio.muted).toBe(false);
+
+    // Slow network race: launchAudioAtZero already superseded priming before play() settled
+    let resolveLate!: () => void;
+    const { audio: lateAudio } = makeFakeAudio({
+      readyState: 4,
+      volume: 0.8,
+      playImpl: () =>
+        new Promise<void>((resolve) => {
+          resolveLate = resolve;
+        }),
+    });
+    const latePauseSuppress = vi.fn();
+    const lateSettled = vi.fn();
+    let intentActive = true;
+    const latePromise = primeAudioElementForGesture(lateAudio, {
+      volumeAdjustable: true,
+      shouldStayPaused: () => intentActive,
+      isIntentActive: () => intentActive,
+      restoreVolume: () => 0.2,
+      restoreMuted: () => true,
+      onSuppressPrimePause: latePauseSuppress,
+      onUnlocked: vi.fn(),
+      onSettled: lateSettled,
+    });
+    // launchAudioAtZero takes over while prime is still resolving
+    intentActive = false;
+    lateAudio.volume = 0.8;
+    lateAudio.muted = false;
+    resolveLate();
+    await latePromise;
+
+    expect(lateAudio.paused).toBe(false);
+    expect(lateAudio.volume).toBe(0.8);
+    expect(lateAudio.muted).toBe(false);
+    expect(latePauseSuppress).not.toHaveBeenCalled();
+    expect(lateSettled).not.toHaveBeenCalled();
+  });
+
+  it("primeAudioElementForGesture unlocks unmuted synchronously on iOS read-only volume and handles AbortError vs NotAllowedError", async () => {
+    const abortErr = new Error("Aborted by synchronous pause");
+    abortErr.name = "AbortError";
+    const { audio: iosAudio, events } = makeFakeAudio({
+      readyState: 0,
+      muted: true,
+      volume: 1,
+      playImpl: () => Promise.reject(abortErr),
+    });
+    const onSuppressPrimePause = vi.fn();
+    const onUnlocked = vi.fn();
+    const onSettled = vi.fn();
+
+    await primeAudioElementForGesture(iosAudio, {
+      volumeAdjustable: false,
+      shouldStayPaused: () => true,
+      isIntentActive: () => true,
+      restoreVolume: () => 1,
+      restoreMuted: () => false,
+      onSuppressPrimePause,
+      onUnlocked,
+      onSettled,
+    });
+
+    // Must play UNMUTED and immediately pause synchronously without touching audio.load()
+    expect(events[0]).toBe("muted:false");
+    expect(events[1]).toBe("play(muted=false,vol=1)");
+    expect(events[2]).toBe("pause");
+    expect(iosAudio.load).not.toHaveBeenCalled();
+    expect(onSuppressPrimePause).toHaveBeenCalledTimes(1);
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(isNotAllowedMediaError(abortErr)).toBe(false);
+
+    // NotAllowedError must NOT mark audio unlocked and must clear prime-pause suppression
+    const notAllowed = new Error("User gesture required");
+    notAllowed.name = "NotAllowedError";
+    const { audio: blockedAudio } = makeFakeAudio({
+      readyState: 0,
+      playImpl: () => Promise.reject(notAllowed),
+    });
+    const blockedUnlocked = vi.fn();
+    const blockedClearPause = vi.fn();
+    await primeAudioElementForGesture(blockedAudio, {
+      volumeAdjustable: false,
+      shouldStayPaused: () => true,
+      isIntentActive: () => true,
+      restoreVolume: () => 1,
+      restoreMuted: () => false,
+      onSuppressPrimePause: vi.fn(),
+      onClearPrimePause: blockedClearPause,
+      onUnlocked: blockedUnlocked,
+      onSettled: vi.fn(),
+    });
+    expect(isNotAllowedMediaError(notAllowed)).toBe(true);
+    expect(blockedUnlocked).not.toHaveBeenCalled();
+    expect(blockedClearPause).toHaveBeenCalledTimes(1);
   });
 });

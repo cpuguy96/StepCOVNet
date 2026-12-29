@@ -176,11 +176,7 @@ export function MobilePlayTopBar({
     </svg>
   );
 
-  const playAriaLabel = isPlaying
-    ? "Pause song"
-    : currentTime > 0.25
-      ? "Resume song"
-      : "Start Play Along";
+  const playAriaLabel = isPlaying ? "Pause song" : "Play song";
 
   return (
     <div

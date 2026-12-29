@@ -90,8 +90,235 @@ export function needsAudioReload(audio: HTMLAudioElement): boolean {
   return (
     Boolean(audio.error) ||
     (audio.readyState === 0 &&
-      audio.networkState !== HTMLMediaElement.NETWORK_LOADING)
+      audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)
   );
+}
+
+/**
+ * Ask WebKit/Safari (iOS 17+ / WKWebView) for playback audio session semantics
+ * so audio plays reliably even when the hardware silent switch is enabled.
+ */
+export function configurePlaybackAudioSession(): void {
+  if (typeof navigator === "undefined") return;
+  try {
+    const audioSession = (
+      navigator as Navigator & { audioSession?: { type?: string } }
+    ).audioSession;
+    if (audioSession && audioSession.type !== "playback") {
+      audioSession.type = "playback";
+    }
+  } catch {
+    // Ignore browsers where AudioSession is read-only or unavailable
+  }
+}
+
+/**
+ * Safely rewind `<audio>` to `0` without throwing `InvalidStateError` on strict
+ * WebKit/Safari when `readyState === 0` (`HAVE_NOTHING`) or issuing no-op seeks.
+ */
+export function resetAudioToStart(audio: HTMLAudioElement): void {
+  if (audio.readyState < 1) return;
+  try {
+    if (audio.currentTime !== 0) {
+      audio.currentTime = 0;
+    }
+  } catch {
+    // Ignore InvalidStateError before a seekable range exists
+  }
+}
+
+export function isNotAllowedMediaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  return (err as { name?: unknown }).name === "NotAllowedError";
+}
+
+/**
+ * Apply a seek only once `<audio>` has a seekable range (or sufficient data) so
+ * iOS Safari / WKWebView never silently discards a Watch-handoff seek during
+ * `loadedmetadata` while `seekable.length === 0`.
+ * Returns `true` when the pending seek can safely be cleared.
+ */
+export function applyAudioSeekIfReady(
+  audio: HTMLAudioElement,
+  targetSec: number,
+): boolean {
+  const safeTarget = Number.isFinite(targetSec) ? Math.max(0, targetSec) : 0;
+  const clamped =
+    Number.isFinite(audio.duration) && audio.duration > 0
+      ? Math.min(safeTarget, Math.max(0, audio.duration - 0.05))
+      : safeTarget;
+  if (audio.readyState < 1) {
+    return false;
+  }
+  const seekable = audio.seekable;
+  const hasSeekable = Boolean(seekable && seekable.length > 0);
+  if (!hasSeekable && audio.readyState < 3 && clamped > 0.05) {
+    return false;
+  }
+  let effectiveTarget = clamped;
+  if (hasSeekable && seekable) {
+    let covered = false;
+    let maxEnd = 0;
+    for (let i = 0; i < seekable.length; i++) {
+      const start = seekable.start(i);
+      const end = seekable.end(i);
+      if (Number.isFinite(end) && end > maxEnd) maxEnd = end;
+      if (effectiveTarget >= start - 0.05 && effectiveTarget <= end + 0.05) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) {
+      if (audio.readyState < 4) {
+        return false;
+      }
+      effectiveTarget = Math.min(effectiveTarget, maxEnd);
+    }
+  }
+  try {
+    audio.currentTime = effectiveTarget;
+  } catch {
+    return audio.readyState >= 3;
+  }
+  if (Math.abs(audio.currentTime - effectiveTarget) > 0.5) {
+    // WebKit silently ignored the seek before buffered range became seekable;
+    // keep retrying until HAVE_ENOUGH_DATA so we neither drop early nor trap forever.
+    return audio.readyState >= 4;
+  }
+  return true;
+}
+
+export interface GesturePrimeOptions {
+  volumeAdjustable: boolean;
+  shouldStayPaused: () => boolean;
+  isIntentActive: () => boolean;
+  restoreVolume: () => number;
+  restoreMuted: () => boolean;
+  onSuppressPrimePause: () => void;
+  onClearPrimePause?: () => void;
+  onUnlocked: () => void;
+  onSettled: () => void;
+}
+
+/**
+ * Unlock `<audio>` for unmuted playback inside a synchronous user gesture so delayed
+ * Play Along launches (`Get ready · 3-2-1` + runway) succeed on iOS Safari / WKWebView
+ * as well as desktop browsers without audible blips or destructive `audio.load()`.
+ */
+export function primeAudioElementForGesture(
+  audio: HTMLAudioElement,
+  opts: GesturePrimeOptions,
+): Promise<void> {
+  configurePlaybackAudioSession();
+  audio.muted = false;
+
+  if (!opts.volumeAdjustable) {
+    // iOS / iPadOS keeps HTMLMediaElement.volume read-only (1.0). Calling unmuted play()
+    // synchronously clears WebKit's unmuted user-gesture gate before returning the Promise,
+    // and immediately pausing on the same tick prevents any audible blip.
+    let playPromise: Promise<void> | undefined;
+    try {
+      playPromise = audio.play();
+    } catch (err) {
+      if (!isNotAllowedMediaError(err)) {
+        opts.onUnlocked();
+      }
+      if (opts.isIntentActive()) {
+        audio.muted = opts.restoreMuted();
+        opts.onSettled();
+      }
+      return Promise.resolve();
+    }
+    if (!audio.paused) {
+      opts.onSuppressPrimePause();
+    }
+    audio.pause();
+    resetAudioToStart(audio);
+
+    if (!playPromise || typeof playPromise.then !== "function") {
+      opts.onUnlocked();
+      if (opts.isIntentActive()) {
+        audio.muted = opts.restoreMuted();
+        opts.onSettled();
+      }
+      return Promise.resolve();
+    }
+
+    return playPromise
+      .then(() => {
+        opts.onUnlocked();
+        if (opts.shouldStayPaused()) {
+          if (!audio.paused) {
+            opts.onSuppressPrimePause();
+          }
+          audio.pause();
+          resetAudioToStart(audio);
+        }
+      })
+      .catch((err) => {
+        if (isNotAllowedMediaError(err)) {
+          opts.onClearPrimePause?.();
+        } else {
+          opts.onUnlocked();
+        }
+      })
+      .finally(() => {
+        if (opts.isIntentActive()) {
+          audio.muted = opts.restoreMuted();
+          opts.onSettled();
+        }
+      });
+  }
+
+  audio.volume = 0;
+  let playPromise: Promise<void> | undefined;
+  try {
+    playPromise = audio.play();
+  } catch {
+    if (opts.isIntentActive()) {
+      audio.volume = opts.restoreVolume();
+      audio.muted = opts.restoreMuted();
+      opts.onSettled();
+    }
+    return Promise.resolve();
+  }
+
+  if (!playPromise || typeof playPromise.then !== "function") {
+    opts.onUnlocked();
+    if (opts.shouldStayPaused()) {
+      if (!audio.paused) {
+        opts.onSuppressPrimePause();
+      }
+      audio.pause();
+      resetAudioToStart(audio);
+    }
+    if (opts.isIntentActive()) {
+      audio.volume = opts.restoreVolume();
+      audio.muted = opts.restoreMuted();
+      opts.onSettled();
+    }
+    return Promise.resolve();
+  }
+
+  return playPromise
+    .then(() => {
+      opts.onUnlocked();
+      if (opts.shouldStayPaused()) {
+        if (!audio.paused) {
+          opts.onSuppressPrimePause();
+        }
+        audio.pause();
+        resetAudioToStart(audio);
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (opts.isIntentActive()) {
+        audio.volume = opts.restoreVolume();
+        audio.muted = opts.restoreMuted();
+        opts.onSettled();
+      }
+    });
 }
 
 export function clampSpeed(value: number): number {

@@ -56,21 +56,9 @@ export function ChartTransportRail({
             if (e.detail > 0) e.currentTarget.blur();
             onTogglePlayback();
           }}
-          aria-label={
-            isPlaying
-              ? "Pause song"
-              : mode === "play"
-                ? "Start Play Along"
-                : "Play song"
-          }
+          aria-label={isPlaying ? "Pause song" : "Play song"}
           aria-keyshortcuts="Space"
-          title={
-            isPlaying
-              ? "Pause (Space)"
-              : mode === "play"
-                ? "Start (Space)"
-                : "Play (Space)"
-          }
+          title={isPlaying ? "Pause (Space)" : "Play (Space)"}
           className="btn-accent w-10 h-10 sm:w-8 sm:h-8 rounded-lg sm:rounded-md shrink-0 inline-flex items-center justify-center cursor-pointer"
         >
           {isPlaying ? (

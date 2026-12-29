@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-04](journal/2026-12-29/JRN-20261229-04.md) | 2026-12-29 19:07:00 | steering | Fix iOS Safari/WKWebView chart playback breakage and require live playback + WebKit verification in web-ui-design |
 | [JRN-20261229-03](journal/2026-12-29/JRN-20261229-03.md) | 2026-12-29 03:27:29 | steering | Enforce corpus wave target completion gate (--strict_target + [QUOTA SHORTFALL]) before extraction and handoff |
 | [JRN-20261229-02](journal/2026-12-29/JRN-20261229-02.md) | 2026-12-29 01:12:00 | steering | Block coordinator receipt theater on perf-watch board warnings via PreToolUse NO-RECEIPT-THEATER hook and expand zero-ignore triage to BURN-WARN and STALE-AXIS |
 | [JRN-20261229-01](journal/2026-12-29/JRN-20261229-01.md) | 2026-12-29 00:49:45 | steering | Fix swarm telemetry false positives, add live PreInvocation context-budget guard, and tighten push cadence to <=4 commits |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261227-09](journal/2026-12-27/JRN-20261227-09.md) | 2026-12-27 21:04:00 | steering | Make architecture SVG self-contained with 3-role distinction, enlarged schematics, live-accurate Stage 2A priors, and zero-math preset counts |
 | [JRN-20261227-08](journal/2026-12-27/JRN-20261227-08.md) | 2026-12-27 20:21:00 | steering | Enforce restrained monochrome palette, structural-only scope, README-scale legibility, and plain difficulty copy on architecture SVGs |
 | [JRN-20261227-07](journal/2026-12-27/JRN-20261227-07.md) | 2026-12-27 23:22:00 | steering | Ban opposing absolute canvas overlays, enforce 4-viewport pairwise non-overlap across modals/views, and eliminate Tooltip click-focus flicker |
-| [JRN-20261227-06](journal/2026-12-27/JRN-20261227-06.md) | 2026-12-27 21:21:00 | steering | Unify Desktop Studio generation progress, Best/Ready parity, option lockout, Console Logs drawer, Edit Chart Info modal, unified chart dock, and Beat This! VRAM Unload |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

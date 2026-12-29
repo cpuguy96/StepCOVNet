@@ -526,6 +526,55 @@ describe("Customer-facing website copy hygiene", () => {
     expect(previewerSrc).not.toContain("min-w-[24px]");
     expect(previewerSrc).toContain("h-[38px]");
     expect(previewerSrc).toContain("min-w-[36px] min-h-[36px]");
+
+    // Compact transport Play/Pause buttons use distinct "Play song" aria-label so they never duplicate the center Start Play Along CTA
+    expect(transportSrc).not.toContain('"Start Play Along"');
+    expect(topBarSrc).not.toContain('"Start Play Along"');
+  });
+
+  it("enforces iOS Safari / WKWebView playback-lifecycle invariants in ChartPreviewer and chartConstants", () => {
+    const previewerSrc = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
+        "utf-8",
+      ),
+    );
+    const constantsSrc = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "chartConstants.ts"),
+        "utf-8",
+      ),
+    );
+
+    // Never reload healthy readyState===0 / NETWORK_IDLE elements on iOS Safari
+    expect(constantsSrc).toContain("HTMLMediaElement.NETWORK_NO_SOURCE");
+    expect(constantsSrc).not.toContain("!== HTMLMediaElement.NETWORK_LOADING");
+
+    // Never issue unguarded audio.currentTime = 0 in ChartPreviewer (throws InvalidStateError when readyState===0)
+    expect(previewerSrc).not.toMatch(/\baudio\.currentTime\s*=\s*0\b/);
+
+    // Must wire unmuted gesture unlock, AudioSession, bounded playPending/prime-pause guards, and seekable retry events
+    expect(previewerSrc).toContain("primeAudioElementForGesture");
+    expect(previewerSrc).toContain("applyAudioSeekIfReady");
+    expect(previewerSrc).toContain("configurePlaybackAudioSession");
+    expect(previewerSrc).toContain("suppressPrimePauseUntilMsRef");
+    expect(previewerSrc).toContain("playsInline");
+    expect(previewerSrc).toContain("onLoadedData=");
+    expect(previewerSrc).toContain("onCanPlayThrough=");
+    expect(previewerSrc).toContain("onProgress=");
+    expect(previewerSrc).toContain("onPlaying=");
+
+    // Never mark audio gesture unlocked after a muted play() resolution
+    const unlockMatches = previewerSrc.match(/if\s*\(\s*!audio\.muted\s*\)\s*\{\s*audioGestureUnlockedRef\.current\s*=\s*true;/g) ?? [];
+    expect(unlockMatches.length).toBeGreaterThanOrEqual(4);
+
+    const launchStart = previewerSrc.indexOf("const launchAudioAtZero =");
+    const launchEnd = previewerSrc.indexOf("const beginPlaybackWithLeadIn =");
+    expect(launchStart).toBeGreaterThan(-1);
+    expect(launchEnd).toBeGreaterThan(launchStart);
+    const launchBody = previewerSrc.slice(launchStart, launchEnd);
+    expect(launchBody).toContain("playPendingRef.current = true");
+    expect(launchBody).not.toContain("needsAudioReload");
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
