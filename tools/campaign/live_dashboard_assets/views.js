@@ -217,7 +217,7 @@
 
     const msgs = (swarm.messages || []).slice().reverse();
     const filteredMsgs = ui.msFilter === "ml"
-      ? msgs.filter(m => m.is_ml_milestone || m.is_alert)
+      ? msgs.filter(m => !m.is_meta_chatter && (m.is_ml_milestone || m.is_alert))
       : msgs;
     setHtmlIfChanged(document.getElementById("milestoneList"), filteredMsgs.length
       ? filteredMsgs.slice(0, 14).map(m => `
@@ -306,7 +306,7 @@
         ["Best Slot F1 / Acc", primary.best_slot_f1 != null ? primary.best_slot_f1.toFixed(5) : (primary.best_acc != null ? fmtPct(primary.best_acc) : "--")],
         ["Steady Speed", primary.steady_gpu_s != null ? `${primary.steady_gpu_s.toFixed(2)}s/ep (${(primary.roofline || {}).label || ""})` : "--"],
         ["ETA", primary.eta_min != null ? `${primary.eta_min.toFixed(1)} min` : (primary.status === "DONE" ? "Complete" : "--")],
-      ].map(([k, v]) => `<div class="stat-box"><div class="stat-k">${esc(k)}</div><div class="stat-v mono">${esc(v)}</div></div>`).join("");
+      ].map(([k, v]) => `<div class="stat-box"><div class="stat-k">${esc(k)}</div><div class="stat-v mono" title="${esc(v)}">${esc(v)}</div></div>`).join("");
     } else {
       statsEl.innerHTML = "";
     }
@@ -401,9 +401,11 @@
       ui.diffBaseId = bMap.id_mg || bMap.allpad || (idReports[0] && idReports[0].id) || allReports[0].id;
     }
     if (allReports.length && (!ui.diffCandId || !allReports.some(r => r.id === ui.diffCandId))) {
-      const nonBase = idReports.filter(r => r.id !== ui.diffBaseId);
-      const top = nonBase.length
-        ? nonBase.reduce((a, b) => (b.e2e_score > a.e2e_score ? b : a), nonBase[0])
+      const baseObj = allReports.find(r => r.id === ui.diffBaseId);
+      const sameSuite = idReports.filter(r => r.id !== ui.diffBaseId && (!baseObj || r.suite === baseObj.suite));
+      const pool = sameSuite.length ? sameSuite : idReports.filter(r => r.id !== ui.diffBaseId);
+      const top = pool.length
+        ? pool.reduce((a, b) => (b.e2e_score > a.e2e_score ? b : a), pool[0])
         : (idReports[0] || allReports[0]);
       ui.diffCandId = top.id;
     }

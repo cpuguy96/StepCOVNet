@@ -16,11 +16,21 @@ _E2E_PHASE_RE = re.compile(
 _E2E_DONE_RE = re.compile(r"E2E Eval \(([^)]+)\):\s*(\d+)\s*songs\s*/\s*(\d+)\s*charts")
 _ACTIVE_GPU_PROC_HINTS: tuple[str, ...] = (
     "eval_e2e_charts.py",
-    "train_",
-    "cache_",
+    "train_itgpt_placement.py",
+    "train_selection.py",
+    "train_ddcl",
+    "train_ddc",
+    "train_kind_planner",
+    "train_meta_stacker",
+    "cache_phase3_distill_targets.py",
     "extract_",
-    "generate_",
-    "meta_stacker",
+    "generate_charts",
+)
+_EXCLUDED_PROC_HINTS: tuple[str, ...] = (
+    "live_dashboard",
+    "pytest",
+    "watch_run_perf",
+    "audit_",
 )
 
 
@@ -208,6 +218,7 @@ def detect_local_active_job(
         p
         for p in (active_procs or [])
         if any(hint in p.lower() for hint in _ACTIVE_GPU_PROC_HINTS)
+        and not any(excl in p.lower() for excl in _EXCLUDED_PROC_HINTS)
     ]
     if not gpu_lock_held and not ml_procs:
         return {

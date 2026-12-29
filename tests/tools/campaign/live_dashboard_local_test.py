@@ -68,8 +68,16 @@ class LiveDashboardLocalTest(unittest.TestCase):
     def test_detect_local_active_job_branches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Idle when empty OR when only raw nvidia-smi util is high (DWM/Chrome) without lock/ML proc
-            idle = ldl.detect_local_active_job(root, gpu_info={"util_pct": 42.0})
+            # Idle when empty OR when only raw nvidia-smi util / non-GPU python tools run
+            idle = ldl.detect_local_active_job(
+                root,
+                gpu_info={"util_pct": 42.0},
+                active_procs=[
+                    "201 10 2 00:10 python -m pytest tests/foo_test.py",
+                    "202 5 1 00:05 python scripts/audit_train_log_perf.py",
+                    "203 2 1 00:05 python tools/campaign/watch_run_perf.py",
+                ],
+            )
             self.assertFalse(idle["active"])
             self.assertEqual(idle["kind"], "idle")
 

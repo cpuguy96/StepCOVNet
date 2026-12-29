@@ -136,6 +136,16 @@ class LiveDashboardSwarmTest(unittest.TestCase):
         self.assertTrue(m_mon["is_meta_chatter"])
         self.assertFalse(m_mon["is_ml_milestone"])
 
+        m_to_dash = lds.classify_board_message(
+            {
+                "seq": 43,
+                "agent": "coordinator",
+                "text": "@coder-dashboard-v2 Fixed P0 failing check in audit",
+            }
+        )
+        self.assertTrue(m_to_dash["is_meta_chatter"])
+        self.assertFalse(m_to_dash["is_ml_milestone"])
+
         m_done_oom = lds.classify_board_message(
             {
                 "seq": 42,

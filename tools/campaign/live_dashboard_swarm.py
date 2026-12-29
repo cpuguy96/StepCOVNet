@@ -28,7 +28,7 @@ _EXPLICIT_ALERT_TOKENS: tuple[str, ...] = (
     "[overtrain-warn]",
     "[perf warning]",
 )
-_EXPLICIT_ALERT_RE = re.compile(r"\b(?:oom|fail)\b")
+_EXPLICIT_ALERT_RE = re.compile(r"\boom\b")
 
 
 _META_CHATTER_TOKENS: tuple[str, ...] = (
@@ -171,10 +171,13 @@ def classify_board_message(msg: dict[str, Any]) -> dict[str, Any]:
         is_milestone = True
 
     agent_low = agent.lower()
-    is_meta_chatter = (
+    is_dashboard_or_monitor = (
         agent_low.startswith(("coder-dashboard", "monitor"))
         or "dashboard" in agent_low
-        or (not is_alert and any(tok in low[:260] for tok in _META_CHATTER_TOKENS))
+        or "@coder-dashboard" in low[:260]
+    )
+    is_meta_chatter = is_dashboard_or_monitor or (
+        not is_alert and any(tok in low[:260] for tok in _META_CHATTER_TOKENS)
     )
     is_ml_milestone = bool(is_milestone and not is_meta_chatter)
 

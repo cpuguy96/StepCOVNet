@@ -433,7 +433,20 @@
     // E2E controls
     document.getElementById("diffBaseSelect").addEventListener("change", ev => {
       ui.diffBaseId = ev.target.value;
+      const allReports = (ui.state && ui.state.e2e && ui.state.e2e.reports) || [];
+      const newBase = allReports.find(r => r.id === ui.diffBaseId);
+      const curCand = allReports.find(r => r.id === ui.diffCandId);
+      if (newBase && (!curCand || curCand.suite !== newBase.suite || curCand.id === newBase.id)) {
+        const sameSuite = allReports.filter(r => r.id !== newBase.id && r.suite === newBase.suite);
+        if (sameSuite.length) {
+          const best = sameSuite.reduce((a, b) => (b.e2e_score > a.e2e_score ? b : a), sameSuite[0]);
+          ui.diffCandId = best.id;
+          const candSel = document.getElementById("diffCandSelect");
+          if (candSel) candSel.value = best.id;
+        }
+      }
       ui.diffCacheKey = "";
+      ui.lastRenderedDiffKey = "";
       ui.ensureDiffLoaded();
     });
     document.getElementById("diffCandSelect").addEventListener("change", ev => {

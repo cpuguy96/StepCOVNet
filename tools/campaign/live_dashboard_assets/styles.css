@@ -63,7 +63,7 @@ html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; backgro
 .neg { color: var(--bad); font-weight: 600; }
 .warn-txt { color: var(--warn); font-weight: 600; }
 
-.app-shell { max-width: 1520px; width: 100%; margin: 0 auto; padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.app-shell { max-width: min(1520px, 100vw); width: 100%; overflow-x: hidden; margin: 0 auto; padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 /* Executive Header */
 .exec-header {
@@ -135,11 +135,11 @@ html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; backgro
   padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
 }
 .compact-panel { padding: 10px 14px; gap: 8px; }
-.panel-hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.panel-hdr { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .sub-hdr { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
-.panel-title-wrap { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.panel-title-wrap { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .panel-title { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg); }
-.panel-sub { font-size: 11.5px; color: var(--muted); }
+.panel-sub { font-size: 11.5px; color: var(--muted); min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .seg-group { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border); }
 .seg-btn {
@@ -163,7 +163,7 @@ html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; backgro
 .hero-split { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px; align-items: stretch; }
 .canvas-stage { position: relative; width: 100%; height: 270px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .canvas-tall { height: 370px; }
-.canvas-stage canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+.canvas-stage canvas { display: block; width: 100%; max-width: 100%; height: 100%; cursor: crosshair; }
 
 .chart-tooltip {
   position: absolute; pointer-events: none; z-index: 20;
@@ -249,10 +249,10 @@ html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; backgro
   padding: 7px 11px; border-radius: 7px; background: var(--warn-bg); border: 1px solid var(--warn);
   color: var(--warn); font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.curve-stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-.stat-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
+.curve-stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; min-width: 0; }
+.stat-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; min-width: 0; overflow: hidden; }
 .stat-k { font-size: 10.5px; color: var(--muted); }
-.stat-v { font-size: 14px; font-weight: 700; margin-top: 2px; }
+.stat-v { font-size: 14px; font-weight: 700; margin-top: 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Swarm & Experiments */
 .swarm-top-grid, .swarm-bottom-grid, .e2e-tables-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 10px; }
@@ -327,8 +327,10 @@ html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; backgro
 }
 @media (max-width: 520px) {
   .exec-header { padding: 8px 10px; }
-  .panel { padding: 10px 10px; }
-  .mini-pill, .cu-pill { font-size: 11px; padding: 0 7px; max-width: 100%; }
+  .panel { padding: 10px 10px; max-width: 100%; overflow: hidden; }
+  .mini-pill, .cu-pill { font-size: 11px; padding: 0 7px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .ctrl-select, .seg-group { max-width: 100%; }
   .lane-mid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .lane-spark { width: 100%; justify-content: flex-start; }
   .lane-top { flex-direction: column; align-items: flex-start; }
