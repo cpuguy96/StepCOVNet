@@ -6,13 +6,12 @@ import collections.abc
 import datetime
 import json
 import pathlib
-import subprocess
 from typing import Any
 
 from stepcovnet import e2e_eval
 from stepcovnet.e2e_eval import scoreboard as e2e_scoreboard
 from tools import common
-from tools.campaign import campaign_ratchet_types
+from tools.campaign import campaign_git_state, campaign_ratchet_types
 from tools.ci import audit_train_log_perf
 
 DEFAULT_COLAB_ROOTS = campaign_ratchet_types.DEFAULT_COLAB_ROOTS
@@ -475,21 +474,6 @@ def load_owners_registry(owners_json_path: str | pathlib.Path) -> dict[str, str]
     }
 
 
-def _run_git(repo_root: pathlib.Path, *args: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
-
-
 def probe_git_state(
     repo_root: pathlib.Path | None = None,
     *,
@@ -503,43 +487,10 @@ def probe_git_state(
 
     Returns:
         Dictionary with ``upstream``, ``commits_ahead``, ``hours_since_push``,
-        or ``None`` if git/upstream state cannot be determined locally.
+        ``raw_commits_ahead``, and ``superseded_commits_ahead``, or ``None`` if
+        git/upstream state cannot be determined locally.
     """
-    root = repo_root or REPO
-    upstream = _run_git(
-        root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"
-    )
-    if not upstream:
-        for candidate in ("origin/master", "origin/main"):
-            if _run_git(root, "rev-parse", "--verify", candidate) is not None:
-                upstream = candidate
-                break
-    if not upstream:
-        return None
-    ahead_raw = _run_git(root, "rev-list", "--count", f"{upstream}..HEAD")
-    if ahead_raw is None:
-        return None
-    try:
-        commits_ahead = int(ahead_raw)
-    except ValueError:
-        return None
-    if commits_ahead <= 0:
-        return {"upstream": upstream, "commits_ahead": 0, "hours_since_push": 0.0}
-
-    ts_raw = _run_git(root, "log", "--format=%ct", "--reverse", f"{upstream}..HEAD")
-    hours_since_push: float | None = None
-    if ts_raw:
-        try:
-            oldest_ts = int(ts_raw.splitlines()[0].strip())
-            ref_now = (now_utc or datetime.datetime.now(datetime.UTC)).timestamp()
-            hours_since_push = round(max(0.0, (ref_now - oldest_ts) / 3600.0), 3)
-        except ValueError:
-            hours_since_push = None
-    return {
-        "upstream": upstream,
-        "commits_ahead": commits_ahead,
-        "hours_since_push": hours_since_push,
-    }
+    return campaign_git_state.probe_git_state(repo_root or REPO, now_utc=now_utc)
 
 
 def load_meta_history(history_path: str | pathlib.Path) -> list[dict[str, Any]]:

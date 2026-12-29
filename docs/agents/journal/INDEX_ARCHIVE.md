@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-07](2026-12-27/JRN-20261227-07.md) | 2026-12-27 23:22:00 | steering | Ban opposing absolute canvas overlays, enforce 4-viewport pairwise non-overlap across modals/views, and eliminate Tooltip click-focus flicker |
 | [JRN-20261227-06](2026-12-27/JRN-20261227-06.md) | 2026-12-27 21:21:00 | steering | Unify Desktop Studio generation progress, Best/Ready parity, option lockout, Console Logs drawer, Edit Chart Info modal, unified chart dock, and Beat This! VRAM Unload |
 | [JRN-20261227-05](2026-12-27/JRN-20261227-05.md) | 2026-12-27 15:52:00 | steering | Fix Desktop Studio walkthrough state awareness, Models false affordances, plain-English copy, header version/update check, and web-ui-design preview gate |
 | [JRN-20261227-04](2026-12-27/JRN-20261227-04.md) | 2026-12-27 13:31:00 | steering | Audit and close Modal GPU image, OTA sync, and backbone preloading gaps with mechanical pyproject desktop-dep parity test |

@@ -14,12 +14,14 @@ from typing import Any
 FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
 CAMPAIGN_STATE_DIR_ENV_VAR = "STEPCOVNET_CAMPAIGN_STATE_DIR"
 DEFAULT_BURN_JSON_NAME = "swarm_burn_latest.json"
+DEFAULT_META_HISTORY_NAME = "meta_history.jsonl"
 DEFAULT_OWNERS_JSON_NAME = "swarm_axis_owners.json"
 LEGACY_CAMPAIGN_STATE_DIR = pathlib.Path("/tmp")
 
 __all__ = [
     "CAMPAIGN_STATE_DIR_ENV_VAR",
     "DEFAULT_BURN_JSON_NAME",
+    "DEFAULT_META_HISTORY_NAME",
     "DEFAULT_OWNERS_JSON_NAME",
     "FRONTMATTER_RE",
     "LEGACY_CAMPAIGN_STATE_DIR",

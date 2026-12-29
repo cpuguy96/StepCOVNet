@@ -4,7 +4,6 @@ import datetime
 import json
 import os
 import pathlib
-import subprocess
 import tempfile
 import types
 from unittest import mock
@@ -129,73 +128,26 @@ def test_campaign_ratchet_io_edge_branches() -> None:
         assert cio.load_owners_registry("") == {}
         assert cio.load_owners_registry(root / "no.json") == {}
 
-        # probe_git_state error & fallback paths.
+        # probe_git_state delegates cleanly to campaign_git_state.probe_git_state.
         with mock.patch.object(
-            cio.subprocess, "run", side_effect=OSError("no git"), autospec=True
-        ):
-            assert cio.probe_git_state(root) is None
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 1, "", ""),
-                subprocess.CompletedProcess([], 0, "sha\n", ""),
-                subprocess.CompletedProcess([], 0, "not-an-int\n", ""),
-            ],
-            autospec=True,
-        ):
-            assert cio.probe_git_state(root) is None
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 0, "origin/master\n", ""),
-                subprocess.CompletedProcess([], 0, "2\n", ""),
-                subprocess.CompletedProcess([], 0, "bad-ts\n", ""),
-            ],
-            autospec=True,
-        ):
-            pg = cio.probe_git_state(root)
-            assert pg is not None and pg["hours_since_push"] is None
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 0, "origin/master\n", ""),
-                subprocess.CompletedProcess([], 0, "2\n", ""),
-                subprocess.CompletedProcess([], 0, "1700000000\n", ""),
-            ],
-            autospec=True,
-        ):
-            pg2 = cio.probe_git_state(
-                root, now_utc=datetime.datetime(2023, 11, 15, tzinfo=datetime.UTC)
-            )
-            assert pg2 is not None and pg2["commits_ahead"] == 2
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 0, "origin/master\n", ""),
-                subprocess.CompletedProcess([], 0, "0\n", ""),
-            ],
-            autospec=True,
-        ):
-            pg3 = cio.probe_git_state(root)
-            assert pg3 == {
+            cio.campaign_git_state,
+            "probe_git_state",
+            return_value={
                 "upstream": "origin/master",
                 "commits_ahead": 0,
                 "hours_since_push": 0.0,
-            }
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 0, "origin/master\n", ""),
-                subprocess.CompletedProcess([], 1, "", "err"),
-            ],
+                "raw_commits_ahead": 0,
+                "superseded_commits_ahead": 0,
+            },
             autospec=True,
-        ):
-            assert cio.probe_git_state(root) is None
+        ) as mock_probe:
+            pg3 = cio.probe_git_state(
+                root, now_utc=datetime.datetime(2023, 11, 15, tzinfo=datetime.UTC)
+            )
+            assert pg3 is not None and pg3["commits_ahead"] == 0
+            mock_probe.assert_called_once_with(
+                root, now_utc=datetime.datetime(2023, 11, 15, tzinfo=datetime.UTC)
+            )
 
         # load_meta_history edge branches.
         assert cio.load_meta_history("") == []
@@ -340,18 +292,6 @@ def test_campaign_ratchet_io_edge_branches() -> None:
             and bs["watcher_eq_per_hr"] == 12.5
             and bs["watcher_share_pct"] == 12.5
         )
-        with mock.patch.object(
-            cio.subprocess,
-            "run",
-            side_effect=[
-                subprocess.CompletedProcess([], 0, "origin/master\n", ""),
-                subprocess.CompletedProcess([], 0, "1\n", ""),
-                subprocess.CompletedProcess([], 0, "", ""),
-            ],
-            autospec=True,
-        ):
-            pg4 = cio.probe_git_state(root)
-            assert pg4 is not None and pg4["hours_since_push"] is None
 
 
 def test_campaign_ratchet_spec_validation_errors() -> None:

@@ -14,6 +14,7 @@ from typing import Any
 
 from tools import common
 from tools.campaign import (
+    campaign_git_state,
     live_dashboard_colab,
     live_dashboard_e2e,
     live_dashboard_experiments,
@@ -214,9 +215,7 @@ def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
 
     rc_h, out_h = _run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo_root)
     rc_b, out_b = _run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)
-    rc_a, out_a = _run_cmd(
-        ["git", "rev-list", "--count", "origin/master..HEAD"], cwd=repo_root
-    )
+    git_state = campaign_git_state.probe_git_state(repo_root)
     rc_s, out_s = _run_cmd(["git", "status", "--porcelain"], cwd=repo_root)
     rc_g, out_g = _run_cmd(["git", "log", "--oneline", "-n", "16"], cwd=repo_root)
     dirty_count = (
@@ -225,13 +224,84 @@ def collect_system_snapshot(repo_root: pathlib.Path) -> dict[str, Any]:
     sys_info["git"] = {
         "head": out_h.strip() if rc_h == 0 else "unknown",
         "branch": out_b.strip() if rc_b == 0 else "",
-        "ahead_of_origin": int(out_a.strip())
-        if rc_a == 0 and out_a.strip().isdigit()
-        else None,
+        "ahead_of_origin": (
+            int(git_state["commits_ahead"]) if git_state is not None else None
+        ),
+        "raw_ahead_of_origin": (
+            int(git_state["raw_commits_ahead"]) if git_state is not None else None
+        ),
+        "superseded_ahead": (
+            int(git_state["superseded_commits_ahead"])
+            if git_state is not None
+            else None
+        ),
         "dirty_count": dirty_count,
         "recent_commits": out_g.strip().splitlines() if rc_g == 0 else [],
     }
     return sys_info
+
+
+def _campaign_candidate_paths(
+    local_p: pathlib.Path,
+    filename: str,
+    *,
+    legacy_dir: pathlib.Path | None = None,
+) -> list[pathlib.Path]:
+    """Return existing campaign state candidate files ordered newest-mtime-first.
+
+    Priority on equal ``mtime_ns``: persistent campaign state dir (`2`) >
+    legacy dir (`1`) > repo-local ``_tmp/`` (`0`).
+
+    Args:
+        local_p: Repo-local legacy path under ``_tmp/``.
+        filename: Canonical state filename in persistent/legacy dirs.
+        legacy_dir: Optional override for ``LEGACY_CAMPAIGN_STATE_DIR``.
+
+    Returns:
+        Existing readable-stat paths sorted by ``(mtime_ns, priority)`` descending.
+    """
+    persistent_p = common.default_campaign_state_file(filename)
+    eff_legacy = common.LEGACY_CAMPAIGN_STATE_DIR if legacy_dir is None else legacy_dir
+    legacy_p = eff_legacy / filename
+    ranked: list[tuple[int, int, pathlib.Path]] = []
+    for priority, path in ((2, persistent_p), (1, legacy_p), (0, local_p)):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if not path.is_file():
+            continue
+        ranked.append((st.st_mtime_ns, priority, path))
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in ranked]
+
+
+def _normalize_burn_payload(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate and normalize one burn telemetry dictionary.
+
+    Args:
+        raw: Parsed JSON dictionary from a burn telemetry file.
+
+    Returns:
+        Normalized burn dictionary, or ``None`` if empty or malformed.
+    """
+    if not raw:
+        return None
+    try:
+        raw_totals = raw.get("totals")
+        totals: dict[str, Any] = raw_totals if isinstance(raw_totals, dict) else {}
+        raw_warnings = raw.get("warnings")
+        warnings = list(raw_warnings) if isinstance(raw_warnings, list) else []
+        return {
+            **raw,
+            "until_utc": raw.get("until_utc", ""),
+            "calls_per_hr": float(totals.get("calls_per_hr", 0.0) or 0.0),
+            "eq_per_hr": float(totals.get("eq_per_hr", 0.0) or 0.0),
+            "cache_hit_pct": float(totals.get("cache_hit_pct", 0.0) or 0.0),
+            "warnings": warnings,
+        }
+    except (TypeError, ValueError):
+        return None
 
 
 def load_burn(
@@ -239,55 +309,54 @@ def load_burn(
     *,
     legacy_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Load swarm burn telemetry from ``_tmp/latest_burn.json`` or campaign state dir."""
+    """Load newest valid swarm burn telemetry across persistent, legacy, and ``_tmp``."""
     local_p = repo_root / "_tmp" / "latest_burn.json"
-    p = (
-        local_p
-        if local_p.is_file()
-        else common.resolve_campaign_state_read_path(
-            common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy_dir
-        )
-    )
-    if not p.is_file():
-        return {}
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-        if not isinstance(raw, dict):
-            return {}
-        raw_totals = raw.get("totals")
-        totals: dict[str, Any] = raw_totals if isinstance(raw_totals, dict) else {}
-        return {
-            **raw,
-            "until_utc": raw.get("until_utc", ""),
-            "calls_per_hr": float(totals.get("calls_per_hr", 0.0) or 0.0),
-            "eq_per_hr": float(totals.get("eq_per_hr", 0.0) or 0.0),
-            "cache_hit_pct": float(totals.get("cache_hit_pct", 0.0) or 0.0),
-            "warnings": list(raw.get("warnings", [])),
-        }
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
-        return {}
+    for path in _campaign_candidate_paths(
+        local_p, common.DEFAULT_BURN_JSON_NAME, legacy_dir=legacy_dir
+    ):
+        raw = common.read_json_dict(path)
+        if raw is None:
+            continue
+        normalized = _normalize_burn_payload(raw)
+        if normalized is not None:
+            return normalized
+    return {}
 
 
 def load_meta_history(
-    repo_root: pathlib.Path, *, limit: int = 20
+    repo_root: pathlib.Path,
+    *,
+    limit: int = 20,
+    legacy_dir: pathlib.Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Load recent entries from ``_tmp/meta_history.jsonl``."""
-    p = repo_root / "_tmp" / "meta_history.jsonl"
-    if not p.is_file():
+    """Load recent entries from the newest valid ``meta_history.jsonl`` candidate."""
+    if limit <= 0:
         return []
-    out: list[dict[str, Any]] = []
-    try:
-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    except OSError:
-        return []
-    for raw in lines[-limit:]:
+    local_p = repo_root / "_tmp" / "meta_history.jsonl"
+    for path in _campaign_candidate_paths(
+        local_p, common.DEFAULT_META_HISTORY_NAME, legacy_dir=legacy_dir
+    ):
         try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
+            lines = [
+                ln
+                for ln in path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+                if ln.strip()
+            ]
+        except OSError:
             continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
+        entries: list[dict[str, Any]] = []
+        for raw in lines:
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                entries.append(obj)
+        if entries:
+            return entries[-limit:]
+    return []
 
 
 def load_axis_owners(
@@ -295,22 +364,15 @@ def load_axis_owners(
     *,
     legacy_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
-    """Load ``_tmp/axis_owners.json`` or persistent campaign ``swarm_axis_owners.json``."""
+    """Load newest valid axis owners across persistent, legacy, and ``_tmp``."""
     local_p = repo_root / "_tmp" / "axis_owners.json"
-    p = (
-        local_p
-        if local_p.is_file()
-        else common.resolve_campaign_state_read_path(
-            common.DEFAULT_OWNERS_JSON_NAME, legacy_dir=legacy_dir
-        )
-    )
-    if not p.is_file():
-        return {}
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+    for path in _campaign_candidate_paths(
+        local_p, common.DEFAULT_OWNERS_JSON_NAME, legacy_dir=legacy_dir
+    ):
+        raw = common.read_json_dict(path)
+        if raw is not None:
+            return raw
+    return {}
 
 
 def build_state_payload(

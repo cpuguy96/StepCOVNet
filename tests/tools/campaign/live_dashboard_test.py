@@ -179,7 +179,16 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
                 self.assertEqual(
                     live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
                 )
-                self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [],
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(
+                        root, limit=0, legacy_dir=no_legacy
+                    ),
+                    [],
+                )
                 self.assertEqual(
                     live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy), {}
                 )
@@ -220,25 +229,114 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
                     live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy),
                     {"axis_a": "coder-2"},
                 )
-            (root / "_tmp").mkdir()
-            (root / "_tmp" / "latest_burn.json").write_text("[]", encoding="utf-8")
-            self.assertEqual(
-                live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
-            )
-            (root / "_tmp" / "latest_burn.json").write_text("{bad", encoding="utf-8")
-            self.assertEqual(
-                live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
-            )
-            (root / "_tmp" / "axis_owners.json").write_text("{bad", encoding="utf-8")
-            self.assertEqual(
-                live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy), {}
-            )
-            (root / "_tmp" / "meta_history.jsonl").write_text("[]\n", encoding="utf-8")
-            self.assertEqual(live_dashboard_data.load_meta_history(root), [])
-            with mock.patch.object(
-                pathlib.Path, "read_text", side_effect=OSError("io"), autospec=True
-            ):
-                self.assertEqual(live_dashboard_data.load_meta_history(root), [])
+                # Newer persistent state overrides stale repo-local _tmp files,
+                # and corrupt _tmp files fall back cleanly to valid persistent state.
+                (root / "_tmp").mkdir()
+                stale_burn = root / "_tmp" / "latest_burn.json"
+                stale_burn.write_text(
+                    '{"totals": {"eq_per_hr": 12.0}}', encoding="utf-8"
+                )
+                os.utime(stale_burn, (1_000_000_000, 1_000_000_000))
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy)[
+                        "eq_per_hr"
+                    ],
+                    99.0,
+                )
+                # Persistent meta_history (multi-line JSONL!) overrides older 1-line legacy & _tmp.
+                stale_hist = root / "_tmp" / "meta_history.jsonl"
+                stale_hist.write_text('{"src":"stale"}\n', encoding="utf-8")
+                os.utime(stale_hist, (1_000_000_000, 1_000_000_000))
+                leg_hist = no_legacy / "meta_history.jsonl"
+                leg_hist.write_text('{"src":"legacy_old"}\n', encoding="utf-8")
+                os.utime(leg_hist, (1_500_000_000, 1_500_000_000))
+                pers_hist = pers / "meta_history.jsonl"
+                pers_hist.write_text(
+                    '{"src":"pers1"}\n{"src":"pers2"}\n{bad\n', encoding="utf-8"
+                )
+                os.utime(pers_hist, (1_800_000_000, 1_800_000_000))
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [{"src": "pers1"}, {"src": "pers2"}],
+                )
+                # Newer multi-line legacy overrides older persistent; corrupt newer file falls back!
+                leg_hist.write_text(
+                    '{"src":"leg1"}\n{"src":"leg2"}\n', encoding="utf-8"
+                )
+                os.utime(leg_hist, (1_900_000_000, 1_900_000_000))
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [{"src": "leg1"}, {"src": "leg2"}],
+                )
+                stale_hist.write_text("{corrupt\n[]\n", encoding="utf-8")
+                os.utime(stale_hist, (2_000_000_000, 2_000_000_000))
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [{"src": "leg1"}, {"src": "leg2"}],
+                )
+                # Non-UTF-8 corrupt newer JSONL must not crash /api/state; falls back cleanly.
+                stale_hist.write_bytes(b"\xff\xfe\xfd\n")
+                os.utime(stale_hist, (2_050_000_000, 2_050_000_000))
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [{"src": "leg1"}, {"src": "leg2"}],
+                )
+                # Newer corrupt/empty burn falls back to valid older burn; warnings: null normalizes cleanly.
+                (pers / "swarm_burn_latest.json").write_text(
+                    '{"totals": {"eq_per_hr": 77.0}, "warnings": null}',
+                    encoding="utf-8",
+                )
+                os.utime(
+                    pers / "swarm_burn_latest.json", (1_800_000_000, 1_800_000_000)
+                )
+                stale_burn.write_text("{}", encoding="utf-8")
+                os.utime(stale_burn, (2_000_000_000, 2_000_000_000))
+                fb_burn = live_dashboard_data.load_burn(root, legacy_dir=no_legacy)
+                self.assertEqual(fb_burn["eq_per_hr"], 77.0)
+                self.assertEqual(fb_burn["warnings"], [])
+                # Empty/corrupt everywhere + directory masquerading as candidate file returns empty cleanly.
+                (pers / "swarm_burn_latest.json").unlink()
+                (pers / "swarm_axis_owners.json").unlink()
+                pers_hist.unlink()
+                leg_hist.unlink()
+                (no_legacy / "swarm_burn_latest.json").unlink()
+                (no_legacy / "swarm_axis_owners.json").unlink()
+                (pers / "swarm_burn_latest.json").mkdir()
+                stale_burn.write_text("[]", encoding="utf-8")
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+                )
+                (pers / "swarm_burn_latest.json").rmdir()
+                stale_burn.write_text("{bad", encoding="utf-8")
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+                )
+                stale_burn.write_text(
+                    '{"totals": {"eq_per_hr": "nan_bad"}}', encoding="utf-8"
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_burn(root, legacy_dir=no_legacy), {}
+                )
+                (root / "_tmp" / "axis_owners.json").write_text(
+                    "{bad", encoding="utf-8"
+                )
+                self.assertEqual(
+                    live_dashboard_data.load_axis_owners(root, legacy_dir=no_legacy), {}
+                )
+                stale_hist.write_text("[]\n", encoding="utf-8")
+                self.assertEqual(
+                    live_dashboard_data.load_meta_history(root, legacy_dir=no_legacy),
+                    [],
+                )
+                with mock.patch.object(
+                    pathlib.Path, "read_text", side_effect=OSError("io"), autospec=True
+                ):
+                    self.assertEqual(
+                        live_dashboard_data.load_meta_history(
+                            root, legacy_dir=no_legacy
+                        ),
+                        [],
+                    )
 
             # collect_system_snapshot with mocked subprocess output
             def _fake_run(
@@ -263,17 +361,29 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
                         "999 40 5 00:10 python /home/cpuguy/StepCOVNet/scripts/eval_e2e_charts.py"
                     )
                     return subprocess.CompletedProcess(cmd, 0, "\n".join(rows), "")
-                if cmd[0] == "git" and "rev-list" in cmd:
-                    return subprocess.CompletedProcess(cmd, 0, "3\n", "")
                 if cmd[0] == "git" and "status" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, " M foo.py\n", "")
                 return subprocess.CompletedProcess(cmd, 0, "abc1234\n", "")
 
-            with mock.patch.object(
-                live_dashboard_data.subprocess,
-                "run",
-                side_effect=_fake_run,
-                autospec=True,
+            with (
+                mock.patch.object(
+                    live_dashboard_data.subprocess,
+                    "run",
+                    side_effect=_fake_run,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    live_dashboard_data.campaign_git_state,
+                    "probe_git_state",
+                    return_value={
+                        "upstream": "origin/master",
+                        "commits_ahead": 3,
+                        "hours_since_push": 0.2,
+                        "raw_commits_ahead": 4,
+                        "superseded_commits_ahead": 1,
+                    },
+                    autospec=True,
+                ),
             ):
                 sys_snap = live_dashboard_data.collect_system_snapshot(root)
             self.assertEqual(sys_snap["gpu"]["name"], "RTX 2080")
@@ -282,6 +392,8 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
             self.assertEqual(len(sys_snap["active_procs"]), 8)
             self.assertIn("eval_e2e_charts.py", sys_snap["active_procs"][0])
             self.assertEqual(sys_snap["git"]["ahead_of_origin"], 3)
+            self.assertEqual(sys_snap["git"]["raw_ahead_of_origin"], 4)
+            self.assertEqual(sys_snap["git"]["superseded_ahead"], 1)
             self.assertEqual(sys_snap["git"]["dirty_count"], 1)
 
             # Cover failing/short nvidia-smi, 5-field nvidia-smi, failing lslocks/ps, and small ps output
@@ -296,30 +408,55 @@ class LiveDashboardDataAndUiTest(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, "1 0 0 00:01 init\n", "")
                 return subprocess.CompletedProcess(cmd, 1, "", "err")
 
-            with mock.patch.object(
-                live_dashboard_data.subprocess,
-                "run",
-                side_effect=_fake_run_min,
-                autospec=True,
+            with (
+                mock.patch.object(
+                    live_dashboard_data.subprocess,
+                    "run",
+                    side_effect=_fake_run_min,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    live_dashboard_data.campaign_git_state,
+                    "probe_git_state",
+                    return_value=None,
+                    autospec=True,
+                ),
             ):
                 sys_min = live_dashboard_data.collect_system_snapshot(root)
             self.assertEqual(sys_min["gpu"]["temp_c"], 50.0)
             self.assertEqual(sys_min["active_procs"], [])
+            self.assertIsNone(sys_min["git"]["ahead_of_origin"])
 
-            with mock.patch.object(
-                live_dashboard_data.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 0, "bad,cols\n", ""),
-                autospec=True,
+            with (
+                mock.patch.object(
+                    live_dashboard_data.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "bad,cols\n", ""),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    live_dashboard_data.campaign_git_state,
+                    "probe_git_state",
+                    return_value=None,
+                    autospec=True,
+                ),
             ):
                 sys_short = live_dashboard_data.collect_system_snapshot(root)
             self.assertIsNone(sys_short["gpu"])
 
-            with mock.patch.object(
-                live_dashboard_data.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 1, "", ""),
-                autospec=True,
+            with (
+                mock.patch.object(
+                    live_dashboard_data.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 1, "", ""),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    live_dashboard_data.campaign_git_state,
+                    "probe_git_state",
+                    return_value=None,
+                    autospec=True,
+                ),
             ):
                 sys_fail = live_dashboard_data.collect_system_snapshot(root)
             self.assertIsNone(sys_fail["gpu"])
