@@ -14,6 +14,7 @@ import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.generator import pack_decode
+from stepcovnet.musicality import bt_verifier
 from stepcovnet.musicality import verifier as musicality_verifier
 from stepcovnet.stage2.evaluation import sampling
 
@@ -117,6 +118,7 @@ def decode_pack_with_best_of_n(
     chart_specs: collections.abc.Sequence[tuple[np.ndarray, str, int, float]],
     *,
     verifier_config: musicality_verifier.MusicalityVerifierConfig | None = None,
+    learned_verifier: bt_verifier.BTVerifierEnsemble | None = None,
     **pack_decode_kwargs: Any,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Decode a pack via batched Stage-2 Best-of-N musicality reranking.
@@ -128,6 +130,8 @@ def decode_pack_with_best_of_n(
     Args:
         chart_specs: Sequence of ``(onsets, difficulty, meter, target_density)``.
         verifier_config: Optional :class:`MusicalityVerifierConfig`.
+        learned_verifier: Optional preloaded :class:`BTVerifierEnsemble` passed
+            through to avoid reloading from disk per chart.
         **pack_decode_kwargs: Keyword arguments forwarded to
             :func:`stepcovnet.generator.decode_pack_arrows_for_onsets`.
 
@@ -236,6 +240,9 @@ def decode_pack_with_best_of_n(
     raw_s2a = pack_decode_kwargs.get("stage2a_posteriors")
     diag_buf = get_active_best_of_n_diagnostics()
     local_audio_cache: dict[str, Any] = {}
+    active_bt = learned_verifier
+    if active_bt is None and cfg.learned_verifier_path is not None:
+        active_bt, _ = bt_verifier.load_bt_verifier(cfg.learned_verifier_path)
 
     for orig_idx in active_indices:
         pos = pos_by_orig[orig_idx]
@@ -268,6 +275,7 @@ def decode_pack_with_best_of_n(
             orig_onsets=orig_onsets,
             stage2a_posteriors=s2a_post,
             config=cfg,
+            learned_verifier=active_bt,
         )
         results[orig_idx] = cands[win_idx]
         if outer_logp is not None and cand_logps is not None:

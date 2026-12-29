@@ -23,6 +23,9 @@ from stepcovnet.musicality import (
     audio as musicality_audio,
 )
 from stepcovnet.musicality import (
+    bt_verifier,
+)
+from stepcovnet.musicality import (
     flavor as flavor_metrics,
 )
 from stepcovnet.musicality import (
@@ -55,6 +58,9 @@ _HOLD_SUSTAIN_CLIP: tuple[float, float] = (-1.5, 1.5)
 _PITCH_LIFT_CLIP: tuple[float, float] = (-0.06, 0.06)
 _FLOW_COST_CLIP: tuple[float, float] = (0.0, 1.0)
 _LOGP_CLIP: tuple[float, float] = (-20.0, 0.0)
+_SM_TICKS_PER_BEAT: float = 48.0
+_BEATS_PER_MEASURE: float = 4.0
+_ZERO_BEAT_TOL: float = 1e-6
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,6 +98,10 @@ class MusicalityVerifierConfig:
     max_two_panel_trill_rate: float = 0.20
     min_jump_accent_lift: float | None = None
     min_motif_k4_lift: float | None = None
+    learned_verifier_path: str | None = None
+    learned_verifier_mode: str = "uwo"
+    uwo_lambda: float = 0.5
+    require_zero_sm_collisions: bool = False
 
     def validated(self) -> MusicalityVerifierConfig:
         """Validate parameter ranges, types, and finiteness, returning ``self``."""
@@ -172,6 +182,19 @@ class MusicalityVerifierConfig:
             raise ValueError(
                 f"max_two_panel_trill_rate must be in [0, 1], got {self.max_two_panel_trill_rate}"
             )
+        if self.learned_verifier_mode not in bt_verifier.VALID_UNCERTAINTY_MODES:
+            raise ValueError(
+                f"learned_verifier_mode must be one of "
+                f"{bt_verifier.VALID_UNCERTAINTY_MODES}, got {self.learned_verifier_mode!r}"
+            )
+        if (
+            isinstance(self.uwo_lambda, (bool, np.bool_))
+            or not math.isfinite(float(self.uwo_lambda))
+            or float(self.uwo_lambda) < 0.0
+        ):
+            raise ValueError(
+                f"uwo_lambda must be a finite number >= 0, got {self.uwo_lambda!r}"
+            )
         return self
 
 
@@ -194,6 +217,22 @@ class CandidateMusicalityScore:
     hold_fast_jacks: int = 0
     single_jack_450_pct: float = 0.0
     n_hands: int = 0
+    sm_tick_collisions: int = 0
+
+
+def _count_sm_tick_collisions(beats_arr: np.ndarray | None) -> int:
+    """Count StepMania 192-tick/measure quantization collisions on finite beats."""
+    if beats_arr is None or beats_arr.size < 2:
+        return 0
+    min_beat = float(np.min(beats_arr))
+    shift_measures = (
+        int(math.ceil(-min_beat / _BEATS_PER_MEASURE))
+        if min_beat < -_ZERO_BEAT_TOL
+        else 0
+    )
+    shifted_beats = beats_arr + _BEATS_PER_MEASURE * float(shift_measures)
+    ticks = np.maximum(0, np.rint(shifted_beats * _SM_TICKS_PER_BEAT).astype(np.int64))
+    return int(ticks.size - np.unique(ticks).size)
 
 
 def _clip(val: float, bounds: tuple[float, float]) -> float:
@@ -276,6 +315,7 @@ def score_candidate_musicality(
     )
     n_viol = int(round(float(erg["n_violations"])))
     n_hands, _n_quads = hold_state.count_hand_steps(codes)
+    sm_collisions = _count_sm_tick_collisions(beats_arr)
     fast_jack, hold_fast_jacks, single_jack_450 = _fast_single_jack_stats(
         raw_codes, raw_times, fast_jack_ms=cfg.fast_jack_ms
     )
@@ -291,6 +331,10 @@ def score_candidate_musicality(
         failures.append(f"violations({n_viol})")
     if cfg.require_zero_hands and n_hands > 0:
         failures.append(f"hands({n_hands})")
+    if (
+        cfg.require_zero_sm_collisions or cfg.learned_verifier_path is not None
+    ) and sm_collisions > 0:
+        failures.append(f"sm_tick_collisions({sm_collisions})")
     if (
         cfg.max_fast_single_jack_pct is not None
         and fast_jack > cfg.max_fast_single_jack_pct
@@ -383,6 +427,7 @@ def score_candidate_musicality(
         hold_fast_jacks=hold_fast_jacks,
         single_jack_450_pct=single_jack_450,
         n_hands=n_hands,
+        sm_tick_collisions=sm_collisions,
     )
     total = sum(
         w * float(vals[0])
@@ -458,36 +503,50 @@ def _group_feature_specs(
 def _score_candidate_group(
     scores: list[CandidateMusicalityScore],
     cfg: MusicalityVerifierConfig,
+    *,
+    learned_verifier: bt_verifier.BTVerifierEnsemble | None = None,
 ) -> list[CandidateMusicalityScore]:
-    """Score a candidate group with anti-gaming missing imputation (zscore or raw)."""
+    """Score a candidate group with anti-gaming missing imputation or BT UWO/WCO."""
     n_c = len(scores)
-    use_z = cfg.score_mode == "zscore" and n_c >= 2
-    totals = np.zeros((n_c,), dtype=np.float64)
-    for weight, vals, lower_b, upper_b in _group_feature_specs(scores, cfg):
-        if weight == 0.0:
-            continue
-        finite = [float(v) for v in vals if v is not None and math.isfinite(float(v))]
-        if not finite:
-            continue
-        impute = (
-            min(lower_b, min(finite)) if weight >= 0.0 else max(upper_b, max(finite))
+    if learned_verifier is not None:
+        feat_rows = [bt_verifier.extract_candidate_feature_dict(sc) for sc in scores]
+        totals = learned_verifier.score_feature_dicts(
+            feat_rows,
+            uncertainty_mode=cfg.learned_verifier_mode,
+            uwo_lambda=cfg.uwo_lambda,
         )
-        arr = np.asarray(
-            [
-                float(v) if (v is not None and math.isfinite(float(v))) else impute
-                for v in vals
-            ],
-            dtype=np.float64,
-        )
-        if use_z:
-            sd = float(np.std(arr))
-            sd_floor = 1e-4 if (lower_b == 0.0 and upper_b == 1.0) else 1e-5
-            if math.isfinite(sd) and sd >= sd_floor:
-                totals += weight * np.clip(
-                    (arr - float(np.mean(arr))) / sd, -cfg.z_clip, cfg.z_clip
-                )
-        else:
-            totals += weight * arr
+    else:
+        use_z = cfg.score_mode == "zscore" and n_c >= 2
+        totals = np.zeros((n_c,), dtype=np.float64)
+        for weight, vals, lower_b, upper_b in _group_feature_specs(scores, cfg):
+            if weight == 0.0:
+                continue
+            finite = [
+                float(v) for v in vals if v is not None and math.isfinite(float(v))
+            ]
+            if not finite:
+                continue
+            impute = (
+                min(lower_b, min(finite))
+                if weight >= 0.0
+                else max(upper_b, max(finite))
+            )
+            arr = np.asarray(
+                [
+                    float(v) if (v is not None and math.isfinite(float(v))) else impute
+                    for v in vals
+                ],
+                dtype=np.float64,
+            )
+            if use_z:
+                sd = float(np.std(arr))
+                sd_floor = 1e-4 if (lower_b == 0.0 and upper_b == 1.0) else 1e-5
+                if math.isfinite(sd) and sd >= sd_floor:
+                    totals += weight * np.clip(
+                        (arr - float(np.mean(arr))) / sd, -cfg.z_clip, cfg.z_clip
+                    )
+            else:
+                totals += weight * arr
 
     missing_checks = (
         (
@@ -534,6 +593,7 @@ def select_best_musicality_candidate(
     orig_onsets: np.ndarray | None = None,
     stage2a_posteriors: np.ndarray | None = None,
     config: MusicalityVerifierConfig | None = None,
+    learned_verifier: bt_verifier.BTVerifierEnsemble | None = None,
 ) -> tuple[int, list[CandidateMusicalityScore]]:
     """Rank ``N`` decoded ``(times_sec, arrow_codes)`` candidates and pick the winner."""
     n_cands = len(candidates)
@@ -548,6 +608,9 @@ def select_best_musicality_candidate(
             f"mean_step_logps ({len(mean_step_logps)}) must match candidates ({n_cands})"
         )
     cfg = (config if config is not None else MusicalityVerifierConfig()).validated()
+    active_bt = learned_verifier
+    if active_bt is None and cfg.learned_verifier_path is not None:
+        active_bt, _ = bt_verifier.load_bt_verifier(cfg.learned_verifier_path)
     raw_scores = [
         score_candidate_musicality(
             cand_codes,
@@ -565,7 +628,7 @@ def select_best_musicality_candidate(
         )
         for idx, (cand_times, cand_codes) in enumerate(candidates)
     ]
-    scores = _score_candidate_group(raw_scores, cfg)
+    scores = _score_candidate_group(raw_scores, cfg, learned_verifier=active_bt)
     best_idx = max(
         range(n_cands),
         key=lambda idx: (
