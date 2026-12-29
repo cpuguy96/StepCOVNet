@@ -9,7 +9,7 @@ import pathlib
 import tempfile
 import unittest
 
-from tools.agent import audit_swarm_burn, rsi_burn_policy, rsi_hook
+from tools.agent import audit_swarm_burn, rsi_burn_policy, rsi_hook, rsi_hook_helpers
 
 
 class RsiBurnPolicyTest(unittest.TestCase):
@@ -106,6 +106,9 @@ class RsiBurnPolicyTest(unittest.TestCase):
         )
         # Short/invalid unconditioned schedule counts as polling.
         self.assertTrue(
+            tracker.record({"name": "schedule", "args": {"DurationSeconds": ""}})
+        )
+        self.assertTrue(
             tracker.record(
                 {"name": "schedule", "args": {"DurationSeconds": "not-an-int"}}
             )
@@ -113,7 +116,7 @@ class RsiBurnPolicyTest(unittest.TestCase):
         self.assertTrue(
             tracker.record({"name": "schedule", "args": {"DurationSeconds": '"bad\\"'}})
         )
-        self.assertEqual(tracker.poll_calls, 7)
+        self.assertEqual(tracker.poll_calls, 8)
 
     def test_detect_context_budget_warning_and_live_pre_invocation_hook(self) -> None:
         # Missing/empty path returns None cleanly.
@@ -416,6 +419,266 @@ class RsiBurnPolicyTest(unittest.TestCase):
             )
             self.assertIn(
                 f"worker-{done_sub[:8]} cold_miss=164K", "\n".join(rep2["warnings"])
+            )
+
+    def test_no_receipt_theater_blocks_swarm_wait_until_active_tool_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            coord_tp = root / "coord.jsonl"
+            board_warn_payload = json.dumps(
+                {
+                    "messages": [
+                        {
+                            "seq": 355,
+                            "agent": "perf-watch-5",
+                            "text": (
+                                "@coordinator 15m telemetry:\n"
+                                "Warns: [META-WARN: git_push_overdue]; "
+                                "[STALE-AXIS] train_tpu; [BURN-WARN] lane-tpu-2 24 polling; "
+                                "[BURN-WARN] duplicate tag; [WARN] slow epoch"
+                            ),
+                        },
+                        {
+                            "seq": 356,
+                            "agent": "coordinator",
+                            "text": "Receipt quoting [BURN-WARN] ignored",
+                        },
+                    ],
+                    "head": 356,
+                }
+            )
+            rows = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "/swarm go"},
+                # Orphan GENERIC row before any PLANNER_RESPONSE (empty pending_tools) -> ignored!
+                {"step_index": 0, "type": "GENERIC", "content": board_warn_payload},
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ls"}}
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "content": board_warn_payload,
+                },
+                {
+                    "step_index": 6,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"id": "c-rf", "name": "read_file", "args": {"Path": "f.json"}},
+                        {"id": "c-rb", "name": "read_board", "args": {"since": 354}},
+                        "non-dict-ignored",
+                    ],
+                },
+                # Out-of-order read_file result containing board JSON must NOT trigger!
+                {
+                    "step_index": 7,
+                    "type": "GENERIC",
+                    "tool_call_id": "c-rf",
+                    "content": board_warn_payload,
+                },
+                {
+                    "step_index": 8,
+                    "type": "GENERIC",
+                    "tool_call_id": "c-rb",
+                    "content": f"Created At: 2026-12-29\n{board_warn_payload}",
+                },
+                # Receipt theater: only post_message after warning (NO diagnostic/fix tool!)
+                {
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "post_message", "args": {"text": "Receipt: old polls"}}
+                    ],
+                },
+            ]
+            coord_tp.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+
+            # 1) PreInvocation injects SWARM-TELEMETRY-WARN once (deduplicated).
+            pre_payload = {
+                "hookEventName": "PreInvocation",
+                "conversationId": "coord-receipt-test",
+                "transcriptPath": str(coord_tp),
+                "artifactDirectoryPath": str(root / "art"),
+            }
+            pre1 = rsi_hook.dispatch_hook(pre_payload)
+            self.assertEqual(len(pre1.get("injectSteps") or []), 1)
+            self.assertIn(
+                "[RSI-HOOK:SWARM-TELEMETRY-WARN",
+                pre1["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+            self.assertEqual(rsi_hook.dispatch_hook(pre_payload), {})
+
+            # 2) PreToolUse(swarm_wait) DENIES receipt theater!
+            wait_payload = {
+                "hookEventName": "PreToolUse",
+                "transcriptPath": str(coord_tp),
+                "toolCall": {"name": "swarm_wait", "args": {"since": 356}},
+            }
+            res_deny = rsi_hook.dispatch_hook(wait_payload)
+            self.assertEqual(res_deny["decision"], "deny")
+            self.assertIn("[RSI-HOOK:NO-RECEIPT-THEATER", res_deny["reason"])
+            self.assertIn("BURN_WARN", res_deny["reason"])
+            self.assertIn("STALE_AXIS", res_deny["reason"])
+
+            # 3) Running a concrete diagnostic/fix tool clears the gate -> ALLOW!
+            #    AND re-reading already-remediated seq=355 MUST NOT re-trigger!
+            rows.extend(
+                [
+                    {
+                        "step_index": 10,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {
+                                "id": "c-fix",
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": "python scripts/audit_swarm_burn.py"
+                                },
+                            },
+                            {
+                                "id": "c-msg",
+                                "name": "post_message",
+                                "args": {"text": "fixed"},
+                            },
+                        ],
+                    },
+                    {
+                        "step_index": 11,
+                        "type": "GENERIC",
+                        "tool_call_id": "c-fix",
+                        "content": "Command exited with code 0.",
+                    },
+                    {
+                        "step_index": 12,
+                        "type": "GENERIC",
+                        "tool_call_id": "c-msg",
+                        "content": '{"status":"posted","seq":357}',
+                    },
+                    {
+                        "step_index": 13,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "read_board", "args": {"since": 350}}],
+                    },
+                    {
+                        "step_index": 14,
+                        "type": "GENERIC",
+                        "content": board_warn_payload,
+                    },
+                ]
+            )
+            coord_tp.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            res_allow = rsi_hook.dispatch_hook(wait_payload)
+            self.assertEqual(res_allow, {"decision": "allow"})
+
+            # Parallel [run_command, post_message] maps step 11 -> run_command (active!)
+            # and step 12 -> post_message (passive).
+            name_map = rsi_hook_helpers.latest_tool_name_by_step(rows)
+            self.assertEqual(name_map[11], "run_command")
+            self.assertEqual(name_map[12], "post_message")
+            # Out-of-order FIFO + fallback coverage on latest_tool_name_by_step.
+            self.assertEqual(
+                rsi_hook_helpers.latest_tool_name_by_step(
+                    [
+                        {
+                            "step_index": 0,
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {"id": "a", "name": "read_file"},
+                                {"id": "b", "name": ""},
+                            ],
+                        },
+                        {"step_index": 1, "type": "GENERIC", "tool_call_id": "b"},
+                        {"step_index": 2, "type": "GENERIC"},
+                        {"step_index": 3, "type": "GENERIC"},
+                        {"step_index": "bad", "type": "GENERIC"},
+                    ]
+                ),
+                {1: "", 2: "read_file", 3: "read_file"},
+            )
+
+            # 4) Non-coordinator swarm workers are NEVER blocked on swarm_wait.
+            worker_tp = root / "worker_lane.jsonl"
+            worker_rows = [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "content": "You are `lane-gpu-3`.",
+                },
+                {
+                    "step_index": 1,
+                    "type": "GENERIC",
+                    "content": board_warn_payload,
+                },
+            ]
+            worker_tp.write_text(
+                "\n".join(json.dumps(r) for r in worker_rows) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                rsi_hook.dispatch_hook(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "transcriptPath": str(worker_tp),
+                        "toolCall": {"name": "swarm_wait", "args": {"since": 356}},
+                    }
+                ),
+                {"decision": "allow"},
+            )
+            # Non-GENERIC, malformed, & clean perf-watch rows return empty cleanly.
+            for bad_content in (
+                "not json at all",
+                '{"foo": 1}',
+                '{"messages": "not-a-list"}',
+                '["messages"]',
+                '{"messages": [bad json',
+                f"Showing lines 1-20 of 20\n{board_warn_payload}",
+            ):
+                self.assertEqual(
+                    rsi_burn_policy.detect_board_telemetry_warnings(
+                        {"type": "GENERIC", "content": bad_content}
+                    ),
+                    ([], -1),
+                )
+            self.assertEqual(
+                rsi_burn_policy.detect_board_telemetry_warnings(
+                    {"type": "PLANNER_RESPONSE", "content": board_warn_payload}
+                ),
+                ([], -1),
+            )
+            self.assertEqual(
+                rsi_burn_policy.detect_board_telemetry_warnings(
+                    {
+                        "type": "GENERIC",
+                        "content": json.dumps(
+                            {
+                                "messages": [
+                                    {
+                                        "seq": 999,
+                                        "agent": "perf-watch-5",
+                                        "text": "all green",
+                                    },
+                                    {
+                                        "seq": 500,
+                                        "agent": "perf-watch-5",
+                                        "text": "[BURN-WARN] a",
+                                    },
+                                    {
+                                        "seq": 400,
+                                        "agent": "perf-watch-5",
+                                        "text": "[BURN-WARN] b",
+                                    },
+                                ]
+                            }
+                        ),
+                    }
+                ),
+                (["BURN_WARN"], 500),
             )
 
 

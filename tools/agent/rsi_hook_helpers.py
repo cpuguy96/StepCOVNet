@@ -494,18 +494,40 @@ def turn_had_non_doc_code_edit(rows: list[dict[str, Any]]) -> bool:
 
 
 def latest_tool_name_by_step(rows: list[dict[str, Any]]) -> dict[int, str]:
-    """Map result ``step_index`` -> nearest preceding tool call name."""
+    """Map result ``step_index`` -> corresponding tool call name (parallel-call safe)."""
     name_map: dict[int, str] = {}
+    pending_names: list[tuple[str | None, str]] = []
+    call_id_names: dict[str, str] = {}
     last_name = ""
     for row in rows:
-        if row.get("type") == "PLANNER_RESPONSE":
-            calls = row.get("tool_calls") or []
-            if calls and isinstance(calls[-1], dict):
-                last_name = str(calls[-1].get("name", ""))
-        elif row.get("type") == "GENERIC":
+        rtype = row.get("type")
+        if rtype == "PLANNER_RESPONSE":
+            pending_names = []
+            for call in row.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                cname = str(call.get("name", ""))
+                cid_raw = call.get("id") or call.get("tool_call_id")
+                cid = cid_raw if isinstance(cid_raw, str) and cid_raw else None
+                pending_names.append((cid, cname))
+                if cid is not None:
+                    call_id_names[cid] = cname
+                if cname:
+                    last_name = cname
+        elif rtype == "GENERIC":
             step_idx = row.get("step_index")
+            tcid = row.get("tool_call_id")
+            if isinstance(tcid, str) and tcid in call_id_names:
+                cname = call_id_names[tcid]
+                pending_names = [
+                    (p_cid, p_n) for p_cid, p_n in pending_names if p_cid != tcid
+                ]
+            elif pending_names:
+                _, cname = pending_names.pop(0)
+            else:
+                cname = last_name
             if isinstance(step_idx, int):
-                name_map[step_idx] = last_name
+                name_map[step_idx] = cname
     return name_map
 
 

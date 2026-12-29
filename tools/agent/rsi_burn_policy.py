@@ -23,6 +23,38 @@ _WORKER_ROLE_RE = re.compile(
 )
 _NON_POLL_MANAGE_ACTIONS = frozenset({"kill", "list"})
 _UNCONDITIONED_CONDITIONS = frozenset({"", "never", "any"})
+_TELEMETRY_AGENTS = ("perf-watch", "monitor")
+_BOARD_WARN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("META_WARN", re.compile(r"\[META-WARN:[^\]]+\]")),
+    ("STALE_AXIS", re.compile(r"\[STALE-AXIS\]")),
+    ("BURN_WARN", re.compile(r"\[BURN-WARN\]")),
+    (
+        "PERF_OR_BLOCK_WARN",
+        re.compile(r"\[(?:PERF WARNING|WARN|OVERTRAIN-WARN|BLOCK)\]"),
+    ),
+)
+_ACTIVE_REMEDIATION_TOOLS = frozenset(
+    {
+        "run_command",
+        "read_file",
+        "edit_file",
+        "write_file",
+        "swarm",
+        "invoke_subagent",
+        "send_message",
+    }
+)
+PASSIVE_TOOLS = frozenset(
+    {
+        "schedule",
+        "manage_task",
+        "update_focus",
+        "update_steps",
+        "post_message",
+        "read_board",
+        "swarm_wait",
+    }
+)
 
 
 def role_thresholds(name: str) -> tuple[int, int, str] | None:
@@ -208,3 +240,171 @@ def detect_context_budget_warning(
         )
         return (step_idx, msg)
     return None
+
+
+def _parse_board_messages(content: str) -> list[dict[str, Any]]:
+    """Extract ``messages`` from a ``read_board`` JSON tool-result payload."""
+    brace_idx = content.find("{")
+    if brace_idx < 0 or "Showing lines " in content[:brace_idx]:
+        return []
+    if '"messages"' not in content[brace_idx:]:
+        return []
+    try:
+        payload = json.loads(content[brace_idx:])
+    except json.JSONDecodeError:
+        return []
+    msgs = payload.get("messages")
+    if not isinstance(msgs, list):
+        return []
+    return [m for m in msgs if isinstance(m, dict)]
+
+
+def detect_board_telemetry_warnings(
+    row: dict[str, Any], *, min_seq: int = -1
+) -> tuple[list[str], int]:
+    """Return ``(tags, max_seq)`` from ``perf-watch``/``monitor`` board rows."""
+    if row.get("type") != "GENERIC":
+        return ([], -1)
+    msgs = _parse_board_messages(str(row.get("content") or ""))
+    tags: list[str] = []
+    max_seq = -1
+    for msg in msgs:
+        agent = str(msg.get("agent") or "").strip().lower()
+        if not agent.startswith(_TELEMETRY_AGENTS):
+            continue
+        raw_seq = msg.get("seq")
+        seq = (
+            raw_seq
+            if isinstance(raw_seq, int) and not isinstance(raw_seq, bool)
+            else -1
+        )
+        if seq >= 0 and seq <= min_seq:
+            continue
+        text = str(msg.get("text") or "")
+        matched = False
+        for label, pat in _BOARD_WARN_PATTERNS:
+            if pat.search(text):
+                matched = True
+                if label not in tags:
+                    tags.append(label)
+        if matched and seq > max_seq:
+            max_seq = seq
+    return (tags, max_seq)
+
+
+def find_unremediated_board_warning(
+    transcript_path: str,
+    all_rows: list[dict[str, Any]],
+) -> tuple[int, list[str]] | None:
+    """Return ``(warn_step, tags)`` when coordinator has unremediated board warnings.
+
+    Restricted strictly to ``@coordinator`` (returns ``None`` on swarm workers)
+    so workers reading board summaries are never blocked from parking. Any
+    diagnostic or fix tool call (``run_command``, ``read_file``, ``edit_file``,
+    ``write_file``, ``swarm``, ``invoke_subagent``, ``send_message``) after the
+    warning step clears the gate and advances ``remediated_max_seq`` so re-reading
+    already-handled board messages never re-triggers; prose-only ``post_message``
+    receipts and ``swarm_wait`` do NOT clear it.
+    """
+    if detect_worker_role_from_transcript(transcript_path) is not None:
+        return None
+    last_warn_step = -1
+    last_warn_seq = -1
+    last_warn_tags: list[str] = []
+    last_action_step = -1
+    remediated_max_seq = -1
+    pending_tools: list[tuple[str | None, str]] = []
+    call_id_tools: dict[str, str] = {}
+    for idx, row in enumerate(all_rows):
+        raw_step = row.get("step_index")
+        step_idx = raw_step if isinstance(raw_step, int) else idx
+        rtype = row.get("type")
+        if rtype == "PLANNER_RESPONSE":
+            pending_tools = []
+            had_active = False
+            for tc in row.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                tname = str(tc.get("name") or "")
+                cid_raw = tc.get("id") or tc.get("tool_call_id")
+                cid = cid_raw if isinstance(cid_raw, str) and cid_raw else None
+                pending_tools.append((cid, tname))
+                if cid is not None:
+                    call_id_tools[cid] = tname
+                if tname in _ACTIVE_REMEDIATION_TOOLS:
+                    had_active = True
+            if had_active:
+                last_action_step = max(last_action_step, step_idx)
+                if last_warn_step >= 0 and last_action_step > last_warn_step:
+                    remediated_max_seq = max(remediated_max_seq, last_warn_seq)
+        elif rtype == "GENERIC":
+            tcid = row.get("tool_call_id")
+            tname = ""
+            if isinstance(tcid, str) and tcid in call_id_tools:
+                tname = call_id_tools[tcid]
+                pending_tools = [
+                    (p_cid, p_n) for p_cid, p_n in pending_tools if p_cid != tcid
+                ]
+            elif pending_tools:
+                _, tname = pending_tools.pop(0)
+            if tname != "read_board":
+                continue
+            tags, max_seq = detect_board_telemetry_warnings(
+                row, min_seq=remediated_max_seq
+            )
+            if tags:
+                last_warn_step = step_idx
+                last_warn_seq = max(last_warn_seq, max_seq)
+                last_warn_tags = tags
+    if last_warn_step >= 0 and last_action_step <= last_warn_step:
+        return (last_warn_step, last_warn_tags)
+    return None
+
+
+def check_swarm_wait_receipt_theater(
+    transcript_path: str,
+    all_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Return PreToolUse decision denying ``swarm_wait`` on unremediated board warns."""
+    unremediated = find_unremediated_board_warning(transcript_path, all_rows)
+    if unremediated is None:
+        return {"decision": "allow"}
+    w_step, w_tags = unremediated
+    tag_str = ", ".join(w_tags)
+    return {
+        "decision": "deny",
+        "reason": (
+            f"[RSI-HOOK:NO-RECEIPT-THEATER step={w_step}] Unremediated "
+            f"perf-watch/monitor warning(s) ({tag_str}) on the board with "
+            "zero diagnostic/fix tool calls afterward (posting a chat-only "
+            "receipt via `post_message` does NOT clear telemetry warnings). "
+            "Inspect live disk/transcript/code state or execute/dispatch a "
+            "fix (`run_command`, `read_file`, `edit_file`, `swarm`) before "
+            "parking on `swarm_wait`."
+        ),
+    }
+
+
+def detect_board_telemetry_alert(
+    transcript_path: str,
+    all_rows: list[dict[str, Any]],
+    *,
+    last_warned_step: int = -1,
+) -> tuple[int, str] | None:
+    """Return ``(step_idx, msg)`` once when board warnings arrive unremediated."""
+    found = find_unremediated_board_warning(transcript_path, all_rows)
+    if found is None:
+        return None
+    bw_step, bw_tags = found
+    if bw_step <= last_warned_step:
+        return None
+    bw_str = ", ".join(bw_tags)
+    msg = (
+        f"[RSI-HOOK:SWARM-TELEMETRY-WARN step={bw_step}] Unremediated "
+        f"perf-watch/monitor warning(s) on board: {bw_str}. Receipt theater "
+        "(explaining warnings away in `post_message` + parking on `swarm_wait` "
+        "with zero diagnostic/fix tool calls) is blocked. Inspect live "
+        "disk/transcript/code state or execute/dispatch a fix before posting "
+        "your receipt."
+    )
+    return (bw_step, msg)
