@@ -22,10 +22,19 @@ _CACHE_SCHEMA_VERSION = 1
 
 
 def _is_poisoned_zero_sidecar(
-    arr: np.ndarray, *, total_steps: int, allow_env: str, label: str
+    arr: np.ndarray,
+    *,
+    total_steps: int,
+    has_multi_step: bool,
+    allow_env: str,
+    label: str,
 ) -> bool:
     """Return True if a cached sidecar feature array is identically zero when required."""
-    if total_steps <= 0 or os.environ.get(allow_env, "").strip() == "1":
+    if (
+        total_steps <= 0
+        or not has_multi_step
+        or os.environ.get(allow_env, "").strip() == "1"
+    ):
         return False
     if np.any(arr):
         return False
@@ -303,6 +312,7 @@ def build_cache_key(
 
     if (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
+        or dataset_config.use_drum_local_sim_input
         or dataset_config.use_chroma_contour_sim_input
     ) and not any_file_on_disk:
         return None
@@ -426,7 +436,9 @@ def _load_core_bundle(
 
     expected_counts = np.asarray([c.n_steps for c in charts], dtype=np.int64)
     total_steps = int(expected_counts.sum())
+    has_multi_step = any(c.n_steps > 1 for c in charts)
     r_key = int(dataset_config.audio_radius)
+    poisoned = False
 
     try:
         with np.load(core_path, allow_pickle=False) as npz:
@@ -460,29 +472,29 @@ def _load_core_bundle(
                     return False
             if need_drum_sim:
                 dsim_all = np.asarray(npz["drum_local_sim"], dtype=np.float32)
-                if dsim_all.shape != (
-                    total_steps,
-                    motif.DRUM_LOCAL_SIM_DIM,
-                ) or _is_poisoned_zero_sidecar(
+                if dsim_all.shape != (total_steps, motif.DRUM_LOCAL_SIM_DIM):
+                    return False
+                if _is_poisoned_zero_sidecar(
                     dsim_all,
                     total_steps=total_steps,
+                    has_multi_step=has_multi_step,
                     allow_env="STEPCOVNET_ALLOW_MISSING_DRUM_STEMS",
                     label="drum_local_sim",
                 ):
-                    return False
-            if need_chroma_sim:
+                    poisoned = True
+            if need_chroma_sim and not poisoned:
                 csim_all = np.asarray(npz["chroma_contour_sim"], dtype=np.float32)
-                if csim_all.shape != (
-                    total_steps,
-                    motif.CHROMA_CONTOUR_SIM_DIM,
-                ) or _is_poisoned_zero_sidecar(
+                if csim_all.shape != (total_steps, motif.CHROMA_CONTOUR_SIM_DIM):
+                    return False
+                if _is_poisoned_zero_sidecar(
                     csim_all,
                     total_steps=total_steps,
+                    has_multi_step=has_multi_step,
                     allow_env="STEPCOVNET_ALLOW_MISSING_CHROMA",
                     label="chroma_contour_sim",
                 ):
-                    return False
-            if need_motif:
+                    poisoned = True
+            if need_motif and not poisoned:
                 if int(motif_k) > 1:
                     m_idx_all = np.asarray(npz["motif_cand_idx"], dtype=np.int64)
                     m_sim_all = np.asarray(npz["motif_cand_sim"], dtype=np.float32)
@@ -502,6 +514,10 @@ def _load_core_bundle(
                 ):
                     return False
     except (OSError, ValueError, EOFError, KeyError, zipfile.BadZipFile):
+        return False
+    if poisoned:
+        with contextlib.suppress(OSError):
+            core_path.unlink()
         return False
 
     offsets = np.zeros(len(charts) + 1, dtype=np.int64)

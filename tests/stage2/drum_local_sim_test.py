@@ -530,7 +530,8 @@ def test_drum_local_sim_fail_loud_warning_and_zero_cache_rejection(
             [ch_b_miss], ds_base_drum, include_ddcl_mert_pooled=False, num_workers=1
         )
 
-    # try_load_cached_aux rejects all-zero poisoned drum_local_sim & chroma_contour_sim caches.
+    # try_load_cached_aux rejects all-zero poisoned drum_local_sim & chroma_contour_sim caches
+    # and unlinks the poisoned .core.npz so subsequent saves self-heal cleanly.
     ds_both = config.SelectionDatasetConfig(
         training_index_path="dummy.json",
         data_root=str(tmp_path),
@@ -550,25 +551,106 @@ def test_drum_local_sim_fail_loud_warning_and_zero_cache_rejection(
     )
     k_both = aux_disk_cache.build_cache_key([ch_b], ds_both, motif_k=1)
     assert k_both is not None
-    aux_disk_cache.save_cached_aux(
+    core_both = cdir / f"{k_both}.core.npz"
+    assert aux_disk_cache.save_cached_aux(
         cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
-    )
+    ) == (True, False)
+    assert core_both.is_file()
     assert aux_disk_cache.try_load_cached_aux(
         cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
     ) == (False, True)
-    # Non-zero drum_local_sim + all-zero chroma_contour_sim is also rejected.
+    assert not core_both.exists()
+
+    # Non-zero drum_local_sim + all-zero chroma_contour_sim is persisted, rejected, and unlinked.
     nz_drum = np.zeros((3, constants.DRUM_LOCAL_SIM_DIM), dtype=np.float32)
     nz_drum[0, 0] = 0.5
     ch_b._drum_local_sim_cache = nz_drum
-    aux_disk_cache.save_cached_aux(
+    assert aux_disk_cache.save_cached_aux(
         cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
-    )
+    ) == (True, False)
+    assert core_both.is_file()
     assert aux_disk_cache.try_load_cached_aux(
         cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
     ) == (False, True)
+    assert not core_both.exists()
+
+    # Self-heal reload: saving non-zero drum + chroma succeeds and reloads cleanly.
+    nz_chroma = np.zeros((3, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32)
+    nz_chroma[1, 0] = 0.25
+    ch_b._chroma_contour_sim_cache = nz_chroma
+    assert aux_disk_cache.save_cached_aux(
+        cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
+    ) == (True, False)
+    assert aux_disk_cache.try_load_cached_aux(
+        cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
+    ) == (True, True)
+    assert ch_b_miss._drum_local_sim_cache is not None
+    assert ch_b_miss._chroma_contour_sim_cache is not None
+    assert np.any(ch_b_miss._drum_local_sim_cache)
+    assert np.any(ch_b_miss._chroma_contour_sim_cache)
+
     # Explicit override envs bypass poisoned-zero rejection.
+    ch_b._drum_local_sim_cache = np.zeros(
+        (3, constants.DRUM_LOCAL_SIM_DIM), dtype=np.float32
+    )
+    ch_b._chroma_contour_sim_cache = np.zeros(
+        (3, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32
+    )
+    core_both.unlink()
+    assert aux_disk_cache.save_cached_aux(
+        cdir, k_both, [ch_b], ds_both, motif_k=1, need_pooled=False
+    ) == (True, False)
     monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", "1")
     monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_CHROMA", "1")
     assert aux_disk_cache.try_load_cached_aux(
         cdir, k_both, [ch_b_miss], ds_both, motif_k=1, need_pooled=False
     ) == (True, True)
+    monkeypatch.delenv("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", raising=False)
+    monkeypatch.delenv("STEPCOVNET_ALLOW_MISSING_CHROMA", raising=False)
+
+    # Single-step chart (has_multi_step=False) legitimately yields zeros and is NOT rejected.
+    ch_one = chart_mod.SelectionChart(
+        song_key="one_step",
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        times_sec=np.array([0.0], dtype=np.float64),
+        beats=np.array([0.0], dtype=np.float64),
+        arrow_codes=np.array([1], dtype=np.int64),
+        delta_beat_prev=np.array([0.0], dtype=np.float32),
+        delta_beat_next=np.array([0.0], dtype=np.float32),
+        beat_phase=np.array([0.0], dtype=np.float32),
+        hold_states=np.zeros((1, constants.N_PANELS), dtype=np.float32),
+        audio_path=str(base_ogg),
+        _song_audio_loader=lambda: np.ones((32, 4), dtype=np.float32),
+        stems48_44k=None,
+        disallow_sibling_stems48=False,
+    )
+    ch_one._mert_accent_cache = (
+        2,
+        np.zeros((1, motif.MERT_ACCENT_DIM), dtype=np.float32),
+    )
+    ch_one._sustain_to_next_cache = (
+        2,
+        np.zeros((1, motif.SUSTAIN_TO_NEXT_DIM), dtype=np.float32),
+    )
+    ch_one._drum_local_sim_cache = np.zeros(
+        (1, constants.DRUM_LOCAL_SIM_DIM), dtype=np.float32
+    )
+    ch_one._chroma_contour_sim_cache = np.zeros(
+        (1, constants.CHROMA_CONTOUR_SIM_DIM), dtype=np.float32
+    )
+    k_one = aux_disk_cache.build_cache_key([ch_one], ds_both, motif_k=1)
+    assert k_one is not None
+    assert aux_disk_cache.save_cached_aux(
+        cdir, k_one, [ch_one], ds_both, motif_k=1, need_pooled=False
+    ) == (True, False)
+    assert aux_disk_cache.try_load_cached_aux(
+        cdir, k_one, [ch_one], ds_both, motif_k=1, need_pooled=False
+    ) == (True, True)
+
+    # build_cache_key returns None when AUDIO_TYPE_NONE + use_drum_local_sim_input=True
+    # and no stems48_44k file exists on disk (sibling parity with chroma).
+    ch_no_file = _mk_chart("no_file_song", str(tmp_path / "does_not_exist.ogg"))
+    assert aux_disk_cache.build_cache_key([ch_no_file], ds_drum, motif_k=1) is None

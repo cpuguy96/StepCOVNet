@@ -1862,13 +1862,25 @@ class ColabRunRemoteTests(unittest.TestCase):
         "POSIX bash required",
     )
     def test_preflight_rejects_missing_drum_and_chroma_sidecar_archives(self) -> None:
-        """Fail fast at 0 CU when Stage-2 config needs stems48_44k/chroma archives."""
+        """Fail fast at 0 CU without calling colab/rclone, and verify remote preflight."""
+        import json as _json
+
+        import numpy as _np
+
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
-            _write_executable(bin_dir / "colab", "#!/usr/bin/env bash\nexit 0\n")
-            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+            calls_log = tmp / "calls.log"
+            calls_log.write_text("", encoding="utf-8")
+            _write_executable(
+                bin_dir / "colab",
+                '#!/usr/bin/env bash\necho "colab $*" >> "$TEST_CALLS_LOG"\nexit 0\n',
+            )
+            _write_executable(
+                bin_dir / "rclone",
+                '#!/usr/bin/env bash\necho "rclone $*" >> "$TEST_CALLS_LOG"\nexit 0\n',
+            )
             cfg_path = _REPO_ROOT / "configs" / "_tmp_test_sidecar_preflight.json"
             try:
                 cfg_path.write_text(
@@ -1877,53 +1889,112 @@ class ColabRunRemoteTests(unittest.TestCase):
                 )
                 env = os.environ.copy()
                 env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["TEST_CALLS_LOG"] = str(calls_log)
                 env.pop("STEPCOVNET_ALLOW_MISSING_DRUM_STEMS", None)
                 env.pop("STEPCOVNET_ALLOW_MISSING_CHROMA", None)
-                proc = subprocess.run(
-                    [
-                        "bash",
-                        str(_SCRIPT_PATH),
-                        "--session",
-                        "test-preflight-sidecar",
-                        "--run-name",
-                        "test-run",
-                        "--config",
-                        "configs/_tmp_test_sidecar_preflight.json",
-                        "--datasets",
-                        "final_data__meta",
-                    ],
-                    cwd=_REPO_ROOT,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(proc.returncode, 2, msg=proc.stderr)
-                self.assertIn("__stems48_44k", proc.stderr)
-
-                proc_chroma = subprocess.run(
-                    [
-                        "bash",
-                        str(_SCRIPT_PATH),
-                        "--session",
-                        "test-preflight-sidecar",
-                        "--run-name",
-                        "test-run",
-                        "--config",
-                        "configs/_tmp_test_sidecar_preflight.json",
-                        "--datasets",
-                        "final_data__stems48_44k",
-                    ],
-                    cwd=_REPO_ROOT,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(proc_chroma.returncode, 2, msg=proc_chroma.stderr)
-                self.assertIn("__chroma", proc_chroma.stderr)
+                for bad_ds, expected_hint in (
+                    ("final_data__meta", "__stems48_44k"),
+                    ("final_data__stems48_44k", "__chroma"),
+                ):
+                    calls_log.write_text("", encoding="utf-8")
+                    proc = subprocess.run(
+                        [
+                            "bash",
+                            str(_SCRIPT_PATH),
+                            "--session",
+                            "test-preflight-sidecar",
+                            "--run-name",
+                            "test-run",
+                            "--config",
+                            "configs/_tmp_test_sidecar_preflight.json",
+                            "--datasets",
+                            bad_ds,
+                        ],
+                        cwd=_REPO_ROOT,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 2, msg=proc.stderr)
+                    self.assertIn(expected_hint, proc.stderr)
+                    self.assertNotIn("Stopping session", proc.stdout)
+                    # Local preflight runs BEFORE trap cleanup / LSJSON / colab calls.
+                    self.assertEqual(calls_log.read_text(encoding="utf-8"), "")
             finally:
                 cfg_path.unlink(missing_ok=True)
-        script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
-        self.assertIn(".stems48_44k.npy", script_text)
-        self.assertIn(".chroma.npy", script_text)
+
+            # Verify monolithic & selection_aux_cache archives pass local preflight
+            # and remote env forwarding + non-retryable rc=2 handling are present.
+            script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+            self.assertEqual(
+                script_text.count(
+                    '--env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}"'
+                ),
+                2,
+            )
+            self.assertEqual(
+                script_text.count(
+                    '--env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}"'
+                ),
+                2,
+            )
+            self.assertIn("non-retryable preflight failure (rc=2)", script_text)
+            self.assertIn("non-retryable remote preflight failure (rc=2)", script_text)
+            # Extract and execute the real remote preflight Python block.
+            marker_start = "# Remote 0-step sidecar preflight"
+            marker_end = "\nmeta = {"
+            i0 = script_text.index(marker_start)
+            i1 = script_text.index(marker_end, i0)
+            remote_block = script_text[i0:i1]
+            work = tmp / "work"
+            (work / "data").mkdir(parents=True)
+            rcfg_path = work / "cfg.json"
+            rcfg_path.write_text(
+                _json.dumps(
+                    {
+                        "dataset": {
+                            "use_drum_local_sim_input": True,
+                            "use_chroma_contour_sim_input": True,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ns_base = {
+                "work": work,
+                "config_path": "cfg.json",
+                "os": os,
+                "sys": sys,
+                "json": _json,
+            }
+            # 1) Empty work/data fails with SystemExit(2).
+            with self.assertRaises(SystemExit) as cm:
+                exec(compile(remote_block, "<remote_preflight>", "exec"), dict(ns_base))
+            self.assertEqual(cm.exception.code, 2)
+            # 2) Poisoned all-zero .core.npz still fails with SystemExit(2).
+            cache_v1 = work / "data" / "selection_aux_cache" / "v1"
+            cache_v1.mkdir(parents=True)
+            _np.savez(
+                cache_v1 / "poison.core.npz",
+                drum_local_sim=_np.zeros((4, 6), dtype=_np.float32),
+                chroma_contour_sim=_np.zeros((4, 6), dtype=_np.float32),
+            )
+            with self.assertRaises(SystemExit) as cm2:
+                exec(compile(remote_block, "<remote_preflight>", "exec"), dict(ns_base))
+            self.assertEqual(cm2.exception.code, 2)
+            # 3) Non-zero .core.npz passes for both drum and chroma.
+            nz = _np.zeros((4, 6), dtype=_np.float32)
+            nz[0, 0] = 1.0
+            _np.savez(
+                cache_v1 / "good.core.npz",
+                drum_local_sim=nz,
+                chroma_contour_sim=nz,
+            )
+            exec(compile(remote_block, "<remote_preflight>", "exec"), dict(ns_base))
+            # 4) Raw stems48_44k.npy + raw .ogg audio pass without cache.
+            (cache_v1 / "good.core.npz").unlink()
+            (cache_v1 / "poison.core.npz").unlink()
+            (work / "data" / "a.stems48_44k.npy").write_bytes(b"x")
+            (work / "data" / "a.ogg").write_bytes(b"x")
+            exec(compile(remote_block, "<remote_preflight>", "exec"), dict(ns_base))

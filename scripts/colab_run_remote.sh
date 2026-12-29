@@ -156,6 +156,41 @@ if [[ "$ATTACH_ONLY" == "0" && ! -f "$REPO_ROOT/$CONFIG_PATH" ]]; then
   exit 1
 fi
 
+# 0-CU local sidecar preflight BEFORE trap/LSJSON/reaper so exit 2 never stops a live session.
+if [[ "$ATTACH_ONLY" == "0" && "$ALLOW_NO_DATASETS" == "0" && "$REUSE_SESSION" == "0" && -n "$DATASETS" ]]; then
+  python3 - "$REPO_ROOT/$CONFIG_PATH" "$DATASETS" <<'PYEOF'
+import json, os, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+wanted = [x.strip() for x in sys.argv[2].split(",") if x.strip()]
+if not wanted or any("selection_aux_cache" in name for name in wanted):
+    sys.exit(0)
+if not all("__" in name for name in wanted):
+    sys.exit(0)
+def has_flag(obj, key):
+    if isinstance(obj, dict):
+        return bool(obj.get(key)) or any(has_flag(v, key) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_flag(v, key) for v in obj)
+    return False
+for flag, suffix, env_opt in (
+    ("use_drum_local_sim_input", "__stems48_44k", "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS"),
+    ("use_chroma_contour_sim_input", "__chroma", "STEPCOVNET_ALLOW_MISSING_CHROMA"),
+):
+    if has_flag(cfg, flag) and os.environ.get(env_opt, "").strip() != "1":
+        if not any(name.endswith(suffix) for name in wanted):
+            print(
+                f"ERROR: '{sys.argv[1]}' sets {flag}=true, but --datasets is missing "
+                f"'*{suffix}' archive(s) (got: {wanted}). Pass '*{suffix}' archives or "
+                f"set {env_opt}=1 only to explicitly override.",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+PYEOF
+fi
+
 if [[ "$ATTACH_ONLY" == "0" && -z "$TPU" && "$NO_COMPILE" == "0" ]]; then
   train_script_base="$(basename "$TRAIN_SCRIPT")"
   if [[ "$train_script_base" == "train_itgpt_placement.py" || "$train_script_base" == "train_selection.py" || "$train_script_base" == "train_kind_planner.py" ]]; then
@@ -298,6 +333,10 @@ PYEOF
     if [[ "$rc" -eq 0 ]]; then
       return 0
     fi
+    if [[ "$rc" -eq 2 ]]; then
+      echo "[colab-remote] ERROR: non-retryable preflight failure (rc=2)." >&2
+      return 2
+    fi
     if [[ "$attempt" -ge "$max_attempts" ]]; then
       echo "[colab-remote] ERROR: colab exec failed after ${max_attempts} attempts (rc=${rc})." >&2
       return "$rc"
@@ -371,35 +410,6 @@ if [[ -n "$DATASETS" ]]; then
   LSJSON_PID=$!
 fi
 
-if [[ "$ATTACH_ONLY" == "0" && "$ALLOW_NO_DATASETS" == "0" && "$REUSE_SESSION" == "0" && -n "$DATASETS" ]]; then
-  python3 - "$REPO_ROOT/$CONFIG_PATH" "$DATASETS" <<'PYEOF'
-import json, os, sys
-try:
-    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(0)
-wanted = [x.strip() for x in sys.argv[2].split(",") if x.strip()]
-def has_flag(obj, key):
-    if isinstance(obj, dict):
-        return bool(obj.get(key)) or any(has_flag(v, key) for v in obj.values())
-    if isinstance(obj, list):
-        return any(has_flag(v, key) for v in obj)
-    return False
-for flag, suffix, env_opt in (
-    ("use_drum_local_sim_input", "__stems48_44k", "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS"),
-    ("use_chroma_contour_sim_input", "__chroma", "STEPCOVNET_ALLOW_MISSING_CHROMA"),
-):
-    if has_flag(cfg, flag) and os.environ.get(env_opt, "").strip() != "1":
-        if not any(name.endswith(suffix) for name in wanted):
-            print(
-                f"ERROR: '{sys.argv[1]}' sets {flag}=true, but --datasets is missing "
-                f"'*{suffix}' archive(s) (got: {wanted}). Pass '*{suffix}' archives or "
-                f"set {env_opt}=1 only to explicitly override.",
-                file=sys.stderr,
-            )
-            raise SystemExit(2)
-PYEOF
-fi
 # 1. Provision (or auto-reuse) Colab GPU session
 SESSION_REUSED="$REUSE_SESSION"
 if [[ "$REUSE_SESSION" == "1" ]]; then
@@ -1209,16 +1219,7 @@ if pid_file.exists() and not done_file.exists():
     except Exception:
         pass
 
-meta = {
-    "run_name": run_name,
-    "command": " ".join(shlex.quote(c) for c in cmd),
-    "gpu": gpu,
-    "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    "status": "running",
-}
-(run_dir / "run_meta.json").write_text(json.dumps(meta, indent=2))
-
-# Remote 0-step sidecar preflight (covers --reuse-session too): fail loud before training starts.
+# Remote 0-step sidecar preflight (covers --reuse-session too): fail loud before run_meta.json/training.
 cfg_file = work / config_path
 if cfg_file.is_file():
     try:
@@ -1232,23 +1233,47 @@ if cfg_file.is_file():
             return any(_cfg_has_flag(v, _key) for v in _obj)
         return False
     _data_dir = work / "data"
-    for _flag, _ext, _env_opt in (
-        ("use_drum_local_sim_input", ".stems48_44k.npy", "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS"),
-        ("use_chroma_contour_sim_input", ".chroma.npy", "STEPCOVNET_ALLOW_MISSING_CHROMA"),
+    _cache_v1 = _data_dir / "selection_aux_cache" / "v1"
+    for _flag, _exts, _ckey, _env_opt in (
+        ("use_drum_local_sim_input", (".stems48_44k.npy",), "drum_local_sim", "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS"),
+        ("use_chroma_contour_sim_input", (".chroma.npy", ".ogg", ".wav", ".mp3", ".flac"), "chroma_contour_sim", "STEPCOVNET_ALLOW_MISSING_CHROMA"),
     ):
         if _cfg_has_flag(_rcfg, _flag) and os.environ.get(_env_opt, "").strip() != "1":
             _found = False
             if _data_dir.is_dir():
                 for _root, _dirs, _files in os.walk(_data_dir):
-                    if any(_f.endswith(_ext) for _f in _files):
+                    if any(_f.lower().endswith(_exts) for _f in _files):
                         _found = True
                         break
+            if not _found and _cache_v1.is_dir():
+                import numpy as _np
+                for _npz_p in _cache_v1.glob("*.core.npz"):
+                    try:
+                        with _np.load(_npz_p, allow_pickle=False) as _z:
+                            if _ckey in _z.files and _np.any(_z[_ckey]):
+                                _found = True
+                                break
+                    except Exception:
+                        continue
             if not _found:
-                raise SystemExit(
-                    f"[remote] ERROR: '{config_path}' sets {_flag}=true, but no '*{_ext}' "
-                    f"files exist under {_data_dir}. Unpack the matching sidecar archives "
-                    f"before launching (or set {_env_opt}=1 to override)."
+                print(
+                    f"[remote] ERROR: '{config_path}' sets {_flag}=true, but no "
+                    f"matching {_exts} files or non-zero '{_ckey}' cache exist under "
+                    f"{_data_dir}. Unpack the matching sidecar archives before launching "
+                    f"(or set {_env_opt}=1 to override).",
+                    file=sys.stderr,
+                    flush=True,
                 )
+                raise SystemExit(2)
+
+meta = {
+    "run_name": run_name,
+    "command": " ".join(shlex.quote(c) for c in cmd),
+    "gpu": gpu,
+    "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "status": "running",
+}
+(run_dir / "run_meta.json").write_text(json.dumps(meta, indent=2))
 
 # Write a detached wrapper script that runs training, optional eval, packs results, and writes train.done
 wrapper = run_dir / "_runner.py"
@@ -1367,8 +1392,14 @@ if [[ -n "$DATASETS" ]]; then
       --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
       --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
       --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
+      --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
+      --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
       -f "$TMPD/bootstrap_and_start.py" || boot_rc=$?
     if [[ "$boot_rc" -eq 0 ]]; then
+      break
+    fi
+    if [[ "$boot_rc" -eq 2 ]]; then
+      echo "[colab-remote] ERROR: non-retryable remote preflight failure (rc=2)." >&2
       break
     fi
     if (( boot_attempt < 3 )); then
@@ -1389,6 +1420,8 @@ else
     --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
     --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
     --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
+    --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
+    --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
     -f "$TMPD/bootstrap_and_start.py"
 fi
 REMOTE_RUNNING="1"
