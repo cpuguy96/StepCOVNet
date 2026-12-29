@@ -76,12 +76,16 @@ class LiveDashboardExperimentsTest(unittest.TestCase):
             },
             {
                 "id": "r2",
-                "run_name": "s2a_done",
+                "run_name": "task_b_stage2a_bi_conformer_hpss88_autocap",
                 "stage": "stage2a",
                 "status": "DONE",
                 "source": "Local GPU",
                 "epochs": [{"ep": 10, "total": 10}],
-                "best_val_loss": 0.37,
+                "best_val_loss": 0.3737,
+                "overtrain": {
+                    "flag": True,
+                    "label": "Best @ Ep 6/20 · 70% overfit tail",
+                },
             },
             {
                 "id": "r3",
@@ -110,6 +114,9 @@ class LiveDashboardExperimentsTest(unittest.TestCase):
         by_id = {s["id"]: s for s in stages_e2e}
         self.assertEqual(by_id["stage1"]["status"], "ACTIVE")
         self.assertEqual(by_id["stage2a"]["status"], "READY")
+        self.assertTrue(by_id["stage2a"]["overtrain_flag"])
+        self.assertIn("best 0.3737", by_id["stage2a"]["headline"])
+        self.assertIn("BiConformer", by_id["stage2a"]["headline"])
         self.assertEqual(by_id["stage2b"]["status"], "READY")
         self.assertEqual(by_id["meta"]["status"], "VERIFIED")
         self.assertEqual(by_id["verifier"]["status"], "READY")

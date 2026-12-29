@@ -9,10 +9,11 @@
     pollTimer: null,
     logTimer: null,
     lastFetchTs: 0,
-    trajSuite: "all",
+    trajSuite: "auto",
     trajScale: "zoomed",
     msFilter: "ml",
     primaryRunId: "",
+    urlRunQuery: "",
     overlayRunIds: [],
     curveMetric: "loss",
     curveXAxis: "epoch",
@@ -44,17 +45,49 @@
       el.textContent = this.pollMs === 0 ? `Paused · updated ${sec}s ago` : `Updated ${sec}s ago`;
     },
 
-    setView(view) {
-      this.activeView = view;
+    setView(view, opts) {
+      const normalized = view === "diff" ? "e2e" : view;
+      if (!["overview", "curves", "swarm", "e2e"].includes(normalized)) return;
+      this.activeView = normalized;
       document.querySelectorAll(".tab-btn").forEach(btn => {
-        const active = btn.dataset.view === view;
+        const active = btn.dataset.view === normalized;
         btn.classList.toggle("active", active);
         btn.setAttribute("aria-selected", active ? "true" : "false");
       });
       document.querySelectorAll(".view-pane").forEach(pane => {
-        pane.classList.toggle("active", pane.id === `view-${view}`);
+        pane.classList.toggle("active", pane.id === `view-${normalized}`);
       });
+      if (!(opts && opts.skipUrl)) {
+        this.syncUrlParams();
+      }
       this.renderActiveView();
+    },
+
+    syncUrlParams() {
+      try {
+        const url = new URL(global.location.href);
+        const tabName = this.activeView === "e2e" ? "diff" : this.activeView;
+        url.searchParams.set("tab", tabName);
+        const curTheme = document.documentElement.getAttribute("data-theme") || "dark";
+        url.searchParams.set("theme", curTheme);
+        global.history.replaceState(null, "", url.toString());
+      } catch (_err) {
+        // Ignore in restricted environments
+      }
+    },
+
+    applyUrlRunQuery() {
+      if (!this.urlRunQuery || !this.state) return;
+      const needle = this.urlRunQuery.toLowerCase();
+      const runs = this.state.training_runs || [];
+      const match = runs.find(r =>
+        String(r.run_name || "").toLowerCase().includes(needle)
+        || String(r.id || "").toLowerCase().includes(needle)
+      );
+      if (match) {
+        this.primaryRunId = match.id;
+        this.urlRunQuery = "";
+      }
     },
 
     renderActiveView() {
@@ -281,6 +314,7 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         this.state = await res.json();
         this.lastFetchTs = Date.now();
+        this.applyUrlRunQuery();
         dot.className = this.pollMs === 0 ? "live-dot paused" : "live-dot";
         this.renderActiveView();
       } catch (_err) {
@@ -317,8 +351,12 @@
       }
     });
 
+    const params = new URLSearchParams(global.location.search);
+    const urlTheme = params.get("theme");
     const themeBtn = document.getElementById("themeBtn");
-    const savedTheme = localStorage.getItem("stepcovnet_dash_theme") || "dark";
+    const savedTheme = (urlTheme === "light" || urlTheme === "dark")
+      ? urlTheme
+      : (localStorage.getItem("stepcovnet_dash_theme") || "dark");
     document.documentElement.setAttribute("data-theme", savedTheme);
     themeBtn.textContent = savedTheme === "dark" ? "Light" : "Dark";
     themeBtn.addEventListener("click", () => {
@@ -327,8 +365,14 @@
       document.documentElement.setAttribute("data-theme", nxt);
       localStorage.setItem("stepcovnet_dash_theme", nxt);
       themeBtn.textContent = nxt === "dark" ? "Light" : "Dark";
+      ui.syncUrlParams();
       ui.renderActiveView();
     });
+
+    const urlRun = params.get("run");
+    if (urlRun) ui.urlRunQuery = urlRun;
+    const urlTab = params.get("tab");
+    if (urlTab) ui.setView(urlTab, { skipUrl: true });
 
     // Overview controls
     document.getElementById("trajSuiteSelect").addEventListener("change", ev => {

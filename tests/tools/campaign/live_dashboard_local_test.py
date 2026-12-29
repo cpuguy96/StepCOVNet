@@ -68,12 +68,14 @@ class LiveDashboardLocalTest(unittest.TestCase):
     def test_detect_local_active_job_branches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Idle when empty
-            idle = ldl.detect_local_active_job(root)
+            # Idle when empty OR when only raw nvidia-smi util is high (DWM/Chrome) without lock/ML proc
+            idle = ldl.detect_local_active_job(root, gpu_info={"util_pct": 42.0})
             self.assertFalse(idle["active"])
             self.assertEqual(idle["kind"], "idle")
 
-            # Active E2E log
+            gpu_lock = ["python 123 /tmp/stepcovnet_gpu.lock"]
+
+            # Active E2E log (with GPU lock held)
             tmp_dir = root / "_tmp"
             tmp_dir.mkdir()
             e2e_log = tmp_dir / "e2e_live.log"
@@ -82,7 +84,7 @@ class LiveDashboardLocalTest(unittest.TestCase):
                 "[e2e phase2 15/28] pack/song_b charts=4 s2=17.0s\n",
                 encoding="utf-8",
             )
-            act = ldl.detect_local_active_job(root)
+            act = ldl.detect_local_active_job(root, locks=gpu_lock)
             self.assertTrue(act["active"])
             self.assertEqual(act["kind"], "e2e")
             self.assertEqual(act["title"], "E2E Eval · phase2 15/28")
@@ -93,11 +95,13 @@ class LiveDashboardLocalTest(unittest.TestCase):
             e2e_log.write_text(
                 "[e2e phase1 5/29] pack/song_p1 cache=HIT\n", encoding="utf-8"
             )
-            act_p1 = ldl.detect_local_active_job(root)
+            act_p1 = ldl.detect_local_active_job(
+                root, active_procs=["101 80 12 01:00 python scripts/eval_e2e_charts.py"]
+            )
             self.assertTrue(act_p1["active"])
             self.assertIsNone(act_p1["eta_min"])
 
-            # Completed E2E log should NOT count as active
+            # Completed E2E log without lock/proc is NOT active
             e2e_log.write_text(
                 "[e2e phase2 28/28] pack/song_z s2=10.0s\n"
                 "E2E Eval (e2e_live): 28 songs / 56 charts\n",
@@ -105,7 +109,7 @@ class LiveDashboardLocalTest(unittest.TestCase):
             )
             self.assertFalse(ldl.detect_local_active_job(root)["active"])
 
-            # Empty log and stale log skipped, active _tmp train log detected
+            # Empty log and stale log skipped, active _tmp train log detected when lock held
             (tmp_dir / "blank.log").write_text("\n\n", encoding="utf-8")
             stale = tmp_dir / "stale.log"
             stale.write_text("[e2e phase1 1/10] x\n", encoding="utf-8")
@@ -114,15 +118,16 @@ class LiveDashboardLocalTest(unittest.TestCase):
             train_log.write_text(
                 "[ep 003/020] tr_ce=0.4 val_nll=0.39 gpu=30.0s\n", encoding="utf-8"
             )
-            act_tr = ldl.detect_local_active_job(root)
+            act_tr = ldl.detect_local_active_job(root, locks=gpu_lock)
             self.assertTrue(act_tr["active"])
             self.assertEqual(act_tr["kind"], "train")
             self.assertEqual(act_tr["progress_done"], 3)
             train_log.unlink()
 
-            # Fallback to local_runs RUNNING
+            # Fallback to local_runs RUNNING when ML process active
             act_run = ldl.detect_local_active_job(
                 root,
+                active_procs=["102 90 15 02:00 python scripts/train_kind_planner.py"],
                 local_runs=[
                     {
                         "id": "runs:r1",
@@ -138,21 +143,28 @@ class LiveDashboardLocalTest(unittest.TestCase):
             self.assertTrue(act_run["active"])
             self.assertEqual(act_run["log_id"], "runs:r1")
 
-            # Fallback to GPU busy / flock lock
+            # Fallback to GPU lock / active ML proc when no _tmp/ dir exists
+            act_no_tmp = ldl.detect_local_active_job(root / "no_tmp", locks=gpu_lock)
+            self.assertTrue(act_no_tmp["active"])
+            self.assertEqual(act_no_tmp["kind"], "gpu_job")
+
+            # Fallback to GPU lock / active ML proc when no matching log exists
             act_lk = ldl.detect_local_active_job(
                 root,
                 gpu_info={"util_pct": 85.0},
-                locks=["python 123 /tmp/stepcovnet_gpu.lock"],
+                locks=gpu_lock,
             )
             self.assertTrue(act_lk["active"])
             self.assertEqual(act_lk["kind"], "gpu_job")
 
-            # OSError during log read gracefully skipped
+            # OSError during log read gracefully falls back to gpu_job when lock held
             e2e_log.write_text("[e2e phase1 1/5] s\n", encoding="utf-8")
             with mock.patch.object(
                 pathlib.Path, "read_text", side_effect=OSError("io"), autospec=True
             ):
-                self.assertFalse(ldl.detect_local_active_job(root)["active"])
+                fb = ldl.detect_local_active_job(root, locks=gpu_lock)
+                self.assertTrue(fb["active"])
+                self.assertEqual(fb["kind"], "gpu_job")
 
     def test_resolve_run_log_path_and_tail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

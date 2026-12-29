@@ -140,6 +140,17 @@ def parse_experiment_log(repo_root: pathlib.Path) -> dict[str, Any]:
     }
 
 
+def _compact_run_label(run_name: str, max_len: int = 20) -> str:
+    """Shorten verbose run names so stage cards always show their key metric."""
+    s = re.sub(
+        r"^(?:task_[a-z0-9]+_|stage2a_|s2a_|s1_|stage1_|k4_)+", "", run_name, flags=re.I
+    )
+    s = re.sub(r"_(?:autocap|s\d+|l4|t4|tpu)$", "", s, flags=re.I)
+    s = re.sub(r"bi_conformer", "BiConformer", s, flags=re.I)
+    s = re.sub(r"[_-]+", " ", s).strip() or run_name
+    return s if len(s) <= max_len else s[: max_len - 1].rstrip() + "…"
+
+
 def derive_pipeline_stages(
     *,
     training_runs: list[dict[str, Any]],
@@ -191,11 +202,17 @@ def derive_pipeline_stages(
         ][:5]
 
         headline = subtitle
+        latest_run = (
+            active_runs[0] if active_runs else (stage_runs[0] if stage_runs else None)
+        )
+        ot_info = (latest_run.get("overtrain") or {}) if latest_run else {}
+        overtrain_flag = bool(ot_info.get("flag"))
+        overtrain_label = str(ot_info.get("label") or "")
         if active_runs:
             top = active_runs[0]
             eps = top.get("epochs") or []
             ep_str = f"Ep {eps[-1]['ep']}/{eps[-1]['total']}" if eps else "Running"
-            headline = f"{top['run_name'][:32]} · {ep_str}"
+            headline = f"{_compact_run_label(top['run_name'], 22)} · {ep_str}"
             status = "ACTIVE"
         elif slug == "meta" and e2e_reports:
             best = max(e2e_reports, key=lambda r: float(r.get("e2e_score", 0.0)))
@@ -214,10 +231,11 @@ def derive_pipeline_stages(
         elif stage_runs:
             latest = stage_runs[0]
             bv = latest.get("best_val_loss")
+            short_n = _compact_run_label(latest["run_name"], 18)
             headline = (
-                f"Latest {latest['run_name'][:28]} (best {bv:.4f})"
+                f"{short_n} · best {bv:.4f}"
                 if isinstance(bv, (int, float))
-                else latest["run_name"][:36]
+                else short_n
             )
             status = "READY"
         elif matching_threads:
@@ -233,6 +251,8 @@ def derive_pipeline_stages(
                 "subtitle": subtitle,
                 "status": status,
                 "headline": headline,
+                "overtrain_flag": overtrain_flag,
+                "overtrain_label": overtrain_label,
                 "active_count": len(active_runs),
                 "run_count": len(stage_runs),
                 "win_count": len(stage_wins),

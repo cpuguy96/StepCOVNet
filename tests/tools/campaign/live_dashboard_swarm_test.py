@@ -121,13 +121,31 @@ class LiveDashboardSwarmTest(unittest.TestCase):
         m_dash = lds.classify_board_message(
             {
                 "seq": 4,
-                "agent": "coder-dashboard",
-                "text": "[done] Updated dashboard css & tooltip",
+                "agent": "coder-dashboard-v2",
+                "text": "[done] Fixed 3 P0 defects in dashboard",
             }
         )
         self.assertEqual(m_dash["category"], "done")
+        self.assertFalse(m_dash["is_alert"])
         self.assertTrue(m_dash["is_meta_chatter"])
         self.assertFalse(m_dash["is_ml_milestone"])
+
+        m_mon = lds.classify_board_message(
+            {"seq": 41, "agent": "monitor-3", "text": "[done] Liveness check green"}
+        )
+        self.assertTrue(m_mon["is_meta_chatter"])
+        self.assertFalse(m_mon["is_ml_milestone"])
+
+        m_done_oom = lds.classify_board_message(
+            {
+                "seq": 42,
+                "agent": "lane-local-2",
+                "text": "[done] Job C1 ok; C2 OOM killed",
+            }
+        )
+        self.assertEqual(m_done_oom["category"], "alert")
+        self.assertTrue(m_done_oom["is_alert"])
+        self.assertTrue(m_done_oom["is_ml_milestone"])
 
         m_tel = lds.classify_board_message(
             {"seq": 5, "agent": "perf-watch-2", "text": "\n\n15m telemetry ok\n"}

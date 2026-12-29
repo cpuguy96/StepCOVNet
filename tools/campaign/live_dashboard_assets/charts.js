@@ -101,7 +101,8 @@
       return;
     }
 
-    const ml = 56, mr = 24, mt = 20, mb = 30;
+    const narrow = w < 460;
+    const ml = narrow ? 48 : 56, mr = narrow ? 18 : 30, mt = 24, mb = 30;
     const pw = w - ml - mr, ph = h - mt - mb;
     const scores = points.map(p => p.e2e_score);
     if (typeof baselineScore === "number") scores.push(baselineScore);
@@ -120,7 +121,7 @@
     // Grid
     ctx.strokeStyle = gridCol;
     ctx.lineWidth = 1;
-    ctx.font = "10.5px ui-monospace, monospace";
+    ctx.font = narrow ? "10px ui-monospace, monospace" : "10.5px ui-monospace, monospace";
     ctx.fillStyle = fgMuted;
     for (let i = 0; i <= 4; i++) {
       const v = lo + (spanY * i) / 4;
@@ -130,10 +131,10 @@
       ctx.lineTo(w - mr, y);
       ctx.stroke();
       ctx.textAlign = "right";
-      ctx.fillText(v.toFixed(4), ml - 7, y + 3.5);
+      ctx.fillText(v.toFixed(4), ml - 6, y + 3.5);
     }
 
-    // Baseline dashed line
+    // Baseline dashed line + crisp left-aligned pill badge ABOVE line (zero dot collision)
     if (typeof baselineScore === "number") {
       const by = yAt(baselineScore);
       ctx.save();
@@ -144,9 +145,22 @@
       ctx.lineTo(w - mr, by);
       ctx.stroke();
       ctx.restore();
+
+      const pillTxt = `HEAD base ${baselineScore.toFixed(4)}`;
+      ctx.font = "10px ui-monospace, monospace";
+      const tw = ctx.measureText(pillTxt).width;
+      const px = ml + 6;
+      const py = Math.max(mt + 2, by - 19);
+      ctx.fillStyle = surface;
+      ctx.strokeStyle = cssVar("--border-strong", "#334155");
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(px, py, tw + 10, 15, 4);
+      ctx.fill();
+      ctx.stroke();
       ctx.fillStyle = fgMuted;
-      ctx.textAlign = "right";
-      ctx.fillText(`HEAD base ${baselineScore.toFixed(4)}`, w - mr - 4, Math.max(mt + 11, by - 5));
+      ctx.textAlign = "left";
+      ctx.fillText(pillTxt, px + 5, py + 11);
     }
 
     // Line & area
@@ -159,8 +173,21 @@
       ctx.stroke();
     }
 
-    // Points + X labels
-    const stepLbl = Math.max(1, Math.ceil(coords.length / 6));
+    // Points + non-overlapping X ticks (max 3 on narrow mobile, <=5 on desktop)
+    const tickSet = new Set();
+    if (coords.length <= 3) {
+      coords.forEach((_, i) => tickSet.add(i));
+    } else if (narrow) {
+      tickSet.add(0);
+      tickSet.add(Math.floor((coords.length - 1) / 2));
+      tickSet.add(coords.length - 1);
+    } else {
+      const stepLbl = Math.max(1, Math.ceil((coords.length - 1) / 4));
+      for (let i = 0; i < coords.length; i += stepLbl) tickSet.add(i);
+      tickSet.add(coords.length - 1);
+    }
+    const maxChars = narrow ? 9 : 13;
+    let lastTickRight = -999;
     coords.forEach((c, i) => {
       const col = c.p.guardrails_pass ? (c.p.delta_bps >= 0 ? good : accent) : bad;
       ctx.beginPath();
@@ -171,11 +198,18 @@
       ctx.strokeStyle = surface;
       ctx.stroke();
 
-      if (i % stepLbl === 0 || i === coords.length - 1) {
+      if (tickSet.has(i)) {
+        ctx.font = narrow ? "9.5px ui-monospace, monospace" : "10.5px ui-monospace, monospace";
         ctx.fillStyle = fgMuted;
-        ctx.textAlign = "center";
-        const lbl = (c.p.run_name || c.p.label || "").slice(0, 14);
-        ctx.fillText(lbl, c.x, h - 10);
+        const rawLbl = (c.p.run_name || c.p.label || "").replace(/^e2e_/i, "");
+        const lbl = rawLbl.length > maxChars ? rawLbl.slice(0, maxChars - 1) + "…" : rawLbl;
+        const tw = ctx.measureText(lbl).width;
+        const clampedX = Math.max(ml + tw / 2, Math.min(w - mr - tw / 2, c.x));
+        if (clampedX - tw / 2 > lastTickRight + 6) {
+          ctx.textAlign = "center";
+          ctx.fillText(lbl, clampedX, h - 10);
+          lastTickRight = clampedX + tw / 2;
+        }
       }
     });
 

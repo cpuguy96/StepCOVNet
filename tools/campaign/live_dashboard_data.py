@@ -333,6 +333,7 @@ def build_state_payload(
         repo_root,
         gpu_info=sys_snap.get("gpu"),
         locks=sys_snap.get("locks"),
+        active_procs=sys_snap.get("active_procs"),
         local_runs=local_runs,
     )
     compute_lanes, active_lane_kinds = live_dashboard_colab.build_compute_lanes(

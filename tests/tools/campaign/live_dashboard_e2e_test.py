@@ -52,12 +52,14 @@ class LiveDashboardE2ETest(unittest.TestCase):
         self.assertTrue(lde.is_blind_ood_name("experiments/e2e/ood_pack/eval_e2e.json"))
         self.assertTrue(lde.is_blind_ood_name("experiments/e2e/run1/ood_eval.json"))
         self.assertTrue(lde.is_blind_ood_name("experiments/e2e/ood/eval_e2e.json"))
+        self.assertTrue(lde.is_blind_ood_name("experiments/e2e/eval.ood.json"))
         self.assertFalse(lde.is_blind_ood_name("e2e_cand_id_mg"))
         self.assertFalse(
             lde.is_blind_ood_name("experiments/e2e/good_run/eval_e2e.json")
         )
 
         self.assertEqual(lde.infer_suite_name("ood_test"), "ood")
+        self.assertEqual(lde.infer_suite_name("baseline_fast_20261217/allpad"), "fast")
         self.assertEqual(lde.infer_suite_name("e2e_cand_id_mg"), "id_mg")
         self.assertEqual(lde.infer_suite_name("e2e_cand_allpad"), "allpad")
         self.assertEqual(lde.infer_suite_name("e2e_custom"), "general")

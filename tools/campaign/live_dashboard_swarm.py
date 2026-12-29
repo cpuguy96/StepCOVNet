@@ -19,6 +19,18 @@ _MODEL_LABELS: dict[str, str] = {
     "gemini-3-flash": "Flash",
 }
 
+_EXPLICIT_ALERT_TOKENS: tuple[str, ...] = (
+    "[warn]",
+    "[meta-warn]",
+    "[burn-warn]",
+    "[block]",
+    "[blocked]",
+    "[overtrain-warn]",
+    "[perf warning]",
+)
+_EXPLICIT_ALERT_RE = re.compile(r"\b(?:oom|fail)\b")
+
+
 _META_CHATTER_TOKENS: tuple[str, ...] = (
     "dashboard",
     "screenshot",
@@ -131,29 +143,38 @@ def classify_board_message(msg: dict[str, Any]) -> dict[str, Any]:
     category = "update"
     is_milestone = False
     is_alert = False
+    has_explicit_alert = any(tok in low for tok in _EXPLICIT_ALERT_TOKENS) or bool(
+        _EXPLICIT_ALERT_RE.search(low)
+    )
 
     if kind == "assignment" or "you are the " in low[:160]:
         category = "assignment"
-    elif any(
-        tok in low
-        for tok in ("[blocked]", "urgent abort", "p0 ", "smoking gun", "poisoned")
-    ):
-        category = "alert"
-        is_alert = True
-        is_milestone = True
-    elif any(tok in low for tok in ("[warn]", "[burn-warn]", "[perf warning]")):
-        category = "warn"
-        is_alert = True
-        is_milestone = True
     elif "[done]" in low:
-        category = "done"
+        category = "alert" if has_explicit_alert else "done"
+        is_alert = has_explicit_alert
+        is_milestone = True
+    elif has_explicit_alert or any(
+        tok in low for tok in ("urgent abort", "smoking gun", "poisoned")
+    ):
+        category = (
+            "warn"
+            if any(
+                tok in low
+                for tok in ("[warn]", "[burn-warn]", "[meta-warn]", "[perf warning]")
+            )
+            else "alert"
+        )
+        is_alert = True
         is_milestone = True
     elif "15m telemetry" in low or agent.startswith("perf-watch"):
         category = "telemetry"
         is_milestone = True
 
-    is_meta_chatter = "dashboard" in agent.lower() or (
-        not is_alert and any(tok in low[:260] for tok in _META_CHATTER_TOKENS)
+    agent_low = agent.lower()
+    is_meta_chatter = (
+        agent_low.startswith(("coder-dashboard", "monitor"))
+        or "dashboard" in agent_low
+        or (not is_alert and any(tok in low[:260] for tok in _META_CHATTER_TOKENS))
     )
     is_ml_milestone = bool(is_milestone and not is_meta_chatter)
 

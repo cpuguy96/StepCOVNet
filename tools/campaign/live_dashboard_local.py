@@ -14,6 +14,14 @@ _E2E_PHASE_RE = re.compile(
     r"\[e2e\s+(phase\d+)\s+(\d+)/(\d+)\]\s+(\S+)(?:.*?s2=([\d.]+)s)?"
 )
 _E2E_DONE_RE = re.compile(r"E2E Eval \(([^)]+)\):\s*(\d+)\s*songs\s*/\s*(\d+)\s*charts")
+_ACTIVE_GPU_PROC_HINTS: tuple[str, ...] = (
+    "eval_e2e_charts.py",
+    "train_",
+    "cache_",
+    "extract_",
+    "generate_",
+    "meta_stacker",
+)
 
 
 def _safe_mtime(path: pathlib.Path) -> float:
@@ -172,14 +180,20 @@ def detect_local_active_job(
     *,
     gpu_info: dict[str, Any] | None = None,
     locks: list[str] | None = None,
+    active_procs: list[str] | None = None,
     local_runs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Detect the true live local GPU workload (E2E eval, MetaStacker, or training).
 
+    Only reports Local GPU as active when ``/tmp/stepcovnet_gpu.lock`` (or a GPU
+    lock) is held in ``lslocks`` OR a matching StepCOVNet ML Python process is
+    present in ``ps`` (avoiding false positives from Windows DWM/browser GPU use).
+
     Args:
         repo_root: Repository root directory.
-        gpu_info: Optional `nvidia-smi` dict (`util_pct`, `vram_used_mb`, etc.).
+        gpu_info: Optional `nvidia-smi` dict (metadata only, not an activity trigger).
         locks: Optional list of active StepCOVNet `lslocks` strings.
+        active_procs: Optional list of active StepCOVNet `ps` command lines.
         local_runs: Already-parsed local training runs.
 
     Returns:
@@ -187,10 +201,28 @@ def detect_local_active_job(
         `title`, `detail`, `progress_done`, `progress_total`, `eta_min`,
         `age_s`, `log_id`).
     """
+    _ = gpu_info
     now = time.time()
-    gpu_busy = bool(gpu_info and float(gpu_info.get("util_pct", 0.0)) >= 8.0)
     gpu_lock_held = any("gpu" in lk.lower() for lk in (locks or []))
-    fresh_window_s = 300.0 if (gpu_busy or gpu_lock_held) else 120.0
+    ml_procs = [
+        p
+        for p in (active_procs or [])
+        if any(hint in p.lower() for hint in _ACTIVE_GPU_PROC_HINTS)
+    ]
+    if not gpu_lock_held and not ml_procs:
+        return {
+            "active": False,
+            "kind": "idle",
+            "title": "Idle",
+            "run_name": "",
+            "detail": "Ready for local training or E2E evaluation",
+            "progress_done": None,
+            "progress_total": None,
+            "eta_min": None,
+            "age_s": None,
+            "log_id": "",
+        }
+    fresh_window_s = 300.0
 
     tmp_dir = repo_root / "_tmp"
     if tmp_dir.is_dir():
@@ -283,30 +315,16 @@ def detect_local_active_job(
                 "log_id": run["id"],
             }
 
-    if gpu_lock_held or gpu_busy:
-        return {
-            "active": True,
-            "kind": "gpu_job",
-            "title": "Local GPU Active Job",
-            "run_name": "local_gpu_job",
-            "detail": (locks[0] if locks else "CUDA compute active"),
-            "progress_done": None,
-            "progress_total": None,
-            "eta_min": None,
-            "age_s": 0.0,
-            "log_id": "",
-        }
-
     return {
-        "active": False,
-        "kind": "idle",
-        "title": "Idle",
-        "run_name": "",
-        "detail": "Ready for local training or E2E evaluation",
+        "active": True,
+        "kind": "gpu_job",
+        "title": "Local GPU Active Job",
+        "run_name": "local_gpu_job",
+        "detail": (locks[0] if locks else ml_procs[0][:90]),
         "progress_done": None,
         "progress_total": None,
         "eta_min": None,
-        "age_s": None,
+        "age_s": 0.0,
         "log_id": "",
     }
 

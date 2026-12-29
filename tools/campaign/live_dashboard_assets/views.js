@@ -95,7 +95,15 @@
     // 1. Hero E2E Quality Trajectory Canvas
     const e2e = state.e2e || {};
     const allTraj = e2e.trajectory || [];
-    const suite = ui.trajSuite;
+    if (ui.trajSuite === "auto" && allTraj.length) {
+      const latestCand = allTraj.slice().reverse().find(r => r.kind === "candidate" && r.suite !== "fast")
+        || allTraj.slice().reverse().find(r => r.suite === "id_mg")
+        || allTraj.slice().reverse().find(r => r.suite === "allpad");
+      ui.trajSuite = latestCand ? latestCand.suite : "all";
+      const suiteSel = document.getElementById("trajSuiteSelect");
+      if (suiteSel && suiteSel.value !== ui.trajSuite) suiteSel.value = ui.trajSuite;
+    }
+    const suite = ui.trajSuite === "auto" ? "all" : ui.trajSuite;
     const pts = suite === "all" ? allTraj : allTraj.filter(r => r.suite === suite);
     let baselineScore = null;
     const baselines = e2e.baselines_by_suite || {};
@@ -177,7 +185,10 @@
       <button type="button" class="stage-card" data-stage-id="${esc(s.id)}">
         <div class="stage-top">
           <span class="stage-title">${esc(s.title)}</span>
-          <span class="badge ${badgeClassForStatus(s.status)}">${esc(s.status)}</span>
+          <div class="ctrl-group" style="gap:4px">
+            ${s.overtrain_flag ? `<span class="badge badge-warn" title="${esc(s.overtrain_label || "Overtrain tail detected")}">OVERTRAIN</span>` : ""}
+            <span class="badge ${badgeClassForStatus(s.status)}">${esc(s.status)}</span>
+          </div>
         </div>
         <div class="stage-headline" title="${esc(s.headline)}">${esc(s.headline)}</div>
         <div class="stage-counts mono">${s.run_count} runs · ${s.win_count} wins · ${s.falsified_count} falsified</div>

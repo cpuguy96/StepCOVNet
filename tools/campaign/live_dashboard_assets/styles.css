@@ -55,7 +55,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 13px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
+html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: hidden; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 13px; line-height: 1.4; -webkit-font-smoothing: antialiased; }
 
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
@@ -63,14 +63,15 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 .neg { color: var(--bad); font-weight: 600; }
 .warn-txt { color: var(--warn); font-weight: 600; }
 
-.app-shell { max-width: 1520px; margin: 0 auto; padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 10px; }
+.app-shell { max-width: 1520px; width: 100%; margin: 0 auto; padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 /* Executive Header */
 .exec-header {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  min-width: 0; max-width: 100%;
 }
-.hdr-left, .hdr-right, .telemetry-strip, .ctrl-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hdr-left, .hdr-right, .telemetry-strip, .ctrl-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .brand-cluster { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .brand-title { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
@@ -110,11 +111,12 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 .view-nav {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   padding: 4px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+  min-width: 0; max-width: 100%;
 }
 .tab-btn {
   height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid transparent;
   background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600;
-  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap;
 }
 .tab-btn:hover { color: var(--fg); background: var(--surface-2); }
 .tab-btn.active { background: var(--accent-solid); color: #ffffff; border-color: var(--accent-solid); }
@@ -171,19 +173,19 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 .traj-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
 
 /* Live Compute Lanes */
-.lanes-stack { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.lanes-stack { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
 .lane-card {
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 9px 11px; display: flex; flex-direction: column; gap: 6px;
+  padding: 9px 11px; display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%;
 }
 .lane-card.running { border-left: 3px solid var(--good); }
 .lane-card.overtrain { border-color: var(--warn); }
-.lane-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
-.lane-name { font-weight: 700; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }
-.lane-mid { display: grid; grid-template-columns: minmax(0, 1fr) 116px; gap: 8px; align-items: center; }
+.lane-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.lane-name { font-weight: 700; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.lane-mid { display: grid; grid-template-columns: minmax(0, 1fr) 116px; gap: 8px; align-items: center; min-width: 0; }
 .lane-run-title { font-size: 12px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lane-metrics { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
-.lane-spark { width: 116px; height: 36px; display: flex; align-items: center; justify-content: flex-end; }
+.lane-metrics { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; min-width: 0; }
+.lane-spark { width: 116px; height: 36px; display: flex; align-items: center; justify-content: flex-end; flex-shrink: 0; }
 .progress-track { height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .progress-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s ease; }
 .progress-fill.good { background: var(--good); }
@@ -315,5 +317,23 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
 }
 @media (max-width: 720px) {
   .app-shell { padding: 8px 10px 24px; }
+  .brand-title { max-width: 230px; }
   .ctrl-input { min-width: 120px; width: 100%; }
+  .curve-select, .diff-select { max-width: 100%; width: 100%; }
+  .view-nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .view-nav::-webkit-scrollbar { display: none; }
+  .nav-right { display: none; }
+  .tab-btn kbd { display: none; }
+}
+@media (max-width: 520px) {
+  .exec-header { padding: 8px 10px; }
+  .panel { padding: 10px 10px; }
+  .mini-pill, .cu-pill { font-size: 11px; padding: 0 7px; max-width: 100%; }
+  .lane-mid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .lane-spark { width: 100%; justify-content: flex-start; }
+  .lane-top { flex-direction: column; align-items: flex-start; }
+  .stage-strip { grid-template-columns: minmax(0, 1fr); }
+  .hw-spark-grid { grid-template-columns: minmax(0, 1fr); }
+  .ms-row { grid-template-columns: auto minmax(0, 1fr); }
+  .ms-row .ms-text { grid-column: 1 / -1; }
 }

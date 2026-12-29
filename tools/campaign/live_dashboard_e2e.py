@@ -79,7 +79,7 @@ def is_blind_ood_name(name: str) -> bool:
 
 
 def infer_suite_name(label: str) -> str:
-    """Infer evaluation suite tag (`allpad`, `id_mg`, `ood`, `general`) from a label.
+    """Infer evaluation suite tag (`fast`, `allpad`, `id_mg`, `ood`, `general`) from a label.
 
     Args:
         label: Report label or relative path.
@@ -90,6 +90,8 @@ def infer_suite_name(label: str) -> str:
     low = label.lower()
     if is_blind_ood_name(low):
         return "ood"
+    if "_fast" in low or low.startswith("fast_") or "baseline_fast" in low:
+        return "fast"
     if "id_mg" in low or "multigenre" in low:
         return "id_mg"
     if "allpad" in low:
