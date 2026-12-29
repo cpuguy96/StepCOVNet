@@ -80,7 +80,7 @@ adb logcat -s Capacitor:D Chromium:I
    | `ANDROID_KEY_ALIAS` | `stepcov-upload` | `build-release-aab` |
    | `ANDROID_KEY_PASSWORD` | Key password (may match keystore password) | `build-release-aab` |
    | `MOBILE_DEV_SECRET` *(optional)* | Shared secret for private debug APK testing | `build-debug-apk` **only** |
-   | `PLAY_SERVICE_ACCOUNT_JSON` *(optional)* | Play Console API service account JSON | Optional uncommented upload step |
+   | `PLAY_SERVICE_ACCOUNT_JSON` *(optional)* | Google Cloud service account JSON granted Play Console release permissions | Automated Play Store upload (`tools/release/play_store_upload.py`) |
 
    Delete `stepcov-upload.jks.b64` after uploading it to GitHub Secrets.
 
@@ -115,9 +115,14 @@ adb logcat -s Capacitor:D Chromium:I
 
 ---
 
-## 4. Internal Testing & Closed Testing Gate
+## 4. Automated Google Play Upload & Closed Testing Gate
 
-1. Download the signed `mobile-release-aab` artifact from GitHub Actions and upload it to **Play Console → Testing → Internal testing**.
+1. **One-time Google Play API setup (zero manual drag-and-drop afterwards):**
+   - In **Google Cloud Console**, enable the **Google Play Android Developer API** (`androidpublisher.googleapis.com`) on the project linked to your Play Console account.
+   - Create a dedicated Service Account (for example `stepcov-play-release`) with **no** broad Google Cloud project roles, then create and download a **JSON key**.
+   - In **Google Play Console → Users and permissions → Invite new users**, paste the service account email, select **App permissions → StepCOVNet**, and grant **Releases → Release to testing tracks** (and **View app information**).
+   - Store the JSON key text as the **`PLAY_SERVICE_ACCOUNT_JSON`** repository secret in **GitHub → Settings → Secrets and variables → Actions** (then delete the local key copy).
+   - From that point on, every pushed `mobile-v*` tag (or **Release Mobile App** `workflow_dispatch`) builds, signs, verifies, and automatically uploads the `.aab` straight to the **Internal testing** track (`internal`, `status=completed`, zero third-party GitHub Actions). You can also upload a local `.aab` directly via `python3 -m tools.release.play_store_upload --aab <path> --track internal --version-name 1.0.4`.
 2. Verify on a real Android device installed via Play Store:
    - App launches cleanly and plays sample charts
    - Android SAF file picker selects local audio with no storage permission prompt

@@ -26,6 +26,33 @@ on:
         required: false
         type: string
         default: ""
+      upload_to_play_store:
+        description: "Upload signed .aab to Google Play when PLAY_SERVICE_ACCOUNT_JSON is configured"
+        required: false
+        type: boolean
+        default: true
+      play_track:
+        description: "Google Play testing track for automated upload (promote to Production in Play Console)"
+        required: false
+        type: choice
+        default: "internal"
+        options:
+          - internal
+          - alpha
+          - beta
+      play_status:
+        description: "Google Play track release status ('completed' makes it live immediately on the track)"
+        required: false
+        type: choice
+        default: "completed"
+        options:
+          - completed
+          - draft
+      release_notes:
+        description: "Optional player-facing Play Store release notes (en-US, max 500 chars)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -339,18 +366,46 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # Optional automated upload to Google Play Console Internal Testing track.
-      # To enable: create a Play Console service account JSON, store it as the
-      # PLAY_SERVICE_ACCOUNT_JSON repository secret, and uncomment this step.
-      #
-      # - name: Upload .aab to Google Play Internal Testing
-      #   if: env.HAS_PLAY_SA == 'true'
-      #   env:
-      #     HAS_PLAY_SA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
-      #   uses: r0adkll/upload-google-play@v1
-      #   with:
-      #     serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-      #     packageName: net.stepcov.app
-      #     releaseFiles: mobile/android/app/build/outputs/bundle/release/*.aab
-      #     track: internal
-      #     status: completed
+      - name: Set up Python 3.13 for Google Play upload
+        if: >-
+          github.event_name != 'workflow_dispatch' ||
+          inputs.upload_to_play_store
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Upload signed .aab to Google Play Console
+        if: >-
+          github.event_name != 'workflow_dispatch' ||
+          inputs.upload_to_play_store
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          INPUT_PLAY_TRACK: ${{ inputs.play_track || 'internal' }}
+          INPUT_PLAY_STATUS: ${{ inputs.play_status || 'completed' }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          GITHUB_REF_STR: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]]; then
+            echo "::notice::PLAY_SERVICE_ACCOUNT_JSON secret is not configured; skipping automated Google Play upload. Download mobile-release-aab or add the secret per docs/MOBILE_RELEASE_GUIDE.md."
+            exit 0
+          fi
+          shopt -s nullglob
+          aabs=(mobile/android/app/build/outputs/bundle/release/*.aab)
+          if [[ ${#aabs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly 1 release .aab for Play upload, found ${#aabs[@]}" >&2
+            exit 1
+          fi
+          ver_name="${INPUT_VERSION_NAME:-}"
+          if [[ -z "$ver_name" && "$GITHUB_REF_STR" == refs/tags/mobile-v* ]]; then
+            ver_name="${GITHUB_REF_STR#refs/tags/mobile-v}"
+          fi
+          python3 -m tools.release.play_store_upload \
+            --aab "${aabs[0]}" \
+            --package-name "net.stepcov.app" \
+            --track "${INPUT_PLAY_TRACK}" \
+            --status "${INPUT_PLAY_STATUS}" \
+            --version-name "${ver_name}" \
+            --release-notes "${INPUT_RELEASE_NOTES:-}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}"
