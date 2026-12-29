@@ -160,6 +160,7 @@ docs/**
 !docs/agents/**
 !docs/research/
 !docs/research/**
+!docs/DESIGN_SYSTEM.md
 !docs/MICROSOFT_STORE.md
 !docs/MOBILE_RELEASE_GUIDE.md
 

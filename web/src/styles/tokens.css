@@ -1,0 +1,32 @@
+/* Canonical StepCOVNet cross-platform design tokens.
+ * Imported by Website (web/src/styles/global.css), Desktop Studio
+ * (web/desktop/desktop.css via global.css), and Mobile App (mobile/src/index.css).
+ * See docs/DESIGN_SYSTEM.md for full usage rules and platform adaptations.
+ */
+:root {
+  /* Surfaces — Dark Listening Room obsidian ladder */
+  --sc-bg: #06080c;
+  --sc-surface: rgba(13, 17, 27, 0.8);
+  --sc-surface-solid: #0c1019;
+  --sc-surface-elev: #131927;
+  --sc-scrim: rgba(6, 8, 12, 0.58);
+  --sc-overlay-card: rgba(11, 16, 28, 0.96);
+
+  /* Hairlines & text */
+  --sc-border: rgba(255, 255, 255, 0.08);
+  --sc-border-strong: rgba(255, 255, 255, 0.14);
+  --sc-text: #f8fafc;
+  --sc-muted: #94a3b8;
+
+  /* Semantic accents (reserved strictly for functional meaning) */
+  --sc-primary: #2563eb;
+  --sc-blue: #3b82f6;
+  --sc-cyan: #38bdf8;
+  --sc-crimson: #ff3b5c;
+  --sc-violet: #a855f7;
+  --sc-amber: #f59e0b;
+  --sc-emerald: #10b981;
+
+  /* Layout & zero-shift control geometry */
+  --sc-control-rail-w: 180px;
+}

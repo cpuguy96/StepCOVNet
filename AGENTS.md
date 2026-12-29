@@ -20,7 +20,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Continuous RSI & self-improvement (all tasks)** | [continuous-rsi.md](.agents/rules/continuous-rsi.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) |
 | **Research doc schemas** | [docs-and-research.md](.agents/rules/docs-and-research.md) |
 | **Steering correction / brain audit / evals** | [steering-capture.md](.agents/rules/steering-capture.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
-| **Website, Desktop Studio & architecture SVG (`web/`, `resources/architecture.svg`)** | [web-ui-design](.agents/skills/web-ui-design/SKILL.md) |
+| **Website, Mobile, Desktop Studio & UI design (`web/`, `mobile/`, `resources/architecture.svg`)** | [DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) · [web-ui-design](.agents/skills/web-ui-design/SKILL.md) |
 | **Brand identity, logos, favicons & app icons** | [brand-identity-iconography](.agents/skills/brand-identity-iconography/SKILL.md) |
 | **Swarm model tiering (Orchestrator)** | [swarm-models.md](.agents/rules/swarm-models.md) |
 

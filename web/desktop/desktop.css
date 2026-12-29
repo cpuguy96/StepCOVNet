@@ -6,8 +6,8 @@ html,
 body,
 #root {
   height: 100%;
-  background-color: #06080c;
-  color: #f8fafc;
+  background-color: var(--sc-bg);
+  color: var(--sc-text);
 }
 
 body {

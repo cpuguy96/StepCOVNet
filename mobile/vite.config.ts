@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
 
 const mobileRoot = import.meta.dirname;
 const sharedChartDir = path.resolve(mobileRoot, "../web/src/components/chart");
+const sharedStylesDir = path.resolve(mobileRoot, "../web/src/styles");
 const isReleaseBuild = process.env.VITE_RELEASE_BUILD === "true";
 
 /**
@@ -76,7 +77,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5175,
     fs: {
-      allow: [mobileRoot, sharedChartDir],
+      allow: [mobileRoot, sharedChartDir, sharedStylesDir],
     },
   },
   test: {

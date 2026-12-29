@@ -1,20 +1,5 @@
 @import "tailwindcss";
-
-:root {
-  --sc-bg: #06080c;
-  --sc-surface: rgba(13, 17, 27, 0.8);
-  --sc-surface-solid: #0c1019;
-  --sc-surface-elev: #131927;
-  --sc-border: rgba(255, 255, 255, 0.08);
-  --sc-border-strong: rgba(255, 255, 255, 0.14);
-  --sc-text: #f8fafc;
-  --sc-muted: #94a3b8;
-  --sc-crimson: #ff3b5c;
-  --sc-blue: #3b82f6;
-  --sc-violet: #a855f7;
-  --sc-amber: #f59e0b;
-  --sc-emerald: #10b981;
-}
+@import "./tokens.css";
 
 html {
   scrollbar-gutter: stable;
