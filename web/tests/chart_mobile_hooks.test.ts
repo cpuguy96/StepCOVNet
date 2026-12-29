@@ -373,8 +373,58 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
     // Suppress redundant single-button "Try Challenge Lv 10" when full picker is shown
     expect(html).not.toContain("Try Challenge Lv 10");
     // Opaque backdrop completely hides canvas arrows
-    expect(html).toContain("bg-[#06080C] flex");
+    expect(html).toContain("bg-[#06080C] flex flex-col");
     expect(html).not.toContain("bg-[#06080C]/96");
+    // Decluttered results: no nested Timing Balance box or filler Song Clear eyebrow
+    expect(html).not.toContain("Timing Balance");
+    expect(html).not.toContain("Song Clear");
+
+    // Full-stage results render a quiet Back + Export header (replacing 2-row live playback bar)
+    const fullStageHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Fight for Better Future",
+        difficulty: "Challenge",
+        meter: 9,
+        resultsSummary: makeSummary({ accuracyPct: 73.1, grade: "C" }),
+        downloading: false,
+        fullStage: true,
+        exitLabel: "Exit Play Along",
+        availableDifficulties: charts,
+        nextTrackTitle: "Cyberpunk Moonlight",
+        onExit: () => {},
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+        onSelectNextTrack: () => {},
+      }),
+    );
+    expect(fullStageHtml).toContain("Exit Play Along");
+    expect(fullStageHtml).toContain(">Back<");
+    expect(fullStageHtml).toContain(">Export<");
+    expect(fullStageHtml).not.toContain("Export Chart");
+    expect(fullStageHtml).toContain("Next Song");
+    expect(fullStageHtml).toContain("safe-area-inset-top");
+    expect(fullStageHtml).toContain("safe-area-inset-bottom");
+    // No sub-12px micro-labels inside ChartResultsOverlay
+    expect(fullStageHtml).not.toMatch(/text-\[(?:10|11)px\]/);
+
+    // Full-stage without onExit falls back to bottom Export Chart link and reflects downloading state
+    const fallbackExportHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Fight for Better Future",
+        difficulty: "Challenge",
+        meter: 9,
+        resultsSummary: makeSummary({ accuracyPct: 73.1, grade: "C" }),
+        downloading: true,
+        fullStage: true,
+        availableDifficulties: charts,
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(fallbackExportHtml).toContain("Exporting…");
+    expect(fallbackExportHtml).not.toContain(">Back<");
 
     // Struggled on Beginner -> shows picker without a "Suggested:" nudge
     const beginnerStruggleHtml = renderToStaticMarkup(

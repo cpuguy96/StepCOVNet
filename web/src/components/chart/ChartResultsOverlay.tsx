@@ -14,9 +14,12 @@ export interface ChartResultsOverlayProps {
   meter?: number;
   resultsSummary: GameSummary;
   downloading: boolean;
+  fullStage?: boolean;
+  exitLabel?: string;
   availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
   nextTrackTitle?: string | null;
+  onExit?: () => void;
   onPlayAgain: () => void;
   onDownloadZip: () => void;
   onSelectNextDifficulty?: (difficulty: DifficultyName) => void;
@@ -28,40 +31,21 @@ const GRADE_THEME: Record<
   {
     stroke: string;
     text: string;
-    glow: string;
-    topBar: string;
   }
 > = {
-  S: {
-    stroke: "#38BDF8",
-    text: "text-[#38BDF8]",
-    glow: "drop-shadow-[0_0_12px_rgba(56,189,248,0.45)]",
-    topBar: "from-[#38BDF8] via-[#60A5FA] to-[#38BDF8]/30",
-  },
-  A: {
-    stroke: "#10B981",
-    text: "text-[#34D399]",
-    glow: "drop-shadow-[0_0_12px_rgba(16,185,129,0.4)]",
-    topBar: "from-[#10B981] via-[#34D399] to-[#10B981]/30",
-  },
-  B: {
-    stroke: "#60A5FA",
-    text: "text-[#60A5FA]",
-    glow: "drop-shadow-[0_0_10px_rgba(96,165,250,0.35)]",
-    topBar: "from-[#3B82F6] via-[#60A5FA] to-[#3B82F6]/30",
-  },
-  C: {
-    stroke: "#F59E0B",
-    text: "text-[#FBBF24]",
-    glow: "drop-shadow-[0_0_10px_rgba(245,158,11,0.35)]",
-    topBar: "from-[#F59E0B] via-[#FBBF24] to-[#F59E0B]/30",
-  },
-  D: {
-    stroke: "#FF3B5C",
-    text: "text-[#FF5C77]",
-    glow: "drop-shadow-[0_0_10px_rgba(255,59,92,0.35)]",
-    topBar: "from-[#FF3B5C] via-[#FF5C77] to-[#FF3B5C]/30",
-  },
+  S: { stroke: "#38BDF8", text: "text-[#38BDF8]" },
+  A: { stroke: "#10B981", text: "text-[#34D399]" },
+  B: { stroke: "#60A5FA", text: "text-[#60A5FA]" },
+  C: { stroke: "#F59E0B", text: "text-[#FBBF24]" },
+  D: { stroke: "#FF3B5C", text: "text-[#FF5C77]" },
+};
+
+const DIFF_TEXT_COLORS: Record<DifficultyName, string> = {
+  Beginner: "text-[#38BDF8]",
+  Easy: "text-[#4ADE80]",
+  Medium: "text-[#FBBF24]",
+  Hard: "text-[#FF5C77]",
+  Challenge: "text-[#C084FC]",
 };
 
 export function ChartResultsOverlay({
@@ -70,9 +54,12 @@ export function ChartResultsOverlay({
   meter,
   resultsSummary,
   downloading,
+  fullStage = false,
+  exitLabel = "Exit Play Along",
   availableDifficulties,
   nextDifficulty,
   nextTrackTitle,
+  onExit,
   onPlayAgain,
   onDownloadZip,
   onSelectNextDifficulty,
@@ -91,22 +78,21 @@ export function ChartResultsOverlay({
 
   const clearBadge = allMarvelous
     ? {
-        label: "ALL MARVELOUS",
-        cls: "bg-[#38BDF8]/18 border-[#38BDF8]/55 text-[#7DD3FC]",
+        label: "All Marvelous",
+        cls: "bg-[#38BDF8]/15 text-[#7DD3FC]",
       }
     : allPerfect
       ? {
-          label: "ALL PERFECT",
-          cls: "bg-[#FACC15]/16 border-[#FACC15]/50 text-[#FDE047]",
+          label: "All Perfect",
+          cls: "bg-[#FACC15]/15 text-[#FDE047]",
         }
       : resultsSummary.fullCombo
         ? {
-            label: "FULL COMBO",
-            cls: "bg-[#10B981]/16 border-[#10B981]/50 text-[#34D399]",
+            label: "Full Combo",
+            cls: "bg-[#10B981]/15 text-[#34D399]",
           }
         : null;
 
-  // Circular SVG accuracy dial geometry
   const ringRadius = 29;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const rawAcc = Number.isFinite(resultsSummary.accuracyPct)
@@ -132,7 +118,7 @@ export function ChartResultsOverlay({
   const meanMs = resultsSummary.meanOffsetMs;
   const timingReadout =
     meanMs === null || !Number.isFinite(meanMs)
-      ? { label: "Avg Timing", value: "--", cls: "text-[#64748B]" }
+      ? { label: "Avg Timing", value: "--", cls: "text-[#94A3B8]" }
       : Math.abs(meanMs) < 1
         ? { label: "Avg Timing", value: "On beat", cls: "text-[#34D399]" }
         : {
@@ -150,32 +136,32 @@ export function ChartResultsOverlay({
     {
       label: "Marvelous",
       count: counts.marvelous,
-      barColor: "bg-[#38BDF8]",
+      dotColor: "bg-[#38BDF8]",
       numColor: "text-[#38BDF8]",
     },
     {
       label: "Perfect",
       count: counts.perfect,
-      barColor: "bg-[#FACC15]",
+      dotColor: "bg-[#FACC15]",
       numColor: "text-[#FACC15]",
     },
     {
       label: "Great",
       count: counts.great,
-      barColor: "bg-[#10B981]",
+      dotColor: "bg-[#10B981]",
       numColor: "text-[#34D399]",
     },
     {
       label: "Good",
       count: counts.good,
-      barColor: "bg-[#60A5FA]",
+      dotColor: "bg-[#60A5FA]",
       numColor: "text-[#60A5FA]",
     },
     {
       label: "Miss",
       count: counts.miss,
-      barColor: "bg-[#FF3B5C]",
-      numColor: counts.miss > 0 ? "text-[#FF5C77]" : "text-[#64748B]",
+      dotColor: "bg-[#FF3B5C]",
+      numColor: counts.miss > 0 ? "text-[#FF5C77]" : "text-[#94A3B8]",
     },
   ] as const;
 
@@ -197,61 +183,119 @@ export function ChartResultsOverlay({
     !showDifficultyPicker && nextDifficulty && onSelectNextDifficulty,
   );
   const showNextTrack = Boolean(nextTrackTitle && onSelectNextTrack);
+  const showFullStageBar = Boolean(fullStage && onExit);
 
   return (
     <div
       role="region"
       aria-label="Chart completion results"
-      className="absolute inset-0 z-20 bg-[#06080C] flex items-center justify-center p-2.5 overflow-y-auto"
+      className="absolute inset-0 z-20 bg-[#06080C] flex flex-col overflow-hidden"
     >
-      <div className="my-auto w-full max-w-[432px] sm:max-w-[480px] rounded-2xl bg-gradient-to-b from-[#111726] to-[#0B0F19] border border-white/[0.12] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)] overflow-hidden">
-        {/* Grade-accented machined top hairline */}
+      {/* Quiet full-stage header (replaces busy 2-row live playback chrome) */}
+      {showFullStageBar && onExit && (
+        <header className="shrink-0 flex items-center justify-between gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pb-1">
+          <button
+            type="button"
+            onClick={onExit}
+            aria-label={exitLabel}
+            className="min-h-[44px] px-2.5 -ml-2 rounded-xl text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 text-sm font-medium cursor-pointer transition"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            <span>Back</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={onDownloadZip}
+            title="Export this song & chart folder (.zip) for StepMania"
+            className="min-h-[44px] px-3 -mr-1.5 rounded-xl text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>{downloading ? "Exporting…" : "Export"}</span>
+          </button>
+        </header>
+      )}
+
+      {/* Calm, frameless results body using whitespace + typography instead of nested boxes */}
+      <div
+        className={`flex-1 min-h-0 overflow-y-auto flex flex-col ${
+          fullStage
+            ? "pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1.25rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2"
+            : "px-4 py-3"
+        }`}
+      >
         <div
-          aria-hidden="true"
-          className={`h-[2px] w-full bg-gradient-to-r ${theme.topBar}`}
-        />
-
-        <div className="p-3 sm:py-2.5 sm:px-3.5 space-y-2.5 sm:space-y-2">
-          {/* Header: Status + Song + Difficulty | Circular Accuracy Ring & Grade */}
-          <div className="flex items-center justify-between gap-3">
+          className={`my-auto w-full mx-auto ${
+            fullStage
+              ? "max-w-[400px] sm:max-w-[432px] space-y-6"
+              : "max-w-[456px] space-y-3"
+          }`}
+        >
+          {/* Hero: Song Title + Quiet Difficulty Label | Circular Grade Dial */}
+          <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {clearBadge ? (
-                  <span
-                    className={`px-2 py-0.5 rounded-md border text-[11px] font-bold sc-mono tracking-wide leading-tight ${clearBadge.cls}`}
-                  >
-                    {clearBadge.label}
-                  </span>
-                ) : (
-                  <span className="text-xs font-semibold text-[#94A3B8]">
-                    Song Clear
-                  </span>
-                )}
-                {difficulty && (
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-tight ${DIFFICULTY_STYLES[difficulty].active}`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${DIFF_DOT_COLORS[difficulty]}`}
-                      aria-hidden="true"
-                    />
-                    <span>{difficulty}</span>
-                    {meter !== undefined && (
-                      <span className="sc-mono">Lv {meter}</span>
-                    )}
-                  </span>
-                )}
-              </div>
-
-              <h3 className="text-[15px] sm:text-base font-bold tracking-tight text-[#F8FAFC] truncate">
+              {clearBadge && (
+                <span
+                  className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold leading-tight ${clearBadge.cls}`}
+                >
+                  {clearBadge.label}
+                </span>
+              )}
+              <h3
+                className={`${
+                  fullStage ? "text-xl" : "text-base"
+                } font-bold tracking-tight text-[#F8FAFC] truncate`}
+              >
                 {title}
               </h3>
+              {difficulty && (
+                <div
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${DIFF_TEXT_COLORS[difficulty]}`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[difficulty]}`}
+                    aria-hidden="true"
+                  />
+                  <span>{difficulty}</span>
+                  {meter !== undefined && (
+                    <span className="sc-mono">Lv {meter}</span>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Machined Circular SVG Accuracy Dial + Grade */}
             <div
               role="img"
-              className="relative w-[60px] h-[60px] shrink-0 flex items-center justify-center"
+              className={`relative ${
+                fullStage ? "w-[68px] h-[68px]" : "w-[56px] h-[56px]"
+              } shrink-0 flex items-center justify-center`}
               aria-label={`Grade ${resultsSummary.grade}, ${clampedAcc.toFixed(1)} percent accuracy`}
             >
               <svg
@@ -263,9 +307,9 @@ export function ChartResultsOverlay({
                   cx="36"
                   cy="36"
                   r={ringRadius}
-                  fill="rgba(7, 10, 16, 0.72)"
-                  stroke="rgba(255, 255, 255, 0.09)"
-                  strokeWidth="5"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.1)"
+                  strokeWidth="4.5"
                 />
                 <circle
                   cx="36"
@@ -273,7 +317,7 @@ export function ChartResultsOverlay({
                   r={ringRadius}
                   fill="none"
                   stroke={theme.stroke}
-                  strokeWidth="5"
+                  strokeWidth="4.5"
                   strokeLinecap="round"
                   strokeDasharray={ringCircumference}
                   strokeDashoffset={ringOffset}
@@ -281,60 +325,78 @@ export function ChartResultsOverlay({
               </svg>
               <span
                 aria-hidden="true"
-                className={`absolute inset-0 flex items-center justify-center text-2xl sm:text-[26px] font-black sc-mono leading-none ${theme.text} ${theme.glow}`}
+                className={`absolute inset-0 flex items-center justify-center ${
+                  fullStage ? "text-[28px]" : "text-2xl"
+                } font-black sc-mono leading-none ${theme.text}`}
               >
                 {resultsSummary.grade}
               </span>
             </div>
           </div>
 
-          {/* 3-Column Headline Telemetry Strip */}
-          <div className="grid grid-cols-3 rounded-xl bg-[#080B13]/90 border border-white/[0.07] divide-x divide-white/[0.07]">
-            <div className="px-2.5 py-1.5 text-center">
-              <div className="text-[11px] font-medium text-[#94A3B8]">
-                Accuracy
-              </div>
-              <div className="text-base sm:text-lg font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight mt-0.5">
+          {/* Open 3-Column Headline Stats (no card box) */}
+          <div className="grid grid-cols-3 divide-x divide-white/[0.08]">
+            <div className="pr-2 min-[360px]:pr-3 min-w-0">
+              <div
+                className={`${
+                  fullStage
+                    ? "text-lg min-[360px]:text-2xl"
+                    : "text-base sm:text-lg"
+                } font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight whitespace-nowrap`}
+              >
                 {clampedAcc.toFixed(1)}%
               </div>
+              <div className="text-xs text-[#94A3B8] mt-0.5">Accuracy</div>
             </div>
-            <div className="px-2.5 py-1.5 text-center">
-              <div className="text-[11px] font-medium text-[#94A3B8]">
-                Max Combo
-              </div>
-              <div className="text-base sm:text-lg font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight mt-0.5">
+            <div className="px-2 min-[360px]:px-3 text-center min-w-0">
+              <div
+                className={`${
+                  fullStage
+                    ? "text-lg min-[360px]:text-2xl"
+                    : "text-base sm:text-lg"
+                } font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight whitespace-nowrap`}
+              >
                 {resultsSummary.maxCombo}
                 {resultsSummary.totalNotes > 0 && (
-                  <span className="text-[11px] font-medium text-[#64748B]">
+                  <span className="text-xs font-medium text-[#94A3B8]">
                     /{resultsSummary.totalNotes}
                   </span>
                 )}
               </div>
+              <div className="text-xs text-[#94A3B8] mt-0.5">Max Combo</div>
             </div>
-            <div className="px-2.5 py-1.5 text-center">
-              <div className="text-[11px] font-medium text-[#94A3B8]">
-                {timingReadout.label}
-              </div>
+            <div className="pl-2 min-[360px]:pl-3 text-right min-w-0">
               <div
-                className={`text-sm sm:text-base font-bold sc-mono tabular-nums leading-tight mt-1 ${timingReadout.cls}`}
+                className={`${
+                  fullStage
+                    ? "text-base min-[360px]:text-xl"
+                    : "text-sm sm:text-base"
+                } font-bold sc-mono tabular-nums leading-tight whitespace-nowrap ${timingReadout.cls}`}
               >
                 {timingReadout.value}
+              </div>
+              <div className="text-xs text-[#94A3B8] mt-0.5">
+                {timingReadout.label}
               </div>
             </div>
           </div>
 
-          {/* Stacked Proportional Judgment Distribution Bar + 2x3 Crisp Grid */}
-          <div className="space-y-1.5">
+          {/* Flat Borderless Judgment Breakdown + Quiet Early/Late Balance */}
+          <div
+            className={`border-t border-white/[0.08] ${
+              fullStage ? "pt-5 space-y-3.5" : "pt-2.5 space-y-2"
+            }`}
+          >
             {tapTotal > 0 && (
               <div
                 aria-hidden="true"
-                className="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden flex gap-[1px]"
+                className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden flex gap-[1px]"
               >
                 {judgmentRows.map((row) =>
                   row.count > 0 ? (
                     <div
                       key={row.label}
-                      className={`h-full ${row.barColor}`}
+                      className={`h-full ${row.dotColor}`}
                       style={{ width: `${(row.count / tapTotal) * 100}%` }}
                     />
                   ) : null,
@@ -342,44 +404,49 @@ export function ChartResultsOverlay({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-1.5 text-xs">
+            <div
+              className={`grid grid-cols-2 ${
+                fullStage
+                  ? "gap-x-4 min-[360px]:gap-x-7 gap-y-2 text-xs min-[360px]:text-[13px]"
+                  : "gap-x-5 sm:gap-x-6 gap-y-1 text-xs"
+              }`}
+            >
               {judgmentRows.map((row) => (
                 <div
                   key={row.label}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1"
+                  className="flex items-center justify-between gap-2"
                 >
-                  <span className="flex items-center gap-2 text-[#CBD5E1] font-medium">
+                  <span className="flex items-center gap-2 text-[#CBD5E1]">
                     <span
-                      className={`w-[3px] h-3.5 rounded-full shrink-0 ${row.barColor}`}
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.dotColor}`}
                       aria-hidden="true"
                     />
                     <span>{row.label}</span>
                   </span>
                   <span
-                    className={`sc-mono tabular-nums font-bold ${row.numColor}`}
+                    className={`sc-mono tabular-nums font-semibold ${row.numColor}`}
                   >
                     {row.count}
                   </span>
                 </div>
               ))}
 
-              {/* 6th Balanced Cell: Holds (when present) or Notes Hit */}
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1">
+              <div className="flex items-center justify-between gap-2">
                 {holdTotal > 0 ? (
                   <>
-                    <span className="flex items-center gap-2 text-[#CBD5E1] font-medium">
+                    <span className="flex items-center gap-2 text-[#CBD5E1]">
                       <span
-                        className="w-[3px] h-3.5 rounded-full shrink-0 bg-[#34D399]"
+                        className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#34D399]"
                         aria-hidden="true"
                       />
                       <span>Holds</span>
                     </span>
-                    <span className="sc-mono tabular-nums font-bold">
+                    <span className="sc-mono tabular-nums font-semibold whitespace-nowrap">
                       <span className="text-[#34D399]">
                         {resultsSummary.holdOkCount} OK
                       </span>
                       {resultsSummary.holdNgCount > 0 && (
-                        <span className="text-[#FF5C77] ml-1.5">
+                        <span className="text-[#FF5C77] ml-1">
                           {resultsSummary.holdNgCount} NG
                         </span>
                       )}
@@ -387,16 +454,16 @@ export function ChartResultsOverlay({
                   </>
                 ) : (
                   <>
-                    <span className="flex items-center gap-2 text-[#CBD5E1] font-medium">
+                    <span className="flex items-center gap-2 text-[#CBD5E1]">
                       <span
-                        className="w-[3px] h-3.5 rounded-full shrink-0 bg-[#94A3B8]"
+                        className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#94A3B8]"
                         aria-hidden="true"
                       />
                       <span>Notes Hit</span>
                     </span>
-                    <span className="sc-mono tabular-nums font-bold text-[#F8FAFC]">
+                    <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC]">
                       {hitsTotal}
-                      <span className="text-[#64748B] font-medium">
+                      <span className="text-[#94A3B8] font-normal">
                         /{tapTotal}
                       </span>
                     </span>
@@ -404,104 +471,75 @@ export function ChartResultsOverlay({
                 )}
               </div>
             </div>
+
+            {earlyLateTotal > 0 && (
+              <div className="pt-1 space-y-1.5">
+                <div className="flex items-center justify-between text-xs sc-mono tabular-nums">
+                  <span className="text-[#7DD3FC]">
+                    Early {resultsSummary.earlyCount}
+                  </span>
+                  <span className="text-[#FBBF24]">
+                    Late {resultsSummary.lateCount}
+                  </span>
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="relative h-[3px] w-full rounded-full bg-white/[0.08] overflow-hidden flex"
+                >
+                  <div
+                    className="h-full bg-[#38BDF8]"
+                    style={{ width: `${earlyPct}%` }}
+                  />
+                  <div
+                    className="h-full bg-[#F59E0B]"
+                    style={{ width: `${100 - earlyPct}%` }}
+                  />
+                  <div className="absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#06080C]" />
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Early / Late Visual Timing Balance */}
-          {earlyLateTotal > 0 && (
-            <div className="rounded-lg bg-[#080B13]/85 border border-white/[0.06] px-2.5 py-1 space-y-1">
-              <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums">
-                <span className="text-[#7DD3FC] font-semibold">
-                  Early {resultsSummary.earlyCount}
-                </span>
-                <span className="text-[#94A3B8] text-[10px]">
-                  Timing Balance
-                </span>
-                <span className="text-[#FBBF24] font-semibold">
-                  Late {resultsSummary.lateCount}
-                </span>
-              </div>
-              <div
+          {/* Actions: One Clear Primary CTA + Unboxed Difficulty Picker + Quiet Links */}
+          <div className={fullStage ? "space-y-4 pt-1" : "space-y-2.5 pt-0.5"}>
+            <button
+              type="button"
+              onClick={onPlayAgain}
+              className={`btn-accent w-full ${
+                fullStage ? "h-12 text-[15px]" : "h-10 sm:h-9 text-[13px]"
+              } rounded-xl font-semibold inline-flex items-center justify-center gap-2 cursor-pointer`}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
                 aria-hidden="true"
-                className="relative h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden flex"
               >
-                <div
-                  className="h-full bg-[#38BDF8]"
-                  style={{ width: `${earlyPct}%` }}
-                />
-                <div
-                  className="h-full bg-[#F59E0B]"
-                  style={{ width: `${100 - earlyPct}%` }}
-                />
-                <div className="absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#06080C]" />
-              </div>
-            </div>
-          )}
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+              </svg>
+              <span>Play Again</span>
+            </button>
 
-          {/* Primary Actions */}
-          <div className="space-y-1.5 pt-0.5">
-            <div className="grid grid-cols-2 gap-2 text-[13px]">
-              <button
-                type="button"
-                onClick={onPlayAgain}
-                className="btn-accent h-10 sm:h-9 rounded-xl font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="1 4 1 10 7 10" />
-                  <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-                </svg>
-                <span>Play Again</span>
-              </button>
-              <button
-                type="button"
-                disabled={downloading}
-                onClick={onDownloadZip}
-                title="Export this song & chart folder (.zip) for StepMania"
-                className="h-10 sm:h-9 rounded-xl sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                <span>{downloading ? "Exporting…" : "Export Chart"}</span>
-              </button>
-            </div>
-
-            {/* Try a new difficulty selector (always shown when song has multiple charts) */}
             {showDifficultyPicker && onSelectNextDifficulty && (
-              <div className="rounded-xl bg-[#080B13]/85 border border-white/[0.08] p-2.5 sm:p-2 space-y-2 sm:space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs font-semibold text-[#CBD5E1]">
-                  <span>Try a new difficulty</span>
+              <div className={fullStage ? "space-y-2.5" : "space-y-1.5"}>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[#94A3B8]">
+                  <span className="font-medium">Try a new difficulty</span>
                   {suggestedDifficulty && (
-                    <span className="text-xs text-[#94A3B8] font-normal">
-                      Suggested: {suggestedDifficulty.difficulty}
-                    </span>
+                    <span>Suggested: {suggestedDifficulty.difficulty}</span>
                   )}
                 </div>
                 <div
                   className={
                     otherDifficulties.length > 1
-                      ? "grid grid-cols-1 min-[360px]:grid-cols-2 gap-1.5"
+                      ? `grid grid-cols-1 min-[340px]:grid-cols-2 ${
+                          fullStage ? "gap-2" : "gap-1.5"
+                        }`
                       : "grid grid-cols-1 gap-1.5"
                   }
                 >
@@ -513,10 +551,14 @@ export function ChartResultsOverlay({
                         key={opt.difficulty}
                         type="button"
                         onClick={() => onSelectNextDifficulty(opt.difficulty)}
-                        className={`min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer transition ${
+                        className={`${
+                          fullStage
+                            ? "min-h-[44px] px-3"
+                            : "min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] px-2.5"
+                        } rounded-xl border text-xs font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer transition ${
                           isSuggested
                             ? DIFFICULTY_STYLES[opt.difficulty].active
-                            : "border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-[#E2E8F0]"
+                            : "border-white/[0.09] bg-transparent hover:bg-white/[0.05] hover:border-white/[0.18] text-[#CBD5E1] hover:text-[#F8FAFC]"
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
@@ -536,48 +578,78 @@ export function ChartResultsOverlay({
               </div>
             )}
 
-            {/* Smart Contextual Next Step */}
-            {(showNextDiff || showNextTrack) && (
-              <div
-                className={
-                  showNextDiff && showNextTrack
-                    ? "grid grid-cols-2 gap-2"
-                    : "flex"
+            {showNextDiff && nextDifficulty && onSelectNextDifficulty && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectNextDifficulty(nextDifficulty.difficulty)
                 }
+                className={`w-full ${
+                  fullStage
+                    ? "min-h-[44px]"
+                    : "min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px]"
+                } px-3 rounded-xl border border-white/[0.1] bg-transparent hover:bg-white/[0.05] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 truncate cursor-pointer transition`}
               >
-                {showNextDiff && nextDifficulty && onSelectNextDifficulty && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[nextDifficulty.difficulty]}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  Try {nextDifficulty.difficulty} Lv {nextDifficulty.meter}
+                </span>
+              </button>
+            )}
+
+            {/* Quiet borderless secondary links */}
+            {(!showFullStageBar || showNextTrack) && (
+              <div className="flex items-center justify-center gap-4 pt-0.5">
+                {!showFullStageBar && (
                   <button
                     type="button"
-                    onClick={() =>
-                      onSelectNextDifficulty(nextDifficulty.difficulty)
-                    }
-                    className="flex-1 min-w-0 h-9 sm:h-8 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 truncate cursor-pointer transition"
+                    disabled={downloading}
+                    onClick={onDownloadZip}
+                    title="Export this song & chart folder (.zip) for StepMania"
+                    className="min-h-[40px] sm:min-h-[32px] px-3 rounded-lg text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
                   >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[nextDifficulty.difficulty]}`}
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
                       aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      Try {nextDifficulty.difficulty} Lv {nextDifficulty.meter}
-                    </span>
+                    >
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span>{downloading ? "Exporting…" : "Export Chart"}</span>
                   </button>
                 )}
+
                 {showNextTrack && nextTrackTitle && onSelectNextTrack && (
                   <button
                     type="button"
                     onClick={onSelectNextTrack}
                     aria-label={`Next song: ${nextTrackTitle}`}
                     title={`Next song: ${nextTrackTitle}`}
-                    className="flex-1 min-w-0 h-9 sm:h-8 px-2.5 rounded-lg border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] hover:border-white/[0.2] text-xs font-semibold text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition"
+                    className={`${
+                      fullStage
+                        ? "min-h-[44px]"
+                        : "min-h-[44px] sm:min-h-[32px] [@media(pointer:coarse)]:min-h-[44px]"
+                    } px-3 rounded-lg text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition`}
                   >
                     <span>Next Song</span>
                     <svg
-                      width="12"
-                      height="12"
+                      width="13"
+                      height="13"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2.4"
+                      strokeWidth="2.2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       aria-hidden="true"

@@ -520,6 +520,9 @@ describe("Customer-facing website copy hygiene", () => {
     expect(previewerSrc).toMatch(
       /mode\s*===\s*"play"\s*&&\s*!resultsSummary\s*&&\s*\(\s*<ChartTouchPads\b/,
     );
+    expect(previewerSrc).toMatch(
+      /!\(resultsSummary\s*&&\s*mode\s*===\s*"play"\)\s*&&\s*\(\s*<MobilePlayTopBar\b/,
+    );
     expect(previewerSrc).toContain('"Preview song"');
     expect(previewerSrc).not.toContain("bg-[#0A1122]/95");
     expect(previewerSrc).not.toContain("Tap to play");

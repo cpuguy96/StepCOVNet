@@ -2585,32 +2585,34 @@ export default function ChartPreviewer({
       />
 
       {fullStageActive ? (
-        <MobilePlayTopBar
-          title={title}
-          tracks={tracks}
-          activeTrackId={activeTrackId}
-          onSelectTrack={onSelectTrack}
-          charts={simfile.charts}
-          activeDifficulty={activeChart?.difficulty}
-          speed={speed}
-          scrollDirection={scrollDirection}
-          isPlaying={isPlaying}
-          isMuted={isMuted}
-          volume={volume}
-          volumeAdjustable={volumeAdjustable}
-          currentTime={currentTime}
-          totalSec={totalSec}
-          progressFillRef={progressFillRef}
-          exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
-          onExit={exitFullStage}
-          onSelectDifficulty={handleSelectDifficulty}
-          onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-          onToggleScrollDirection={handleToggleScrollDirection}
-          onToggleMute={toggleMute}
-          onVolumeChange={handleVolumeChange}
-          onRestart={() => void startFromBeginning()}
-          onTogglePlayback={() => void togglePlayback()}
-        />
+        !(resultsSummary && mode === "play") && (
+          <MobilePlayTopBar
+            title={title}
+            tracks={tracks}
+            activeTrackId={activeTrackId}
+            onSelectTrack={onSelectTrack}
+            charts={simfile.charts}
+            activeDifficulty={activeChart?.difficulty}
+            speed={speed}
+            scrollDirection={scrollDirection}
+            isPlaying={isPlaying}
+            isMuted={isMuted}
+            volume={volume}
+            volumeAdjustable={volumeAdjustable}
+            currentTime={currentTime}
+            totalSec={totalSec}
+            progressFillRef={progressFillRef}
+            exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
+            onExit={exitFullStage}
+            onSelectDifficulty={handleSelectDifficulty}
+            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+            onToggleScrollDirection={handleToggleScrollDirection}
+            onToggleMute={toggleMute}
+            onVolumeChange={handleVolumeChange}
+            onRestart={() => void startFromBeginning()}
+            onTogglePlayback={() => void togglePlayback()}
+          />
+        )
       ) : (
         <ChartControlsBar
           charts={simfile.charts}
@@ -2929,12 +2931,15 @@ export default function ChartPreviewer({
             meter={activeChart?.meter}
             resultsSummary={resultsSummary}
             downloading={downloading}
+            fullStage={fullStageActive}
+            exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
             availableDifficulties={simfile.charts.map((c) => ({
               difficulty: c.difficulty,
               meter: c.meter,
             }))}
             nextDifficulty={nextHigherChart}
             nextTrackTitle={nextTrackOption?.title ?? null}
+            onExit={exitFullStage}
             onPlayAgain={() => void startFromBeginning()}
             onDownloadZip={handleDownloadZip}
             onSelectNextDifficulty={handleSelectDifficulty}
