@@ -582,7 +582,7 @@ def test_config_audit_model_builder_and_checkpoint_roundtrip(
 ) -> None:
     cfg_path = (
         _REPO_ROOT
-        / "configs/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_intro25_spdrop50_cascade_padexp_l4.json"
+        / "configs/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_intro25_spdrop50_holdact_kdv10_cascade_padexp_l4.json"
     )
     raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     exp = config.ItgptExperimentConfig.from_dict(raw_cfg)

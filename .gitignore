@@ -256,6 +256,7 @@ scripts/*
 !scripts/train_ddc_placement.py
 !scripts/eval_ddcl_placement.py
 !scripts/train_ddcl_placement.py
+!scripts/mine_bt_verifier_pairs.py
 !scripts/train_bt_verifier.py
 !scripts/train_kind_planner.py
 !scripts/eval_itgpt_placement.py
