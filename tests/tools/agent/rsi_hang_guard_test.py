@@ -694,3 +694,53 @@ def test_audit_regressions_quoted_still_running_timer_eviction_and_out_of_order_
         },
     ]
     assert rsi_hang_guard.find_unwatched_waits(cancelled_rows) == ([], [])
+
+
+def test_exempt_watch_run_perf_and_daemon_stay_exempt_on_still_running() -> None:
+    rows: list[dict[str, object]] = [
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {
+                    "id": "c-watch",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": '"python3 scripts/watch_run_perf.py logs/a.log"',
+                        "NotificationTimeoutSeconds": 300,
+                    },
+                },
+                {
+                    "id": "c-daemon",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": '"python3 -m tools.campaign.live_dashboard"',
+                        "IsDaemon": True,
+                    },
+                },
+            ],
+        },
+        {
+            "step_index": 2,
+            "type": "GENERIC",
+            "tool_call_id": "c-watch",
+            "content": "Tool is running as a background task with task id: conv/task-w",
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "tool_call_id": "c-daemon",
+            "content": "Tool is running as a background task with task id: conv/task-d",
+        },
+        {
+            "step_index": 4,
+            "type": "SYSTEM_MESSAGE",
+            "content": "sender=conv/task-w content=Background command is still running after 300s:",
+        },
+        {
+            "step_index": 5,
+            "type": "SYSTEM_MESSAGE",
+            "content": "sender=conv/task-d content=Background command is still running after 300s:",
+        },
+    ]
+    assert rsi_hang_guard.find_unwatched_waits(rows) == ([], [])

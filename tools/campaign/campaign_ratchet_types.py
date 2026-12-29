@@ -16,6 +16,7 @@ DEFAULT_NOISE_TOL = 0.001
 DEFAULT_E2E_ROOTS: tuple[str, ...] = ("experiments/e2e",)
 DEFAULT_COLAB_ROOTS: tuple[str, ...] = (
     "experiments/colab",
+    "runs",
     "models/onset",
     "models/selection",
     "models_wsl/ddc",

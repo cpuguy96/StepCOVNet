@@ -12,7 +12,7 @@ import re
 import sys
 from typing import Any
 
-from tools.agent import rsi_hang_guard, rsi_swarm_guard
+from tools.agent import rsi_burn_policy, rsi_hang_guard, rsi_swarm_guard
 from tools.agent import rsi_hook_helpers as _h
 from tools.ci import audit_commit_msg
 
@@ -281,6 +281,7 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     last_watch_step = int(conv_state.get("last_watch_step", -1))
     last_rewatch_step = int(conv_state.get("last_rewatch_step", -1))
     last_thrash_step = int(conv_state.get("last_audit_thrash_step", -1))
+    last_ctx_warn_step = int(conv_state.get("last_ctx_warn_step", -1))
 
     cur_cmd_map = _h.latest_tool_command_by_step(rows)
     cmd_map = _h.latest_tool_command_by_step(all_rows)
@@ -380,6 +381,13 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             "defects only, simplify/prune or use a standard tool, and converge now."
         )
         injected.append({"systemMessage": {"systemMessage": thrash_msg}})
+    ctx_alert = rsi_burn_policy.detect_context_budget_warning(
+        transcript_path, all_rows, last_warned_step=last_ctx_warn_step
+    )
+    if ctx_alert is not None:
+        ctx_step, ctx_msg = ctx_alert
+        updated_state["last_ctx_warn_step"] = ctx_step
+        injected.append({"systemMessage": {"systemMessage": ctx_msg}})
     if not injected:
         return {}
 

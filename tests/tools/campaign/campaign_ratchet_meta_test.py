@@ -151,7 +151,7 @@ class CampaignRatchetMetaTest(unittest.TestCase):
                 mi.max_train_log_age_hours,
                 mi.max_watcher_burn_share_pct,
             ),
-            (10, 4.0, 3.5),
+            (4, 4.0, 3.5),
         )
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,7 +21,7 @@ import pathlib
 import re
 from typing import Any
 
-from tools.agent import rsi_swarm_guard
+from tools.agent import rsi_burn_policy, rsi_swarm_guard
 
 DEFAULT_BRAIN_ROOT = pathlib.Path(
     os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
@@ -120,9 +120,11 @@ def _discover_swarm_cids(
     coordinator_id: str,
     since_dt: datetime.datetime,
 ) -> tuple[dict[str, str], set[str]]:
-    """Map conversationId -> roster name and identify already-killed worker CIDs."""
+    """Map conversationId -> roster name and identify killed/completed worker CIDs."""
     cid_map: dict[str, str] = {coordinator_id: "coordinator"}
+    swarm_added_cids: set[str] = set()
     killed_names: set[str] = set()
+    subagent_active: dict[str, bool] = {}
 
     for log_name in ("transcript.jsonl", "transcript_full.jsonl"):
         p = brain_root / coordinator_id / ".system_generated/logs" / log_name
@@ -135,23 +137,33 @@ def _discover_swarm_cids(
             except Exception:
                 continue
             for tc in obj.get("tool_calls") or []:
-                if isinstance(tc, dict) and tc.get("name") == "swarm":
-                    raw_args = tc.get("arguments") or {}
-                    if isinstance(raw_args, str):
-                        try:
-                            args: dict[str, Any] = json.loads(raw_args)
-                        except Exception:
-                            args = {}
-                    elif isinstance(raw_args, dict):
-                        args = raw_args
-                    else:
-                        args = {}
+                if not isinstance(tc, dict):
+                    continue
+                tname = tc.get("name")
+                args = rsi_burn_policy.extract_tool_args(tc)
+                if tname == "swarm":
                     if args.get("action") == "add" and args.get("name"):
                         pending_add_names.append(str(args["name"]))
                         killed_names.discard(str(args["name"]))
                     elif args.get("action") == "kill" and args.get("name"):
                         killed_names.add(str(args["name"]))
+                elif tname == "send_message":
+                    recip = rsi_burn_policy.unquote(args.get("Recipient"))
+                    if recip and recip in subagent_active:
+                        subagent_active[recip] = True
             content = str(obj.get("content") or "")
+            if obj.get("type") == "SYSTEM_MESSAGE":
+                m_sender = re.search(r"\bsender=([0-9a-f-]{36})\b", content)
+                if m_sender:
+                    subagent_active[m_sender.group(1)] = False
+            if (
+                "Created the following subagent" in content
+                and "conversationId" in content
+            ):
+                for sm in re.finditer(
+                    r'"conversationId"\s*:\s*"([0-9a-f-]{36})"', content
+                ):
+                    subagent_active.setdefault(sm.group(1), True)
             if '"status"' in content and '"killed"' in content:
                 for km in re.finditer(
                     r'"status"\s*:\s*"killed"[^}]*?"name"\s*:\s*"([^"]+)"'
@@ -166,12 +178,14 @@ def _discover_swarm_cids(
                     content,
                 ):
                     cid_map[mm.group(2)] = mm.group(1)
+                    swarm_added_cids.add(mm.group(2))
             if '"name"' in content and '"conversation_id"' in content:
                 for mm in re.finditer(
                     r'"name"\s*:\s*"([^"]+)"[^}]*?"conversation_id"\s*:\s*"([0-9a-f-]{36})"',
                     content,
                 ):
                     cid_map[mm.group(2)] = mm.group(1)
+                    swarm_added_cids.add(mm.group(2))
             for cid_m in re.finditer(
                 r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
                 content,
@@ -186,6 +200,7 @@ def _discover_swarm_cids(
                         or "member" in low
                     ):
                         cid_map[cid] = pending_add_names.pop(0)
+                        swarm_added_cids.add(cid)
 
     margin = since_dt - datetime.timedelta(minutes=5)
     for d in brain_root.iterdir():
@@ -219,7 +234,11 @@ def _discover_swarm_cids(
     killed_cids = {
         cid
         for cid, name in cid_map.items()
-        if cid != coordinator_id and name in killed_names
+        if cid != coordinator_id
+        and (
+            name in killed_names
+            or (cid not in swarm_added_cids and subagent_active.get(cid) is False)
+        )
     }
     return cid_map, killed_cids
 
@@ -230,17 +249,7 @@ def _eq(fi: int, cr: int, out: int) -> float:
 
 def _role_thresholds(name: str) -> tuple[int, int, str] | None:
     """Return ``(avg_ctx_limit, cold_miss_limit, action_hint)`` by swarm role."""
-    if name == "coordinator":
-        return None
-    if name.startswith("perf-watch") or name.startswith("monitor"):
-        return (90_000, 80_000, "rotate stateless watcher")
-    if name.startswith("lane-"):
-        return (120_000, 100_000, "rotate lane between runs")
-    if name.startswith("coder") or name.startswith("verifier"):
-        return (220_000, 150_000, "rotate after PR/audit completes")
-    if name.startswith("researcher") or name.startswith("analyst"):
-        return (250_000, 180_000, "rotate synthesis worker on topic switch")
-    return (150_000, 120_000, "rotate worker")
+    return rsi_burn_policy.role_thresholds(name)
 
 
 def _role_family(name: str) -> str:
@@ -308,10 +317,16 @@ def audit_window(
     warnings: list[str] = []
 
     for cid, name in sorted(cid_map.items(), key=lambda kv: kv[1]):
-        tp = brain_root / cid / ".system_generated/logs/transcript.jsonl"
+        tp_full = brain_root / cid / ".system_generated/logs/transcript_full.jsonl"
+        tp_compact = brain_root / cid / ".system_generated/logs/transcript.jsonl"
+        use_full = (
+            name.startswith("lane-") or name.startswith("coder-")
+        ) and tp_full.exists()
+        tp = tp_full if use_full else tp_compact
         if not tp.exists():
             continue
-        c = fi = cr = out = misses = max_single_fi = poll_calls = 0
+        c = fi = cr = out = misses = max_single_fi = 0
+        poll_tracker = rsi_burn_policy.PollingTracker()
         neon_fi = neon_cr = neon_out = 0
         last_model = "unknown"
         disallowed_models: set[str] = set()
@@ -340,11 +355,8 @@ def audit_window(
                 misses += 1
             if name.startswith("lane-") or name.startswith("coder-"):
                 for tc in o.get("tool_calls") or []:
-                    if isinstance(tc, dict) and tc.get("name") in (
-                        "schedule",
-                        "manage_task",
-                    ):
-                        poll_calls += 1
+                    if isinstance(tc, dict):
+                        poll_tracker.record(tc)
             fam, eff = rsi_swarm_guard.classify_swarm_model(m)
             if fam in {"carbon", "third_party"}:
                 disallowed_models.add(m)
@@ -381,7 +393,7 @@ def audit_window(
                 "avg_ctx": avg_ctx,
                 "max_single_fresh_in": max_single_fi,
                 "cold_misses_gt25k": misses,
-                "poll_calls": poll_calls,
+                "poll_calls": poll_tracker.poll_calls,
                 "eq_per_hr": round(eq_w * scale_to_hr),
                 "neon_eq_per_hr": round(neon_eq_w * scale_to_hr),
                 "last_model": last_model,
@@ -419,15 +431,16 @@ def audit_window(
             ctx_limit = cold_limit = 0
             hint = ""
         a["ctx_limit"] = ctx_limit if limits is not None else None
-        if a.get("killed"):
-            killed_by_family[_role_family(name)] += 1
-            continue
         if a.get("disallowed_models"):
             bad = ", ".join(a["disallowed_models"])
             warnings.append(
                 f"[BURN-WARN] {name} used disallowed model(s) [{bad}] "
                 "(violates Gemini Neon/Helium policy)"
             )
+        if a.get("killed"):
+            if not name.startswith("worker-"):
+                killed_by_family[_role_family(name)] += 1
+            continue
         if limits is not None:
             if a["avg_ctx"] > ctx_limit:
                 warnings.append(

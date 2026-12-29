@@ -10,8 +10,8 @@
   "gpu_util_ceiling_pct": 95.0,
   "gpu_util_step_pct": 3.0,
   "meta_invariants": {
-    "max_commits_ahead": 10,
-    "max_hours_since_push": 2.0,
+    "max_commits_ahead": 4,
+    "max_hours_since_push": 1.0,
     "max_ood_audit_age_hours": 4.0,
     "max_train_log_age_hours": 4.0,
     "max_watcher_burn_share_pct": 3.5,

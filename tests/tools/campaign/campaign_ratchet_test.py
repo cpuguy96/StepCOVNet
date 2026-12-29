@@ -465,6 +465,7 @@ class CampaignRatchetTest(unittest.TestCase):
             campaign_ratchet.DEFAULT_COLAB_ROOTS,
             (
                 "experiments/colab",
+                "runs",
                 "models/onset",
                 "models/selection",
                 "models_wsl/ddc",

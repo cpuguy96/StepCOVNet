@@ -160,6 +160,7 @@ def find_unwatched_waits(
     known_children: set[str] = set()
     pending_subagents: dict[str, int] = {}
     unwatched_tasks: dict[str, int] = {}
+    exempt_tasks: set[str] = set()
     active_timers: dict[str, tuple[int, str, int]] = {}
     pending_calls: list[tuple[str | None, int, str, dict[str, Any]]] = []
     call_by_id: dict[str, tuple[int, str, dict[str, Any]]] = {}
@@ -203,6 +204,7 @@ def find_unwatched_waits(
                     and (tid := _unquote(args_dict.get("TaskId")))
                 ):
                     unwatched_tasks.pop(tid, None)
+                    exempt_tasks.discard(tid)
                     active_timers.pop(tid, None)
 
         elif rtype == "GENERIC":
@@ -243,11 +245,9 @@ def find_unwatched_waits(
                 is_daemon = _parse_bool(call_args.get("IsDaemon"))
                 notif = _parse_int(call_args.get("NotificationTimeoutSeconds"))
                 cmd_str = _unquote(call_args.get("CommandLine"))
-                if (
-                    not is_daemon
-                    and (notif is None or notif <= 0)
-                    and _WATCH_CMD_HINT not in cmd_str
-                ):
+                if is_daemon or _WATCH_CMD_HINT in cmd_str:
+                    exempt_tasks.add(tid)
+                elif notif is None or notif <= 0:
                     unwatched_tasks[tid] = call_step
             elif call_name == "run_workflow":
                 unwatched_tasks[tid] = call_step
@@ -263,11 +263,13 @@ def find_unwatched_waits(
             if m_done is not None:
                 done_tid = m_done.group(1)
                 unwatched_tasks.pop(done_tid, None)
+                exempt_tasks.discard(done_tid)
                 active_timers.pop(done_tid, None)
             elif (
                 _STILL_RUNNING_RE.search(content)
                 and sender
                 and sender not in known_children
+                and sender not in exempt_tasks
             ):
                 unwatched_tasks[sender] = step_idx
             elif was_timer:
