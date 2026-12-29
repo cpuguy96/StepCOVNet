@@ -26,6 +26,108 @@ from stepcovnet.stage2.kind_planner import aug as kpa
 from stepcovnet.stage2.kind_planner import features as kpf
 
 DEFAULT_BASE_CONFIG = "configs/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleatoric_kd_jumpdrop_multigenre_l4.json"
+_LOW_VRAM_THRESHOLD_GIB = 10.0
+_LOW_VRAM_MAX_MICRO_BATCH_SIZE = 4
+
+
+@dataclasses.dataclass(frozen=True)
+class _BatchLossNorms:
+    """Effective-batch loss denominators for exact gradient accumulation parity."""
+
+    valid_count: float
+    kind_valid_count: float
+    chart_count: float
+    kind_weight_sum: float
+    valid_weight_sum: float
+
+
+def _resolve_grad_accum(
+    batch_size: int,
+    grad_accum: int,
+    device: torch.device,
+) -> tuple[int, int]:
+    """Return ``(resolved_grad_accum, micro_batch_size)`` with <=10 GiB VRAM cap."""
+    eff_bs = int(batch_size)
+    accum = int(grad_accum)
+    if eff_bs < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size!r}")
+    if accum < 1:
+        raise ValueError(f"grad_accum must be >= 1, got {grad_accum!r}")
+    micro_bs = math.ceil(eff_bs / accum)
+    if device.type == "cuda" and micro_bs > _LOW_VRAM_MAX_MICRO_BATCH_SIZE:
+        vram_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(
+            1024**3
+        )
+        if vram_gib <= _LOW_VRAM_THRESHOLD_GIB:
+            new_accum = math.ceil(eff_bs / _LOW_VRAM_MAX_MICRO_BATCH_SIZE)
+            new_micro_bs = math.ceil(eff_bs / new_accum)
+            print(
+                f"[stage2a] VRAM auto-cap: gpu_vram={vram_gib:.1f}GiB<="
+                f"{_LOW_VRAM_THRESHOLD_GIB:.1f}GiB, raising grad_accum "
+                f"{accum} -> {new_accum} (micro_bs={micro_bs} -> {new_micro_bs}, "
+                f"effective_bs={eff_bs})",
+                flush=True,
+            )
+            return new_accum, new_micro_bs
+    return accum, micro_bs
+
+
+def _prepare_batch_loss_norms(
+    batch: dict[str, torch.Tensor],
+    *,
+    stream_entry_jump_weight: float,
+    downbeat_jump_weight: float,
+) -> tuple[_BatchLossNorms, torch.Tensor | None]:
+    """Return effective-batch loss denominators and optional jump token weights."""
+    valid = batch["valid_mask"]
+    kind_valid = batch["kind"] >= 0
+    valid_count = max(float(valid.sum().item()), 1.0)
+    kind_valid_count = max(float(kind_valid.sum().item()), 1.0)
+    chart_count = max(float(valid.shape[0]), 1.0)
+    if float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0:
+        tok_w = kpa.compute_jump_context_weights(
+            batch["rhythm"],
+            batch["is_jump"],
+            stream_entry_jump_weight=stream_entry_jump_weight,
+            downbeat_jump_weight=downbeat_jump_weight,
+        )
+        kind_w_sum = max(
+            float((tok_w * kind_valid.to(dtype=torch.float32)).sum().item()), 1.0
+        )
+        valid_w_sum = max(
+            float((tok_w * valid.to(dtype=torch.float32)).sum().item()), 1.0
+        )
+        return (
+            _BatchLossNorms(
+                valid_count=valid_count,
+                kind_valid_count=kind_valid_count,
+                chart_count=chart_count,
+                kind_weight_sum=kind_w_sum,
+                valid_weight_sum=valid_w_sum,
+            ),
+            tok_w,
+        )
+    return (
+        _BatchLossNorms(
+            valid_count=valid_count,
+            kind_valid_count=kind_valid_count,
+            chart_count=chart_count,
+            kind_weight_sum=kind_valid_count,
+            valid_weight_sum=valid_count,
+        ),
+        None,
+    )
+
+
+def _weighted_masked_sum_norm(
+    values: torch.Tensor,
+    weights: torch.Tensor,
+    mask: torch.Tensor,
+    denom: float,
+) -> torch.Tensor:
+    m_f = mask.to(dtype=values.dtype)
+    w_m = weights.to(dtype=values.dtype) * m_f
+    return (values * w_m).sum() / denom
 
 
 def _snap_bucket(raw_max: int, max_len: int) -> int:
@@ -363,6 +465,8 @@ def _compute_chart_rate_loss(
     is_jmp: torch.Tensor,
     kind: torch.Tensor,
     valid: torch.Tensor,
+    *,
+    chart_count: float,
 ) -> torch.Tensor:
     v_f = valid.to(dtype=torch.float32)
     denom = v_f.sum(dim=1).clamp_min(1.0)
@@ -371,7 +475,9 @@ def _compute_chart_rate_loss(
     k_denom = kv_f.sum(dim=1).clamp_min(1.0)
     tgt_hs = ((kind == 2).to(dtype=torch.float32) * kv_f).sum(dim=1) / k_denom
     targets = torch.stack([tgt_jmp, tgt_hs], dim=1)
-    return fn.binary_cross_entropy_with_logits(chart_rate_logits.float(), targets)
+    return fn.binary_cross_entropy_with_logits(
+        chart_rate_logits.float(), targets, reduction="sum"
+    ) / (2.0 * chart_count)
 
 
 def _compute_batch_loss(
@@ -389,7 +495,18 @@ def _compute_batch_loss(
     chart_rate_weight: float = 0.0,
     stream_entry_jump_weight: float = 0.0,
     downbeat_jump_weight: float = 0.0,
+    loss_norms: _BatchLossNorms | None = None,
+    tok_w_override: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if loss_norms is None:
+        norms, tok_w_cpu = _prepare_batch_loss_norms(
+            batch,
+            stream_entry_jump_weight=stream_entry_jump_weight,
+            downbeat_jump_weight=downbeat_jump_weight,
+        )
+    else:
+        norms = loss_norms
+        tok_w_cpu = tok_w_override
     rhythm = batch["rhythm"].to(device, non_blocking=True)
     muq = batch["muq"].to(device, dtype=rhythm.dtype, non_blocking=True)
     stems = (
@@ -411,17 +528,9 @@ def _compute_batch_loss(
     hact = batch["hold_active"].to(device, non_blocking=True)
     is_jmp = batch["is_jump"].to(device, non_blocking=True)
     valid = batch["valid_mask"].to(device, non_blocking=True)
-    use_jmp_w = (
-        float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0
-    )
     tok_w = (
-        kpa.compute_jump_context_weights(
-            rhythm,
-            is_jmp,
-            stream_entry_jump_weight=stream_entry_jump_weight,
-            downbeat_jump_weight=downbeat_jump_weight,
-        )
-        if use_jmp_w
+        tok_w_cpu.to(device, dtype=torch.float32, non_blocking=True)
+        if tok_w_cpu is not None
         else None
     )
     kind_valid = kind >= 0
@@ -476,27 +585,53 @@ def _compute_batch_loss(
                     reduction="none",
                 ).reshape_as(kind)
                 ce = 0.5 * (
-                    kpa.weighted_masked_mean(ce1, tok_w, kind_valid)
-                    + kpa.weighted_masked_mean(ce2, tok_w, kind_valid)
+                    _weighted_masked_sum_norm(
+                        ce1, tok_w, kind_valid, norms.kind_weight_sum
+                    )
+                    + _weighted_masked_sum_norm(
+                        ce2, tok_w, kind_valid, norms.kind_weight_sum
+                    )
                 )
                 j_l1 = fn.binary_cross_entropy_with_logits(j1, is_jmp, reduction="none")
                 j_l2 = fn.binary_cross_entropy_with_logits(j2, is_jmp, reduction="none")
                 jmp_loss = 0.5 * (
-                    kpa.weighted_masked_mean(j_l1, tok_w, valid)
-                    + kpa.weighted_masked_mean(j_l2, tok_w, valid)
+                    _weighted_masked_sum_norm(
+                        j_l1, tok_w, valid, norms.valid_weight_sum
+                    )
+                    + _weighted_masked_sum_norm(
+                        j_l2, tok_w, valid, norms.valid_weight_sum
+                    )
                 )
             else:
-                ce = 0.5 * (
-                    fn.cross_entropy(
-                        k1.reshape(-1, 4), kind.reshape(-1), ignore_index=-100
+                ce = (
+                    0.5
+                    * (
+                        fn.cross_entropy(
+                            k1.reshape(-1, 4),
+                            kind.reshape(-1),
+                            ignore_index=-100,
+                            reduction="sum",
+                        )
+                        + fn.cross_entropy(
+                            k2.reshape(-1, 4),
+                            kind.reshape(-1),
+                            ignore_index=-100,
+                            reduction="sum",
+                        )
                     )
-                    + fn.cross_entropy(
-                        k2.reshape(-1, 4), kind.reshape(-1), ignore_index=-100
-                    )
+                    / norms.kind_valid_count
                 )
-                jmp_loss = 0.5 * (
-                    fn.binary_cross_entropy_with_logits(j1[valid], is_jmp[valid])
-                    + fn.binary_cross_entropy_with_logits(j2[valid], is_jmp[valid])
+                jmp_loss = (
+                    0.5
+                    * (
+                        fn.binary_cross_entropy_with_logits(
+                            j1[valid], is_jmp[valid], reduction="sum"
+                        )
+                        + fn.binary_cross_entropy_with_logits(
+                            j2[valid], is_jmp[valid], reduction="sum"
+                        )
+                    )
+                    / norms.valid_count
                 )
             lp1, lp2 = (
                 fn.log_softmax(k1.float(), dim=-1),
@@ -506,21 +641,33 @@ def _compute_batch_loss(
                 fn.kl_div(lp1, lp2.exp(), reduction="none").sum(dim=-1)
                 + fn.kl_div(lp2, lp1.exp(), reduction="none").sum(dim=-1)
             )
-            ha_loss = 0.5 * (
-                fn.binary_cross_entropy_with_logits(h1[valid], hact[valid])
-                + fn.binary_cross_entropy_with_logits(h2[valid], hact[valid])
+            ha_loss = (
+                0.5
+                * (
+                    fn.binary_cross_entropy_with_logits(
+                        h1[valid], hact[valid], reduction="sum"
+                    )
+                    + fn.binary_cross_entropy_with_logits(
+                        h2[valid], hact[valid], reduction="sum"
+                    )
+                )
+                / norms.valid_count
             )
             loss = (
                 ce
-                + rdrop_weight * kl[valid].mean()
+                + rdrop_weight * (kl[valid].sum() / norms.valid_count)
                 + hact_weight * ha_loss
                 + jump_weight * jmp_loss
             )
             if chart_rate_weight > 0.0 and "chart_rate_logits" in out2:
                 cr1, cr2 = out2["chart_rate_logits"].chunk(2, dim=0)
                 cr_loss = 0.5 * (
-                    _compute_chart_rate_loss(cr1, is_jmp, kind, valid)
-                    + _compute_chart_rate_loss(cr2, is_jmp, kind, valid)
+                    _compute_chart_rate_loss(
+                        cr1, is_jmp, kind, valid, chart_count=norms.chart_count
+                    )
+                    + _compute_chart_rate_loss(
+                        cr2, is_jmp, kind, valid, chart_count=norms.chart_count
+                    )
                 )
                 loss = loss + chart_rate_weight * cr_loss
         else:
@@ -546,27 +693,45 @@ def _compute_batch_loss(
                     ignore_index=-100,
                     reduction="none",
                 ).reshape_as(kind)
-                ce = kpa.weighted_masked_mean(ce_tok, tok_w, kind_valid)
+                ce = _weighted_masked_sum_norm(
+                    ce_tok, tok_w, kind_valid, norms.kind_weight_sum
+                )
                 j_tok = fn.binary_cross_entropy_with_logits(
                     out["is_jump_logits"], is_jmp, reduction="none"
                 )
-                jmp_loss = kpa.weighted_masked_mean(j_tok, tok_w, valid)
+                jmp_loss = _weighted_masked_sum_norm(
+                    j_tok, tok_w, valid, norms.valid_weight_sum
+                )
             else:
-                ce = fn.cross_entropy(
-                    out["kind_logits"].reshape(-1, 4),
-                    kind.reshape(-1),
-                    ignore_index=-100,
+                ce = (
+                    fn.cross_entropy(
+                        out["kind_logits"].reshape(-1, 4),
+                        kind.reshape(-1),
+                        ignore_index=-100,
+                        reduction="sum",
+                    )
+                    / norms.kind_valid_count
                 )
-                jmp_loss = fn.binary_cross_entropy_with_logits(
-                    out["is_jump_logits"][valid], is_jmp[valid]
+                jmp_loss = (
+                    fn.binary_cross_entropy_with_logits(
+                        out["is_jump_logits"][valid], is_jmp[valid], reduction="sum"
+                    )
+                    / norms.valid_count
                 )
-            ha_loss = fn.binary_cross_entropy_with_logits(
-                out["hold_active_logits"][valid], hact[valid]
+            ha_loss = (
+                fn.binary_cross_entropy_with_logits(
+                    out["hold_active_logits"][valid], hact[valid], reduction="sum"
+                )
+                / norms.valid_count
             )
             loss = ce + hact_weight * ha_loss + jump_weight * jmp_loss
             if chart_rate_weight > 0.0 and "chart_rate_logits" in out:
                 loss = loss + chart_rate_weight * _compute_chart_rate_loss(
-                    out["chart_rate_logits"], is_jmp, kind, valid
+                    out["chart_rate_logits"],
+                    is_jmp,
+                    kind,
+                    valid,
+                    chart_count=norms.chart_count,
                 )
     return loss, ce
 
@@ -637,6 +802,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--audio_dropout", type=float, default=0.25)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument(
+        "--grad_accum",
+        type=int,
+        default=1,
+        help="Microbatches per effective batch step (auto-raised on <=10 GiB CUDA).",
+    )
     parser.add_argument("--lr", type=float, default=4e-4)
     parser.add_argument("--weight_decay", type=float, default=0.02)
     parser.add_argument("--warmup_epochs", type=int, default=2)
@@ -688,6 +859,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         torch.backends.cudnn.allow_tf32 = True
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    grad_accum, micro_bs = _resolve_grad_accum(args.batch_size, args.grad_accum, device)
+    args.grad_accum = grad_accum
     cc_major = torch.cuda.get_device_capability(0)[0] if device.type == "cuda" else 0
     amp_dtype = (
         torch.bfloat16 if (device.type == "cuda" and cc_major >= 8) else torch.float16
@@ -822,6 +995,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         f"[perf-meta] stage=stage2a device={device.type} gpu_name={gpu_name} "
         f"amp={'bf16' if amp_dtype == torch.bfloat16 else 'fp16'} "
         f"compile={str(bool(args.compile)).lower()} batch_size={args.batch_size} "
+        f"grad_accum={grad_accum} micro_bs={micro_bs} "
         f"steps_per_epoch={steps_per_ep} params={n_params}",
         flush=True,
     )
@@ -884,22 +1058,42 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                     pg["lr"] = lr_now
 
                 optimizer.zero_grad(set_to_none=True)
-                loss, ce = _compute_batch_loss(
-                    train_step_model,
+                loss_norms, tok_w_all = _prepare_batch_loss_norms(
                     batch,
-                    device=device,
-                    use_stems48=bool(args.use_stems48),
-                    use_accomp_hpss48=use_hpss,
-                    use_spectral48_44k=use_spec,
-                    amp_dtype=amp_dtype,
-                    rdrop_weight=float(args.rdrop_weight),
-                    hact_weight=float(args.hact_weight),
-                    jump_weight=float(args.jump_weight),
-                    chart_rate_weight=float(args.chart_rate_weight),
                     stream_entry_jump_weight=float(args.stream_entry_jump_weight),
                     downbeat_jump_weight=float(args.downbeat_jump_weight),
                 )
-                scaler.scale(loss).backward()
+                bsz_now = int(batch["valid_mask"].shape[0])
+                batch_ce = torch.zeros((), device=device, dtype=torch.float32)
+                for m_start in range(0, bsz_now, micro_bs):
+                    m_end = min(m_start + micro_bs, bsz_now)
+                    micro_batch = (
+                        batch
+                        if (m_start == 0 and m_end == bsz_now)
+                        else {k: v[m_start:m_end] for k, v in batch.items()}
+                    )
+                    micro_tok_w = (
+                        tok_w_all[m_start:m_end] if tok_w_all is not None else None
+                    )
+                    loss, ce = _compute_batch_loss(
+                        train_step_model,
+                        micro_batch,
+                        device=device,
+                        use_stems48=bool(args.use_stems48),
+                        use_accomp_hpss48=use_hpss,
+                        use_spectral48_44k=use_spec,
+                        amp_dtype=amp_dtype,
+                        rdrop_weight=float(args.rdrop_weight),
+                        hact_weight=float(args.hact_weight),
+                        jump_weight=float(args.jump_weight),
+                        chart_rate_weight=float(args.chart_rate_weight),
+                        stream_entry_jump_weight=float(args.stream_entry_jump_weight),
+                        downbeat_jump_weight=float(args.downbeat_jump_weight),
+                        loss_norms=loss_norms,
+                        tok_w_override=micro_tok_w,
+                    )
+                    scaler.scale(loss).backward()
+                    batch_ce.add_(ce.detach())
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 scaler.step(optimizer)
@@ -910,7 +1104,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                         ema_model.parameters(), model.parameters(), strict=True
                     ):
                         p_ema.mul_(0.992).add_(p_cur, alpha=0.008)
-                loss_sum_t.add_(ce.detach())
+                loss_sum_t.add_(batch_ce)
                 n_batches += 1
 
         if device.type == "cuda":

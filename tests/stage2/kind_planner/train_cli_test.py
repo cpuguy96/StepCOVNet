@@ -9,6 +9,7 @@ import torch
 
 from stepcovnet.stage2 import config as s2_cfg
 from stepcovnet.stage2 import constants
+from stepcovnet.stage2 import kind_planner as kp
 from stepcovnet.stage2.datasets import loader as s2_loader
 from stepcovnet.stage2.kind_planner import features as kpf
 from stepcovnet.stage2.kind_planner import train_cli as kind_planner_train_cli
@@ -696,3 +697,346 @@ def test_kind_planner_train_cli_aux_slot48_and_validation_branches(
                 ]
             )
         assert rc == 0
+
+
+def test_resolve_grad_accum_and_vram_autocap(capsys: object) -> None:
+    import types
+
+    import pytest
+
+    with pytest.raises(ValueError, match="batch_size"):
+        kind_planner_train_cli._resolve_grad_accum(0, 1, torch.device("cpu"))
+    with pytest.raises(ValueError, match="grad_accum"):
+        kind_planner_train_cli._resolve_grad_accum(8, 0, torch.device("cpu"))
+
+    assert kind_planner_train_cli._resolve_grad_accum(16, 1, torch.device("cpu")) == (
+        1,
+        16,
+    )
+    assert kind_planner_train_cli._resolve_grad_accum(
+        4, 1, torch.device("cuda", 0)
+    ) == (
+        1,
+        4,
+    )
+
+    props_8g = types.SimpleNamespace(total_memory=8 * (1024**3))
+    props_24g = types.SimpleNamespace(total_memory=24 * (1024**3))
+    with mock.patch.object(
+        torch.cuda, "get_device_properties", return_value=props_8g, autospec=True
+    ):
+        assert kind_planner_train_cli._resolve_grad_accum(
+            16, 1, torch.device("cuda", 0)
+        ) == (4, 4)
+        assert kind_planner_train_cli._resolve_grad_accum(
+            10, 1, torch.device("cuda", 0)
+        ) == (3, 4)
+    out = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "VRAM auto-cap" in out
+    assert "grad_accum 1 -> 4" in out
+    assert "effective_bs=16" in out
+
+    with mock.patch.object(
+        torch.cuda, "get_device_properties", return_value=props_24g, autospec=True
+    ):
+        assert kind_planner_train_cli._resolve_grad_accum(
+            16, 1, torch.device("cuda", 0)
+        ) == (1, 16)
+
+
+def test_grad_accum_exact_math_parity_and_cli(tmp_path: pathlib.Path) -> None:
+    import types
+
+    torch.manual_seed(0)
+    rng = np.random.default_rng(7)
+    bsz, t_pad = 5, 10
+    lengths = [10, 7, 5, 8, 4]
+    valid = torch.zeros((bsz, t_pad), dtype=torch.bool)
+    kind = torch.full((bsz, t_pad), -100, dtype=torch.int64)
+    hact = torch.zeros((bsz, t_pad), dtype=torch.float32)
+    is_jmp = torch.zeros((bsz, t_pad), dtype=torch.float32)
+    for i, ln in enumerate(lengths):
+        valid[i, :ln] = True
+        kind[i, :ln] = torch.from_numpy(rng.integers(0, 4, size=ln, dtype=np.int64))
+        hact[i, :ln] = torch.from_numpy((rng.random(ln) > 0.7).astype(np.float32))
+        is_jmp[i, :ln] = torch.from_numpy((rng.random(ln) > 0.6).astype(np.float32))
+    rhythm = torch.from_numpy(
+        rng.normal(size=(bsz, t_pad, kpf.RHYTHM_FEATURE_DIM)).astype(np.float32)
+    )
+    rhythm[:, :, 4] = 0.5
+    rhythm[:, :, 5] = 0.05
+    rhythm[:, :, 10] = 0.95
+    muq = torch.from_numpy(
+        rng.normal(size=(bsz, t_pad, kpf.MUQ_POOLED_DIM)).astype(np.float32)
+    )
+    batch = {
+        "rhythm": rhythm,
+        "muq": muq,
+        "kind": kind,
+        "hold_active": hact,
+        "is_jump": is_jmp,
+        "valid_mask": valid,
+    }
+    cfg = kp.KindPlannerConfig(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        dropout=0.0,
+        audio_dropout=0.0,
+        use_stems48=False,
+        use_chart_rate_head=True,
+    )
+    dev = torch.device("cpu")
+    for rdrop_w, se_w, db_w in ((0.0, 0.0, 0.0), (0.3, 0.5, 0.5)):
+        model_full = kp.BidirectionalNoteKindPlanner(cfg).to(dev)
+        model_acc = kp.BidirectionalNoteKindPlanner(cfg).to(dev)
+        model_acc.load_state_dict(model_full.state_dict())
+        model_full.train()
+        model_acc.train()
+
+        full_loss, full_ce = kind_planner_train_cli._compute_batch_loss(
+            model_full,
+            batch,
+            device=dev,
+            use_stems48=False,
+            amp_dtype=torch.float32,
+            rdrop_weight=rdrop_w,
+            hact_weight=0.4,
+            jump_weight=0.2,
+            chart_rate_weight=0.3,
+            stream_entry_jump_weight=se_w,
+            downbeat_jump_weight=db_w,
+        )
+        full_loss.backward()
+
+        norms, tok_w_all = kind_planner_train_cli._prepare_batch_loss_norms(
+            batch,
+            stream_entry_jump_weight=se_w,
+            downbeat_jump_weight=db_w,
+        )
+        acc_loss_val = 0.0
+        acc_ce_val = 0.0
+        for s, e in ((0, 2), (2, 4), (4, 5)):
+            mb = {k: v[s:e] for k, v in batch.items()}
+            mtw = tok_w_all[s:e] if tok_w_all is not None else None
+            ml, mc = kind_planner_train_cli._compute_batch_loss(
+                model_acc,
+                mb,
+                device=dev,
+                use_stems48=False,
+                amp_dtype=torch.float32,
+                rdrop_weight=rdrop_w,
+                hact_weight=0.4,
+                jump_weight=0.2,
+                chart_rate_weight=0.3,
+                stream_entry_jump_weight=se_w,
+                downbeat_jump_weight=db_w,
+                loss_norms=norms,
+                tok_w_override=mtw,
+            )
+            ml.backward()
+            acc_loss_val += float(ml.item())
+            acc_ce_val += float(mc.item())
+
+        assert abs(acc_loss_val - float(full_loss.item())) < 1e-5
+        assert abs(acc_ce_val - float(full_ce.item())) < 1e-5
+        for (name, p_full), (_, p_acc) in zip(
+            model_full.named_parameters(), model_acc.named_parameters(), strict=True
+        ):
+            assert p_full.grad is not None and p_acc.grad is not None, name
+            torch.testing.assert_close(p_acc.grad, p_full.grad, atol=1e-5, rtol=1e-5)
+
+    # CLI end-to-end: explicit --grad_accum 2 with jump weights (slices both batch and tok_w).
+    exp = s2_cfg.SelectionExperimentConfig(
+        dataset=s2_cfg.SelectionDatasetConfig(
+            training_index_path="data/final_data/training_index.json",
+            data_root="data/final_data",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=s2_cfg.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+        run=s2_cfg.SelectionRunConfig(),
+    )
+    base_cfg = tmp_path / "base_ga.json"
+    base_cfg.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+    pool4 = _write_tiny_pool(tmp_path / "pool4", n_charts=4, length=8)
+    out_ga = tmp_path / "out_ga"
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool4, autospec=True
+        ),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(out_ga),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "1",
+                "--batch_size",
+                "4",
+                "--grad_accum",
+                "2",
+                "--stream_entry_jump_weight",
+                "0.5",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc == 0
+    saved_cfg = json.loads((out_ga / "config.json").read_text(encoding="utf-8"))
+    assert saved_cfg["args"]["grad_accum"] == 2
+
+    # CLI end-to-end: 8 GiB CUDA auto-raises grad_accum 1 -> 4 for batch_size=16.
+    out_cap = tmp_path / "out_cap"
+    orig_device = torch.device
+    orig_to_m = torch.nn.Module.to
+    orig_to_t = torch.Tensor.to
+    orig_zeros = torch.zeros
+    orig_eval_pool = kind_planner_train_cli.evaluate_pool
+    orig_load = torch.load
+    orig_matmul_tf32 = getattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    orig_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    props_8g = types.SimpleNamespace(total_memory=8 * (1024**3))
+
+    def _cpu_m_to(self_m: torch.nn.Module, *a: object, **kw: object) -> torch.nn.Module:
+        na = tuple(
+            orig_device("cpu")
+            if isinstance(x, torch.device) and x.type == "cuda"
+            else x
+            for x in a
+        )
+        nkw = {
+            k: (
+                orig_device("cpu")
+                if isinstance(v, torch.device) and v.type == "cuda"
+                else v
+            )
+            for k, v in kw.items()
+        }
+        return orig_to_m(self_m, *na, **nkw)  # type: ignore[arg-type]
+
+    def _cpu_t_to(self_t: torch.Tensor, *a: object, **kw: object) -> torch.Tensor:
+        na = tuple(
+            orig_device("cpu")
+            if isinstance(x, torch.device) and x.type == "cuda"
+            else x
+            for x in a
+        )
+        nkw = {
+            k: (
+                orig_device("cpu")
+                if isinstance(v, torch.device) and v.type == "cuda"
+                else v
+            )
+            for k, v in kw.items()
+        }
+        return orig_to_t(self_t, *na, **nkw)  # type: ignore[arg-type]
+
+    def _cpu_zeros(*a: object, **kw: object) -> torch.Tensor:
+        dev_arg = kw.get("device")
+        if isinstance(dev_arg, torch.device) and dev_arg.type == "cuda":
+            kw["device"] = orig_device("cpu")
+        return orig_zeros(*a, **kw)  # type: ignore[arg-type]
+
+    def _cpu_eval(*a: object, **kw: object) -> dict[str, dict[str, float]]:
+        kw["device"] = orig_device("cpu")
+        return orig_eval_pool(*a, **kw)  # type: ignore[arg-type]
+
+    try:
+        with (
+            mock.patch.object(
+                s2_loader, "load_selection_split", return_value=[], autospec=True
+            ),
+            mock.patch.object(
+                kpf, "build_or_load_chart_pool", return_value=pool4, autospec=True
+            ),
+            mock.patch.object(
+                kind_planner_train_cli,
+                "evaluate_pool",
+                side_effect=_cpu_eval,
+                autospec=True,
+            ),
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(torch.cuda, "manual_seed_all", autospec=True),
+            mock.patch.object(
+                torch.cuda, "get_device_capability", return_value=(8, 0), autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "get_device_name", return_value="RTX_2080", autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "get_device_properties",
+                return_value=props_8g,
+                autospec=True,
+            ),
+            mock.patch.object(
+                torch.cuda, "is_bf16_supported", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch,
+                "load",
+                side_effect=lambda f, **kw: orig_load(
+                    f, **{**kw, "map_location": "cpu"}
+                ),
+                autospec=True,
+            ),
+            mock.patch.object(torch.cuda, "synchronize", autospec=True),
+            mock.patch.object(
+                torch.accelerator,
+                "current_accelerator",
+                return_value=None,
+                autospec=True,
+            ),
+            mock.patch.object(torch.nn.Module, "to", new=_cpu_m_to),
+            mock.patch.object(torch.Tensor, "to", new=_cpu_t_to),
+            mock.patch.object(torch, "zeros", new=_cpu_zeros),
+            mock.patch.object(torch.Tensor, "pin_memory", new=lambda self_t: self_t),
+        ):
+            rc_cap = kind_planner_train_cli.main(
+                [
+                    "--base_config",
+                    str(base_cfg),
+                    "--output_dir",
+                    str(out_cap),
+                    "--d_model",
+                    "16",
+                    "--n_heads",
+                    "4",
+                    "--n_layers",
+                    "1",
+                    "--epochs",
+                    "1",
+                    "--batch_size",
+                    "16",
+                    "--grad_accum",
+                    "1",
+                    "--rdrop_weight",
+                    "0.0",
+                    "--device",
+                    "cuda",
+                ]
+            )
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = orig_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = orig_cudnn_tf32
+    assert rc_cap == 0
+    cap_cfg = json.loads((out_cap / "config.json").read_text(encoding="utf-8"))
+    assert cap_cfg["args"]["grad_accum"] == 4
