@@ -14,11 +14,13 @@ import pathlib
 import time
 
 from tools.agent import rsi_hook
+from tools.ci import audit_train_log_perf
 
 _COMPLETION_MARKERS = (
     "Remote training completed with exit code 0.",
     "Saved locally:",
 )
+_VAL_LINE_HINTS = ("ema_val_loss=", "val_loss=", "val_nll=", "OOF NLL=")
 
 
 def scan_chunk(chunk: str) -> tuple[list[str], list[str], bool]:
@@ -50,11 +52,14 @@ def watch_log(
     deadline = now0 + max(0.1, float(max_seconds))
     last_activity = now0
     offset = 0
+    history_text = ""
     if not from_start and log_path.is_file():
         try:
             offset = log_path.stat().st_size
+            history_text = log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             offset = 0
+            history_text = ""
 
     while True:
         grew = False
@@ -63,6 +68,7 @@ def watch_log(
                 size = log_path.stat().st_size
                 if size < offset:
                     offset = 0
+                    history_text = ""
                 if size > offset:
                     grew = True
                     last_activity = time.monotonic()
@@ -71,6 +77,7 @@ def watch_log(
                         raw = fh.read(size - offset)
                     offset = size
                     chunk = raw.decode("utf-8", errors="replace")
+                    history_text += chunk
                     hits, lines, is_complete = scan_chunk(chunk)
                     if hits:
                         total_lines = len(lines)
@@ -105,6 +112,23 @@ def watch_log(
                                 flush=True,
                             )
                         return 1
+                    if is_complete or any(h in chunk for h in _VAL_LINE_HINTS):
+                        ot = audit_train_log_perf.detect_overtrain_in_text(
+                            history_text,
+                            include_post_run=True if is_complete else None,
+                        )
+                        if ot["detected"]:
+                            print(
+                                f"[watch-run-perf] ANOMALY (OVERTRAIN_WARN) in {log_path}:",
+                                flush=True,
+                            )
+                            print(f"  {ot['message']}", flush=True)
+                            print(
+                                "[watch-run-perf] Abort or early-stop to avoid wasting "
+                                "compute on an overtraining tail.",
+                                flush=True,
+                            )
+                            return 1
                     if is_complete:
                         print(
                             f"[watch-run-perf] Clean completion detected in {log_path}.",

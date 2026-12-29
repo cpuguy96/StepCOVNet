@@ -62,6 +62,7 @@ AUX_CACHE_MISS_MAX_S = 600.0
 
 _ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
     ("PERF_WARNING", r"\[PERF WARNING\]", 0),
+    ("OVERTRAIN_WARN", r"\[OVERTRAIN-WARN\]", 0),
     (
         "SLOW_CI_OR_TEST_BUDGET",
         r"\[WARN\]\s+(?:slow CI (?:run|job)|Unit tests took\b)",

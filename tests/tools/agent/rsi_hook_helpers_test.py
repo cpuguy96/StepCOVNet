@@ -146,6 +146,9 @@ def test_turn_helpers_anomaly_detection_and_audit_status() -> None:
     assert "OOM_OR_SIGKILL" in rh.detect_anomalies_in_text(
         "Command exited with code 137.", command_hint="pytest"
     )
+    assert "OVERTRAIN_WARN" in rh.detect_anomalies_in_text(
+        "[OVERTRAIN-WARN] live divergence: val_nll peaked at ep 6/20"
+    )
     assert "OOM_OR_SIGKILL" in rh.detect_anomalies_in_text(
         "Tool is running as a background task\nLog output:\nOut of memory"
     )
@@ -246,3 +249,43 @@ def test_turn_helpers_anomaly_detection_and_audit_status() -> None:
             rh.pathlib.Path, "open", side_effect=OSError("boom"), autospec=True
         ):
             assert rh.check_blind_audit_status(str(tp)) == (True, None, "")
+
+
+def test_rsi_hook_long_train_hints_include_stage2a(tmp_path: pathlib.Path) -> None:
+    from tools.agent import rsi_hook
+
+    tp = tmp_path / "t.jsonl"
+    rows = [
+        {"type": "USER_INPUT", "content": "launch stage2a"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "step_index": 1,
+            "tool_calls": [
+                {
+                    "name": "run_command",
+                    "id": "c1",
+                    "args": {"CommandLine": "python scripts/train_kind_planner.py"},
+                }
+            ],
+        },
+        {
+            "type": "GENERIC",
+            "step_index": 2,
+            "tool_call_id": "c1",
+            "content": (
+                "Tool is running as a background task with task id: t1\n"
+                "Task logs are available at: file:///tmp/s2a.log"
+            ),
+        },
+    ]
+    tp.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    res = rsi_hook.handle_pre_invocation(
+        {
+            "transcriptPath": str(tp),
+            "conversationId": "c_s2a",
+            "artifactDirectoryPath": str(tmp_path),
+        }
+    )
+    assert any(
+        "RSI-HOOK:WATCH-TRAINING" in str(step) for step in res.get("injectSteps", [])
+    )

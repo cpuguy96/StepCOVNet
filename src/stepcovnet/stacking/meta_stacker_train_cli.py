@@ -227,6 +227,28 @@ def build_parser() -> argparse.ArgumentParser:
         default="nll",
         help="OOF epoch selection objective.",
     )
+    parser.add_argument(
+        "--early_stopping_patience",
+        "--early_stop_patience",
+        dest="early_stopping_patience",
+        type=int,
+        default=0,
+        help="Stop CV fold training after N epochs without val NLL improvement (0 disables).",
+    )
+    parser.add_argument(
+        "--early_stopping_min_delta",
+        "--early_stop_min_delta",
+        dest="early_stopping_min_delta",
+        type=float,
+        default=5e-4,
+        help="Minimum val NLL drop required to reset early-stopping patience.",
+    )
+    parser.add_argument(
+        "--early_stopping_min_epochs",
+        type=int,
+        default=0,
+        help="Minimum completed epochs before CV fold early stopping may trigger (0 disables).",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="auto")
     return parser
@@ -427,15 +449,23 @@ def main(argv: list[str] | None = None) -> int:
             rollout_chart_frac=float(args.rollout_chart_frac),
             rollout_stochastic=bool(args.rollout_stochastic),
             stage1_jitter_cfg=stage1_jitter_cfg,
+            early_stopping_patience=int(args.early_stopping_patience),
+            early_stopping_min_delta=float(args.early_stopping_min_delta),
+            early_stopping_min_epochs=int(args.early_stopping_min_epochs),
         )
         for ep_i, ep_va in enumerate(ep_va_list):
             for local_i, it in enumerate(va_items):
                 oof_by_epoch[ep_i][it["chart_idx"]] = ep_va[local_i]
 
+    complete_epochs = 0
+    for ep_i in range(int(args.epochs)):
+        if any(arr is None for arr in oof_by_epoch[ep_i]):
+            break
+        complete_epochs = ep_i + 1
     best_ep = 1
     best_score = float("inf")
     best_metrics: dict[str, float] = {}
-    for ep_i in range(int(args.epochs)):
+    for ep_i in range(complete_epochs):
         ep_arr = np.concatenate(
             [arr for arr in oof_by_epoch[ep_i] if arr is not None], axis=0
         )
@@ -452,7 +482,7 @@ def main(argv: list[str] | None = None) -> int:
             best_score = score
             best_ep = ep_i + 1
             best_metrics = m
-        if (ep_i + 1) in (1, 5, 10, 15, 20, args.epochs) or (ep_i + 1) == best_ep:
+        if (ep_i + 1) in (1, 5, 10, 15, 20, complete_epochs) or (ep_i + 1) == best_ep:
             print(
                 f"  epoch {ep_i + 1:2d}/{args.epochs}: OOF NLL={m['nll']:.6f} "
                 f"Top1={m['top1_acc']:.6f} KindAcc={m['kind_acc']:.6f} "
@@ -539,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
                 "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
                 "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
                 "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
+                "early_stopping_patience": int(args.early_stopping_patience),
+                "early_stopping_min_delta": float(args.early_stopping_min_delta),
+                "early_stopping_min_epochs": int(args.early_stopping_min_epochs),
                 "checkpoint": str(saved_path),
             },
             indent=2,

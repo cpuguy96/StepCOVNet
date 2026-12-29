@@ -819,6 +819,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lr", type=float, default=4e-4)
     parser.add_argument("--weight_decay", type=float, default=0.02)
     parser.add_argument("--warmup_epochs", type=int, default=2)
+    parser.add_argument(
+        "--early_stopping_patience",
+        "--early_stop_patience",
+        dest="early_stopping_patience",
+        type=int,
+        default=0,
+        help="Stop after N post-warmup epochs without val_nll improvement (0 disables).",
+    )
+    parser.add_argument(
+        "--early_stopping_min_delta",
+        "--early_stop_min_delta",
+        dest="early_stopping_min_delta",
+        type=float,
+        default=5e-4,
+        help="Minimum val_nll drop required to reset early-stopping patience.",
+    )
+    parser.add_argument(
+        "--early_stopping_min_epochs",
+        type=int,
+        default=0,
+        help="Minimum completed epochs before early stopping may trigger (0 disables).",
+    )
     parser.add_argument("--rdrop_weight", type=float, default=0.3)
     parser.add_argument("--hact_weight", type=float, default=0.4)
     parser.add_argument("--jump_weight", type=float, default=0.2)
@@ -842,9 +864,15 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         if "dataset" in cfg_blob and "model" in cfg_blob:
             args.base_config = args.config
         else:
+            key_aliases = {
+                "early_stop_patience": "early_stopping_patience",
+                "early_stop_min_delta": "early_stopping_min_delta",
+            }
             for k, v in cfg_blob.items():
-                if hasattr(args, k):
-                    setattr(args, k, v)
+                key_s = str(k)
+                target_k = key_aliases.get(key_s, key_s)
+                if hasattr(args, target_k):
+                    setattr(args, target_k, v)
     kpa.validate_s2a_aug_params(
         s1_grid_drop_prob=float(args.s1_grid_drop_prob),
         s1_grid_insert_prob=float(args.s1_grid_insert_prob),
@@ -856,6 +884,24 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     if not math.isfinite(chart_rate_w) or chart_rate_w < 0.0:
         raise ValueError(
             f"chart_rate_weight must be finite and >= 0.0, got {args.chart_rate_weight!r}"
+        )
+    early_stop_patience = int(args.early_stopping_patience)
+    if early_stop_patience < 0:
+        raise ValueError(
+            "early_stopping_patience must be >= 0, "
+            f"got {args.early_stopping_patience!r}"
+        )
+    early_stop_min_delta = float(args.early_stopping_min_delta)
+    if not math.isfinite(early_stop_min_delta) or early_stop_min_delta < 0.0:
+        raise ValueError(
+            "early_stopping_min_delta must be finite and >= 0.0, "
+            f"got {args.early_stopping_min_delta!r}"
+        )
+    early_stop_min_epochs = int(args.early_stopping_min_epochs)
+    if early_stop_min_epochs < 0:
+        raise ValueError(
+            "early_stopping_min_epochs must be >= 0, "
+            f"got {args.early_stopping_min_epochs!r}"
         )
 
     random.seed(args.seed)
@@ -1002,7 +1048,12 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     warmup_steps = steps_per_ep * args.warmup_epochs
     global_step = 0
     best_val_nll = float("inf")
+    best_val_nll_ep = 0
     best_val_kind = 0.0
+    es_best_nll = float("inf")
+    es_bad_epochs = 0
+    stopped_epoch = int(args.epochs)
+    early_stopped = False
 
     print(
         f"[perf-meta] stage=stage2a device={device.type} gpu_name={gpu_name} "
@@ -1157,12 +1208,30 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             "model_cfg": dataclasses.asdict(model_cfg),
             "epoch": ep,
         }
-        if v_all["nll"] < best_val_nll:
-            best_val_nll = v_all["nll"]
+        cur_nll = float(v_all["nll"])
+        if cur_nll < best_val_nll:
+            best_val_nll = cur_nll
+            best_val_nll_ep = ep
             torch.save(payload, out_dir / "best_ema.pt")
         if v_all["kind_acc"] > best_val_kind:
             best_val_kind = v_all["kind_acc"]
             torch.save(payload, out_dir / "best_kind_ema.pt")
+        if early_stop_patience > 0:
+            if cur_nll < es_best_nll - early_stop_min_delta:
+                es_best_nll = cur_nll
+                es_bad_epochs = 0
+            elif ep > int(args.warmup_epochs):
+                es_bad_epochs += 1
+                if ep >= early_stop_min_epochs and es_bad_epochs >= early_stop_patience:
+                    stopped_epoch = ep
+                    early_stopped = True
+                    print(
+                        f"[early-stop] stopping at ep {ep:03d}/{args.epochs:03d} "
+                        f"(patience={early_stop_patience} min_delta={early_stop_min_delta:g}) "
+                        f"best_ep={best_val_nll_ep} best_val_nll={best_val_nll:.4f}",
+                        flush=True,
+                    )
+                    break
 
     ckpt = torch.load(out_dir / "best_ema.pt", map_location=device, weights_only=True)
     ema_model.load_state_dict(ckpt["model_state_dict"])
@@ -1188,6 +1257,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         "best_epoch": int(ckpt["epoch"]),
         "best_val_nll": best_val_nll,
         "best_val_kind": best_val_kind,
+        "stopped_epoch": stopped_epoch,
+        "early_stopped": early_stopped,
         "final_228v": final_228v,
         "final_allpad_104": final_ap104["all"],
         "final_id_mg_134": final_228v["id_mg"],

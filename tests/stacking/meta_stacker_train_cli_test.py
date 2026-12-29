@@ -424,3 +424,102 @@ def test_meta_stacker_train_cli_defaults_hybrid_and_nll_selection(
         )
         assert rc_s2a == 0
         assert mock_ext_s2a.call_count == 1
+
+
+def test_meta_stacker_train_cli_early_stop_aligns_complete_epochs(
+    tmp_path: pathlib.Path,
+) -> None:
+    ckpt0 = tmp_path / "m0" / "best.pt"
+    ckpt0.parent.mkdir()
+    ckpt0.write_bytes(b"0")
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    out_ckpt = tmp_path / "ms_es.pt"
+    out_rep = tmp_path / "ms_es.json"
+    charts = [_tiny_chart("b/s0", 4), _tiny_chart("b/s1", 4)]
+    rng = np.random.default_rng(3)
+    logits = [
+        rng.normal(size=(4, constants.N_ARROW_CLASSES)).astype(np.float32)
+        for _ in charts
+    ]
+    exp = _tiny_exp()
+    seen_calls: list[dict[str, object]] = []
+    mdl = meta_stacker.CausalEnsembleMetaStacker(
+        n_models=1,
+        top_k=8,
+        seq_dim=16,
+        model_families=(constants.MODEL_TYPE_K4_ITGPT,),
+        weights=(1.0,),
+    )
+
+    def _fake_fold(*_a: object, **kw: object) -> tuple[object, list, object]:
+        seen_calls.append(dict(kw))
+        # Fold 0 stops at 2 epochs; fold 1 runs 4 epochs -> complete_epochs MUST be 2.
+        if len(seen_calls) == 1:
+            return (None, [[logits[0]], [logits[0]]], mdl)
+        if len(seen_calls) == 2:
+            return (None, [[logits[1]]] * 4, mdl)
+        return ([], [], mdl)
+
+    with (
+        mock.patch.object(
+            ensemble_cache,
+            "peek_checkpoint_experiment",
+            return_value=exp,
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets, "load_selection_split", return_value=charts, autospec=True
+        ),
+        mock.patch.object(
+            ensemble_cache,
+            "try_load_cached_model_logits",
+            return_value=logits,
+            autospec=True,
+        ),
+        mock.patch.object(
+            meta_stacker_train_cli.meta_stacker_training,
+            "train_meta_stacker_fold",
+            side_effect=_fake_fold,
+            autospec=True,
+        ),
+    ):
+        rc = meta_stacker_train_cli.main(
+            [
+                "--checkpoints",
+                str(ckpt0),
+                "--cache_dir",
+                str(cache_dir),
+                "--output_checkpoint",
+                str(out_ckpt),
+                "--output_report",
+                str(out_rep),
+                "--top_k",
+                "8",
+                "--seq_dim",
+                "16",
+                "--epochs",
+                "4",
+                "--folds",
+                "2",
+                "--early_stopping_patience",
+                "2",
+                "--early_stopping_min_delta",
+                "0.001",
+                "--early_stopping_min_epochs",
+                "1",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc == 0
+    assert seen_calls[0]["early_stopping_patience"] == 2
+    assert seen_calls[0]["early_stopping_min_delta"] == 0.001
+    assert seen_calls[0]["early_stopping_min_epochs"] == 1
+    assert seen_calls[1]["early_stopping_patience"] == 2
+    # Final refit runs for best_ep (<= complete_epochs = 2).
+    assert int(seen_calls[2]["epochs"]) <= 2  # type: ignore[arg-type]
+    rep = json.loads(out_rep.read_text(encoding="utf-8"))
+    assert rep["early_stopping_patience"] == 2
+    assert rep["early_stopping_min_delta"] == 0.001
+    assert rep["early_stopping_min_epochs"] == 1

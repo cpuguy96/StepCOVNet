@@ -43,6 +43,7 @@ _LONG_TRAIN_CMD_HINTS = (
     "train_selection.py",
     "train_ddcl_placement.py",
     "train_ddc_placement.py",
+    "train_kind_planner.py",
 )
 _ASK_INSTEAD_OF_ACT_RE = re.compile(
     r"(?:\b(?:want me to|would you like me to|should i|do you want me to)\s+"

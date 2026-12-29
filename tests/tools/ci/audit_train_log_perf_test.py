@@ -819,6 +819,224 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             solo_rep = audit_train_log_perf.audit_train_log_perf(solo_log)
             self.assertIsNone(solo_rep["ratchet_best_run"])
 
+    def test_overtrain_live_post_run_and_healthy_no_false_positives(self) -> None:
+        """Catch live divergence and post-run tail waste; pass healthy cosine/EMA runs."""
+        # Empty / metric-free logs return detected=False.
+        self.assertFalse(audit_train_log_perf.detect_overtrain_in_text("")["detected"])
+        self.assertFalse(
+            audit_train_log_perf.detect_overtrain_in_text(
+                "[ep 001/010] lr=1e-4 (10.0s data=0.1s gpu=9.0s val=0.9s)\n"
+            )["detected"]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # (i) Live divergence: ep 6 -> ep 11 (+7.1% rel, +0.0264 abs, gap=5).
+            live_log = root / "s2a_live" / "train.log"
+            live_log.parent.mkdir(parents=True)
+            live_vals = [
+                0.4900,
+                0.4112,
+                0.3917,
+                0.3823,
+                0.3744,
+                0.3737,
+                0.3767,
+                0.3828,
+                0.3893,
+                0.3948,
+                0.4001,
+            ]
+            live_log.write_text(
+                "\n".join(
+                    f"[ep {i:03d}/020] tr_ce=0.30 val_nll={v:.4f} (10.0s data=0.1s gpu=9.0s val=0.9s)"
+                    for i, v in enumerate(live_vals, start=1)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_live = audit_train_log_perf.audit_train_log_perf(
+                live_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_live["status"], "WARN")
+            self.assertTrue(rep_live["overtrain_detected"])
+            self.assertEqual(rep_live["overtrain_mode"], "live")
+            self.assertEqual(rep_live["overtrain_metric"], "val_nll")
+            self.assertEqual(rep_live["overtrain_best_epoch"], 6)
+            self.assertEqual(rep_live["overtrain_latest_epoch"], 11)
+            self.assertIn("[OVERTRAIN-WARN]", str(rep_live["overtrain_message"]))
+            self.assertTrue(
+                any(r.startswith("overtrain_tail(live:") for r in rep_live["reasons"])
+            )
+            formatted_live = audit_train_log_perf.format_perf_audit_line(rep_live)
+            self.assertIn("[OVERTRAIN-WARN]", formatted_live)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    audit_train_log_perf.main([str(live_log), "--strict"]), 1
+                )
+
+            # (ii) Post-run tail waste (Stage-2A best@6/20 0.3737 -> 0.4717).
+            post_log = root / "s2a_post" / "train.log"
+            post_log.parent.mkdir(parents=True)
+            post_vals = live_vals + [
+                0.4116,
+                0.4218,
+                0.4363,
+                0.4438,
+                0.4513,
+                0.4592,
+                0.4647,
+                0.4705,
+                0.4717,
+            ]
+            post_log.write_text(
+                "\n".join(
+                    f"[ep {i:03d}/020] tr_ce=0.20 val_nll={v:.4f} (10.0s data=0.1s gpu=9.0s val=0.9s)"
+                    for i, v in enumerate(post_vals, start=1)
+                )
+                + "\n[stage2a DONE] best_ep=6\n",
+                encoding="utf-8",
+            )
+            rep_post = audit_train_log_perf.audit_train_log_perf(
+                post_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_post["status"], "WARN")
+            self.assertEqual(rep_post["overtrain_mode"], "post_run")
+            self.assertIn("tail=70%", str(rep_post["overtrain_message"]))
+
+            # Post-run-only trigger: rel +2.49% (< 3% live threshold) & abs +0.0093 (>= 0.008).
+            post_only_vals = [0.40] * 5 + [0.3737] + [0.3830] * 14
+            post_only_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f}"
+                for i, v in enumerate(post_only_vals, start=1)
+            )
+            po = audit_train_log_perf.detect_overtrain_in_text(post_only_text)
+            self.assertTrue(po["detected"])
+            self.assertEqual(po["mode"], "post_run")
+
+            # Healthy cosine run best@28/30 (0.7769 -> 0.7774) MUST PASS.
+            cosine_lines = [
+                f"[ep {i:03d}/030] tr_ce=0.90 val_loss={0.95 - 0.006 * i:.4f} (10.0s data=0.1s gpu=9.0s val=0.9s)"
+                for i in range(1, 28)
+            ] + [
+                "[ep 028/030] tr_ce=0.80 val_loss=0.7769 (10.0s data=0.1s gpu=9.0s val=0.9s)",
+                "[ep 029/030] tr_ce=0.80 val_loss=0.7772 (10.0s data=0.1s gpu=9.0s val=0.9s)",
+                "[ep 030/030] tr_ce=0.80 val_loss=0.7774 (10.0s data=0.1s gpu=9.0s val=0.9s)",
+            ]
+            cosine_log = root / "healthy_cos" / "train.log"
+            cosine_log.parent.mkdir(parents=True)
+            cosine_log.write_text("\n".join(cosine_lines) + "\n", encoding="utf-8")
+            rep_cos = audit_train_log_perf.audit_train_log_perf(
+                cosine_log, auto_ratchet=False
+            )
+            self.assertEqual(rep_cos["status"], "PASS", rep_cos["reasons"])
+            self.assertFalse(rep_cos["overtrain_detected"])
+
+            # Healthy best@20/20 MUST PASS.
+            mono_text = "\n".join(
+                f"[ep {i:03d}/020] val_loss={1.0 - 0.01 * i:.4f}" for i in range(1, 21)
+            )
+            self.assertFalse(
+                audit_train_log_perf.detect_overtrain_in_text(mono_text)["detected"]
+            )
+
+            # Prefers ema_val_loss over raw val_loss so noisy raw spikes do not false-positive.
+            ema_lines = [
+                "[ep 001/020] val_loss=0.9000",
+                "[ep 002/020] val_loss=0.6000",
+            ] + [
+                f"[ep {i:03d}/020] val_loss=0.8500 ema_val_loss={0.80 - 0.005 * i:.4f}"
+                for i in range(4, 21, 2)
+            ]
+            ema_rep = audit_train_log_perf.detect_overtrain_in_text(
+                "\n".join(ema_lines)
+            )
+            self.assertFalse(ema_rep["detected"])
+            self.assertEqual(ema_rep["metric"], "ema_val_loss")
+
+            # Concatenated multi-run MetaStacker log resets segment cleanly.
+            concat_text = "\n".join(
+                [
+                    "  epoch  1/20: OOF NLL=0.300000",
+                    "  epoch 12/20: OOF NLL=0.500000",
+                    "  epoch 20/20: OOF NLL=0.550000",
+                    "Saved meta-stacker checkpoint to x.pt",
+                    "  epoch  1/24: OOF NLL=0.728000",
+                    "  epoch 12/24: OOF NLL=0.726400",
+                    "  epoch 24/24: OOF NLL=0.726600",
+                ]
+            )
+            concat_rep = audit_train_log_perf.detect_overtrain_in_text(concat_text)
+            self.assertFalse(concat_rep["detected"])
+            self.assertEqual(concat_rep["metric"], "OOF NLL")
+            self.assertEqual(concat_rep["best_epoch"], 12)
+
+            # Noisy mid-schedule dip/spike (not strictly monotonically rising)
+            # must NOT trigger live [OVERTRAIN-WARN] even when +7.1% above best.
+            noisy_vals = [
+                0.4900,
+                0.4112,
+                0.3917,
+                0.3823,
+                0.3744,
+                0.3737,
+                0.3900,
+                0.3850,
+                0.3920,
+                0.3950,
+                0.4001,
+            ]
+            noisy_text = "\n".join(
+                f"[ep {i:03d}/030] val_loss={v:.4f}"
+                for i, v in enumerate(noisy_vals, start=1)
+            )
+            noisy_rep = audit_train_log_perf.detect_overtrain_in_text(noisy_text)
+            self.assertFalse(noisy_rep["detected"])
+            self.assertEqual(noisy_rep["consec_rising"], 3)
+
+            # Primary metric (ema_acc / val_slot_f1 / kind / KindAcc) improving in tail exempts WARN.
+            prim_live_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.80 + 0.01 * i:.4f}"
+                for i, v in enumerate(live_vals, start=1)
+            )
+            self.assertFalse(
+                audit_train_log_perf.detect_overtrain_in_text(prim_live_text)[
+                    "detected"
+                ]
+            )
+            prim_post_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.80 + 0.01 * i:.4f}"
+                for i, v in enumerate(post_vals, start=1)
+            )
+            self.assertFalse(
+                audit_train_log_perf.detect_overtrain_in_text(prim_post_text)[
+                    "detected"
+                ]
+            )
+            # Primary metric peaking early (before tail) still triggers WARN.
+            prim_early_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.88 if i == 5 else 0.85 - 0.001 * i:.4f}"
+                for i, v in enumerate(post_vals, start=1)
+            )
+            self.assertTrue(
+                audit_train_log_perf.detect_overtrain_in_text(prim_early_text)[
+                    "detected"
+                ]
+            )
+
+            # Non-empty completion-marker-triggered post-run detection with last_ep < total_ep.
+            early_done_text = "\n".join(
+                [f"[ep {i:03d}/020] val_nll=0.3737" for i in range(1, 7)]
+                + [f"[ep {i:03d}/020] val_nll=0.3830" for i in range(7, 15)]
+                + ["[stage2a DONE] best_ep=6"]
+            )
+            early_done_rep = audit_train_log_perf.detect_overtrain_in_text(
+                early_done_text
+            )
+            self.assertTrue(early_done_rep["detected"])
+            self.assertEqual(early_done_rep["mode"], "post_run")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -212,3 +212,143 @@ def test_train_fold_rollout_static_edge_cases() -> None:
         device=torch.device("cpu"),
         stage1_jitter_cfg=losses.Stage1JitterConfig(dt_jitter_sec=0.01),
     )
+
+
+def test_train_meta_stacker_fold_early_stopping_and_validation(
+    capsys: object,
+) -> None:
+    from unittest import mock
+
+    import pytest
+
+    item = _make_item(3)
+    empty_val = _make_item(0)
+
+    # Validation guards.
+    with pytest.raises(ValueError, match="early_stopping_patience"):
+        loop.train_meta_stacker_fold(
+            [item],
+            [item],
+            n_models=2,
+            top_k=4,
+            seq_dim=8,
+            model_families=("k4_gla", "k4_itgpt"),
+            model_backbones=(),
+            use_kind_calibration_features=False,
+            weights=(0.5, 0.5),
+            epochs=2,
+            lr=1e-3,
+            weight_decay=0.0,
+            dropout=0.0,
+            batch_charts=1,
+            seed=0,
+            device=torch.device("cpu"),
+            early_stopping_patience=-1,
+        )
+    for bad_delta in (-1e-3, float("nan")):
+        with pytest.raises(ValueError, match="early_stopping_min_delta"):
+            loop.train_meta_stacker_fold(
+                [item],
+                [item],
+                n_models=2,
+                top_k=4,
+                seq_dim=8,
+                model_families=("k4_gla", "k4_itgpt"),
+                model_backbones=(),
+                use_kind_calibration_features=False,
+                weights=(0.5, 0.5),
+                epochs=2,
+                lr=1e-3,
+                weight_decay=0.0,
+                dropout=0.0,
+                batch_charts=1,
+                seed=0,
+                device=torch.device("cpu"),
+                early_stopping_min_delta=bad_delta,
+            )
+    with pytest.raises(ValueError, match="early_stopping_min_epochs"):
+        loop.train_meta_stacker_fold(
+            [item],
+            [item],
+            n_models=2,
+            top_k=4,
+            seq_dim=8,
+            model_families=("k4_gla", "k4_itgpt"),
+            model_backbones=(),
+            use_kind_calibration_features=False,
+            weights=(0.5, 0.5),
+            epochs=2,
+            lr=1e-3,
+            weight_decay=0.0,
+            dropout=0.0,
+            batch_charts=1,
+            seed=0,
+            device=torch.device("cpu"),
+            early_stopping_min_epochs=-1,
+        )
+
+    # Real unmocked plateau run (lr=0.0) stops cleanly at ep 1 + patience = 3.
+    final_val, by_ep, _ = loop.train_meta_stacker_fold(
+        [item],
+        [empty_val, item],
+        n_models=2,
+        top_k=4,
+        seq_dim=8,
+        model_families=("k4_gla", "k4_itgpt"),
+        model_backbones=(),
+        use_kind_calibration_features=False,
+        weights=(0.5, 0.5),
+        epochs=6,
+        lr=0.0,
+        weight_decay=0.0,
+        dropout=0.0,
+        batch_charts=1,
+        seed=7,
+        device=torch.device("cpu"),
+        early_stopping_patience=2,
+        early_stopping_min_delta=5e-4,
+    )
+    assert len(by_ep) == 3
+    assert len(final_val) == 2
+    assert "[early-stop] fold stopping at ep 3/6" in capsys.readouterr().out  # type: ignore[attr-defined]
+
+    # Improving then diverging sequence restores best-epoch predictions and weights.
+    ce_seq = iter([0.50, 0.40, 0.45, 0.46])
+    real_ce = loop.fn.cross_entropy
+
+    def _scripted_val_ce(*a: object, **kw: object) -> torch.Tensor:
+        if kw.get("reduction") == "sum" and kw.get("ignore_index") == -100:
+            return torch.tensor(next(ce_seq) * 3.0)
+        return real_ce(*a, **kw)  # type: ignore[arg-type]
+
+    with mock.patch.object(
+        loop.fn,
+        "cross_entropy",
+        side_effect=_scripted_val_ce,
+        autospec=True,
+    ):
+        final_s, by_ep_s, _ = loop.train_meta_stacker_fold(
+            [item],
+            [item],
+            n_models=2,
+            top_k=4,
+            seq_dim=8,
+            model_families=("k4_gla", "k4_itgpt"),
+            model_backbones=(),
+            use_kind_calibration_features=False,
+            weights=(0.5, 0.5),
+            epochs=6,
+            lr=1e-2,
+            weight_decay=0.0,
+            dropout=0.0,
+            batch_charts=1,
+            seed=7,
+            device=torch.device("cpu"),
+            early_stopping_patience=2,
+            early_stopping_min_delta=5e-4,
+        )
+    assert len(by_ep_s) == 4
+    np.testing.assert_allclose(final_s[0], by_ep_s[1][0])
+    out_s = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "[early-stop] fold stopping at ep 4/6" in out_s
+    assert "best_ep=2" in out_s

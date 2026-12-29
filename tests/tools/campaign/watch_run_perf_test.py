@@ -330,3 +330,84 @@ def test_watch_log_edge_branches(tmp_path: pathlib.Path) -> None:
     # scan_chunk with mixed lines (non-anomaly + anomaly).
     hits, lines, done = watch_run_perf.scan_chunk("normal line\n[PERF WARNING] x\n")
     assert hits and len(lines) == 1 and not done
+
+
+def test_watch_run_perf_live_overtrain_mid_run_and_post_run_and_healthy(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Mid-run attach seeds ep 1..10 history; ep 11 triggers live OVERTRAIN_WARN.
+    log_file = tmp_path / "s2a_live.log"
+    initial_lines = [
+        f"[ep {i:03d}/020] tr_ce=0.3 val_nll={v:.4f} (10.0s data=0.1s gpu=9.0s val=0.9s)"
+        for i, v in enumerate(
+            [
+                0.49,
+                0.4112,
+                0.3917,
+                0.3823,
+                0.3744,
+                0.3737,
+                0.3767,
+                0.3828,
+                0.3893,
+                0.3948,
+            ],
+            start=1,
+        )
+    ]
+    log_file.write_text("\n".join(initial_lines) + "\n", encoding="utf-8")
+
+    def _append_ep11() -> None:
+        time.sleep(0.12)
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                "[ep 011/020] tr_ce=0.25 val_nll=0.4001 "
+                "(10.0s data=0.1s gpu=9.0s val=0.9s)\n"
+            )
+
+    t = threading.Thread(target=_append_ep11, daemon=True)
+    t.start()
+    rc = watch_run_perf.watch_log(
+        log_file, interval_s=0.05, max_seconds=3.0, stall_seconds=2.0
+    )
+    t.join(timeout=2.0)
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "OVERTRAIN_WARN" in out
+    assert "[OVERTRAIN-WARN]" in out
+
+    # Post-run tail waste caught on completion even when rel < 3% live threshold.
+    post_file = tmp_path / "s2a_post.log"
+    post_lines = [f"[ep {i:03d}/020] val_nll=0.3737" for i in range(1, 7)] + [
+        f"[ep {i:03d}/020] val_nll=0.3830" for i in range(7, 21)
+    ]
+    post_file.write_text(
+        "\n".join(post_lines)
+        + "\n[colab-remote] Remote training completed with exit code 0.\n",
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            post_file, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 1
+    )
+    assert "OVERTRAIN_WARN" in capsys.readouterr().out
+
+    # Healthy cosine/EMA run completes cleanly with exit 0.
+    healthy_file = tmp_path / "healthy_ema.log"
+    healthy_lines = [
+        f"[ep {i:03d}/020] val_loss=0.9000 ema_val_loss={0.85 - 0.005 * i:.4f}"
+        for i in range(1, 21)
+    ]
+    healthy_file.write_text(
+        "\n".join(healthy_lines)
+        + "\n[colab-remote] Remote training completed with exit code 0.\n",
+        encoding="utf-8",
+    )
+    assert (
+        watch_run_perf.watch_log(
+            healthy_file, interval_s=0.05, max_seconds=1.0, from_start=True
+        )
+        == 0
+    )

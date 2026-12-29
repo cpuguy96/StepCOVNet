@@ -1441,3 +1441,199 @@ def test_kind_planner_compile_aot_eager_dynamic_hpss88_and_cli(
         assert saved["args"]["grad_accum"] == 4
     finally:
         torch._dynamo.reset()
+
+
+def test_kind_planner_early_stopping_validation_warmup_and_best_ema_eval(
+    tmp_path: pathlib.Path, capsys: object
+) -> None:
+    import pytest
+
+    exp = s2_cfg.SelectionExperimentConfig(
+        dataset=s2_cfg.SelectionDatasetConfig(
+            training_index_path="data/final_data/training_index.json",
+            data_root="data/final_data",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=s2_cfg.SelectionModelConfig(model_type=constants.MODEL_TYPE_K4_ITGPT),
+        run=s2_cfg.SelectionRunConfig(),
+    )
+    base_cfg = tmp_path / "base_es.json"
+    base_cfg.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+
+    # Input validation guards.
+    with pytest.raises(ValueError, match="early_stopping_patience"):
+        kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "bad_p"),
+                "--early_stopping_patience",
+                "-1",
+            ]
+        )
+    for bad_delta in ("-0.01", "nan"):
+        with pytest.raises(ValueError, match="early_stopping_min_delta"):
+            kind_planner_train_cli.main(
+                [
+                    "--base_config",
+                    str(base_cfg),
+                    "--output_dir",
+                    str(tmp_path / "bad_d"),
+                    "--early_stopping_min_delta",
+                    bad_delta,
+                ]
+            )
+    with pytest.raises(ValueError, match="early_stopping_min_epochs"):
+        kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(tmp_path / "bad_me"),
+                "--early_stopping_min_epochs",
+                "-1",
+            ]
+        )
+
+    pool = _write_tiny_pool(tmp_path / "es_pool")
+    real_eval = kind_planner_train_cli.evaluate_pool
+
+    # Case 1: Best at ep 3 (past warmup=1), patience=2 -> stops at exact ep 5, evaluates best_ema.pt from ep 3.
+    # Also includes a tiny dip of 1e-4 (< min_delta=5e-4) to prove min_delta does not reset patience.
+    seq_nll = [0.50, 0.40, 0.30, 0.2999, 0.35, 0.36, 0.37, 0.38]
+    call_idx = {"n": 0}
+
+    def _scripted_eval(*args: object, **kwargs: object) -> dict[str, dict[str, float]]:
+        res = real_eval(*args, **kwargs)  # type: ignore[arg-type]
+        idx = call_idx["n"]
+        call_idx["n"] += 1
+        if idx < len(seq_nll):
+            val = seq_nll[idx]
+            for key in res:
+                res[key]["nll"] = val
+        return res
+
+    out_es = tmp_path / "out_es"
+    planner_cfg = tmp_path / "es_planner.json"
+    planner_cfg.write_text(
+        json.dumps(
+            {
+                "d_model": 16,
+                "n_heads": 4,
+                "n_layers": 1,
+                "epochs": 8,
+                "batch_size": 2,
+                "warmup_epochs": 1,
+                "early_stopping_patience": 2,
+                "early_stopping_min_delta": 5e-4,
+                "rdrop_weight": 0.0,
+                "device": "cpu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool, autospec=True
+        ),
+        mock.patch.object(
+            kind_planner_train_cli,
+            "evaluate_pool",
+            side_effect=_scripted_eval,
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc = kind_planner_train_cli.main(
+            [
+                "--config",
+                str(planner_cfg),
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(out_es),
+            ]
+        )
+    assert rc == 0
+    out_txt = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "[early-stop] stopping at ep 005/008" in out_txt
+    assert "best_ep=4" in out_txt
+    metrics = json.loads((out_es / "val_metrics.json").read_text(encoding="utf-8"))
+    assert metrics["early_stopped"] is True
+    assert metrics["stopped_epoch"] == 5
+    # best_ema.pt saved on ep 4 (strictly lower 0.2999 < 0.30) and reloaded for final eval (5 train + 2 final evals = 7).
+    assert metrics["best_epoch"] == 4
+    assert call_idx["n"] == 7
+
+    # Case 2: Warmup protection — worsening every epoch during warmup=2, patience=1 stops at ep 3 (NOT ep 2).
+    warm_nll = [0.40, 0.50, 0.60, 0.70]
+    call_w = {"n": 0}
+
+    def _worsening_eval(*args: object, **kwargs: object) -> dict[str, dict[str, float]]:
+        res = real_eval(*args, **kwargs)  # type: ignore[arg-type]
+        idx = call_w["n"]
+        call_w["n"] += 1
+        if idx < len(warm_nll):
+            for key in res:
+                res[key]["nll"] = warm_nll[idx]
+        return res
+
+    out_w = tmp_path / "out_es_warm"
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool, autospec=True
+        ),
+        mock.patch.object(
+            kind_planner_train_cli,
+            "evaluate_pool",
+            side_effect=_worsening_eval,
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_w = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(out_w),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "6",
+                "--batch_size",
+                "2",
+                "--warmup_epochs",
+                "2",
+                "--early_stop_patience",
+                "1",
+                "--early_stopping_min_epochs",
+                "4",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_w == 0
+    w_txt = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "[early-stop] stopping at ep 004/006" in w_txt
+    w_metrics = json.loads((out_w / "val_metrics.json").read_text(encoding="utf-8"))
+    assert w_metrics["best_epoch"] == 1
+    assert w_metrics["stopped_epoch"] == 4
+    assert w_metrics["early_stopped"] is True
