@@ -212,14 +212,14 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             h24 = blk(h24, m_24)
         skip24 = h24
 
-        h6 = self.down24_to_6((h24 * m_24).transpose(1, 2)).transpose(1, 2) * m_6
+        h6 = common.pool_subbeat_conv1d(h24, self.down24_to_6, m_sub=m_24) * m_6
         common.mark_dynamic_dims(m_6, (0, 1))
         for blk in self.enc6_blocks:
             common.mark_dynamic_dims(h6, (0, 1))
             h6 = blk(h6, m_6)
         skip6 = h6
 
-        hb = self.down6_to_1((h6 * m_6).transpose(1, 2)).transpose(1, 2) * m_1
+        hb = common.pool_subbeat_conv1d(h6, self.down6_to_1, m_sub=m_6) * m_1
         hb = self._add_beat_audio_context(hb, inputs, beat_ctx, beat_mask)
         hb = self._add_song_progress(hb, inputs, beat_mask)
         audio = inputs["audio"]
@@ -362,14 +362,18 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run U-Net decoder from beat bottleneck back to 48-slot logits + aux."""
         batch_size, n_beats = beat_mask.shape
-        d6 = self.up1_to_6((global_h * m_1).transpose(1, 2)).transpose(1, 2) * m_6
-        d6 = self.fuse6(torch.cat([d6, skip6], dim=-1)) * m_6
+        d6 = common.unpool_subbeat_conv_transpose1d(
+            global_h * m_1, self.up1_to_6, m_sub=m_6
+        )
+        d6 = common.fused_cat_linear(d6, skip6, self.fuse6, mask=m_6)
         common.mark_dynamic_dims(d6, (0, 1))
         common.mark_dynamic_dims(m_6, (0, 1))
         d6 = self.dec6_block(d6, m_6)
 
-        d24 = self.up6_to_24((d6 * m_6).transpose(1, 2)).transpose(1, 2) * m_24
-        d24 = self.fuse24(torch.cat([d24, skip24], dim=-1)) * m_24
+        d24 = common.unpool_subbeat_conv_transpose1d(
+            d6 * m_6, self.up6_to_24, m_sub=m_24
+        )
+        d24 = common.fused_cat_linear(d24, skip24, self.fuse24, mask=m_24)
         if (
             self.transient_skip_proj is not None
             and self.transient_skip_film is not None

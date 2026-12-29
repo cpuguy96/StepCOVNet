@@ -155,6 +155,73 @@ def pool_subbeat_conv1d(
     return nn_func.linear(h_masked.reshape(b, t, n_f * d_in), pool_w, bias)
 
 
+def unpool_subbeat_conv_transpose1d(
+    h: torch.Tensor,
+    conv_t: nn.ConvTranspose1d,
+    *,
+    m_sub: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Apply non-overlapping ``k=stride=n_frames`` ``ConvTranspose1d`` via matmul.
+
+    Mathematically identical to ``conv_t(h.transpose(1, 2)).transpose(1, 2) * m_sub``
+    while preserving ``state_dict`` keys and avoiding both NCHW transposes and
+    PyTorch's slower ``ConvTranspose1d`` backward path.
+
+    Args:
+        h: Input tensor ``(B, T, D_in)``.
+        conv_t: Non-overlapping ``nn.ConvTranspose1d`` with
+            ``kernel_size == stride == (n_frames,)`` and ``padding == (0,)``.
+        m_sub: Optional output mask broadcastable to ``(B, T * n_frames, D_out)``.
+
+    Returns:
+        Upsampled tensor ``(B, T * n_frames, D_out)``.
+    """
+    n_f = int(conv_t.kernel_size[0])
+    d_in = int(conv_t.in_channels)
+    d_out = int(conv_t.out_channels)
+    b, t, _ = h.shape
+    # conv_t.weight has shape (D_in, D_out, n_f); reshape to (n_f * D_out, D_in).
+    up_w = conv_t.weight.permute(2, 1, 0).reshape(n_f * d_out, d_in).to(h.dtype)
+    bias = conv_t.bias.to(h.dtype) if conv_t.bias is not None else None
+    out = nn_func.linear(h, up_w)
+    if bias is not None:
+        out = out.view(b, t, n_f, d_out) + bias
+    out = out.reshape(b, t * n_f, d_out)
+    if m_sub is not None:
+        out = out * m_sub
+    return out
+
+
+def fused_cat_linear(
+    first: torch.Tensor,
+    second: torch.Tensor,
+    layer: nn.Linear,
+    *,
+    mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute ``layer(torch.cat([first, second], dim=-1))`` without allocating cat.
+
+    Eliminates the full-size ``torch.cat`` forward activation (and its backward
+    save) while preserving exact ``state_dict`` keys and numerical parity.
+
+    Args:
+        first: Leading feature tensor ``(..., D1)``.
+        second: Trailing feature tensor ``(..., D2)``.
+        layer: Linear layer with ``in_features == D1 + D2``.
+        mask: Optional output mask broadcastable to ``(..., D_out)``.
+
+    Returns:
+        Projected tensor ``(..., D_out)``.
+    """
+    d1 = int(first.shape[-1])
+    w_l, w_r = layer.weight.to(first.dtype).split((d1, int(second.shape[-1])), dim=1)
+    bias = layer.bias.to(first.dtype) if layer.bias is not None else None
+    out = nn_func.linear(first, w_l, bias) + nn_func.linear(second, w_r)
+    if mask is not None:
+        out = out * mask
+    return out
+
+
 def expand_beat_mask(beat_mask: torch.Tensor, factor: int) -> torch.Tensor:
     """Expand ``(B, T)`` beat mask into ``(B, T * factor, 1)`` float mask.
 
@@ -407,8 +474,9 @@ class MaskedDilatedConvBlock(nn.Module):
             Updated tensor ``(B, L, C)`` zeroed on padded positions.
         """
         m = mask.to(x.dtype)
+        m_t = m.transpose(1, 2)
         h = (self.norm(x) * m).transpose(1, 2)
-        h = depthwise_conv1d(self.dw, h) * m.transpose(1, 2)
+        h = depthwise_conv1d(self.dw, h) * m_t
         h = nn_func.gelu(self.pw1(h))
         h = self.pw2(h).transpose(1, 2)
         return (x + self.drop(h)) * m
@@ -465,6 +533,8 @@ __all__ = [
     "fp32_linear",
     "depthwise_conv1d",
     "pool_subbeat_conv1d",
+    "unpool_subbeat_conv_transpose1d",
+    "fused_cat_linear",
     "expand_beat_mask",
     "build_sdpa_mask",
     "DropPath",

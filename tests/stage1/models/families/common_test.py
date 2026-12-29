@@ -123,6 +123,40 @@ class CommonTest(unittest.TestCase):
                 1e-6,
             )
 
+    def test_unpool_conv_transpose_and_fused_cat_linear_parity(self) -> None:
+        torch.manual_seed(23)
+        for bias in (False, True):
+            ct = torch.nn.ConvTranspose1d(12, 8, kernel_size=6, stride=6, bias=bias)
+            x = torch.randn(2, 4, 12, requires_grad=True)
+            m = torch.ones(2, 24, 1)
+            m[1, 18:, :] = 0.0
+            y_ref = ct(x.transpose(1, 2)).transpose(1, 2) * m
+            y_fast = common.unpool_subbeat_conv_transpose1d(x, ct, m_sub=m)
+            torch.testing.assert_close(y_fast, y_ref, atol=1e-6, rtol=1e-6)
+            g = torch.randn_like(y_ref)
+            params = (x, ct.weight, ct.bias) if bias else (x, ct.weight)
+            for gf, gr in zip(
+                torch.autograd.grad(y_fast, params, g),
+                torch.autograd.grad(y_ref, params, g),
+                strict=True,
+            ):
+                torch.testing.assert_close(gf, gr, atol=1e-6, rtol=1e-6)
+
+            fc = torch.nn.Linear(16, 8, bias=bias)
+            a = torch.randn(2, 24, 8, requires_grad=True)
+            b = torch.randn(2, 24, 8, requires_grad=True)
+            yc_ref = fc(torch.cat([a, b], dim=-1)) * m
+            yc_fast = common.fused_cat_linear(a, b, fc, mask=m)
+            torch.testing.assert_close(yc_fast, yc_ref, atol=1e-6, rtol=1e-6)
+            gc = torch.randn_like(yc_ref)
+            cparams = (a, b, fc.weight, fc.bias) if bias else (a, b, fc.weight)
+            for gf, gr in zip(
+                torch.autograd.grad(yc_fast, cparams, gc),
+                torch.autograd.grad(yc_ref, cparams, gc),
+                strict=True,
+            ):
+                torch.testing.assert_close(gf, gr, atol=1e-6, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

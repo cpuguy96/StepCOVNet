@@ -495,3 +495,33 @@ class PerfInvariantsTest(unittest.TestCase):
         self.assertEqual(ptr_logits.dtype, torch.float32)
         self.assertEqual(matmul_calls, [])
         self.assertEqual(bmm_dtypes, [torch.bfloat16])
+
+    def test_k4_fwht_gla_kogge_stone_and_unet_fused_ops_invariants(self) -> None:
+        """Guard against regressing FWHT K4Linear, Kogge-Stone GLA, and UNet matmul helpers."""
+        from stepcovnet.nn import gla as nn_gla
+        from stepcovnet.stage1.models.families import unet_bigru
+        from stepcovnet.stage2.models.families.gla import layers as gla_layers
+
+        k4_src = inspect.getsource(gla_layers.K4EquivariantLinear.forward)
+        self.assertIn("_apply_fwht_linear", k4_src)
+        self.assertNotIn("torch.matmul(x_flat, w_mat)", k4_src)
+
+        gla_src = inspect.getsource(nn_gla._chunked_gla_scan)
+        self.assertNotIn("decay_mat", gla_src)
+        self.assertNotIn("permute(0, 1, 3, 2, 4)", gla_src)
+
+        unet_enc = inspect.getsource(
+            unet_bigru.BaseSubBeatUNetFamily._encode_subbeat_unet_audio_prefix
+        )
+        unet_dec = inspect.getsource(
+            unet_bigru.BaseSubBeatUNetFamily._decode_subbeat_unet
+        )
+        self.assertIn("pool_subbeat_conv1d", unet_enc)
+        self.assertNotIn("self.down24_to_6(", unet_enc)
+        self.assertNotIn("self.down6_to_1(", unet_enc)
+        self.assertIn("unpool_subbeat_conv_transpose1d", unet_dec)
+        self.assertIn("fused_cat_linear", unet_dec)
+        self.assertNotIn("self.up1_to_6(", unet_dec)
+        self.assertNotIn("self.up6_to_24(", unet_dec)
+        self.assertNotIn("self.fuse6(torch.cat", unet_dec)
+        self.assertNotIn("self.fuse24(torch.cat", unet_dec)

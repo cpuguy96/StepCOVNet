@@ -166,6 +166,54 @@ class SelectionGlaLayersTest(unittest.TestCase):
         self.assertEqual(yf_mm.shape, (1, 4, 16))
         self.assertEqual(yb_mm.shape, (1, 4, 16))
 
+    def test_k4_linear_fwht_parity_and_grads(self) -> None:
+        torch.manual_seed(29)
+        for bias in (True, False):
+            lin = layers.K4EquivariantLinear(16, 24, bias=bias).train()
+            x = torch.randn(2, 5, 4, 16, requires_grad=True)
+            y_fwht = lin(x)
+            w_t, b_flat = lin._resolve_linear_params(torch.float32)
+            y_ref = torch.nn.functional.linear(
+                x.reshape(2, 5, 64), w_t, b_flat
+            ).reshape(2, 5, 4, 24)
+            torch.testing.assert_close(y_fwht, y_ref, atol=2e-5, rtol=2e-5)
+            g = torch.randn_like(y_ref)
+            params = (x, lin.weight, lin.bias) if bias else (x, lin.weight)
+            grads_f = torch.autograd.grad(y_fwht, params, g)
+            grads_r = torch.autograd.grad(y_ref, params, g)
+            for gf, gr in zip(grads_f, grads_r, strict=True):
+                torch.testing.assert_close(gf, gr, atol=5e-5, rtol=5e-5)
+
+            lin.eval()
+            with torch.no_grad():
+                y_eval = lin(x.detach())
+                torch.testing.assert_close(y_eval, y_ref.detach(), atol=2e-5, rtol=2e-5)
+                assert lin._eval_cache_val is not None
+                self.assertEqual(lin._eval_cache_val[0].ndim, 3)
+
+    def test_chunked_gla_kogge_stone_multichunk_parity_and_grads(self) -> None:
+        torch.manual_seed(37)
+        for seq_len, chunk_size in ((8, 8), (16, 8), (23, 8), (32, 8), (40, 8)):
+            gla = layers.ChunkedGatedLinearAttention(
+                d_model=16, n_heads=4, chunk_size=chunk_size, dropout=0.0
+            ).eval()
+            x = torch.randn(2, seq_len, 16)
+            vm = torch.ones((2, seq_len), dtype=torch.bool)
+            if seq_len > 3:
+                vm[1, -2:] = False
+            with torch.no_grad():
+                yc = gla(x, valid_mask=vm)
+                yr = gla.forward_recurrent(x, valid_mask=vm)
+            torch.testing.assert_close(yc, yr, atol=1e-4, rtol=1e-4)
+            x1 = x.detach().clone().requires_grad_(True)
+            x2 = x.detach().clone().requires_grad_(True)
+            g = torch.randn_like(yc)
+            gx1 = torch.autograd.grad(gla(x1, valid_mask=vm), x1, g)[0]
+            gx2 = torch.autograd.grad(gla.forward_recurrent(x2, valid_mask=vm), x2, g)[
+                0
+            ]
+            torch.testing.assert_close(gx1, gx2, atol=1e-4, rtol=1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

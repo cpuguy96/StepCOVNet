@@ -116,21 +116,55 @@ class K4EquivariantLinear(nn.Module):
             self._eval_cache_val = None
         return w_int8, scales, bias_flat
 
-    def _resolve_linear_params(
+    @staticmethod
+    def _build_fwht_weights(weight: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        """Transform ``(4, in_c, out_c)`` K4 basis weights to scaled Walsh-Hadamard basis."""
+        w0, w1, w2, w3 = weight.to(dtype).unbind(0)
+        wp01 = w0 + w1
+        wm01 = w0 - w1
+        wp23 = w2 + w3
+        wm23 = w2 - w3
+        return (
+            torch.stack((wp01 + wp23, wm01 + wm23, wp01 - wp23, wm01 - wm23), dim=0)
+            * 0.25
+        )
+
+    @staticmethod
+    def _apply_fwht_linear(
+        x: torch.Tensor,
+        wh_scaled: torch.Tensor,
+        bias: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Apply exact K4-equivariant linear via Walsh-Hadamard H_4 block diagonalization.
+
+        Uses 4x fewer FLOPs and 4x smaller weight matrix than materializing the
+        ``(4 * in_c, 4 * out_c)`` block matrix, while keeping ``state_dict`` and
+        equivariance exact (``0.25`` inverse scale folded into ``wh_scaled``).
+        """
+        orig_shape = x.shape[:-2]
+        in_c = int(x.shape[-1])
+        out_c = int(wh_scaled.shape[-1])
+        x0, x1, x2, x3 = x.reshape(-1, 4, in_c).unbind(dim=1)
+        p01 = x0 + x1
+        m01 = x0 - x1
+        p23 = x2 + x3
+        m23 = x2 - x3
+        u = torch.stack((p01 + p23, m01 + m23, p01 - p23, m01 - m23), dim=0)
+        y0, y1, y2, y3 = torch.bmm(u, wh_scaled).unbind(dim=0)
+        qp01 = y0 + y1
+        qm01 = y0 - y1
+        qp23 = y2 + y3
+        qm23 = y2 - y3
+        out = torch.stack((qp01 + qp23, qm01 + qm23, qp01 - qp23, qm01 - qm23), dim=1)
+        if bias is not None:
+            out = out + bias
+        return out.reshape(*orig_shape, 4, out_c)
+
+    def _resolve_fwht_params(
         self, dtype: torch.dtype
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Materialize transposed equivariant weight and expanded bias for ``dtype``.
-
-        Args:
-            dtype: Target parameter dtype matching the incoming activations.
-
-        Returns:
-            Tuple ``(w_t, bias_flat)`` ready for ``torch.nn.functional.linear``.
-        """
-        w_ver = int(self.weight._version)
-        b_ver = int(self.bias._version) if self.bias is not None else -1
-        b_dtype = self.bias.dtype if self.bias is not None else None
-        key = (dtype, self.weight.dtype, b_dtype, self.weight.device, w_ver, b_ver)
+        """Materialize and cache scaled Walsh-Hadamard K4 weights for ``eval()``."""
+        key = self._eval_param_key(dtype)
         can_cache = (
             not self.training
             and not torch.is_grad_enabled()
@@ -142,6 +176,24 @@ class K4EquivariantLinear(nn.Module):
             and self._eval_cache_val is not None
         ):
             return self._eval_cache_val
+        wh_scaled = self._build_fwht_weights(self.weight, dtype).contiguous()
+        bias_v = self.bias.to(dtype).contiguous() if self.bias is not None else None
+        if can_cache:
+            self._eval_cache_key = key
+            self._eval_cache_val = (wh_scaled, bias_v)
+        return wh_scaled, bias_v
+
+    def _resolve_linear_params(
+        self, dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Materialize transposed equivariant weight and expanded bias for ``dtype``.
+
+        Args:
+            dtype: Target parameter dtype matching the incoming activations.
+
+        Returns:
+            Tuple ``(w_t, bias_flat)`` ready for ``torch.nn.functional.linear``.
+        """
         w_blocks = self.weight[self.cayley]  # (4_a, 4_b, in_c, out_c)
         w_mat = w_blocks.permute(1, 2, 0, 3).reshape(
             4 * self.in_channels, 4 * self.out_channels
@@ -156,16 +208,13 @@ class K4EquivariantLinear(nn.Module):
             if self.bias is not None
             else None
         )
-        if can_cache:
-            self._eval_cache_key = key
-            self._eval_cache_val = (w_t, bias_flat)
         return w_t, bias_flat
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Apply exact K4-equivariant linear transformation to ``(..., 4, in_c)``."""
         orig_shape = x.shape[:-2]
-        x_flat = x.reshape(*orig_shape, 4 * self.in_channels)
         if self.use_weight_int8 and not self.training and not torch.is_grad_enabled():
+            x_flat = x.reshape(*orig_shape, 4 * self.in_channels)
             if (torch.compiler.is_compiling() and self._eval_int8_val is not None) or (
                 not torch.compiler.is_compiling()
                 and self._eval_int8_val is not None
@@ -193,38 +242,22 @@ class K4EquivariantLinear(nn.Module):
                 )
             )
         ):
-            w_t, bias_flat = self._eval_cache_val
-            out = nn_func.linear(x_flat, w_t, bias_flat)
-        elif (
+            wh_scaled, bias_v = self._eval_cache_val
+            if wh_scaled.ndim == 3:
+                return self._apply_fwht_linear(x, wh_scaled, bias_v)
+            x_flat = x.reshape(*orig_shape, 4 * self.in_channels)
+            out = nn_func.linear(x_flat, wh_scaled, bias_v)
+            return out.reshape(*orig_shape, 4, self.out_channels)
+        if (
             not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
         ):
-            w_t, bias_flat = self._resolve_linear_params(x.dtype)
-            out = nn_func.linear(x_flat, w_t, bias_flat)
-        else:
-            # Build equivariant block matrix via unbind + cat (no gather/scatter_add
-            # or .t().contiguous() overhead in compiled/XLA backward).
-            w0, w1, w2, w3 = self.weight.to(x.dtype).unbind(0)
-            w_mat = torch.cat(
-                (
-                    torch.cat((w0, w1, w2, w3), dim=1),
-                    torch.cat((w1, w0, w3, w2), dim=1),
-                    torch.cat((w2, w3, w0, w1), dim=1),
-                    torch.cat((w3, w2, w1, w0), dim=1),
-                ),
-                dim=0,
-            )
-            out = torch.matmul(x_flat, w_mat)
-            if self.bias is not None:
-                bias_flat = (
-                    self.bias.unsqueeze(0)
-                    .expand(4, self.out_channels)
-                    .reshape(-1)
-                    .to(x.dtype)
-                )
-                out = out + bias_flat
-        return out.reshape(*orig_shape, 4, self.out_channels)
+            wh_scaled, bias_v = self._resolve_fwht_params(x.dtype)
+            return self._apply_fwht_linear(x, wh_scaled, bias_v)
+        wh_scaled = self._build_fwht_weights(self.weight, x.dtype)
+        bias_v = self.bias.to(x.dtype) if self.bias is not None else None
+        return self._apply_fwht_linear(x, wh_scaled, bias_v)
 
 
 class K4EquivariantHead(nn.Module):

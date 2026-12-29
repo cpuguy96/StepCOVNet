@@ -452,13 +452,15 @@ def _chunked_gla_scan(
         # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 so 7-bit bf16
         # mantissas never suffer ±exp(16) cancellation; bounded-decay matmuls
         # (o_intra, kv_chunk) use native bf16 tensor cores when outer autocast is bf16.
+        # Compute exp((g_cum - g_mid)) once and reuse its reciprocal for k_scaled.
         with torch.amp.autocast(device_type=dev_type, enabled=False):
             qc_f = qc.float()
             kc_f = kc.float()
             g_cum = torch.cumsum(lac, dim=3)
             g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
-            q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
-            k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
+            exp_rel = torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
+            q_scaled = qc_f * exp_rel
+            k_scaled = kc_f * (1.0 / exp_rel)
             attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
             attn_intra = attn_intra.masked_fill(~tril_mask, 0.0)
             g_end = g_cum[:, :, :, -1, :]
@@ -466,39 +468,42 @@ def _chunked_gla_scan(
             q_decay_f = qc_f * torch.exp(g_cum.clamp(min=-60.0))
 
         o_intra = torch.matmul(attn_intra.to(compute_dtype), vc)
+        if n_chunks == 1:
+            return o_intra.float().reshape(b, n_heads, n_chunks * c, head_dim)[
+                :, :, :seq_len, :
+            ]
         kv_chunk = torch.matmul(k_decay.to(compute_dtype).transpose(-2, -1), vc)
 
+    del inter_tril
     with torch.amp.autocast(device_type=dev_type, enabled=False):
-        # Parallel 1-matmul inter-chunk state scan (max tensor rank 5, zero loops):
-        # state_t = sum_{j < t} exp(sum_{m=j+1}^{t-1} g_end_m) * kv_j
-        log_d = torch.cumsum(g_end.clamp(min=-60.0), dim=2)
-        log_d_k = log_d.permute(0, 1, 3, 2)
-        log_d_prev = nn_func.pad(log_d_k[:, :, :, :-1], (1, 0))
-        diff = log_d_prev.unsqueeze(-1) - log_d_k.unsqueeze(-2)
-        inter_mask = (
-            inter_tril
-            if inter_tril is not None
-            else torch.tril(
-                torch.ones((n_chunks, n_chunks), device=q.device, dtype=torch.bool),
-                diagonal=-1,
+        # Parallel O(log n_chunks) Kogge-Stone associative inter-chunk state scan
+        # over (B, H, n_chunks - 1, D_h, D_h). Eliminates the rank-5 (n_chunks, n_chunks)
+        # decay matrix, both 5D (0, 1, 3, 2, 4) layout-transpose copies, and tiny
+        # MXU-padded matmuls on TPU v5e-1.
+        d_prev = torch.exp(g_end[:, :, :-1, :].clamp(min=-60.0))
+        kv_acc = kv_chunk[:, :, :-1, :, :].float()
+        n_prev = n_chunks - 1
+        offset = 1
+        while offset < n_prev:
+            d_r = d_prev[:, :, offset:, :]
+            kv_new = (
+                d_r.unsqueeze(-1) * kv_acc[:, :, :-offset, :, :]
+                + kv_acc[:, :, offset:, :, :]
             )
-        )
-        decay_mat = torch.where(
-            inter_mask, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
-        )
-        kv_p = kv_chunk.float().permute(0, 1, 3, 2, 4)
+            d_new = d_prev[:, :, :-offset, :] * d_r
+            kv_acc = torch.cat([kv_acc[:, :, :offset, :, :], kv_new], dim=2)
+            d_prev = torch.cat([d_prev[:, :, :offset, :], d_new], dim=2)
+            offset *= 2
+
         if compute_dtype == torch.bfloat16:
-            states_c = torch.matmul(
-                decay_mat.to(compute_dtype), kv_p.to(compute_dtype)
-            ).permute(0, 1, 3, 2, 4)
-            o_inter = torch.matmul(q_decay_f.to(compute_dtype), states_c).float()
+            o_inter_tail = torch.matmul(
+                q_decay_f[:, :, 1:].to(compute_dtype), kv_acc.to(compute_dtype)
+            ).float()
         else:
-            states = (
-                torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
-                .float()
-                .permute(0, 1, 3, 2, 4)
-            )
-            o_inter = torch.matmul(q_decay_f, states)
+            o_inter_tail = torch.matmul(q_decay_f[:, :, 1:], kv_acc)
+        o_inter = torch.cat(
+            [torch.zeros_like(o_inter_tail[:, :, :1, :]), o_inter_tail], dim=2
+        )
         return (o_intra.float() + o_inter).reshape(b, n_heads, n_chunks * c, head_dim)[
             :, :, :seq_len, :
         ]
