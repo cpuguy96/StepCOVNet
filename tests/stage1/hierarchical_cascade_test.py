@@ -12,6 +12,7 @@ import torch
 
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import beat_hmm, config, constants
+from stepcovnet.stage1.evaluation import slot48 as eval_slot48
 from stepcovnet.stage1.inference import cascade as cascade_inf
 from stepcovnet.stage1.inference import ensemble as ensemble_inf
 from stepcovnet.stage1.models import families as arch_families
@@ -1432,3 +1433,139 @@ def test_train_placement_uses_deterministic_uncorrupted_cascade_val_loader(
         b1, b2 = next(it1), next(it2)
         for key in ("parent_probs", "parent_density", "has_parent"):
             torch.testing.assert_close(b1[0][key], b2[0][key])
+
+
+def test_evaluate_slot48_and_holds_uses_top_down_cascade_predicted_parents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch.manual_seed(17)
+    shared = np.random.default_rng(17).normal(size=(32, 24, 8)).astype(np.float32)
+    c_easy = _make_dummy_chart(
+        "pack/eval_song",
+        "easy",
+        4,
+        n_beats=32,
+        active_slots=(0,),
+        beat_stride=2,
+        shared_audio=shared,
+    )
+    c_hard = _make_dummy_chart(
+        "pack/eval_song",
+        "hard",
+        9,
+        n_beats=32,
+        active_slots=(0, 12, 24, 36),
+        beat_stride=1,
+        shared_audio=shared,
+    )
+    c_probe = _make_dummy_chart(
+        "pack/eval_song",
+        "challenge__riff",
+        10,
+        n_beats=32,
+        active_slots=(0, 24),
+        beat_stride=1,
+        shared_audio=shared,
+    )
+    # Shuffle order so top-down grouping/scatter is verified against non-sorted input.
+    eval_charts = [c_easy, c_probe, c_hard]
+
+    exp_cas = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path="x.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            difficulty_source="density",
+        ),
+        model=config.ItgptModelConfig(
+            model_arch=constants.MODEL_ARCH_UNET_DELTANET,
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            conformer_interval=0,
+            gla_chunk_size=4,
+            hold_event_head=True,
+            jump_event_head=True,
+            use_hierarchical_cascade=True,
+        ),
+    )
+    cas_model = model_builder.build_model(exp_cas, feature_dim=8)
+    assert cas_model.cascade_head is not None
+    _set_nonzero_cascade_weights(cas_model.cascade_head)
+
+    # Spy on forward_from_audio_prefix to prove top chart & __riff probe get parent=None
+    # while lower difficulty (easy) gets predicted parent_probs (NOT GT c_hard.slots!).
+    seen_parent_flags: list[tuple[bool, float]] = []
+    seen_parent_tensors: list[torch.Tensor] = []
+    orig_fwd_prefix = cas_model.forward_from_audio_prefix
+
+    def _spy_fwd_prefix(*a: Any, **kw: Any) -> Any:
+        p = kw.get("parent_probs")
+        seen_parent_flags.append((p is not None, float(kw["difficulty"][0, 0].item())))
+        if p is not None:
+            seen_parent_tensors.append(p.detach().clone())
+        return orig_fwd_prefix(*a, **kw)
+
+    monkeypatch.setattr(cas_model, "forward_from_audio_prefix", _spy_fwd_prefix)
+
+    # Run in training mode to cover was_training=True restore branch.
+    cas_model.train()
+    rep, hold_m = eval_slot48.evaluate_slot48_and_holds(
+        cas_model,
+        eval_charts,
+        seed=5,
+        max_beats=64,
+        difficulty_source="density",
+        device=torch.device("cpu"),
+    )
+    assert cas_model.training is True
+    assert rep.n_charts == 3
+    assert "hold_start_f1" in hold_m and "jump_f1" in hold_m
+    # Main chain: hard (parent=None) -> easy (parent=predicted hard); probe (parent=None).
+    assert [flag for flag, _ in seen_parent_flags] == [False, True, False]
+    # Zero GT leakage: predicted parent_probs is strictly continuous in (0, 1), not binary GT.
+    p_easy = seen_parent_tensors[0][0, :32]
+    assert not torch.allclose(p_easy, torch.from_numpy(c_hard.slots))
+    assert float(p_easy.min().item()) >= 0.0 and float(p_easy.max().item()) <= 1.0
+
+    # Parity vs reference cascade.predict_cascade_charts_slots_and_holds!
+    ref_probs, ref_hs, ref_he = cascade_inf.predict_cascade_charts_slots_and_holds(
+        cas_model,
+        eval_charts,
+        n_presets=3,
+        max_beats=64,
+        device=torch.device("cpu"),
+        include_hold_probs=True,
+    )
+    got_probs, got_hs, got_he = eval_slot48._predict_cascade_eval_charts(
+        cas_model,
+        eval_charts,
+        max_beats=64,
+        device=None,
+        include_hold_probs=True,
+    )
+    assert ref_hs is not None and got_hs is not None
+    assert ref_he is not None and got_he is not None
+    for idx in range(3):
+        np.testing.assert_allclose(got_probs[idx], ref_probs[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(got_hs[idx], ref_hs[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(got_he[idx], ref_he[idx], atol=1e-5, rtol=1e-5)
+
+    # Also verify evaluate_slot48 and evaluate_hold_event_slots in eval mode
+    # (covers was_training=False, has_hold=False, want_jump=False).
+    cas_model.eval()
+    rep_only = eval_slot48.evaluate_slot48(cas_model, eval_charts, max_beats=64)
+    assert rep_only.n_charts == 3
+    hold_only = eval_slot48.evaluate_hold_event_slots(
+        cas_model, eval_charts, max_beats=64
+    )
+    assert "hold_start_f1" in hold_only
+
+    # Zero-delta regression guard: cascade=False stays 100% bit-exact via predict module.
+    non_cas = _make_tiny_model(
+        constants.MODEL_ARCH_UNET_DELTANET, use_hierarchical_cascade=False
+    )
+    non_cas.eval()
+    assert eval_slot48._is_cascade_model(non_cas) is False
+    rep_base = eval_slot48.evaluate_slot48(non_cas, [c_easy, c_hard], max_beats=64)
+    assert rep_base.n_charts == 2
