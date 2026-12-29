@@ -1998,3 +1998,292 @@ class ColabRunRemoteTests(unittest.TestCase):
             (work / "data" / "a.stems48_44k.npy").write_bytes(b"x")
             (work / "data" / "a.ogg").write_bytes(b"x")
             exec(compile(remote_block, "<remote_preflight>", "exec"), dict(ns_base))
+
+    def test_decimate_ssl_fail_fast_and_reuse_session_mismatch_guard(self) -> None:
+        """Reject invalid/mixed-rate --decimate-ssl configs and mismatched disk markers."""
+        if shutil.which("bash") is None:
+            self.skipTest("bash unavailable")
+        trissl_rel = (
+            "configs/stage1/"
+            "s1_axial2d_trissl_192d6l_44k_abp015_oct25_mcd25_sc_multigenre_l4.json"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            # 1) Invalid COLAB_DECIMATE_SSL env var fails fast (exit 2).
+            env_bad = {**os.environ, "COLAB_DECIMATE_SSL": "0"}
+            res_env = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "s",
+                    "--run-name",
+                    "r",
+                    "--script",
+                    "scripts/train_itgpt_placement.py",
+                    "--config",
+                    _SAMPLE_CONFIG,
+                ],
+                cwd=_REPO_ROOT,
+                env=env_bad,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_env.returncode, 2, msg=res_env.stderr)
+            self.assertIn("positive integer", res_env.stderr)
+
+            # 2) Stage-2A train_kind_planner.py rejected with --decimate-ssl 2.
+            res_s2a = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "s",
+                    "--run-name",
+                    "r",
+                    "--script",
+                    "scripts/train_kind_planner.py",
+                    "--config",
+                    _SAMPLE_CONFIG,
+                    "--decimate-ssl",
+                    "2",
+                ],
+                cwd=_REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_s2a.returncode, 2, msg=res_s2a.stderr)
+            self.assertIn("Stage-1 placement scripts", res_s2a.stderr)
+
+            # 3) Tri-SSL config referencing .mert* rejected with --decimate-ssl 2.
+            res_tri = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "s",
+                    "--run-name",
+                    "r",
+                    "--script",
+                    "scripts/train_itgpt_placement.py",
+                    "--config",
+                    trissl_rel,
+                    "--decimate-ssl",
+                    "2",
+                ],
+                cwd=_REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_tri.returncode, 2, msg=res_tri.stderr)
+            self.assertIn(".mert*", res_tri.stderr)
+
+            # 4) --datasets mentioning __mert (including uppercase) or monolithic archive rejected.
+            for bad_ds, expected in (
+                ("final_data__meta,final_data__MERT_l2_6_10_16", "__mert"),
+                ("final_data,final_data_pad__muq", "monolithic"),
+            ):
+                res_ds = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "s",
+                        "--run-name",
+                        "r",
+                        "--script",
+                        "scripts/train_itgpt_placement.py",
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        bad_ds,
+                        "--decimate-ssl",
+                        "2",
+                    ],
+                    cwd=_REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_ds.returncode, 2, msg=res_ds.stderr)
+                self.assertIn(expected, res_ds.stderr)
+
+            # 4b) Unsupported --eval-cmd rejected with --decimate-ssl 2.
+            res_eval = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "s",
+                    "--run-name",
+                    "r",
+                    "--script",
+                    "scripts/train_itgpt_placement.py",
+                    "--config",
+                    _SAMPLE_CONFIG,
+                    "--eval-cmd",
+                    "python scripts/eval_selection.py --config={CONFIG}",
+                    "--decimate-ssl",
+                    "2",
+                ],
+                cwd=_REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_eval.returncode, 2, msg=res_eval.stderr)
+            self.assertIn("eval_itgpt_placement.py", res_eval.stderr)
+
+            # 4c) Malformed JSON, dataset=null, or omitted mert_cache_suffix cannot bypass guard.
+            tmp_cfg_rel = f"configs/_tmp_dec_guard_{os.getpid()}.json"
+            tmp_cfg_path = _REPO_ROOT / tmp_cfg_rel
+            try:
+                for payload, expected in (
+                    ("{not-json", "failed to parse"),
+                    ('{"dataset": null}', "dict 'dataset'"),
+                    ('{"dataset": {}}', "mert_cache_suffix"),
+                    (
+                        '{"dataset": {"mert_cache_suffix": ".custom.npy"}}',
+                        "only supports",
+                    ),
+                ):
+                    tmp_cfg_path.write_text(payload, encoding="utf-8")
+                    res_cfg = subprocess.run(
+                        [
+                            "bash",
+                            str(_SCRIPT_PATH),
+                            "--session",
+                            "s",
+                            "--run-name",
+                            "r",
+                            "--script",
+                            "scripts/train_itgpt_placement.py",
+                            "--config",
+                            tmp_cfg_rel,
+                            "--decimate-ssl",
+                            "2",
+                        ],
+                        cwd=_REPO_ROOT,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res_cfg.returncode, 2, msg=res_cfg.stderr)
+                    self.assertIn(expected, res_cfg.stderr)
+            finally:
+                tmp_cfg_path.unlink(missing_ok=True)
+
+            # 5) Remote --reuse-session guard catches .inprogress, dec2 vs 1, and dec1 vs 2.
+            script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+            m0 = "# Guard --reuse-session against interrupted unpacks"
+            m1 = "\n# Remote 0-step sidecar preflight"
+            guard_block = script_text[script_text.index(m0) : script_text.index(m1)]
+            work = tmp / "work"
+            (work / "data").mkdir(parents=True)
+            inprog = work / "data" / ".unpacked_multigenre_v2__muq.inprogress"
+            inprog.write_text("fid1:100:t1:dec2\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm_inprog:
+                exec(
+                    compile(guard_block, "<reuse_inprog_guard>", "exec"),
+                    {"work": work, "decimate_ssl": 2, "sys": sys},
+                )
+            self.assertEqual(cm_inprog.exception.code, 2)
+            inprog.unlink()
+
+            mrk = work / "data" / ".unpacked_multigenre_v2__muq"
+            mrk.write_text("fid1:100:t1:dec2\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm_mis:
+                exec(
+                    compile(guard_block, "<reuse_stride_guard>", "exec"),
+                    {"work": work, "decimate_ssl": 1, "sys": sys},
+                )
+            self.assertEqual(cm_mis.exception.code, 2)
+            # Disk dec=1 vs requested dec=2 also fails.
+            mrk.write_text("fid1:100:t1\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm_rev:
+                exec(
+                    compile(guard_block, "<reuse_stride_rev_guard>", "exec"),
+                    {"work": work, "decimate_ssl": 2, "sys": sys},
+                )
+            self.assertEqual(cm_rev.exception.code, 2)
+            # Matching decimate_ssl=2 passes cleanly.
+            mrk.write_text("fid1:100:t1:dec2\n", encoding="utf-8")
+            exec(
+                compile(guard_block, "<reuse_stride_guard>", "exec"),
+                {"work": work, "decimate_ssl": 2, "sys": sys},
+            )
+
+            # 6) Execute the real embedded _decimate_tar_script on a real tar stream.
+            import io as _io
+            import tarfile as _tarfile
+
+            import numpy as _np
+
+            s0 = script_text.index("    _decimate_tar_script = (")
+            s1 = script_text.index("\n    def _should_decimate(", s0)
+            dec_src = "\n".join(
+                ln[4:] if ln.startswith("    ") else ln
+                for ln in script_text[s0:s1].splitlines()
+            )
+            ns_dec: dict[str, object] = {}
+            exec(dec_src, ns_dec)
+            dec_script = str(ns_dec["_decimate_tar_script"])
+
+            buf = _io.BytesIO()
+            with _tarfile.open(fileobj=buf, mode="w") as tf:
+                for rel_name, arr in (
+                    ("s/a.muq.npy", _np.arange(20, dtype=_np.float16).reshape(10, 2)),
+                    (
+                        "s/b.omar_rq.npy",
+                        _np.arange(24, dtype=_np.float32).reshape(6, 2, 2),
+                    ),
+                    ("s/c.muq.npy", _np.ones((1, 4), dtype=_np.float16)),
+                    ("s/d.muq.npy", _np.arange(6, dtype=_np.float32)),
+                ):
+                    b_arr = _io.BytesIO()
+                    _np.save(b_arr, arr)
+                    data_bytes = b_arr.getvalue()
+                    info = _tarfile.TarInfo(rel_name)
+                    info.size = len(data_bytes)
+                    tf.addfile(info, _io.BytesIO(data_bytes))
+                txt_info = _tarfile.TarInfo("s/meta.txt")
+                txt_info.size = 2
+                tf.addfile(txt_info, _io.BytesIO(b"ok"))
+
+            out_root = tmp / "dec_out"
+            out_root.mkdir()
+            run_dec = subprocess.run(
+                [sys.executable, "-c", dec_script, str(out_root), "2"],
+                input=buf.getvalue(),
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(run_dec.returncode, 0, msg=run_dec.stderr.decode())
+            a_out = _np.load(out_root / "s/a.muq.npy")
+            self.assertEqual(a_out.shape, (5, 2))
+            self.assertEqual(a_out.dtype, _np.float16)
+            b_out = _np.load(out_root / "s/b.omar_rq.npy")
+            self.assertEqual(b_out.shape, (3, 2, 2))
+            c_out = _np.load(out_root / "s/c.muq.npy")
+            self.assertEqual(c_out.shape, (1, 4))
+            d_out = _np.load(out_root / "s/d.muq.npy")
+            self.assertEqual(d_out.shape, (6,))
+            self.assertEqual((out_root / "s/meta.txt").read_text(), "ok")
+            # No leftover .tmp files.
+            self.assertEqual(list(out_root.rglob("*.tmp")), [])
+
+            # Path traversal and corrupt .npy both fail cleanly with zero leftover .tmp.
+            for bad_name, bad_payload in (
+                ("../escape.muq.npy", b"x"),
+                ("s/corrupt.muq.npy", b"not-a-valid-npy"),
+            ):
+                bad_buf = _io.BytesIO()
+                with _tarfile.open(fileobj=bad_buf, mode="w") as tf:
+                    info = _tarfile.TarInfo(bad_name)
+                    info.size = len(bad_payload)
+                    tf.addfile(info, _io.BytesIO(bad_payload))
+                run_bad = subprocess.run(
+                    [sys.executable, "-c", dec_script, str(out_root), "2"],
+                    input=bad_buf.getvalue(),
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(run_bad.returncode, 0)
+                self.assertEqual(list(out_root.rglob("*.tmp")), [])

@@ -738,9 +738,11 @@ def beat_mert_cache_path(
     beat_arr = np.ascontiguousarray(beat_times, dtype=np.float64)
     stream_hash = hashlib.sha256(beat_arr.tobytes()).hexdigest()[:16]
     n_beats = max(0, int(beat_arr.size) - 1)
+    eff_stride = features._resolve_ssl_stride(None)
+    stride_tag = f"|s{eff_stride}" if eff_stride > 1 else ""
     raw_key = (
         f"{mert_path.resolve(strict=False)}|{stat.st_mtime_ns}|{stat.st_size}|"
-        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}"
+        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}{stride_tag}"
     )
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"

@@ -149,6 +149,8 @@ def _dual_ssl_ssd_cache_path(
     stream_hash = hashlib.sha256(beat_arr.tobytes()).hexdigest()[:16]
     n_beats = max(0, int(beat_arr.size) - 1)
     packed_tag = "|packed" if preserve_primary_layers else ""
+    ssl_stride = ddcl_features._resolve_ssl_stride(None)
+    stride_tag = f"|s{ssl_stride}" if ssl_stride > 1 else ""
     tert_key = (
         f"{tertiary_path.resolve(strict=False)}|{t_stat.st_mtime_ns}|{t_stat.st_size}|"
         if tertiary_path is not None and t_stat is not None
@@ -158,7 +160,7 @@ def _dual_ssl_ssd_cache_path(
         f"{primary_path.resolve(strict=False)}|{p_stat.st_mtime_ns}|{p_stat.st_size}|"
         f"{secondary_path.resolve(strict=False)}|{s_stat.st_mtime_ns}|{s_stat.st_size}|"
         f"{tert_key}"
-        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}{packed_tag}"
+        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}{packed_tag}{stride_tag}"
     )
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"

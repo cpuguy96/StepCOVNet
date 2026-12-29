@@ -18,6 +18,122 @@ import numpy as np
 from stepcovnet.core import multiscale_logmel
 from stepcovnet.slot48 import constants
 
+SSL_STRIDE_ENV_VAR = "STEPCOVNET_SSL_STRIDE"
+
+
+def _resolve_ssl_stride(ssl_stride: int | None) -> int:
+    """Return validated integer temporal stride (``>= 1``) for decimated SSL caches.
+
+    Args:
+        ssl_stride: Optional explicit stride; defaults to ``STEPCOVNET_SSL_STRIDE``
+            env var (or ``1`` when unset).
+
+    Returns:
+        Positive integer stride relative to the canonical 100 Hz grid.
+
+    Raises:
+        ValueError: If the explicit or env-configured stride is not an integer ``>= 1``.
+    """
+    if ssl_stride is None:
+        raw = os.environ.get(SSL_STRIDE_ENV_VAR, "").strip()
+        if not raw:
+            return 1
+        try:
+            parsed = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{SSL_STRIDE_ENV_VAR} must be an integer >= 1, got {raw!r}"
+            ) from exc
+    else:
+        if isinstance(ssl_stride, bool) or not isinstance(
+            ssl_stride, (int, np.integer)
+        ):
+            raise ValueError(f"ssl_stride must be an integer >= 1, got {ssl_stride!r}")
+        parsed = int(ssl_stride)
+    if parsed < 1:
+        raise ValueError(f"ssl_stride must be >= 1, got {parsed!r}")
+    return parsed
+
+
+def _gather_ssl_stream_into(
+    arr: np.ndarray,
+    flat_frame_idxs: np.ndarray,
+    dest_flat: np.ndarray,
+    *,
+    eff_stride: int,
+    chunk: int = 1024,
+) -> None:
+    """Gather (and optionally linearly interpolate) a 2D/3D SSL stream into ``dest_flat``.
+
+    When ``eff_stride > 1``, linearly interpolates decimated SSL frames back onto
+    the canonical 100 Hz grid. Indices ``>= eff_stride * n_mert_frames`` are
+    zeroed; within the final ``eff_stride - 1`` sub-frames of the last decimated
+    knot, values hold the final knot (at most ``(eff_stride - 1) * 10 ms`` at
+    song EOF).
+
+    Args:
+        arr: Source SSL array of shape ``(T, ...)``.
+        flat_frame_idxs: Flattened canonical 100 Hz integer frame indices ``(N,)``.
+        dest_flat: Pre-allocated destination view ``(N, ...)``.
+        eff_stride: Positive integer decimation stride relative to 100 Hz.
+        chunk: Maximum number of rows gathered per chunk.
+    """
+    n_mert_frames = int(arr.shape[0])
+    if n_mert_frames == 0:
+        dest_flat.fill(0)
+        return
+    if eff_stride == 1:
+        valid = (flat_frame_idxs >= 0) & (flat_frame_idxs < n_mert_frames)
+        clipped = np.clip(flat_frame_idxs, 0, n_mert_frames - 1)
+        if isinstance(arr, np.memmap) and clipped.size > 0:
+            lo = int(clipped.min())
+            hi = int(clipped.max())
+            # Materialize the contiguous [lo:hi+1] memmap span once into RAM so
+            # Linux performs linear readahead instead of scattered page faults.
+            src_arr: np.ndarray = np.array(arr[lo : hi + 1], copy=True)
+            gather_idxs = clipped - lo
+        else:
+            src_arr = arr
+            gather_idxs = clipped
+        for s_i in range(0, gather_idxs.size, chunk):
+            e_i = min(gather_idxs.size, s_i + chunk)
+            np.copyto(
+                dest_flat[s_i:e_i],
+                src_arr[gather_idxs[s_i:e_i]],
+                casting="unsafe",
+            )
+        if not bool(valid.all()):
+            dest_flat[~valid] = 0
+        return
+
+    pos = flat_frame_idxs.astype(np.float64) / float(eff_stride)
+    raw_i0 = np.floor(pos).astype(np.int64)
+    valid = (flat_frame_idxs >= 0) & (raw_i0 < n_mert_frames)
+    i0 = np.clip(raw_i0, 0, n_mert_frames - 1)
+    i1 = np.clip(i0 + 1, 0, n_mert_frames - 1)
+    w = np.clip(pos - i0.astype(np.float64), 0.0, 1.0).astype(np.float32)
+    w_shape = (-1,) + (1,) * (arr.ndim - 1)
+    if isinstance(arr, np.memmap) and i0.size > 0:
+        lo = int(i0.min())
+        hi = int(i1.max())
+        src_arr = np.array(arr[lo : hi + 1], copy=True)
+        g0 = i0 - lo
+        g1 = i1 - lo
+    else:
+        src_arr = arr
+        g0 = i0
+        g1 = i1
+    for s_i in range(0, g0.size, chunk):
+        e_i = min(g0.size, s_i + chunk)
+        w_c = w[s_i:e_i].reshape(w_shape)
+        interp = (
+            src_arr[g0[s_i:e_i]].astype(np.float32) * (1.0 - w_c)
+            + src_arr[g1[s_i:e_i]].astype(np.float32) * w_c
+        )
+        np.copyto(dest_flat[s_i:e_i], interp, casting="unsafe")
+    if not bool(valid.all()):
+        dest_flat[~valid] = 0
+
 
 def resample_beat_audio(
     spec: np.ndarray,
@@ -401,25 +517,30 @@ def beats_to_mert_tensor(
     beat_times: np.ndarray,
     *,
     n_frames: int = constants.MERT_FRAMES_PER_BEAT,
+    ssl_stride: int | None = None,
 ) -> np.ndarray:
     """Stack per-beat MERT tensors for ``n_beats = len(beat_times) - 1``.
 
     Uses vectorized frame indexing identical to :func:`resample_beat_mert` to
-    avoid per-beat Python loop overhead.
+    avoid per-beat Python loop overhead, and honors ``ssl_stride`` /
+    ``STEPCOVNET_SSL_STRIDE`` for linearly interpolating decimated SSL caches.
 
     Args:
-        mert: Precomputed 100 Hz MERT embeddings ``(time, feature_dim)`` or
-            ``(time, n_layers, feature_dim)``.
+        mert: Precomputed 100 Hz (or decimated) SSL embeddings
+            ``(time, feature_dim)`` or ``(time, n_layers, feature_dim)``.
         beat_times: Start times for beats ``0..n_beats`` (length ``n_beats+1``).
         n_frames: Sub-beat frames per beat.
+        ssl_stride: Optional integer stride relative to 100 Hz (defaults to
+            ``STEPCOVNET_SSL_STRIDE`` or ``1``).
 
     Returns:
         Array ``(n_beats, n_frames, *mert.shape[1:])`` preserving fp16/fp32 dtype.
 
     Raises:
-        ValueError: If ``mert`` is not rank-2/rank-3, ``n_frames < 1``, or
-            ``beat_times`` has fewer than two entries.
+        ValueError: If ``mert`` is not rank-2/rank-3, ``n_frames < 1``,
+            ``ssl_stride < 1``, or ``beat_times`` has fewer than two entries.
     """
+    eff_stride = _resolve_ssl_stride(ssl_stride)
     if mert.ndim not in (2, 3):
         raise ValueError(f"mert must have rank 2 or 3, got shape {mert.shape}")
     if n_frames < 1:
@@ -431,8 +552,7 @@ def beats_to_mert_tensor(
     out_dtype = np.dtype(
         mert.dtype if mert.dtype in (np.float16, np.float32) else np.float32
     )
-    n_mert_frames = int(mert.shape[0])
-    if n_mert_frames == 0:
+    if int(mert.shape[0]) == 0:
         return np.zeros((n_beats, n_frames) + mert.shape[1:], dtype=out_dtype)
 
     starts = (times[:-1] * float(constants.FRAME_RATE)).astype(np.int64)
@@ -441,12 +561,13 @@ def beats_to_mert_tensor(
     )
     steps = np.arange(n_frames, dtype=np.float64)[None, :] / float(n_frames)
     frame_idxs = (starts[:, None] + (ends - starts)[:, None] * steps).astype(np.int64)
-    valid = (frame_idxs >= 0) & (frame_idxs < n_mert_frames)
-    clipped = np.clip(frame_idxs, 0, n_mert_frames - 1)
-    out = np.asarray(mert[clipped], dtype=out_dtype)
-    if not bool(valid.all()):
-        valid_mask = valid.reshape((n_beats, n_frames) + (1,) * (mert.ndim - 1))
-        out = np.where(valid_mask, out, out_dtype.type(0))
+    out = np.empty((n_beats, n_frames) + mert.shape[1:], dtype=out_dtype)
+    _gather_ssl_stream_into(
+        mert,
+        frame_idxs.reshape(-1),
+        out.reshape(n_beats * n_frames, *mert.shape[1:]),
+        eff_stride=eff_stride,
+    )
     return out
 
 
@@ -664,29 +785,35 @@ def beats_to_multi_ssl_tensor(
     n_frames: int = constants.MERT_FRAMES_PER_BEAT,
     out_dtype: np.dtype | type | None = None,
     preserve_primary_layers: bool = False,
+    ssl_stride: int | None = None,
 ) -> np.ndarray:
-    """Beat-align and early-fuse 2 or 3 100 Hz SSL arrays directly into one buffer.
+    """Beat-align and early-fuse 2 or 3 SSL arrays directly into one buffer.
 
     Computes the beat-frame index grid once, pre-reduces mismatched 3D layer
     axes before gathering, and writes each stream directly into the fused
     output slice in ``out_dtype`` (zero intermediate beat tensors and zero
     ``fp16 -> fp32 -> fp16`` roundtrips when inputs are already ``float16``).
+    When ``ssl_stride > 1`` (or ``STEPCOVNET_SSL_STRIDE > 1``), linearly
+    interpolates decimated SSL caches back onto the exact 100 Hz index grid.
 
     Args:
-        streams: Sequence of 2 or 3 100 Hz SSL arrays ``(T_i[, L], D_i)``.
+        streams: Sequence of 2 or 3 SSL arrays ``(T_i[, L], D_i)``.
         beat_times: Beat start times plus exclusive end ``(n_beats + 1,)``.
         n_frames: Sub-beat frames per beat (e.g. ``24`` or ``48``).
         out_dtype: Optional output dtype (defaults to primary beat tensor dtype).
         preserve_primary_layers: Forwarded to :func:`fuse_beat_ssl_tensors`.
+        ssl_stride: Optional integer stride relative to 100 Hz (defaults to
+            ``STEPCOVNET_SSL_STRIDE`` or ``1``).
 
     Returns:
         Fused beat-aligned tensor along the feature axis.
 
     Raises:
         ValueError: If ``len(streams)`` is not 2 or 3, ``n_frames < 1``,
-            ``beat_times`` has fewer than two entries, or any stream rank is
-            not 2 or 3.
+            ``beat_times`` has fewer than two entries, ``ssl_stride < 1``, or
+            any stream rank is not 2 or 3.
     """
+    eff_stride = _resolve_ssl_stride(ssl_stride)
     if len(streams) not in (2, 3):
         raise ValueError(f"Expected 2 or 3 SSL streams, got {len(streams)}")
     if n_frames < 1:
@@ -739,36 +866,15 @@ def beats_to_multi_ssl_tensor(
     out_flat = out.reshape(n_beats * n_frames, *out_shape[2:])
     flat_frame_idxs = frame_idxs.reshape(-1)
     offset = 0
-    chunk = 1024
     for arr in prepared:
         width = int(arr.shape[-1])
         dest_flat = out_flat[..., offset : offset + width]
-        n_mert_frames = int(arr.shape[0])
-        if n_mert_frames == 0:
-            dest_flat.fill(0)
-        else:
-            valid = (flat_frame_idxs >= 0) & (flat_frame_idxs < n_mert_frames)
-            clipped = np.clip(flat_frame_idxs, 0, n_mert_frames - 1)
-            # Materialize the contiguous [lo:hi+1] slice once for memmaps so
-            # Linux performs linear readahead instead of scattered page faults
-            # across every chunked fancy-index pass.
-            if isinstance(arr, np.memmap) and clipped.size > 0:
-                lo = int(clipped.min())
-                hi = int(clipped.max())
-                src_arr: np.ndarray = np.ascontiguousarray(arr[lo : hi + 1])
-                gather_idxs = clipped - lo
-            else:
-                src_arr = arr
-                gather_idxs = clipped
-            for s_i in range(0, gather_idxs.size, chunk):
-                e_i = min(gather_idxs.size, s_i + chunk)
-                np.copyto(
-                    dest_flat[s_i:e_i],
-                    src_arr[gather_idxs[s_i:e_i]],
-                    casting="unsafe",
-                )
-            if not bool(valid.all()):
-                dest_flat[~valid] = 0
+        _gather_ssl_stream_into(
+            arr,
+            flat_frame_idxs,
+            dest_flat,
+            eff_stride=eff_stride,
+        )
         offset += width
     return out
 
@@ -781,16 +887,19 @@ def beats_to_dual_ssl_tensor(
     n_frames: int = constants.MERT_FRAMES_PER_BEAT,
     out_dtype: np.dtype | type | None = None,
     preserve_primary_layers: bool = False,
+    ssl_stride: int | None = None,
 ) -> np.ndarray:
-    """Beat-align and early-fuse paired 100 Hz primary + secondary SSL arrays.
+    """Beat-align and early-fuse paired primary + secondary SSL arrays.
 
     Args:
-        primary: 100 Hz primary SSL embeddings ``(T_p[, L], D1)``.
-        secondary: 100 Hz secondary SSL embeddings ``(T_s[, L], D2)``.
+        primary: Primary SSL embeddings ``(T_p[, L], D1)``.
+        secondary: Secondary SSL embeddings ``(T_s[, L], D2)``.
         beat_times: Beat start times plus exclusive end ``(n_beats + 1,)``.
         n_frames: Sub-beat frames per beat (e.g. ``24`` or ``48``).
         out_dtype: Optional output dtype (defaults to primary beat tensor dtype).
         preserve_primary_layers: Forwarded to :func:`fuse_beat_ssl_tensors`.
+        ssl_stride: Optional integer stride relative to 100 Hz (defaults to
+            ``STEPCOVNET_SSL_STRIDE`` or ``1``).
 
     Returns:
         Fused beat-aligned tensor ``(n_beats, n_frames[, L], D1 + D2)`` or
@@ -802,6 +911,7 @@ def beats_to_dual_ssl_tensor(
         n_frames=n_frames,
         out_dtype=out_dtype,
         preserve_primary_layers=preserve_primary_layers,
+        ssl_stride=ssl_stride,
     )
 
 

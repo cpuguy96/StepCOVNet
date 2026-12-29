@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--no-compile] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
+#     [--provision-timeout SEC] [--decimate-ssl N] [--standard-mem] [--fallback-standard-mem] [--no-compile] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -76,6 +76,7 @@ POLL_INTERVAL="20"
 ATTACH_ONLY="0"
 MAX_POLL_SECONDS="0"
 PROVISION_TIMEOUT="${COLAB_PROVISION_TIMEOUT:-240}"
+DECIMATE_SSL="${COLAB_DECIMATE_SSL:-1}"
 COLAB_LOG_FILE="${COLAB_LOG_FILE:-$HOME/.config/colab-cli/colab.log}"
 
 while [[ $# -gt 0 ]]; do
@@ -96,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --eval-cmd) EVAL_CMD="$2"; shift 2 ;;
     --archive-models) ARCHIVE_MODELS="$2"; shift 2 ;;
     --provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;
+    --decimate-ssl) DECIMATE_SSL="$2"; shift 2 ;;
     --reuse-session) REUSE_SESSION="1"; shift ;;
     --allow-no-datasets) ALLOW_NO_DATASETS="1"; shift ;;
     --allow-config-drift) ALLOW_CONFIG_DRIFT="$2"; shift 2 ;;
@@ -129,6 +131,10 @@ fi
 if ! [[ "$IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
   echo "ERROR: --idle-timeout must be a non-negative integer in minutes (got: $IDLE_TIMEOUT_MIN)" >&2
   exit 1
+fi
+if [[ ! "$DECIMATE_SSL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: --decimate-ssl / COLAB_DECIMATE_SSL must be a positive integer (got '$DECIMATE_SSL')." >&2
+  exit 2
 fi
 if (( IDLE_TIMEOUT_MIN > 0 )); then
   KEEP_SESSION="1"
@@ -188,6 +194,80 @@ for flag, suffix, env_opt in (
                 file=sys.stderr,
             )
             raise SystemExit(2)
+PYEOF
+fi
+
+if [[ "$DECIMATE_SSL" -gt 1 && "$ATTACH_ONLY" == "0" ]]; then
+  dec_script_base="$(basename "$TRAIN_SCRIPT")"
+  if [[ "$dec_script_base" != "train_itgpt_placement.py" && "$dec_script_base" != "eval_itgpt_placement.py" ]]; then
+    echo "ERROR: --decimate-ssl > 1 is only supported for Stage-1 placement scripts (got '$TRAIN_SCRIPT')." >&2
+    exit 2
+  fi
+  if [[ -n "$EVAL_CMD" && "$EVAL_CMD" != *eval_itgpt_placement.py* ]]; then
+    echo "ERROR: --decimate-ssl > 1 only supports Stage-1 eval_itgpt_placement.py in --eval-cmd (got '$EVAL_CMD')." >&2
+    exit 2
+  fi
+  datasets_lower="$(printf '%s' "$DATASETS" | tr '[:upper:]' '[:lower:]')"
+  if [[ ",${datasets_lower}," == *__mert* ]]; then
+    echo "ERROR: --decimate-ssl > 1 cannot be combined with non-decimated __mert archives (mixed-rate Tri-SSL corruption)." >&2
+    exit 2
+  fi
+  if [[ -n "$DATASETS" ]]; then
+    IFS=',' read -r -a _dec_ds_arr <<< "$DATASETS"
+    for _dec_ds in "${_dec_ds_arr[@]}"; do
+      _dec_ds="${_dec_ds#"${_dec_ds%%[![:space:]]*}"}"
+      _dec_ds="${_dec_ds%"${_dec_ds##*[![:space:]]}"}"
+      [[ -z "$_dec_ds" ]] && continue
+      if [[ "$_dec_ds" != *__* ]]; then
+        echo "ERROR: --decimate-ssl > 1 requires split '<root>__<feature>' archives (monolithic '$_dec_ds' may contain undecimated SSL files)." >&2
+        exit 2
+      fi
+    done
+  fi
+  if [[ -z "$CONFIG_PATH" || ! -f "$REPO_ROOT/$CONFIG_PATH" ]]; then
+    echo "ERROR: --decimate-ssl > 1 requires an existing repo-relative --config file (got '$CONFIG_PATH')." >&2
+    exit 2
+  fi
+  python3 - "$REPO_ROOT/$CONFIG_PATH" <<'PYEOF' || exit 2
+import json, sys
+
+ALLOWED = {".omar_rq.npy", ".muq.npy"}
+try:
+    cfg = json.loads(open(sys.argv[1], encoding="utf-8").read())
+except Exception as exc:
+    print(f"ERROR: --decimate-ssl > 1 failed to parse config '{sys.argv[1]}': {exc}", file=sys.stderr)
+    raise SystemExit(2) from exc
+if not isinstance(cfg, dict) or not isinstance(cfg.get("dataset"), dict):
+    print(f"ERROR: --decimate-ssl > 1 requires a dict 'dataset' section in '{sys.argv[1]}'.", file=sys.stderr)
+    raise SystemExit(2)
+ds = cfg["dataset"]
+prim = str(ds.get("mert_cache_suffix") or "").strip().lower()
+if not prim:
+    print(
+        f"ERROR: --decimate-ssl > 1 requires explicit dataset.mert_cache_suffix in {sorted(ALLOWED)} "
+        f"(omitted defaults to .mert.npy in '{sys.argv[1]}').",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+for key in ("mert_cache_suffix", "secondary_mert_cache_suffix", "tertiary_mert_cache_suffix"):
+    raw = ds.get(key)
+    val = str(raw).strip().lower() if raw is not None else ""
+    if not val:
+        continue
+    if "mert" in val:
+        print(
+            f"ERROR: --decimate-ssl > 1 cannot be used with configs referencing .mert* caches "
+            f"({key}={val!r} in '{sys.argv[1]}').",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if val not in ALLOWED:
+        print(
+            f"ERROR: --decimate-ssl > 1 only supports {sorted(ALLOWED)} SSL suffixes "
+            f"(got {key}={val!r} in '{sys.argv[1]}').",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 PYEOF
 fi
 
@@ -887,6 +967,7 @@ except (FileNotFoundError, subprocess.CalledProcessError):
 print(f"[remote] Code ready in {work} | Accelerator: {accel}", flush=True)
 
 token = os.environ.pop("GDRIVE_ACCESS_TOKEN", "")
+decimate_ssl = max(1, int(os.environ.get("STEPCOVNET_DECIMATE_SSL", "1")))
 specs = json.loads(os.environ.get("STEPCOVNET_ARCHIVE_SPECS", "[]"))
 if specs:
     data_dir = work / "data"
@@ -1052,20 +1133,80 @@ if specs:
             f"Fetch {name} ({fid}) failed after 4 attempts: {last_err}"
         ) from last_err
 
-    def _archive_sig(item: dict[str, object]) -> str:
+    _decimate_tar_script = (
+        "import io, os, pathlib, sys, tarfile, numpy as np\n"
+        "root = pathlib.Path(sys.argv[1]).resolve()\n"
+        "stride = int(sys.argv[2])\n"
+        "pid = os.getpid()\n"
+        "with tarfile.open(fileobj=sys.stdin.buffer, mode='r|*') as tf:\n"
+        "    for m in tf:\n"
+        "        dest = (root / m.name).resolve()\n"
+        "        if root != dest and root not in dest.parents:\n"
+        "            raise RuntimeError(f'Unsafe tar member path: {m.name!r}')\n"
+        "        if m.isdir():\n"
+        "            dest.mkdir(parents=True, exist_ok=True)\n"
+        "            continue\n"
+        "        if not m.isfile() or dest == root:\n"
+        "            continue\n"
+        "        dest.parent.mkdir(parents=True, exist_ok=True)\n"
+        "        fh = tf.extractfile(m)\n"
+        "        if fh is None:\n"
+        "            continue\n"
+        "        raw = fh.read()\n"
+        "        tmp_dest = dest.with_name(f'.{dest.name}.{pid}.tmp')\n"
+        "        try:\n"
+        "            if m.name.endswith(('.muq.npy', '.omar_rq.npy')):\n"
+        "                arr = np.load(io.BytesIO(raw), allow_pickle=False)\n"
+        "                del raw\n"
+        "                if arr.ndim >= 2 and arr.shape[0] > 1:\n"
+        "                    out_arr = np.ascontiguousarray(arr[::stride])\n"
+        "                    del arr\n"
+        "                else:\n"
+        "                    out_arr = arr\n"
+        "                with tmp_dest.open('wb') as out_fh:\n"
+        "                    np.save(out_fh, out_arr)\n"
+        "                del out_arr\n"
+        "            else:\n"
+        "                tmp_dest.write_bytes(raw)\n"
+        "                del raw\n"
+        "            os.replace(tmp_dest, dest)\n"
+        "        except Exception:\n"
+        "            tmp_dest.unlink(missing_ok=True)\n"
+        "            raise\n"
+    )
+
+    def _should_decimate(name: str) -> bool:
+        return decimate_ssl > 1 and (
+            name.endswith("__muq") or name.endswith("__omar_rq")
+        )
+
+    def _open_tar_extractor(name: str) -> subprocess.Popen[bytes]:
+        if _should_decimate(name):
+            return subprocess.Popen(
+                [sys.executable, "-c", _decimate_tar_script, str(data_dir), str(decimate_ssl)],
+                stdin=subprocess.PIPE,
+            )
+        return subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+
+    def _archive_sig(item: dict[str, object], dec_stride: int = 1) -> str:
         fid = str(item.get("id", ""))
         size = int(item.get("size", -1))
         mtime = str(item.get("mtime", ""))
-        return f"{fid}:{size}:{mtime}" if mtime else f"{fid}:{size}"
+        base_sig = f"{fid}:{size}:{mtime}" if mtime else f"{fid}:{size}"
+        nm = str(item.get("name", ""))
+        is_dec = dec_stride > 1 and (nm.endswith("__muq") or nm.endswith("__omar_rq"))
+        return f"{base_sig}:dec{dec_stride}" if is_dec else base_sig
 
     def _plan_pending_archives(
-        items: list[dict[str, object]], target_dir: pathlib.Path
+        items: list[dict[str, object]],
+        target_dir: pathlib.Path,
+        dec_stride: int = 1,
     ) -> list[dict[str, object]]:
         stale_or_missing: set[str] = set()
         for it in items:
             nm = str(it["name"])
             mrk = target_dir / f".unpacked_{nm}"
-            if not (mrk.is_file() and mrk.read_text(encoding="utf-8").strip() == _archive_sig(it)):
+            if not (mrk.is_file() and mrk.read_text(encoding="utf-8").strip() == _archive_sig(it, dec_stride)):
                 stale_or_missing.add(nm)
         planned: list[dict[str, object]] = []
         for it in items:
@@ -1103,7 +1244,7 @@ if specs:
                 ordered.append(meta_by_base[nm])
         return ordered
 
-    pending = _plan_pending_archives(specs, data_dir)
+    pending = _plan_pending_archives(specs, data_dir, decimate_ssl)
 
     small_items = [it for it in pending if 0 <= int(it.get("size", -1)) < range_threshold]
     small_futs: dict[str, concurrent.futures.Future[bytes]] = {}
@@ -1118,43 +1259,76 @@ if specs:
 
     archive_workers = max(1, int(os.environ.get("COLAB_ARCHIVE_WORKERS", "3")))
 
+    def _cleanup_proc(proc: subprocess.Popen[bytes]) -> None:
+        if proc.poll() is None:
+            proc.kill()
+        if proc.stdin is not None and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        proc.wait()
+
     def _unpack_one(item: dict[str, object], range_w: int) -> None:
         name = str(item["name"])
         fid = str(item["id"])
         size = int(item.get("size", -1))
         marker = data_dir / f".unpacked_{name}"
+        inprog = data_dir / f".unpacked_{name}.inprogress"
         t0 = time.time()
         url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
-        print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir} ...", flush=True)
+        dec_note = f" (decimate_ssl={decimate_ssl}x)" if _should_decimate(name) else ""
+        print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir}{dec_note} ...", flush=True)
+        # Invalidate any stale marker before writing files so an interrupted
+        # stride-change unpack can never leave mixed-rate data under an old marker.
+        marker.unlink(missing_ok=True)
+        inprog.write_text(_archive_sig(item, decimate_ssl) + "\n", encoding="utf-8")
         if name in small_futs:
             raw = small_futs[name].result()
             total = len(raw)
-            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-            assert proc.stdin is not None
-            proc.communicate(input=raw)
-            rc = proc.returncode
-        elif size >= range_threshold:
-            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-            assert proc.stdin is not None
+            proc = _open_tar_extractor(name)
             try:
-                total = _stream_range_to_tar(url, size, proc, name=name, workers=range_w)
-            except Exception as exc:  # noqa: BLE001
-                print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
-                proc.kill()
-                proc.wait()
-                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                total = _stream_single_to_tar(url, proc, name=name, size=size)
-            proc.stdin.close()
-            rc = proc.wait()
+                assert proc.stdin is not None
+                proc.communicate(input=raw)
+                rc = proc.returncode
+            except Exception:
+                _cleanup_proc(proc)
+                raise
+        elif size >= range_threshold:
+            proc = _open_tar_extractor(name)
+            try:
+                assert proc.stdin is not None
+                try:
+                    total = _stream_range_to_tar(url, size, proc, name=name, workers=range_w)
+                except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, BrokenPipeError) or proc.poll() is not None:
+                        raise RuntimeError(
+                            f"tar extractor exited prematurely for {name} (rc={proc.poll()}): {exc}"
+                        ) from exc
+                    print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
+                    _cleanup_proc(proc)
+                    proc = _open_tar_extractor(name)
+                    assert proc.stdin is not None
+                    total = _stream_single_to_tar(url, proc, name=name, size=size)
+                proc.stdin.close()
+                rc = proc.wait()
+            except Exception:
+                _cleanup_proc(proc)
+                raise
         else:
-            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-            total = _stream_single_to_tar(url, proc, name=name, size=size)
-            assert proc.stdin is not None
-            proc.stdin.close()
-            rc = proc.wait()
+            proc = _open_tar_extractor(name)
+            try:
+                assert proc.stdin is not None
+                total = _stream_single_to_tar(url, proc, name=name, size=size)
+                proc.stdin.close()
+                rc = proc.wait()
+            except Exception:
+                _cleanup_proc(proc)
+                raise
         if rc != 0:
             raise RuntimeError(f"tar extraction failed for {name} (exit {rc})")
-        marker.write_text(_archive_sig(item) + "\n", encoding="utf-8")
+        marker.write_text(_archive_sig(item, decimate_ssl) + "\n", encoding="utf-8")
+        inprog.unlink(missing_ok=True)
         dt = time.time() - t0
         mb = total / (1024 * 1024)
         print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb / max(dt, 0.1):.1f} MiB/s)", flush=True)
@@ -1218,6 +1392,37 @@ if pid_file.exists() and not done_file.exists():
             sys.exit(0)
     except Exception:
         pass
+
+# Guard --reuse-session against interrupted unpacks or silent SSL stride mismatch.
+_check_data_dir = work / "data"
+if _check_data_dir.is_dir():
+    import re as _re_dec
+    _inprog_markers = sorted(_check_data_dir.glob(".unpacked_*.inprogress"))
+    if _inprog_markers:
+        _names = [p.name[len(".unpacked_") : -len(".inprogress")] for p in _inprog_markers]
+        print(
+            f"[remote] ERROR: Found incomplete archive unpack marker(s) {_names} on disk; "
+            f"re-pass --datasets to cleanly re-unpack before reusing this session.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(2)
+    for _mrk in sorted(_check_data_dir.glob(".unpacked_*")):
+        _nm = _mrk.name[len(".unpacked_"):]
+        if not (_nm.endswith("__muq") or _nm.endswith("__omar_rq")):
+            continue
+        _txt = _mrk.read_text(encoding="utf-8").strip()
+        _m = _re_dec.search(r":dec([1-9][0-9]*)$", _txt)
+        _disk_stride = int(_m.group(1)) if _m else 1
+        if _disk_stride != decimate_ssl:
+            print(
+                f"[remote] ERROR: On-disk archive '{_nm}' was unpacked with decimate_ssl={_disk_stride}, "
+                f"but this launch requested --decimate-ssl {decimate_ssl}. Pass matching --decimate-ssl "
+                f"{_disk_stride} (Stage-1 only), re-pass --datasets to re-unpack, or use a fresh --session.",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(2)
 
 # Remote 0-step sidecar preflight (covers --reuse-session too): fail loud before run_meta.json/training.
 cfg_file = work / config_path
@@ -1292,6 +1497,10 @@ env = os.environ.copy()
 env["STEPCOVNET_FORCE_GPU"] = "1"
 env["STEPCOVNET_NO_WSL"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
+if {decimate_ssl!r} > 1:
+    env["STEPCOVNET_SSL_STRIDE"] = str({decimate_ssl!r})
+else:
+    env.pop("STEPCOVNET_SSL_STRIDE", None)
 aux_cache_dir = pathlib.Path({str(work)!r}) / "data" / "selection_aux_cache" / "v1"
 if aux_cache_dir.is_dir():
     env.setdefault("STEPCOVNET_AUX_CACHE_DIR", str(aux_cache_dir))
@@ -1406,6 +1615,7 @@ if [[ -n "$DATASETS" ]]; then
       --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
       --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
       --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
+      --env "STEPCOVNET_DECIMATE_SSL=${DECIMATE_SSL}" \
       -f "$TMPD/bootstrap_and_start.py" || boot_rc=$?
     if [[ "$boot_rc" -eq 0 ]]; then
       break
@@ -1435,6 +1645,7 @@ else
     --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
     --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
     --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
+    --env "STEPCOVNET_DECIMATE_SSL=${DECIMATE_SSL}" \
     -f "$TMPD/bootstrap_and_start.py"
 fi
 REMOTE_RUNNING="1"

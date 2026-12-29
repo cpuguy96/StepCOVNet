@@ -246,3 +246,156 @@ def test_beat_this_activations_load_and_resample_edge_cases(
     assert features.beats_to_beat_activations_tensor(
         np.zeros((0, 2), dtype=np.float32), np.array([0.0, 0.5]), n_frames=3
     ).shape == (1, 3, 2)
+
+
+def test_beats_to_multi_ssl_tensor_stride_linear_interp_and_validation(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decimated SSL caches linearly interpolate cleanly onto the 100 Hz grid."""
+    # Exact linear ramp at 100 Hz -> stride=2 linear interpolation is exact to fp32 eps.
+    t_100 = np.arange(200, dtype=np.float32)[:, None]
+    prim_100 = np.concatenate([t_100, t_100 * 0.5 + 1.0], axis=1)
+    sec_100 = np.concatenate([t_100 * -0.25 + 3.0, t_100 * 0.1], axis=1)
+    beat_times = np.array([0.1, 0.6, 1.1, 1.6], dtype=np.float64)
+
+    ref = features.beats_to_dual_ssl_tensor(
+        prim_100, sec_100, beat_times, n_frames=16, out_dtype=np.float32
+    )
+    dec_explicit = features.beats_to_dual_ssl_tensor(
+        prim_100[::2],
+        sec_100[::2],
+        beat_times,
+        n_frames=16,
+        out_dtype=np.float32,
+        ssl_stride=2,
+    )
+    np.testing.assert_allclose(dec_explicit, ref, atol=1e-4)
+
+    # Env var STEPCOVNET_SSL_STRIDE=2 matches explicit ssl_stride=2 on memmaps too.
+    p_path = tmp_path / "p.npy"
+    s_path = tmp_path / "s.npy"
+    np.save(p_path, prim_100[::2].astype(np.float16))
+    np.save(s_path, sec_100[::2].astype(np.float16))
+    p_mm = np.load(p_path, mmap_mode="r")
+    s_mm = np.load(s_path, mmap_mode="r")
+    monkeypatch.setenv(features.SSL_STRIDE_ENV_VAR, "2")
+    dec_env = features.beats_to_dual_ssl_tensor(
+        p_mm, s_mm, beat_times, n_frames=16, out_dtype=np.float16
+    )
+    np.testing.assert_allclose(dec_env, ref.astype(np.float16), rtol=1e-3, atol=1e-3)
+
+    # 3D multi-layer streams + out-of-range beat times zeroing.
+    prim_3d = np.stack([prim_100[::2], prim_100[::2] * 2.0], axis=1)
+    sec_3d = np.stack([sec_100[::2], sec_100[::2] * 2.0], axis=1)
+    oob_times = np.array([-0.2, 0.5, 5.0], dtype=np.float64)
+    out_3d = features.beats_to_multi_ssl_tensor(
+        (prim_3d, sec_3d), oob_times, n_frames=8, out_dtype=np.float32, ssl_stride=2
+    )
+    assert out_3d.shape == (2, 8, 2, 4)
+    np.testing.assert_array_equal(out_3d[0, 0], np.zeros((2, 4), dtype=np.float32))
+    np.testing.assert_array_equal(out_3d[1, -1], np.zeros((2, 4), dtype=np.float32))
+
+    # Validation errors on bad env/explicit stride (including bool/float) + np.integer support.
+    dec_np_int = features.beats_to_dual_ssl_tensor(
+        prim_100[::2],
+        sec_100[::2],
+        beat_times,
+        n_frames=16,
+        out_dtype=np.float32,
+        ssl_stride=np.int64(2),  # type: ignore[arg-type]
+    )
+    np.testing.assert_allclose(dec_np_int, ref, atol=1e-4)
+
+    # Single-SSL beats_to_mert_tensor honors STEPCOVNET_SSL_STRIDE=2 and explicit ssl_stride=4.
+    monkeypatch.setenv(features.SSL_STRIDE_ENV_VAR, "2")
+    ref_single = features.beats_to_mert_tensor(
+        prim_100, beat_times, n_frames=16, ssl_stride=1
+    )
+    dec_single = features.beats_to_mert_tensor(prim_100[::2], beat_times, n_frames=16)
+    np.testing.assert_allclose(dec_single, ref_single, atol=1e-4)
+    dec_s4 = features.beats_to_mert_tensor(
+        prim_100[::4], beat_times, n_frames=16, ssl_stride=4
+    )
+    np.testing.assert_allclose(dec_s4, ref_single, atol=1e-4)
+
+    # preserve_primary_layers=True with 3D primary + 2D secondary and chunk > 1024.
+    long_beats = np.linspace(0.0, 1.8, 30, dtype=np.float64)
+    out_pl = features.beats_to_multi_ssl_tensor(
+        (prim_3d, sec_100[::2]),
+        long_beats,
+        n_frames=48,
+        out_dtype=np.float32,
+        preserve_primary_layers=True,
+        ssl_stride=2,
+    )
+    assert out_pl.shape == (29, 48, 6)
+    assert np.isfinite(out_pl).all()
+
+    # SSD cache keys (single-SSL and multi-SSL) distinguish stride=1 vs stride=2.
+    from stepcovnet.slot48 import dataset_cache
+    from stepcovnet.stage1.datasets import ssl_loading
+
+    monkeypatch.delenv(features.SSL_STRIDE_ENV_VAR, raising=False)
+    k_single_1 = dataset_cache.beat_mert_cache_path(
+        tmp_path,
+        song_key="s1",
+        mert_path=p_path,
+        n_frames=16,
+        mert_cache_dtype="float16",
+        beat_times=beat_times,
+    )
+    k_dual_1 = ssl_loading._dual_ssl_ssd_cache_path(
+        tmp_path,
+        song_key="s1",
+        primary_path=p_path,
+        secondary_path=s_path,
+        n_frames=16,
+        mert_cache_dtype="float16",
+        beat_times=beat_times,
+    )
+    monkeypatch.setenv(features.SSL_STRIDE_ENV_VAR, "2")
+    k_single_2 = dataset_cache.beat_mert_cache_path(
+        tmp_path,
+        song_key="s1",
+        mert_path=p_path,
+        n_frames=16,
+        mert_cache_dtype="float16",
+        beat_times=beat_times,
+    )
+    k_dual_2 = ssl_loading._dual_ssl_ssd_cache_path(
+        tmp_path,
+        song_key="s1",
+        primary_path=p_path,
+        secondary_path=s_path,
+        n_frames=16,
+        mert_cache_dtype="float16",
+        beat_times=beat_times,
+    )
+    assert (
+        k_single_1 is not None and k_single_2 is not None and k_single_1 != k_single_2
+    )
+    assert k_dual_1 is not None and k_dual_2 is not None and k_dual_1 != k_dual_2
+
+    with pytest.raises(ValueError, match="ssl_stride must be >= 1"):
+        features.beats_to_dual_ssl_tensor(
+            prim_100, sec_100, beat_times, n_frames=4, ssl_stride=0
+        )
+    with pytest.raises(ValueError, match="integer >= 1"):
+        features.beats_to_dual_ssl_tensor(
+            prim_100, sec_100, beat_times, n_frames=4, ssl_stride=True
+        )
+    with pytest.raises(ValueError, match="integer >= 1"):
+        features.beats_to_dual_ssl_tensor(
+            prim_100,
+            sec_100,
+            beat_times,
+            n_frames=4,
+            ssl_stride=2.5,  # type: ignore[arg-type]
+        )
+    monkeypatch.setenv(features.SSL_STRIDE_ENV_VAR, "not_an_int")
+    with pytest.raises(ValueError, match=features.SSL_STRIDE_ENV_VAR):
+        features.beats_to_dual_ssl_tensor(prim_100, sec_100, beat_times, n_frames=4)
+    monkeypatch.setenv(features.SSL_STRIDE_ENV_VAR, "0")
+    with pytest.raises(ValueError, match="ssl_stride must be >= 1"):
+        features.beats_to_dual_ssl_tensor(prim_100, sec_100, beat_times, n_frames=4)
+    monkeypatch.delenv(features.SSL_STRIDE_ENV_VAR, raising=False)

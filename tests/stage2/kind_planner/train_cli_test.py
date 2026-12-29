@@ -1722,3 +1722,247 @@ def test_kind_planner_early_stopping_validation_warmup_and_best_ema_eval(
     assert real_metrics["early_stopped"] is True
     assert 1 <= real_metrics["best_epoch"] <= 3
     assert real_metrics["stopped_epoch"] == 3
+
+
+def test_stage2a_perf_helpers_song_sharding_and_batched_eval_parity(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Verify length-aware micro_bs, contiguous muq reads, IID sharding, and batched eval."""
+    # 1. Length-aware constant-token micro-batch scaling.
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(2, 16, 256) == 8
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(2, 16, 512) == 8
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(2, 16, 768) == 4
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(2, 16, 1024) == 4
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(2, 16, 1536) == 2
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(16, 16, 256) == 16
+    assert kind_planner_train_cli._resolve_length_aware_micro_bs(4, 3, 256) == 3
+
+    # 2. Contiguous memmap gather, wide-span memmap fallback, empty slice, and in-RAM array
+    # with deterministic non-zero arrays so index/offset bugs cannot pass vacuously.
+    rng = np.random.default_rng(123)
+    pool_dir = tmp_path / "perf_pool"
+    pool = _write_tiny_pool(pool_dir, n_charts=6, length=12)
+    nz_muq = rng.normal(size=pool.muq_unique.shape).astype(np.float16)
+    np.save(pool_dir / "muq_unique.npy", nz_muq)
+    nz_idx = (np.arange(pool.muq_row_idx.shape[0], dtype=np.int32) * 3) % nz_muq.shape[
+        0
+    ]
+    np.save(pool_dir / "muq_row_idx.npy", nz_idx)
+    pool = kpf.Stage2AChartPool(pool_dir)
+    assert isinstance(pool.muq_unique, np.memmap)
+    m_clustered = kind_planner_train_cli._read_muq_slice(pool, 3, 12)
+    np.testing.assert_array_equal(m_clustered, nz_muq[nz_idx[3:12]])
+    assert float(np.abs(m_clustered).sum()) > 0.0
+    m_empty = kind_planner_train_cli._read_muq_slice(pool, 0, 0)
+    assert m_empty.shape == (0, kpf.MUQ_POOLED_DIM)
+
+    # Wide-span memmap fallback: rows spanning > max(4 * len, 256).
+    wide_pool_dir = tmp_path / "wide_pool"
+    _write_tiny_pool(wide_pool_dir, n_charts=1, length=300)
+    wide_muq = rng.normal(size=(300, kpf.MUQ_POOLED_DIM)).astype(np.float16)
+    np.save(wide_pool_dir / "muq_unique.npy", wide_muq)
+    wide_pool = kpf.Stage2AChartPool(wide_pool_dir)
+    wide_pool.muq_row_idx = np.array([2, 297], dtype=np.int32)
+    m_wide = kind_planner_train_cli._read_muq_slice(wide_pool, 0, 2)
+    np.testing.assert_array_equal(m_wide, wide_muq[np.array([2, 297])])
+    # In-RAM ndarray path.
+    wide_pool.muq_unique = np.array(wide_pool.muq_unique, copy=True)
+    m_ram = kind_planner_train_cli._read_muq_slice(wide_pool, 0, 2)
+    np.testing.assert_array_equal(m_ram, m_wide)
+
+    # 3. Pool byte estimator across optional sidecars.
+    base_bytes = kind_planner_train_cli._estimate_pool_bytes(pool, use_stems48=False)
+    stems_bytes = kind_planner_train_cli._estimate_pool_bytes(pool, use_stems48=True)
+    assert stems_bytes > base_bytes
+    full_bytes = kind_planner_train_cli._estimate_pool_bytes(
+        pool,
+        use_stems48=True,
+        use_accomp_hpss48=True,
+        use_spectral48_44k=True,
+    )
+    assert full_bytes >= stems_bytes
+
+    # 4. IID song-sharded batching keeps all difficulties of each song in one shard.
+    pool.charts = [
+        kpf.ChartMeta(
+            offset=i * 12,
+            length=12,
+            audio_path=f"song_{i // 2}.ogg",
+            difficulty="hard" if i % 2 == 0 else "challenge",
+            suite="allpad" if i < 4 else "id_mg",
+        )
+        for i in range(6)
+    ]
+    sharded = kind_planner_train_cli._build_length_sorted_batches(
+        pool,
+        batch_size=2,
+        rng=rng,
+        max_shard_bytes=100,
+        pool_bytes=300,
+    )
+    flat = [idx for b in sharded for idx in b]
+    assert sorted(flat) == list(range(6))
+    for b in sharded:
+        assert len({pool.charts[idx].audio_path for idx in b}) == 1
+    one_song_pool = _write_tiny_pool(tmp_path / "one_song", n_charts=4, length=10)
+    one_song_pool.charts = [
+        kpf.ChartMeta(
+            offset=i * 10,
+            length=10,
+            audio_path="only_song.ogg",
+            difficulty="hard",
+            suite="allpad",
+        )
+        for i in range(4)
+    ]
+    fb_batches = kind_planner_train_cli._build_length_sorted_batches(
+        one_song_pool,
+        batch_size=2,
+        rng=rng,
+        max_shard_bytes=100,
+        pool_bytes=500,
+    )
+    assert sorted(idx for b in fb_batches for idx in b) == [0, 1, 2, 3]
+
+    # 5. Batched evaluate_pool matches serial B=1 on non-zero variable-length charts
+    # (including accomp_hpss + spectral, causal=False/True, and mixed length=0 charts).
+    var_dir = tmp_path / "var_eval_pool"
+    var_pool = _write_tiny_pool(var_dir, n_charts=4, length=16)
+    n_tot = var_pool.rhythm.shape[0]
+    var_pool.rhythm = rng.normal(size=var_pool.rhythm.shape).astype(np.float32)
+    var_pool.muq_unique = rng.normal(size=var_pool.muq_unique.shape).astype(np.float16)
+    var_pool.muq_row_idx = (
+        np.arange(n_tot, dtype=np.int32) * 3
+    ) % var_pool.muq_unique.shape[0]
+    var_pool.stems = rng.normal(size=var_pool.stems.shape).astype(np.float16)
+    var_pool.accomp_hpss = rng.normal(size=(n_tot, kpf.ACCOMP_HPSS_POOLED_DIM)).astype(
+        np.float16
+    )
+    var_pool.spectral = rng.normal(size=(n_tot, kpf.SPECTRAL48_44K_POOLED_DIM)).astype(
+        np.float16
+    )
+    var_pool.kind = rng.integers(0, 4, size=n_tot, dtype=np.int8)
+    var_pool.hold_active = rng.integers(0, 2, size=n_tot, dtype=np.uint8)
+    var_pool.is_jump = (var_pool.kind == 1).astype(np.uint8)
+    var_pool.charts = [
+        kpf.ChartMeta(
+            offset=0, length=5, audio_path="s0.ogg", difficulty="easy", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=16, length=11, audio_path="s1.ogg", difficulty="hard", suite="allpad"
+        ),
+        kpf.ChartMeta(
+            offset=32,
+            length=16,
+            audio_path="s2.ogg",
+            difficulty="challenge",
+            suite="id_mg",
+        ),
+        kpf.ChartMeta(
+            offset=48, length=8, audio_path="s3.ogg", difficulty="medium", suite="id_mg"
+        ),
+        kpf.ChartMeta(
+            offset=0,
+            length=0,
+            audio_path="empty.ogg",
+            difficulty="easy",
+            suite="allpad",
+        ),
+    ]
+    model: kp.BidirectionalNoteKindPlanner | None = None
+    for causal in (False, True):
+        cfg = kp.KindPlannerConfig(
+            d_model=16,
+            n_heads=4,
+            n_layers=1,
+            dropout=0.0,
+            audio_dropout=0.0,
+            use_stems48=True,
+            use_accomp_hpss48=True,
+            use_spectral48_44k=True,
+            use_chart_rate_head=True,
+            causal=causal,
+        )
+        torch.manual_seed(7)
+        model = kp.BidirectionalNoteKindPlanner(cfg).eval()
+        m_serial = kind_planner_train_cli.evaluate_pool(
+            model,
+            var_pool,
+            device=torch.device("cpu"),
+            use_stems48=True,
+            use_accomp_hpss48=True,
+            use_spectral48_44k=True,
+            amp_dtype=torch.float32,
+            eval_batch_size=1,
+        )
+        m_batched = kind_planner_train_cli.evaluate_pool(
+            model,
+            var_pool,
+            device=torch.device("cpu"),
+            use_stems48=True,
+            use_accomp_hpss48=True,
+            use_spectral48_44k=True,
+            amp_dtype=torch.float32,
+            eval_batch_size=3,
+            max_batched_len=12,
+        )
+        for suite in ("all", "allpad", "id_mg"):
+            for key in (
+                "nll",
+                "kind_acc",
+                "hold_start_f1",
+                "hold_end_f1",
+                "jump_f1",
+                "chart_jmp_rate_mae",
+                "chart_hs_rate_mae",
+            ):
+                assert abs(m_batched[suite][key] - m_serial[suite][key]) < 1e-5, (
+                    f"causal={causal} mismatch on {suite}.{key}: "
+                    f"{m_batched[suite][key]} vs {m_serial[suite][key]}"
+                )
+
+    assert model is not None
+    empty_pool = _write_tiny_pool(tmp_path / "empty_eval_pool", n_charts=1, length=1)
+    empty_pool.charts = [
+        kpf.ChartMeta(
+            offset=0,
+            length=0,
+            audio_path="empty.ogg",
+            difficulty="easy",
+            suite="allpad",
+        )
+    ]
+    assert (
+        kind_planner_train_cli.evaluate_pool(
+            model,
+            empty_pool,
+            device=torch.device("cpu"),
+            use_stems48=True,
+            use_accomp_hpss48=True,
+            use_spectral48_44k=True,
+            amp_dtype=torch.float32,
+            eval_batch_size=2,
+        )
+        == {}
+    )
+
+    # _read_muq_slice materializes a detached RAM copy on np.memmap (no shared view).
+    np.save(tmp_path / "var_eval_pool" / "muq_unique.npy", var_pool.muq_unique)
+    mm_pool = kpf.Stage2AChartPool(tmp_path / "var_eval_pool")
+    assert isinstance(mm_pool.muq_unique, np.memmap)
+    muq_slice = kind_planner_train_cli._read_muq_slice(mm_pool, 0, 8)
+    assert not np.shares_memory(muq_slice, mm_pool.muq_unique)
+    np.testing.assert_array_equal(
+        muq_slice, mm_pool.muq_unique[mm_pool.muq_row_idx[0:8]]
+    )
+
+    # _resolve_eval_chunk_bs caps B * T^2 safely across 8 GiB, 15 GiB, and 24 GiB tiers.
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 4096, None) == 16
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 4096, 8.0) == 1
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 1024, 8.0) == 2
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 512, 8.0) == 8
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 4096, 15.0) == 1
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 2048, 15.0) == 2
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 1024, 15.0) == 8
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 4096, 24.0) == 2
+    assert kind_planner_train_cli._resolve_eval_chunk_bs(16, 2048, 24.0) == 8

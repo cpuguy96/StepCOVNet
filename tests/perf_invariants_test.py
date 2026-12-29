@@ -528,3 +528,29 @@ class PerfInvariantsTest(unittest.TestCase):
         self.assertNotIn("self.up6_to_24(", unet_dec)
         self.assertNotIn("self.fuse6(torch.cat", unet_dec)
         self.assertNotIn("self.fuse24(torch.cat", unet_dec)
+
+    def test_stage2a_kind_planner_train_cli_perf_invariants(self) -> None:
+        """Guard Stage-2A micro-batching, fp16 H2D, IID song sharding, and eval batching."""
+        from stepcovnet.stage2.kind_planner import train_cli as s2a_cli
+
+        loss_src = inspect.getsource(s2a_cli._compute_batch_loss)
+        self.assertIn(
+            "feat_dtype = amp_dtype if rhythm.is_cuda else rhythm.dtype", loss_src
+        )
+        self.assertNotIn('batch["muq"].to(device, dtype=rhythm.dtype', loss_src)
+
+        muq_src = inspect.getsource(s2a_cli._read_muq_slice)
+        self.assertIn("copy=True", muq_src)
+
+        eval_src = inspect.getsource(s2a_cli.evaluate_pool)
+        self.assertIn("eval_batch_size", eval_src)
+        self.assertIn("_resolve_eval_chunk_bs", eval_src)
+        self.assertIn("_read_muq_slice", eval_src)
+        self.assertIn(
+            "feat_dtype = amp_dtype if rhythm.is_cuda else rhythm.dtype", eval_src
+        )
+
+        main_src = inspect.getsource(s2a_cli.main)
+        self.assertIn("_resolve_length_aware_micro_bs", main_src)
+        self.assertIn("max_shard_bytes", main_src)
+        self.assertIn("compile_threads", main_src)

@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import pathlib
 import random
 import time
@@ -29,6 +30,115 @@ DEFAULT_BASE_CONFIG = "configs/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleato
 _LOW_VRAM_THRESHOLD_GIB = 10.0
 _LOW_VRAM_MAX_MICRO_BATCH_SIZE = 4
 _LOW_VRAM_MAX_RDROP_MICRO_BATCH_SIZE = 2
+_CONSTRAINED_RAM_SHARD_BYTES = 2_500_000_000
+_CONSTRAINED_RAM_COMPILE_THREADS = 4
+DEFAULT_EVAL_BATCH_SIZE = 16
+MAX_BATCHED_EVAL_LEN = 4096
+
+
+def _resolve_length_aware_micro_bs(
+    base_micro_bs: int,
+    bsz_now: int,
+    seq_len: int,
+) -> int:
+    """Scale micro-batch size up on shorter length buckets at constant token budget.
+
+    Args:
+        base_micro_bs: Worst-case (``seq_len == 2048``) micro-batch size cap.
+        bsz_now: Actual number of charts in the current batch.
+        seq_len: Padded sequence length of the current batch.
+
+    Returns:
+        Effective micro-batch size ``<= bsz_now`` preserving ``B * T`` VRAM budget.
+    """
+    eff_base = max(1, int(base_micro_bs))
+    bsz = max(1, int(bsz_now))
+    if eff_base >= bsz:
+        return bsz
+    if int(seq_len) <= 512:
+        return min(bsz, eff_base * 4)
+    if int(seq_len) <= 1024:
+        return min(bsz, eff_base * 2)
+    return min(bsz, eff_base)
+
+
+def _resolve_eval_chunk_bs(
+    eff_bs: int,
+    max_seq_len: int,
+    vram_gib: float | None,
+) -> int:
+    """Cap batched eval chunk size by ``B * T^2`` attention-mask budget per VRAM tier.
+
+    Args:
+        eff_bs: Requested maximum evaluation batch size.
+        max_seq_len: Padded sequence length of the candidate chunk.
+        vram_gib: Total CUDA device memory in GiB (or ``None`` on CPU).
+
+    Returns:
+        Bounded chunk batch size ``>= 1`` keeping attention-mask memory well
+        within device VRAM across 8 GiB, 12-16 GiB, and >=24 GiB GPUs.
+    """
+    bs = max(1, int(eff_bs))
+    if vram_gib is None or bs == 1:
+        return bs
+    t = max(1, int(max_seq_len))
+    if vram_gib <= _LOW_VRAM_THRESHOLD_GIB:
+        max_attn_sq = 2 * 1024 * 1024
+    elif vram_gib <= 20.0:
+        max_attn_sq = 8 * 1024 * 1024
+    else:
+        max_attn_sq = 32 * 1024 * 1024
+    return max(1, min(bs, max_attn_sq // (t * t)))
+
+
+def _read_muq_slice(pool: kpf.Stage2AChartPool, start: int, end: int) -> np.ndarray:
+    """Read chart MuQ rows via a single contiguous memmap span when clustered.
+
+    Args:
+        pool: Stage-2A chart pool holding ``muq_unique`` and ``muq_row_idx``.
+        start: Inclusive chart step offset in the pool.
+        end: Exclusive chart step offset in the pool.
+
+    Returns:
+        Array of shape ``(end - start, MUQ_POOLED_DIM)`` matching ``pool.muq_unique``.
+    """
+    row_idx = np.asarray(pool.muq_row_idx[start:end])
+    if row_idx.size == 0:
+        return np.asarray(pool.muq_unique[row_idx])
+    if isinstance(pool.muq_unique, np.memmap):
+        lo = int(row_idx.min())
+        hi = int(row_idx.max())
+        if (hi - lo + 1) <= max(4 * int(row_idx.size), 256):
+            # Materialize the contiguous memmap span once into RAM so the OS
+            # performs sequential readahead before in-RAM indexing.
+            sub = np.array(pool.muq_unique[lo : hi + 1], copy=True)
+            return sub[row_idx - lo]
+    return np.asarray(pool.muq_unique[row_idx])
+
+
+def _estimate_pool_bytes(
+    pool: kpf.Stage2AChartPool,
+    *,
+    use_stems48: bool,
+    use_accomp_hpss48: bool = False,
+    use_spectral48_44k: bool = False,
+) -> int:
+    """Return total byte footprint of active feature arrays in ``pool``."""
+    total = (
+        int(pool.rhythm.nbytes)
+        + int(pool.muq_unique.nbytes)
+        + int(pool.muq_row_idx.nbytes)
+        + int(pool.kind.nbytes)
+        + int(pool.hold_active.nbytes)
+        + int(pool.is_jump.nbytes)
+    )
+    if use_stems48:
+        total += int(pool.stems.nbytes)
+    if use_accomp_hpss48 and pool.accomp_hpss is not None:
+        total += int(pool.accomp_hpss.nbytes)
+    if use_spectral48_44k and pool.spectral is not None:
+        total += int(pool.spectral.nbytes)
+    return total
 
 
 @dataclasses.dataclass(frozen=True)
@@ -213,7 +323,7 @@ def _collate_charts(
             start_rel, ln = 0, n
         s, e = meta.offset + start_rel, meta.offset + start_rel + ln
         r_row = pool.rhythm[s:e]
-        m_row = pool.muq_unique[pool.muq_row_idx[s:e]]
+        m_row = _read_muq_slice(pool, s, e)
         s_row = pool.stems[s:e] if stems is not None else None
         h_feat_row = (
             pool.accomp_hpss[s:e]
@@ -326,8 +436,30 @@ def evaluate_pool(
     w_hold_active: float = 0.5,
     hold_start_bias: float = 0.0,
     jump_bias: float = 0.0,
+    eval_batch_size: int = DEFAULT_EVAL_BATCH_SIZE,
+    max_batched_len: int = MAX_BATCHED_EVAL_LEN,
 ) -> dict[str, dict[str, float]]:
-    """Evaluate full-song raw argmax and Viterbi-legal decoded predictions by suite."""
+    """Evaluate full-song raw argmax and Viterbi-legal decoded predictions by suite.
+
+    Args:
+        model: Stage-2A planner model to evaluate in ``eval()`` mode.
+        pool: Evaluation chart pool.
+        device: Torch execution device.
+        use_stems48: Whether to feed ``stems`` sidecar features.
+        use_accomp_hpss48: Whether to feed ``accomp_hpss`` sidecar features.
+        use_spectral48_44k: Whether to feed ``spectral`` sidecar features.
+        amp_dtype: Autocast dtype when running on CUDA.
+        w_hold_active: Hold-active weight forwarded to Viterbi decoding.
+        hold_start_bias: Hold-start logit bias forwarded to Viterbi decoding.
+        jump_bias: Jump logit bias forwarded to Viterbi decoding.
+        eval_batch_size: Maximum charts per batched forward pass (auto-capped on
+            ``<= 10 GiB`` CUDA GPUs for long sequences).
+        max_batched_len: Maximum chart step length eligible for multi-chart batching.
+
+    Returns:
+        Mapping from suite name (``"all"``, ``"allpad"``, ``"id_mg"``, ...) to metric
+        dictionaries.
+    """
     model.eval()
     by_suite: dict[str, dict[str, list[np.ndarray]]] = {}
     nll_sum = {"all": 0.0, "allpad": 0.0, "id_mg": 0.0}
@@ -337,95 +469,161 @@ def evaluate_pool(
     cr_pred_hs: dict[str, list[float]] = {}
     cr_gt_hs: dict[str, list[float]] = {}
 
-    for meta in pool.charts:
-        n, off = meta.length, meta.offset
-        rhythm = torch.from_numpy(np.array(pool.rhythm[off : off + n], copy=True))[
-            None
-        ].to(device)
-        m_rows = pool.muq_row_idx[off : off + n]
-        muq = torch.from_numpy(np.array(pool.muq_unique[m_rows], copy=True))[None].to(
-            device
+    eff_bs = max(1, int(eval_batch_size))
+    max_len_b = max(1, int(max_batched_len))
+    vram_gib: float | None = None
+    if device.type == "cuda" and torch.cuda.is_available():
+        vram_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(
+            1024**3
         )
-        stems = (
-            torch.from_numpy(np.array(pool.stems[off : off + n], copy=True))[None].to(
-                device
-            )
+    n_charts = len(pool.charts)
+    if eff_bs == 1 or n_charts <= 1:
+        eval_groups: list[list[int]] = [[i] for i in range(n_charts)]
+    else:
+        short_idxs = sorted(
+            (i for i in range(n_charts) if pool.charts[i].length <= max_len_b),
+            key=lambda i: pool.charts[i].length,
+        )
+        long_idxs = [i for i in range(n_charts) if pool.charts[i].length > max_len_b]
+        eval_groups = []
+        cursor = 0
+        while cursor < len(short_idxs):
+            first_len = pool.charts[short_idxs[cursor]].length
+            chunk_bs = _resolve_eval_chunk_bs(eff_bs, first_len, vram_gib)
+            grp = short_idxs[cursor : cursor + chunk_bs]
+            if vram_gib is not None and len(grp) > 1:
+                while len(grp) > 1:
+                    grp_max = pool.charts[grp[-1]].length
+                    cap = _resolve_eval_chunk_bs(eff_bs, grp_max, vram_gib)
+                    if len(grp) <= cap:
+                        break
+                    grp = grp[:cap]
+            eval_groups.append(grp)
+            cursor += len(grp)
+        eval_groups.extend([[i] for i in long_idxs])
+
+    r_dim = int(pool.rhythm.shape[1])
+    for group in eval_groups:
+        bsz = len(group)
+        lengths = [pool.charts[idx].length for idx in group]
+        t_pad = max(lengths) if lengths else 0
+        if t_pad <= 0:
+            continue
+        rhythm_np = np.zeros((bsz, t_pad, r_dim), dtype=np.float32)
+        muq_np = np.zeros((bsz, t_pad, kpf.MUQ_POOLED_DIM), dtype=np.float16)
+        stems_np = (
+            np.zeros((bsz, t_pad, kpf.STEMS_POOLED_DIM), dtype=np.float16)
             if use_stems48
             else None
         )
-        accomp_hpss = (
-            torch.from_numpy(np.array(pool.accomp_hpss[off : off + n], copy=True))[
-                None
-            ].to(device)
+        hpss_np = (
+            np.zeros((bsz, t_pad, kpf.ACCOMP_HPSS_POOLED_DIM), dtype=np.float16)
             if (use_accomp_hpss48 and pool.accomp_hpss is not None)
             else None
         )
-        spectral = (
-            torch.from_numpy(np.array(pool.spectral[off : off + n], copy=True))[
-                None
-            ].to(device)
+        spec_np = (
+            np.zeros((bsz, t_pad, kpf.SPECTRAL48_44K_POOLED_DIM), dtype=np.float16)
             if (use_spectral48_44k and pool.spectral is not None)
             else None
         )
-        valid = torch.ones((1, n), dtype=torch.bool, device=device)
+        valid_np = np.zeros((bsz, t_pad), dtype=np.bool_)
+        for row_i, idx in enumerate(group):
+            meta = pool.charts[idx]
+            n, off = meta.length, meta.offset
+            rhythm_np[row_i, :n] = pool.rhythm[off : off + n]
+            muq_np[row_i, :n] = _read_muq_slice(pool, off, off + n)
+            if stems_np is not None:
+                stems_np[row_i, :n] = pool.stems[off : off + n]
+            if hpss_np is not None and pool.accomp_hpss is not None:
+                hpss_np[row_i, :n] = pool.accomp_hpss[off : off + n]
+            if spec_np is not None and pool.spectral is not None:
+                spec_np[row_i, :n] = pool.spectral[off : off + n]
+            valid_np[row_i, :n] = True
+
+        rhythm = torch.from_numpy(rhythm_np).to(device)
+        feat_dtype = amp_dtype if rhythm.is_cuda else rhythm.dtype
+        muq = torch.from_numpy(muq_np).to(device).to(dtype=feat_dtype)
+        stems = (
+            torch.from_numpy(stems_np).to(device).to(dtype=feat_dtype)
+            if stems_np is not None
+            else None
+        )
+        accomp_hpss = (
+            torch.from_numpy(hpss_np).to(device).to(dtype=feat_dtype)
+            if hpss_np is not None
+            else None
+        )
+        spectral = (
+            torch.from_numpy(spec_np).to(device).to(dtype=feat_dtype)
+            if spec_np is not None
+            else None
+        )
+        valid = torch.from_numpy(valid_np).to(device)
 
         with torch.amp.autocast(
             device_type=device.type, dtype=amp_dtype, enabled=device.type == "cuda"
         ):
             out = model(
                 rhythm,
-                muq.to(rhythm.dtype),
+                muq,
                 valid_mask=valid,
-                stems=stems.to(rhythm.dtype) if stems is not None else None,
-                accomp_hpss=(
-                    accomp_hpss.to(rhythm.dtype) if accomp_hpss is not None else None
-                ),
-                spectral=spectral.to(rhythm.dtype) if spectral is not None else None,
+                stems=stems,
+                accomp_hpss=accomp_hpss,
+                spectral=spectral,
             )
-        k_logits = out["kind_logits"][0].float().cpu().numpy()
-        ha_logits = out["hold_active_logits"][0].float().cpu().numpy()
-        gt_k = np.array(pool.kind[off : off + n], dtype=np.int64, copy=True)
-        gt_jmp = np.array(pool.is_jump[off : off + n], dtype=bool, copy=True)
-        cr_probs = (
-            torch.sigmoid(out["chart_rate_logits"][0].float()).cpu().numpy()
+        k_logits_b = out["kind_logits"].float().cpu().numpy()
+        ha_logits_b = out["hold_active_logits"].float().cpu().numpy()
+        cr_probs_b = (
+            torch.sigmoid(out["chart_rate_logits"].float()).cpu().numpy()
             if "chart_rate_logits" in out
             else None
         )
-        gt_j_rate = float(np.mean(gt_jmp)) if n > 0 else 0.0
-        gt_hs_rate = float(np.mean(gt_k == 2)) if n > 0 else 0.0
 
-        ce = float(
-            fn.cross_entropy(
-                torch.from_numpy(k_logits),
-                torch.from_numpy(gt_k),
-                ignore_index=-100,
-                reduction="sum",
-            ).item()
-        )
-        n_valid_k = int(np.sum(gt_k >= 0))
-        for sk in ("all", meta.suite):
-            nll_sum[sk] = nll_sum.get(sk, 0.0) + ce
-            n_tok[sk] = n_tok.get(sk, 0) + n_valid_k
-            bucket = by_suite.setdefault(
-                sk, {"raw": [], "vit": [], "gt": [], "gt_jmp": []}
+        for row_i, idx in enumerate(group):
+            meta = pool.charts[idx]
+            n, off = meta.length, meta.offset
+            if n <= 0:
+                continue
+            k_logits = k_logits_b[row_i, :n]
+            ha_logits = ha_logits_b[row_i, :n]
+            gt_k = np.array(pool.kind[off : off + n], dtype=np.int64, copy=True)
+            gt_jmp = np.array(pool.is_jump[off : off + n], dtype=bool, copy=True)
+            cr_probs = cr_probs_b[row_i] if cr_probs_b is not None else None
+            gt_j_rate = float(np.mean(gt_jmp)) if n > 0 else 0.0
+            gt_hs_rate = float(np.mean(gt_k == 2)) if n > 0 else 0.0
+
+            ce = float(
+                fn.cross_entropy(
+                    torch.from_numpy(k_logits),
+                    torch.from_numpy(gt_k),
+                    ignore_index=-100,
+                    reduction="sum",
+                ).item()
             )
-            bucket["raw"].append(np.argmax(k_logits, axis=-1))
-            bucket["vit"].append(
-                kp.viterbi_decode_note_kinds(
-                    k_logits,
-                    ha_logits,
-                    w_hold_active=w_hold_active,
-                    hold_start_bias=hold_start_bias,
-                    jump_bias=jump_bias,
+            n_valid_k = int(np.sum(gt_k >= 0))
+            for sk in ("all", meta.suite):
+                nll_sum[sk] = nll_sum.get(sk, 0.0) + ce
+                n_tok[sk] = n_tok.get(sk, 0) + n_valid_k
+                bucket = by_suite.setdefault(
+                    sk, {"raw": [], "vit": [], "gt": [], "gt_jmp": []}
                 )
-            )
-            bucket["gt"].append(gt_k)
-            bucket["gt_jmp"].append(gt_jmp)
-            if cr_probs is not None:
-                cr_pred_jmp.setdefault(sk, []).append(float(cr_probs[0]))
-                cr_gt_jmp.setdefault(sk, []).append(gt_j_rate)
-                cr_pred_hs.setdefault(sk, []).append(float(cr_probs[1]))
-                cr_gt_hs.setdefault(sk, []).append(gt_hs_rate)
+                bucket["raw"].append(np.argmax(k_logits, axis=-1))
+                bucket["vit"].append(
+                    kp.viterbi_decode_note_kinds(
+                        k_logits,
+                        ha_logits,
+                        w_hold_active=w_hold_active,
+                        hold_start_bias=hold_start_bias,
+                        jump_bias=jump_bias,
+                    )
+                )
+                bucket["gt"].append(gt_k)
+                bucket["gt_jmp"].append(gt_jmp)
+                if cr_probs is not None:
+                    cr_pred_jmp.setdefault(sk, []).append(float(cr_probs[0]))
+                    cr_gt_jmp.setdefault(sk, []).append(gt_j_rate)
+                    cr_pred_hs.setdefault(sk, []).append(float(cr_probs[1]))
+                    cr_gt_hs.setdefault(sk, []).append(gt_hs_rate)
 
     results: dict[str, dict[str, float]] = {}
     for sk, b in by_suite.items():
@@ -456,8 +654,55 @@ def _build_length_sorted_batches(
     pool: kpf.Stage2AChartPool,
     batch_size: int,
     rng: np.random.Generator,
+    *,
+    max_shard_bytes: int = 0,
+    pool_bytes: int = 0,
 ) -> list[list[int]]:
+    """Build length-sorted training batches, sharding IID by song when mmap-bound.
+
+    Args:
+        pool: Stage-2A chart pool.
+        batch_size: Target charts per batch.
+        rng: NumPy RNG for length jitter and shuffling.
+        max_shard_bytes: Optional per-shard page-cache budget in bytes (``0``
+            disables sharding and sorts globally).
+        pool_bytes: Estimated total active byte footprint of ``pool``.
+
+    Returns:
+        Shuffled list of chart-index batches.
+    """
     n = len(pool)
+    if max_shard_bytes > 0 and pool_bytes > max_shard_bytes and n > batch_size:
+        by_song: dict[str, list[int]] = {}
+        for idx, meta in enumerate(pool.charts):
+            by_song.setdefault(meta.audio_path, []).append(idx)
+        song_keys = list(by_song.keys())
+        n_shards = max(1, math.ceil(pool_bytes / max_shard_bytes))
+        if n_shards > 1 and len(song_keys) >= n_shards:
+            rng.shuffle(song_keys)
+            shard_songs = math.ceil(len(song_keys) / n_shards)
+            batches: list[list[int]] = []
+            for s_i in range(0, len(song_keys), shard_songs):
+                c_idxs = [
+                    ci
+                    for sk in song_keys[s_i : s_i + shard_songs]
+                    for ci in by_song[sk]
+                ]
+                keys = np.array(
+                    [
+                        pool.charts[i].length + float(rng.uniform(-64.0, 64.0))
+                        for i in c_idxs
+                    ],
+                    dtype=np.float64,
+                )
+                order = [c_idxs[j] for j in np.argsort(keys)]
+                shard_batches = [
+                    order[j : j + batch_size] for j in range(0, len(order), batch_size)
+                ]
+                rng.shuffle(shard_batches)
+                batches.extend(shard_batches)
+            return batches
+
     keys = np.array(
         [pool.charts[i].length + float(rng.uniform(-64.0, 64.0)) for i in range(n)],
         dtype=np.float64,
@@ -516,19 +761,20 @@ def _compute_batch_loss(
         norms = loss_norms
         tok_w_cpu = tok_w_override
     rhythm = batch["rhythm"].to(device, non_blocking=True)
-    muq = batch["muq"].to(device, dtype=rhythm.dtype, non_blocking=True)
+    feat_dtype = amp_dtype if rhythm.is_cuda else rhythm.dtype
+    muq = batch["muq"].to(device, non_blocking=True).to(dtype=feat_dtype)
     stems = (
-        batch["stems"].to(device, dtype=rhythm.dtype, non_blocking=True)
+        batch["stems"].to(device, non_blocking=True).to(dtype=feat_dtype)
         if use_stems48
         else None
     )
     accomp_hpss = (
-        batch["accomp_hpss"].to(device, dtype=rhythm.dtype, non_blocking=True)
+        batch["accomp_hpss"].to(device, non_blocking=True).to(dtype=feat_dtype)
         if use_accomp_hpss48
         else None
     )
     spectral = (
-        batch["spectral"].to(device, dtype=rhythm.dtype, non_blocking=True)
+        batch["spectral"].to(device, non_blocking=True).to(dtype=feat_dtype)
         if use_spectral48_44k
         else None
     )
@@ -750,7 +996,8 @@ def _maybe_preload_train_pool(
     *,
     use_accomp_hpss48: bool = False,
     use_spectral48_44k: bool = False,
-) -> None:
+) -> bool:
+    """Return True if ``pool`` was preloaded into RAM (when ``>= 20 GiB`` available)."""
     try:
         mem_avail_gb = 0.0
         with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as fh:
@@ -774,8 +1021,10 @@ def _maybe_preload_train_pool(
                 f"{time.perf_counter() - t_ram:.1f}s)",
                 flush=True,
             )
+            return True
     except OSError:
         pass
+    return False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -971,12 +1220,19 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         split_tag="train_mg_clean",
         **pool_extra_kw,
     )
-    _maybe_preload_train_pool(
+    pool_preloaded = _maybe_preload_train_pool(
         train_pool,
         bool(args.use_stems48),
         use_accomp_hpss48=use_hpss,
         use_spectral48_44k=use_spec,
     )
+    train_pool_bytes = _estimate_pool_bytes(
+        train_pool,
+        use_stems48=bool(args.use_stems48),
+        use_accomp_hpss48=use_hpss,
+        use_spectral48_44k=use_spec,
+    )
+    shard_budget_bytes = 0 if pool_preloaded else _CONSTRAINED_RAM_SHARD_BYTES
     val_pool = kpf.build_or_load_chart_pool(
         val_charts,
         cache_root=args.pool_dir,
@@ -1026,6 +1282,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         f"d={args.d_model} L={args.n_layers} device={device} amp={amp_dtype}",
         flush=True,
     )
+    if args.compile and device.type == "cuda" and not pool_preloaded:
+        inductor_cfg = getattr(getattr(torch, "_inductor", None), "config", None)
+        if inductor_cfg is not None and hasattr(inductor_cfg, "compile_threads"):
+            inductor_cfg.compile_threads = min(
+                _CONSTRAINED_RAM_COMPILE_THREADS,
+                max(1, int(os.cpu_count() or 1)),
+            )
     train_step_model: Any = (
         torch.compile(model, dynamic=True)
         if (args.compile and device.type == "cuda")
@@ -1053,8 +1316,16 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     )
 
     rng = np.random.default_rng(args.seed)
-    steps_per_ep = math.ceil(len(train_pool) / args.batch_size)
-    total_steps = steps_per_ep * args.epochs
+    steps_per_ep = len(
+        _build_length_sorted_batches(
+            train_pool,
+            args.batch_size,
+            np.random.default_rng(args.seed),
+            max_shard_bytes=shard_budget_bytes,
+            pool_bytes=train_pool_bytes,
+        )
+    )
+    total_steps = max(1, steps_per_ep * args.epochs)
     warmup_steps = steps_per_ep * args.warmup_epochs
     global_step = 0
     best_val_nll = float("inf")
@@ -1087,13 +1358,19 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             s1_grid_insert_prob=float(args.s1_grid_insert_prob),
             s1_dt_jitter_sec=float(args.s1_dt_jitter_sec),
         )
-        if device.type == "cuda":
+        if device.type == "cuda" and pool_preloaded:
             out_b = {k: v.pin_memory() for k, v in out_b.items()}
         return out_b
 
     for ep in range(1, args.epochs + 1):
         ep_t0 = time.perf_counter()
-        batches = _build_length_sorted_batches(train_pool, args.batch_size, rng)
+        batches = _build_length_sorted_batches(
+            train_pool,
+            args.batch_size,
+            rng,
+            max_shard_bytes=shard_budget_bytes,
+            pool_bytes=train_pool_bytes,
+        )
         model.train()
         data_s = 0.0
         loss_sum_t = torch.zeros((), device=device, dtype=torch.float32)
@@ -1122,8 +1399,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                 if global_step <= warmup_steps:
                     lr_now = args.lr * (global_step / max(warmup_steps, 1))
                 else:
-                    prog = (global_step - warmup_steps) / max(
-                        total_steps - warmup_steps, 1
+                    prog = min(
+                        1.0,
+                        max(
+                            0.0,
+                            (global_step - warmup_steps)
+                            / max(total_steps - warmup_steps, 1),
+                        ),
                     )
                     lr_now = 5e-6 + 0.5 * (args.lr - 5e-6) * (
                         1.0 + math.cos(math.pi * prog)
@@ -1138,9 +1420,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                     downbeat_jump_weight=float(args.downbeat_jump_weight),
                 )
                 bsz_now = int(batch["valid_mask"].shape[0])
+                seq_len_now = int(batch["valid_mask"].shape[1])
+                eff_micro_bs = _resolve_length_aware_micro_bs(
+                    micro_bs, bsz_now, seq_len_now
+                )
                 batch_ce = torch.zeros((), device=device, dtype=torch.float32)
-                for m_start in range(0, bsz_now, micro_bs):
-                    m_end = min(m_start + micro_bs, bsz_now)
+                for m_start in range(0, bsz_now, eff_micro_bs):
+                    m_end = min(m_start + eff_micro_bs, bsz_now)
                     micro_batch = (
                         batch
                         if (m_start == 0 and m_end == bsz_now)
