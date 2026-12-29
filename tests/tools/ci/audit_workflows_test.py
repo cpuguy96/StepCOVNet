@@ -123,6 +123,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout/sub@refs/tags/v4.2.0
       - uses: actions/setup-node@v4
+      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
       - uses: actions/setup-python@v5
       - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
       - uses: actions/checkout@v7
@@ -137,6 +139,7 @@ jobs:
                 "unpinned-action",
                 "unpinned-action",
                 "unpinned-action",
+                "deprecated-node20-action",
                 "deprecated-node20-action",
                 "deprecated-node20-action",
                 "deprecated-node20-action",

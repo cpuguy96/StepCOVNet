@@ -93,7 +93,7 @@ jobs:
         run: npm --prefix mobile run cap:sync
 
       - name: Set up Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
@@ -219,7 +219,7 @@ jobs:
         run: npm --prefix mobile run cap:sync
 
       - name: Set up Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"

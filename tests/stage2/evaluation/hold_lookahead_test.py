@@ -313,7 +313,10 @@ class HoldLookaheadTest(unittest.TestCase):
     ) -> None:
         torch.manual_seed(0)
         dev = torch.device("cpu")
-        exp1 = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT)
+        # Pair non-K4 ITGPT with K4-GLA so step 0 has a non-zero top-1 margin
+        # instead of an exact 4-way Klein-4 mirror tie (where 1-ULP B=1 vs B=2
+        # BLAS rounding flips greedy argmax between exact D<->U mirrors).
+        exp1 = _tiny_exp(constants.MODEL_TYPE_ITGPT)
         exp2 = _tiny_exp(constants.MODEL_TYPE_K4_GLA)
         m1 = models.build_selection_model(exp1).eval()
         m2 = models.build_selection_model(exp2).eval()

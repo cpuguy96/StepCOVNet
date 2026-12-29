@@ -38,6 +38,7 @@ _PRIVILEGED_TRIGGERS = frozenset(
 _MUTABLE_REFS = frozenset({"main", "master", "head", "latest"})
 _MIN_MAJORS: dict[str, int] = {
     "actions/checkout": 5,
+    "actions/setup-java": 5,
     "actions/setup-node": 5,
     "actions/setup-python": 6,
     "actions/upload-artifact": 5,
