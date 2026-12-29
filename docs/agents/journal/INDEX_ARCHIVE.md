@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-11](2026-12-27/JRN-20261227-11.md) | 2026-12-27 22:26:00 | steering | Make new-machine Drive workspace & preset bootstrap autonomous and torch-free in AGENTS.md and colab-gpu-stepcovnet |
 | [JRN-20261227-10](2026-12-27/JRN-20261227-10.md) | 2026-12-27 21:20:00 | steering | Surface Champion-to-Fast distillation lineage visually & accurately in architecture SVG footer with config-backed KD guards |
 | [JRN-20261227-09](2026-12-27/JRN-20261227-09.md) | 2026-12-27 21:04:00 | steering | Make architecture SVG self-contained with 3-role distinction, enlarged schematics, live-accurate Stage 2A priors, and zero-math preset counts |
 | [JRN-20261227-08](2026-12-27/JRN-20261227-08.md) | 2026-12-27 20:21:00 | steering | Enforce restrained monochrome palette, structural-only scope, README-scale legibility, and plain difficulty copy on architecture SVGs |
