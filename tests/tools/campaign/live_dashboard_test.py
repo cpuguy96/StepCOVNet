@@ -413,11 +413,12 @@ class LiveDashboardServerTest(unittest.TestCase):
                     urllib_request.urlopen(f"{base_url}/unknown")
                 self.assertEqual(ctx_g404.exception.code, 404)
 
-                # Unknown binary asset + .html asset + symlink escape + resolve OSError
+                # Unknown binary asset + .html asset + subdir 404 + symlink escape + resolve OSError
                 custom_asset = root / "custom.unknownext"
                 custom_asset.write_bytes(b"abc")
                 html_asset = root / "snippet.html"
                 html_asset.write_text("<p>ok</p>", encoding="utf-8")
+                (root / "subdir").mkdir(exist_ok=True)
                 outside_asset = (
                     pathlib.Path(tempfile.gettempdir()) / "stepcovnet_asset_escape.txt"
                 )
@@ -439,6 +440,11 @@ class LiveDashboardServerTest(unittest.TestCase):
                     ) as resp:
                         self.assertEqual(resp.status, 200)
                         self.assertIn("text/html", resp.headers["Content-Type"])
+                    with self.assertRaises(urllib_error.HTTPError) as ctx_dir:
+                        urllib_request.urlopen(
+                            f"http://127.0.0.1:{s2.server_address[1]}/assets/subdir"
+                        )
+                    self.assertEqual(ctx_dir.exception.code, 404)
                     with self.assertRaises(urllib_error.HTTPError) as ctx_esc:
                         urllib_request.urlopen(
                             f"http://127.0.0.1:{s2.server_address[1]}/assets/escape.txt"

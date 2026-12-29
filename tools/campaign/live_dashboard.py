@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import mimetypes
 import pathlib
 import sys
 import threading
@@ -31,6 +30,15 @@ from tools.campaign import (
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 ASSETS_DIR = pathlib.Path(__file__).resolve().parent / "live_dashboard_assets"
+_ASSET_CONTENT_TYPES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+}
 
 
 class TelemetryStore:
@@ -261,7 +269,18 @@ def make_handler(
                     return
                 try:
                     assets_root = assets_dir.resolve()
-                    asset = (assets_root / rel).resolve()
+                    entry = next(
+                        (item for item in assets_root.iterdir() if item.name == rel),
+                        None,
+                    )
+                    if entry is None:
+                        self._send_bytes(
+                            HTTPStatus.NOT_FOUND,
+                            b"Asset not found",
+                            "text/plain; charset=utf-8",
+                        )
+                        return
+                    asset = entry.resolve()
                     if not asset.is_relative_to(assets_root):
                         self._send_bytes(
                             HTTPStatus.FORBIDDEN,
@@ -281,13 +300,9 @@ def make_handler(
                         "text/plain; charset=utf-8",
                     )
                     return
-                ctype, _ = mimetypes.guess_type(str(asset))
-                if asset.suffix == ".js":
-                    ctype = "application/javascript; charset=utf-8"
-                elif asset.suffix == ".css":
-                    ctype = "text/css; charset=utf-8"
-                elif not ctype:
-                    ctype = "application/octet-stream"
+                ctype = _ASSET_CONTENT_TYPES.get(
+                    asset.suffix.lower(), "application/octet-stream"
+                )
                 self._send_bytes(HTTPStatus.OK, asset.read_bytes(), ctype)
                 return
 
