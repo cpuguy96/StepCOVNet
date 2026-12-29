@@ -71,7 +71,7 @@ export function ChartTransportRail({
                 ? "Start (Space)"
                 : "Play (Space)"
           }
-          className="btn-accent w-7 h-7 sm:w-8 sm:h-8 rounded-md shrink-0 inline-flex items-center justify-center cursor-pointer"
+          className="btn-accent w-10 h-10 sm:w-8 sm:h-8 rounded-lg sm:rounded-md shrink-0 inline-flex items-center justify-center cursor-pointer"
         >
           {isPlaying ? (
             <svg
@@ -103,7 +103,7 @@ export function ChartTransportRail({
             {formatSec(currentTime)}
           </span>
           {mode === "play" ? (
-            <div className="flex-1 min-w-0 h-7 flex items-center">
+            <div className="flex-1 min-w-0 h-10 sm:h-7 flex items-center">
               <div
                 role="progressbar"
                 aria-label="Song progress"
@@ -120,7 +120,7 @@ export function ChartTransportRail({
               </div>
             </div>
           ) : (
-            <div className="relative flex-1 min-w-0 h-7 flex items-center">
+            <div className="relative flex-1 min-w-0 h-10 sm:h-7 flex items-center">
               <div
                 aria-hidden="true"
                 className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
@@ -176,8 +176,8 @@ export function ChartTransportRail({
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
-                ? "w-8 h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
-                : "w-8 h-8 rounded-lg border border-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                ? "w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                : "w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
             }
           >
             {displayedVolume === 0 ? (
@@ -262,8 +262,8 @@ export function ChartTransportRail({
         title="Export this song & chart folder (.zip) for StepMania"
         className={
           hideDesktopExport
-            ? "sm:hidden w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            : "w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
         }
       >
         <svg

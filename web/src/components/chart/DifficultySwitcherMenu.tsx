@@ -14,6 +14,7 @@ export interface DifficultySwitcherMenuProps {
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   isPlaying: boolean;
+  size?: "compact" | "default";
   onSelectDifficulty: (difficulty: DifficultyName) => void;
 }
 
@@ -21,6 +22,7 @@ export function DifficultySwitcherMenu({
   charts,
   activeDifficulty,
   isPlaying,
+  size = "default",
   onSelectDifficulty,
 }: DifficultySwitcherMenuProps) {
   const [open, setOpen] = useState(false);
@@ -83,6 +85,14 @@ export function DifficultySwitcherMenu({
   const activeStyle = DIFFICULTY_STYLES[activeChart.difficulty];
   const dotColor = DIFF_DOT_COLORS[activeChart.difficulty];
 
+  const heightCls =
+    size === "compact"
+      ? "h-10 sm:h-8 [@media(max-height:460px)]:h-8"
+      : "h-10 [@media(max-height:460px)]:h-8";
+  const triggerSpacingCls =
+    size === "compact" ? "px-2.5 sm:px-1.5 gap-1.5 sm:gap-0.5" : "px-2.5 gap-1.5";
+  const labelGapCls = size === "compact" ? "gap-1.5 sm:gap-0.5" : "gap-1.5";
+
   return (
     <div ref={rootRef} className="relative min-w-[124px] flex-1">
       <button
@@ -96,9 +106,9 @@ export function DifficultySwitcherMenu({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
-        className={`w-full min-w-0 overflow-hidden h-9 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer ${activeStyle.active}`}
+        className={`w-full min-w-0 overflow-hidden ${heightCls} ${triggerSpacingCls} rounded-lg border flex items-center justify-between text-xs font-semibold transition cursor-pointer ${activeStyle.active}`}
       >
-        <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+        <span className={`flex items-center ${labelGapCls} min-w-0 overflow-hidden`}>
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`}
             aria-hidden="true"
@@ -148,7 +158,7 @@ export function DifficultySwitcherMenu({
                     setOpen(false);
                     onSelectDifficulty(chart.difficulty);
                   }}
-                  className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                  className={`w-full min-h-[40px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                     selected
                       ? `${DIFFICULTY_STYLES[chart.difficulty].active} border font-semibold`
                       : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"

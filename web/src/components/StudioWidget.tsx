@@ -177,8 +177,8 @@ export default function StudioWidget({
                 title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
                 className={
                   UPLOAD_ENABLED
-                    ? "h-8 px-2.5 rounded-lg bg-[#2563EB]/15 border border-[#38BDF8]/40 text-xs font-semibold text-[#E0F2FE] hover:bg-[#2563EB]/25 hover:border-[#38BDF8]/70 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    : "h-8 px-2.5 rounded-lg bg-white/[0.03] border border-white/[0.09] text-xs font-medium text-[#94A3B8] hover:text-[#CBD5E1] hover:border-white/[0.18] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    ? "h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg bg-[#2563EB]/15 border border-[#38BDF8]/40 text-xs font-semibold text-[#E0F2FE] hover:bg-[#2563EB]/25 hover:border-[#38BDF8]/70 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    : "h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg bg-white/[0.03] border border-white/[0.09] text-xs font-medium text-[#94A3B8] hover:text-[#CBD5E1] hover:border-white/[0.18] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 }
               >
                 <span>Upload</span>
@@ -235,7 +235,7 @@ export default function StudioWidget({
                 if (e.detail > 0) e.currentTarget.blur();
                 setTab("studio");
               }}
-              className="h-8 px-2.5 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] hover:bg-white/[0.08] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              className="h-10 sm:h-8 px-2.5 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] hover:bg-white/[0.08] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
             >
               <svg
                 width="13"

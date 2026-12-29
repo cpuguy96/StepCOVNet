@@ -2531,7 +2531,7 @@ export default function ChartPreviewer({
           </div>
           {!fullStageActive && (
             <div
-              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center rounded-md bg-[#090C12]/90 border border-[#3B82F6]/50 text-[11px] sc-mono overflow-hidden shrink-0"
+              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center h-[38px] rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/50 text-xs sc-mono overflow-hidden shrink-0"
               role="group"
               aria-label="Scroll speed"
             >
@@ -2540,7 +2540,7 @@ export default function ChartPreviewer({
                 disabled={speed <= MIN_SPEED}
                 onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
                 aria-label="Decrease scroll speed"
-                className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
               >
                 −
               </button>
@@ -2555,7 +2555,7 @@ export default function ChartPreviewer({
                 disabled={speed >= MAX_SPEED}
                 onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
                 aria-label="Increase scroll speed"
-                className="min-w-[24px] min-h-[24px] px-1.5 py-0.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
               >
                 +
               </button>
@@ -2641,7 +2641,7 @@ export default function ChartPreviewer({
                   e.currentTarget.blur();
                   applyMuted(false, true);
                 }}
-                className="pointer-events-auto max-w-full px-2.5 py-1.5 rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="pointer-events-auto max-w-full min-h-[40px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <span aria-hidden="true">🔇</span>
                 <span className="hidden min-[340px]:inline">Tap for sound</span>
@@ -2655,7 +2655,7 @@ export default function ChartPreviewer({
                 e.currentTarget.blur();
                 handleSelectPlayMode();
               }}
-              className="btn-accent pointer-events-auto ml-auto max-w-full px-3.5 py-2 rounded-xl text-xs font-semibold shadow-[0_8px_24px_rgba(37,99,235,0.4)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="btn-accent pointer-events-auto ml-auto max-w-full min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-[0_8px_24px_rgba(37,99,235,0.4)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <svg
                 width="13"
@@ -2704,29 +2704,36 @@ export default function ChartPreviewer({
             aria-label={
               mode === "play" && currentTime <= 0.25
                 ? "Start Play Along"
-                : "Resume song"
+                : currentTime <= 0.25
+                  ? "Preview song"
+                  : "Resume song"
             }
-            className="absolute top-[max(54%,108px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 bg-[#0A1122]/95 backdrop-blur-md border border-[#38BDF8]/75 hover:border-[#38BDF8] hover:bg-[#111D38]/95 text-[#F8FAFC] text-xs sm:text-[13px] font-semibold px-4 py-2 rounded-full shadow-[0_8px_28px_rgba(37,99,235,0.28)] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
+            className={
+              mode === "play" && currentTime <= 0.25
+                ? "btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[48px] sm:min-h-[56px] px-6 sm:px-8 py-3 rounded-2xl ring-1 ring-[#7DD3FC]/45 shadow-[0_14px_38px_rgba(37,99,235,0.55)] text-white text-sm sm:text-base font-bold inline-flex items-center gap-2.5 sm:gap-3 cursor-pointer whitespace-nowrap transition"
+                : "btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[44px] sm:min-h-[48px] px-5 sm:px-6 py-2.5 rounded-full ring-1 ring-[#7DD3FC]/40 shadow-[0_10px_30px_rgba(37,99,235,0.45)] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition"
+            }
           >
-            <span
-              className="text-[#38BDF8] text-[11px] leading-none"
+            <svg
+              width={mode === "play" && currentTime <= 0.25 ? 16 : 14}
+              height={mode === "play" && currentTime <= 0.25 ? 16 : 14}
+              viewBox="0 0 24 24"
+              fill="currentColor"
               aria-hidden="true"
+              className="shrink-0"
             >
-              ▶
-            </span>
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
             <span>
               {mode === "play" && currentTime <= 0.25
                 ? "Start Play Along"
                 : currentTime <= 0.25
                   ? "Preview"
-                  : "Paused"}
+                  : "Resume"}
             </span>
-            <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/12 border border-white/20 text-[10px] sc-mono text-[#E2E8F0] leading-none">
+            <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-black/25 border border-white/25 text-[11px] sc-mono text-white/95 font-semibold leading-none">
               Space
             </kbd>
-            <span className="sm:hidden text-[#CBD5E1] font-normal">
-              Tap to play
-            </span>
           </button>
         )}
 

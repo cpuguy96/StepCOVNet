@@ -430,7 +430,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(indexSrc).toMatch(/Play a live chart right here/i);
   });
 
-  it("prevents narrow-viewport crushing on ChartControlsBar and DifficultySwitcherMenu", () => {
+  it("enforces single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets", () => {
     const controlsSrc = fs.readFileSync(
       path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
       "utf-8",
@@ -439,12 +439,89 @@ describe("Customer-facing website copy hygiene", () => {
       path.join(WEB_SRC, "components", "chart", "DifficultySwitcherMenu.tsx"),
       "utf-8",
     );
-    // ChartControlsBar must give DifficultySwitcherMenu a readable floor and wrap cleanly on mobile
+    const topBarSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "MobilePlayTopBar.tsx"),
+      "utf-8",
+    );
+    const transportSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartTransportRail.tsx"),
+      "utf-8",
+    );
+    const previewerSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
+      "utf-8",
+    );
+    const helpBtnSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ControlsHelpButton.tsx"),
+      "utf-8",
+    );
+    const trackMenuSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "TrackSwitcherMenu.tsx"),
+      "utf-8",
+    );
+    const studioSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "StudioWidget.tsx"),
+      "utf-8",
+    );
+    const globalCss = fs.readFileSync(
+      path.join(WEB_SRC, "styles", "global.css"),
+      "utf-8",
+    );
+
+    // Embedded ChartControlsBar stays single-row on desktop (sm:flex-nowrap) with uniform h-8 controls
+    expect(controlsSrc).toContain("sm:flex-nowrap");
+    expect(controlsSrc).toContain("sm:h-full");
     expect(controlsSrc).toContain("min-w-[136px]");
+    expect(controlsSrc).toContain("min-h-[40px]");
+    expect(controlsSrc).toContain("w-10 text-center sc-mono");
     expect(controlsSrc).toContain("grid grid-cols-2 w-full sm:inline-flex sm:w-auto");
-    // DifficultySwitcherMenu must enforce readable floor + overflow-hidden so labels never bleed past pill borders
+    expect(controlsSrc).not.toContain("h-9");
+    expect(helpBtnSrc).toContain("w-8 h-8 rounded-lg");
+    expect(helpBtnSrc).not.toContain("w-7 h-7");
+
+    // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-10 mobile touch height
     expect(diffMenuSrc).toContain("min-w-[124px]");
     expect(diffMenuSrc).toContain("overflow-hidden");
+    expect(diffMenuSrc).toContain("h-10 sm:h-8");
+
+    // TrackSwitcherMenu & StudioWidget keep 40px mobile touch height and avoid crushing 640-768px titles
+    expect(trackMenuSrc).toContain("h-10 sm:h-8");
+    expect(trackMenuSrc).toContain("hidden lg:inline-flex");
+    expect(studioSrc).toContain("h-10 sm:h-8");
+
+    // Full-Stage desktop MobilePlayTopBar collapses onto one unified h-8 bar without Row 2 grid-cols-5,
+    // keeps Speed and Up/Down adjacent (ControlsHelpButton after Up/Down), and bans h-9 height mismatch
+    const desktopIdx = topBarSrc.indexOf("DESKTOP / TABLET LAYOUT");
+    expect(desktopIdx).toBeGreaterThan(-1);
+    const mobileSection = topBarSrc.slice(0, desktopIdx);
+    const desktopSection = topBarSrc.slice(desktopIdx);
+    expect(mobileSection).toContain("w-10 h-10");
+    expect(desktopSection).not.toContain("grid-cols-5");
+    expect(desktopSection).not.toContain("h-9");
+    expect(desktopSection).toContain("<DifficultySwitcherMenu");
+    expect(desktopSection.indexOf("onToggleScrollDirection")).toBeLessThan(
+      desktopSection.indexOf("<ControlsHelpButton"),
+    );
+
+    // Parked Start Play Along CTA uses layered primary btn-accent at >=48px without duplicated mobile text,
+    // and layered .sc-seek-range uses height: 100% so mobile h-10 scrubber thumbs stay centered on the rail
+    expect(globalCss).toMatch(/@layer\s+components\s*\{[\s\S]*?\.btn-accent\s*\{/);
+    expect(globalCss).toMatch(
+      /@layer\s+components\s*\{[\s\S]*?input\[type="range"\]\.sc-seek-range\s*\{[^}]*height:\s*100%/,
+    );
+    expect(previewerSrc).toContain(
+      '"btn-accent absolute top-[max(54%,112px)] left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 min-h-[48px] sm:min-h-[56px]',
+    );
+    expect(previewerSrc).toContain('"Preview song"');
+    expect(previewerSrc).not.toContain("bg-[#0A1122]/95");
+    expect(previewerSrc).not.toContain("Tap to play");
+
+    // Mobile touch targets (>=40px on transport & mobile top bar; >=36px compact canvas stepper inside h-[38px], never 24px/28px)
+    expect(transportSrc).toContain("w-10 h-10 sm:w-8 sm:h-8");
+    expect(transportSrc).not.toContain("w-7 h-7");
+    expect(previewerSrc).not.toContain("min-w-[24px]");
+    expect(previewerSrc).toContain("h-[38px]");
+    expect(previewerSrc).toContain("min-w-[36px] min-h-[36px]");
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

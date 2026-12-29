@@ -91,7 +91,7 @@ export function TrackSwitcherMenu({
         }}
         aria-label="Previous song"
         title="Previous song"
-        className="hidden sm:inline-flex w-7 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 items-center justify-center shrink-0 transition cursor-pointer"
+        className="hidden lg:inline-flex w-7 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 items-center justify-center shrink-0 transition cursor-pointer"
       >
         <svg
           width="13"
@@ -120,7 +120,7 @@ export function TrackSwitcherMenu({
         aria-expanded={open}
         aria-controls={listId}
         title="Switch song"
-        className={`flex items-center justify-between gap-1.5 min-w-0 flex-1 h-9 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+        className={`flex items-center justify-between gap-1.5 min-w-0 flex-1 h-10 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
           open
             ? "border-[#38BDF8]/60 bg-[#131C2E] text-[#F8FAFC]"
             : "border-white/[0.12] bg-[#0B0F18] text-[#F8FAFC] hover:border-[#38BDF8]/55"
@@ -155,7 +155,7 @@ export function TrackSwitcherMenu({
         }}
         aria-label="Next song"
         title="Next song"
-        className="hidden sm:inline-flex w-7 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 items-center justify-center shrink-0 transition cursor-pointer"
+        className="hidden lg:inline-flex w-7 h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 items-center justify-center shrink-0 transition cursor-pointer"
       >
         <svg
           width="13"
@@ -192,7 +192,7 @@ export function TrackSwitcherMenu({
                     setOpen(false);
                     onSelectTrack(track.id);
                   }}
-                  className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                  className={`w-full min-h-[40px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                     selected
                       ? "bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#F8FAFC] font-semibold"
                       : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"

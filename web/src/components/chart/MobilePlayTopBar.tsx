@@ -6,7 +6,6 @@ import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
 import {
   type ChartTrackOption,
   DEFAULT_VOLUME,
-  DIFFICULTY_STYLES,
   formatSpeed,
   MAX_SPEED,
   MIN_SPEED,
@@ -190,8 +189,8 @@ export function MobilePlayTopBar({
     >
       {/* MOBILE LAYOUT (< 640px): 2 airy rows — Row 1 (Exit · Full Song Switcher · Restart · Play), Row 2 (Difficulty · Speed · Mute) */}
       <div className="sm:hidden pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 [@media(max-height:460px)]:pb-1 space-y-1.5 [@media(max-height:460px)]:space-y-1">
-        {/* Mobile Row 1 */}
-        <div className="flex items-center gap-2">
+        {/* Mobile Row 1: 40x40px touch targets */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={(e) => {
@@ -199,7 +198,7 @@ export function MobilePlayTopBar({
               onExit();
             }}
             aria-label={exitLabel}
-            className="w-9 h-9 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] active:bg-white/[0.1] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] active:bg-white/[0.1] inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
             <svg
               width="16"
@@ -240,7 +239,7 @@ export function MobilePlayTopBar({
                 aria-label="Restart song"
                 aria-keyshortcuts="Shift+R"
                 title="Restart song (Shift+R)"
-                className="w-9 h-9 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] active:bg-[#161D2E] inline-flex items-center justify-center shrink-0 cursor-pointer"
               >
                 {restartIcon}
               </button>
@@ -252,7 +251,7 @@ export function MobilePlayTopBar({
                 onTogglePlayback();
               }}
               aria-label={playAriaLabel}
-              className="btn-accent w-9 h-9 [@media(max-height:460px)]:h-8 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer"
+              className="btn-accent w-10 h-10 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:h-8 rounded-lg inline-flex items-center justify-center shrink-0 cursor-pointer"
             >
               {playPauseIcon}
             </button>
@@ -282,7 +281,7 @@ export function MobilePlayTopBar({
                   onStepSpeed(-SPEED_STEP);
                 }}
                 aria-label="Decrease scroll speed"
-                className="w-7 min-[380px]:w-8 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
+                className="w-8 min-[390px]:w-9 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
               >
                 −
               </button>
@@ -300,7 +299,7 @@ export function MobilePlayTopBar({
                   onStepSpeed(SPEED_STEP);
                 }}
                 aria-label="Increase scroll speed"
-                className="w-7 min-[380px]:w-8 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
+                className="w-8 min-[390px]:w-9 h-full text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 cursor-pointer"
               >
                 +
               </button>
@@ -375,10 +374,9 @@ export function MobilePlayTopBar({
         </div>
       </div>
 
-      {/* DESKTOP / TABLET LAYOUT (>= 640px) */}
+      {/* DESKTOP / TABLET LAYOUT (>= 640px): ONE single unified h-8 bar maximizing playfield height */}
       <div className="hidden sm:block">
-        {/* Desktop Row 1: Exit · Track Switcher · Speed · Controls Help · Mute · Restart · Pause/Play */}
-        <div className="max-w-5xl mx-auto pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-1.5 flex items-center justify-between gap-2">
+        <div className="max-w-5xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] lg:pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] lg:pr-[max(1.25rem,env(safe-area-inset-right))] pb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <button
               type="button"
@@ -403,7 +401,7 @@ export function MobilePlayTopBar({
                 <polyline points="15 18 9 12 15 6" />
               </svg>
               <span>Exit</span>
-              <kbd className="ml-0.5 px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
+              <kbd className="hidden lg:inline-block ml-0.5 px-1 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] sc-mono text-[#CBD5E1] leading-none">
                 Esc
               </kbd>
             </button>
@@ -419,9 +417,19 @@ export function MobilePlayTopBar({
                 {title}
               </span>
             )}
+            <div className="w-[136px] md:w-[140px] shrink-0">
+              <DifficultySwitcherMenu
+                charts={charts}
+                activeDifficulty={activeDifficulty}
+                isPlaying={isPlaying}
+                size="compact"
+                onSelectDifficulty={onSelectDifficulty}
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Chart display group: Speed + Scroll Direction adjacent, uniform h-8 */}
             <div
               className="inline-flex items-center h-8 rounded-lg bg-[#0B0F18] border border-white/[0.1] text-[11px] sc-mono overflow-hidden"
               role="group"
@@ -459,13 +467,6 @@ export function MobilePlayTopBar({
               </button>
             </div>
 
-            <ControlsHelpButton
-              isPlaying={isPlaying}
-              inFullStage
-              exitLabel={exitLabel}
-              size="stage"
-            />
-
             {onToggleScrollDirection && (
               <button
                 type="button"
@@ -480,8 +481,8 @@ export function MobilePlayTopBar({
                 }}
                 className={
                   isDownscroll
-                    ? "w-[70px] h-9 min-h-[36px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
-                    : "w-[70px] h-9 min-h-[36px] rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    ? "w-[58px] md:w-[64px] h-8 min-h-[32px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                    : "w-[58px] md:w-[64px] h-8 min-h-[32px] rounded-lg border border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
                 }
               >
                 <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
@@ -489,8 +490,14 @@ export function MobilePlayTopBar({
               </button>
             )}
 
+            <div
+              className="hidden md:block w-px h-4 bg-white/[0.1] mx-0.5 shrink-0"
+              aria-hidden="true"
+            />
+
+            {/* Audio group */}
             {showVolumeSlider ? (
-              <div className="inline-flex items-center h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] pr-2 gap-1.5 shrink-0">
+              <div className="inline-flex items-center h-8 rounded-lg border border-white/[0.1] bg-[#0B0F18] lg:pr-2 gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -505,13 +512,13 @@ export function MobilePlayTopBar({
                   }
                   className={
                     isMuted
-                      ? "w-8 h-full rounded-l-lg bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
-                      : "w-8 h-full rounded-l-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      ? "w-8 h-full rounded-lg lg:rounded-r-none bg-[#38BDF8]/12 text-[#7DD3FC] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      : "w-8 h-full rounded-lg lg:rounded-r-none text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center shrink-0 cursor-pointer"
                   }
                 >
                   {muteIcon}
                 </button>
-                <div className="flex items-center w-14 md:w-16 min-w-0">
+                <div className="hidden lg:flex items-center w-14 xl:w-16 min-w-0">
                   <input
                     type="range"
                     min={0}
@@ -553,6 +560,14 @@ export function MobilePlayTopBar({
               </button>
             )}
 
+            {/* Help & Transport group */}
+            <ControlsHelpButton
+              isPlaying={isPlaying}
+              inFullStage
+              exitLabel={exitLabel}
+              size="stage"
+            />
+
             {currentTime > 0.25 && (
               <button
                 type="button"
@@ -581,32 +596,6 @@ export function MobilePlayTopBar({
               {playPauseIcon}
             </button>
           </div>
-        </div>
-
-        {/* Desktop Row 2: 5-column Difficulty strip */}
-        <div className="pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pb-1.5 max-w-2xl mx-auto grid grid-cols-5 gap-1.5 text-xs">
-          {charts.map((c) => {
-            const active = c.difficulty === activeDifficulty;
-            const style = DIFFICULTY_STYLES[c.difficulty];
-            return (
-              <button
-                key={c.difficulty}
-                type="button"
-                aria-pressed={active}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onSelectDifficulty(c.difficulty);
-                }}
-                className={
-                  active
-                    ? `py-1 rounded-md border ${style.active} font-semibold text-center transition cursor-pointer`
-                    : `py-1 rounded-md border border-[#1F293B] bg-[#0B0F18] text-[#94A3B8] hover:text-[#E2E8F0] text-center transition cursor-pointer`
-                }
-              >
-                {c.difficulty}
-              </button>
-            );
-          })}
         </div>
       </div>
 

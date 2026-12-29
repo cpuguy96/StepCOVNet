@@ -24,7 +24,7 @@ export function ControlsHelpButton({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const sizeClass = size === "stage" ? "w-8 h-8 rounded-lg" : "w-7 h-7 rounded-md";
+  const sizeClass = "w-8 h-8 rounded-lg";
   const idleClass =
     size === "stage"
       ? "border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/55"

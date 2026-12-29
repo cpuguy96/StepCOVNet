@@ -51,9 +51,9 @@ export function ChartControlsBar({
   const isDownscroll = scrollDirection === "down";
   const scrollDirLabel = isDownscroll ? "Downscroll on" : "Upscroll on";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      {/* Mode switch: full-width 2-col on mobile (<640px), compact inline pill on >=640px */}
-      <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto items-center gap-0.5 rounded-lg bg-[#090C12] p-0.5 border border-[#1F293B] shrink-0">
+    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-1.5 text-xs">
+      {/* Mode switch: full-width 2-col (40px touch) on mobile (<640px), compact h-8 inline pill on >=640px */}
+      <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto sm:h-8 items-center gap-0.5 rounded-lg bg-[#090C12] p-0.5 border border-[#1F293B] shrink-0">
         <button
           type="button"
           aria-pressed={mode === "watch"}
@@ -63,8 +63,8 @@ export function ChartControlsBar({
           }}
           className={
             mode === "watch"
-              ? "px-2.5 py-1.5 sm:py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1.5"
-              : "px-2.5 py-1.5 sm:py-1 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+              ? "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-1.5 xl:px-2 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs sm:text-[11px]"
+              : "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-1.5 xl:px-2 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs sm:text-[11px]"
           }
         >
           <svg
@@ -77,6 +77,7 @@ export function ChartControlsBar({
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
+            className="sm:hidden shrink-0"
           >
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
             <circle cx="12" cy="12" r="3" />
@@ -86,6 +87,7 @@ export function ChartControlsBar({
         <button
           ref={playModeBtnRef}
           type="button"
+          aria-label="Play Along"
           aria-pressed={mode === "play"}
           onClick={(e) => {
             e.currentTarget.blur();
@@ -93,8 +95,8 @@ export function ChartControlsBar({
           }}
           className={
             mode === "play"
-              ? "px-2.5 py-1.5 sm:py-1 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1.5"
-              : "px-2.5 py-1.5 sm:py-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/[0.1] text-[#E0F2FE] hover:bg-[#38BDF8]/[0.18] hover:border-[#38BDF8]/70 font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+              ? "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-1.5 xl:px-2 rounded-md bg-[#2563EB] text-white font-semibold shadow-sm whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs sm:text-[11px]"
+              : "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-1.5 xl:px-2 rounded-md text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs sm:text-[11px]"
           }
         >
           <svg
@@ -103,30 +105,34 @@ export function ChartControlsBar({
             viewBox="0 0 24 24"
             fill="currentColor"
             aria-hidden="true"
+            className="sm:hidden shrink-0"
           >
             <polygon points="12 2 16.5 7.5 7.5 7.5" />
             <polygon points="12 22 16.5 16.5 7.5 16.5" />
             <polygon points="2 12 7.5 7.5 7.5 16.5" />
             <polygon points="22 12 16.5 7.5 16.5 16.5" />
           </svg>
-          <span>Play Along</span>
+          <span>
+            Play<span className="sm:hidden xl:inline"> Along</span>
+          </span>
         </button>
       </div>
 
-      {/* Compact color-coded Difficulty selector: minimum readable width so narrow viewports wrap cleanly */}
-      <div className="min-w-[136px] flex-1 sm:flex-initial sm:w-[142px]">
+      {/* Compact color-coded Difficulty selector: uniform h-8 on desktop, h-10 on mobile */}
+      <div className="min-w-[136px] flex-1 sm:flex-initial sm:min-w-[136px] sm:w-[136px] xl:w-[140px] shrink-0">
         <DifficultySwitcherMenu
           charts={charts}
           activeDifficulty={activeDifficulty}
           isPlaying={isPlaying}
+          size="compact"
           onSelectDifficulty={onSelectDifficulty}
         />
       </div>
 
-      {/* Right: Speed · Fixed-width Scroll Direction · Play-mode Stage Controls */}
-      <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+      {/* Right: uniform h-8 desktop cluster — Speed · Up/Down · Restart · Full · ? */}
+      <div className="flex items-center gap-1 shrink-0 ml-auto">
         <div
-          className="hidden sm:inline-flex items-center h-9 rounded-lg border border-[#1F293B] bg-[#0B0F18] overflow-hidden"
+          className="hidden sm:inline-flex items-center h-8 rounded-lg border border-[#1F293B] bg-[#0B0F18] overflow-hidden"
           role="group"
           aria-label="Scroll speed"
         >
@@ -138,13 +144,13 @@ export function ChartControlsBar({
               onStepSpeed(-SPEED_STEP);
             }}
             aria-label="Decrease scroll speed"
-            className="w-7 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
             −
           </button>
           <span
             aria-live="polite"
-            className="w-10 text-center sc-mono text-[#60A5FA] font-semibold select-none"
+            className="w-10 text-center sc-mono text-[11px] text-[#60A5FA] font-semibold select-none"
           >
             {formatSpeed(speed)}
           </span>
@@ -156,7 +162,7 @@ export function ChartControlsBar({
               onStepSpeed(SPEED_STEP);
             }}
             aria-label="Increase scroll speed"
-            className="w-7 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-full text-[#CBD5E1] hover:bg-[#161D2E] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
             +
           </button>
@@ -182,8 +188,8 @@ export function ChartControlsBar({
             }}
             className={
               isDownscroll
-                ? "w-[70px] h-[40px] sm:h-[36px] min-h-[40px] sm:min-h-[36px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
-                : "w-[70px] h-[40px] sm:h-[36px] min-h-[40px] sm:min-h-[36px] rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                ? "w-[70px] sm:w-[58px] xl:w-[60px] h-10 sm:h-8 min-h-[40px] sm:min-h-[32px] rounded-lg border border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#7DD3FC] hover:border-[#38BDF8] text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                : "w-[70px] sm:w-[58px] xl:w-[60px] h-10 sm:h-8 min-h-[40px] sm:min-h-[32px] rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/50 text-[11px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
             }
           >
             <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
@@ -200,11 +206,25 @@ export function ChartControlsBar({
                   e.currentTarget.blur();
                   onRestart();
                 }}
+                aria-label="Restart song"
                 aria-keyshortcuts="Shift+R"
                 title="Restart song (Shift+R)"
-                className="h-9 px-2.5 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#E2E8F0] hover:border-[#3B82F6] text-[11px] font-medium shrink-0 inline-flex items-center justify-center cursor-pointer"
               >
-                <span>Restart</span>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="1 4 1 10 7 10" />
+                  <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                </svg>
               </button>
             )}
             {onEnterFullStage && (
@@ -214,7 +234,7 @@ export function ChartControlsBar({
                 onClick={onEnterFullStage}
                 title="Expand playfield to full height"
                 aria-label="Expand playfield to full height"
-                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/60 text-[11px] font-medium shrink-0 transition cursor-pointer"
+                className="hidden sm:inline-flex items-center justify-center gap-1 h-8 w-8 xl:w-auto xl:px-2.5 rounded-lg border border-[#26334A] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/60 text-[11px] font-medium shrink-0 transition cursor-pointer"
               >
                 <svg
                   width="12"
@@ -232,10 +252,10 @@ export function ChartControlsBar({
                   <line x1="21" y1="3" x2="14" y2="10" />
                   <line x1="3" y1="21" x2="10" y2="14" />
                 </svg>
-                <span>Full</span>
+                <span className="hidden xl:inline">Full</span>
               </button>
             )}
-            <ControlsHelpButton isPlaying={isPlaying} />
+            <ControlsHelpButton isPlaying={isPlaying} size="stage" />
           </>
         )}
       </div>
