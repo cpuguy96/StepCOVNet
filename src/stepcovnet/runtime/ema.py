@@ -77,6 +77,7 @@ class ModelEMA:
                 pair_lists[0].append(sh)
                 pair_lists[1].append(p_det)
 
+        foreach_lerp = getattr(torch, "_foreach_lerp_", None)
         foreach_mul = getattr(torch, "_foreach_mul_", None)
         foreach_add = getattr(torch, "_foreach_add_", None)
         compile_fn = device_mod.resolve_facade_attr(
@@ -120,6 +121,16 @@ class ModelEMA:
             ]
             if (
                 dev.type in ("cpu", "cuda", "tpu")
+                and foreach_lerp is not None
+                and len(shadows) > 1
+            ):
+                try:
+                    foreach_lerp(shadows, srcs, one_minus)
+                    continue
+                except RuntimeError:
+                    pass
+            if (
+                dev.type in ("cpu", "cuda", "tpu")
                 and foreach_mul is not None
                 and foreach_add is not None
                 and len(shadows) > 1
@@ -128,7 +139,7 @@ class ModelEMA:
                     foreach_mul(shadows, self.momentum)
                 except RuntimeError:
                     for sh, src in zip(shadows, srcs, strict=True):
-                        sh.mul_(self.momentum).add_(src, alpha=one_minus)
+                        sh.lerp_(src, one_minus)
                     continue
                 try:
                     foreach_add(shadows, srcs, alpha=one_minus)
@@ -137,10 +148,10 @@ class ModelEMA:
                         sh.add_(src, alpha=one_minus)
                 continue
             for sh, src in zip(shadows, srcs, strict=True):
-                sh.mul_(self.momentum).add_(src, alpha=one_minus)
+                sh.lerp_(src, one_minus)
 
         for sh, src in scalar_pairs:
-            sh.mul_(self.momentum).add_(src, alpha=one_minus)
+            sh.lerp_(src, one_minus)
 
     @torch.no_grad()
     def apply_shadow(self, model: nn.Module) -> None:

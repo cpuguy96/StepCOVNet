@@ -103,34 +103,76 @@ def _is_fla_fallback_error(exc: BaseException) -> bool:
     )
 
 
-def _supports_fla_deltanet(
-    q: torch.Tensor,
-    v: torch.Tensor,
-) -> tuple[bool, torch.dtype]:
-    """Return ``(enabled, tc_dtype)`` for optional CUDA ``fla-core`` dispatch."""
-    dev_type, tc_dtype = _resolve_tc_dtype(q, v)
-    k_dim = int(q.shape[-1])
-    v_dim = int(v.shape[-1])
+def _fla_deltanet_eligible(
+    device: torch.device,
+    seq_len: int,
+    k_dim: int,
+    v_dim: int,
+    dev_type: str,
+    tc_dtype: torch.dtype,
+) -> bool:
+    """Return whether tensor metadata and CUDA environment satisfy ``fla-core``."""
     head_dim = max(k_dim, v_dim)
     if (
         _FLA_RUNTIME_DISABLED
         or dev_type != "cuda"
         or tc_dtype not in (torch.float16, torch.bfloat16)
-        or int(q.shape[2]) <= 1
+        or seq_len <= 1
         or min(k_dim, v_dim) < 16
         # fla-core 0.6.1 chunk_o.py documents Triton IMA miscompile on 16-bit odd K/V.
         or (k_dim % 2) != 0
         or (v_dim % 2) != 0
         or os.environ.get("STEPCOVNET_DISABLE_FLA_DELTANET", "").strip() == "1"
     ):
-        return False, tc_dtype
-    if _cuda_shared_memory_per_block(q.device) < _min_fla_shared_mem_bytes(
+        return False
+    if _cuda_shared_memory_per_block(device) < _min_fla_shared_mem_bytes(
         head_dim, tc_dtype=tc_dtype
     ):
-        return False, tc_dtype
-    if _get_fla_gated_delta_rule() is None:
-        return False, tc_dtype
-    return True, tc_dtype
+        return False
+    return _get_fla_gated_delta_rule() is not None
+
+
+def _supports_fla_deltanet(
+    q: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    blhd: bool = False,
+) -> tuple[bool, torch.dtype]:
+    """Return ``(enabled, tc_dtype)`` for optional CUDA ``fla-core`` dispatch."""
+    dev_type, tc_dtype = _resolve_tc_dtype(q, v)
+    seq_dim = 1 if blhd else 2
+    ok = _fla_deltanet_eligible(
+        q.device,
+        int(q.shape[seq_dim]),
+        int(q.shape[-1]),
+        int(v.shape[-1]),
+        dev_type,
+        tc_dtype,
+    )
+    return ok, tc_dtype
+
+
+def _can_use_fla_for_input(
+    x: torch.Tensor,
+    head_dim: int,
+) -> tuple[bool, torch.dtype]:
+    """Return ``(enabled, tc_dtype)`` when input ``(B, L, D)`` can use ``fla-core``."""
+    dev_type, tc_dtype = _resolve_tc_dtype(x, x)
+    ok = _fla_deltanet_eligible(
+        x.device,
+        int(x.shape[1]),
+        head_dim,
+        head_dim,
+        dev_type,
+        tc_dtype,
+    )
+    return ok, tc_dtype
+
+
+def _as_fla_tensor(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Cast and make contiguous only when needed for ``fla-core`` kernels."""
+    out = tensor if tensor.dtype == dtype else tensor.to(dtype)
+    return out if out.is_contiguous() else out.contiguous()
 
 
 def _run_fla_deltanet_scan(
@@ -140,15 +182,24 @@ def _run_fla_deltanet_scan(
     log_a: torch.Tensor,
     beta: torch.Tensor,
     tc_dtype: torch.dtype,
+    *,
+    blhd: bool = False,
 ) -> torch.Tensor:
     """Execute fused Triton ``fla-core`` chunked Gated DeltaNet scan on CUDA."""
     fla_mod: Any = _get_fla_gated_delta_rule()
     assert fla_mod is not None
-    q_t = q.to(tc_dtype).transpose(1, 2).contiguous()
-    k_t = k.to(tc_dtype).transpose(1, 2).contiguous()
-    v_t = v.to(tc_dtype).transpose(1, 2).contiguous()
-    g_t = log_a.float().transpose(1, 2).contiguous()
-    b_t = beta.float().transpose(1, 2).contiguous()
+    if blhd:
+        q_t = _as_fla_tensor(q, tc_dtype)
+        k_t = _as_fla_tensor(k, tc_dtype)
+        v_t = _as_fla_tensor(v, tc_dtype)
+        g_t = _as_fla_tensor(log_a, torch.float32)
+        b_t = _as_fla_tensor(beta, torch.float32)
+    else:
+        q_t = q.to(tc_dtype).transpose(1, 2).contiguous()
+        k_t = k.to(tc_dtype).transpose(1, 2).contiguous()
+        v_t = v.to(tc_dtype).transpose(1, 2).contiguous()
+        g_t = log_a.float().transpose(1, 2).contiguous()
+        b_t = beta.float().transpose(1, 2).contiguous()
     o_t, _ = fla_mod.chunk_gated_delta_rule(
         q_t,
         k_t,
@@ -157,7 +208,8 @@ def _run_fla_deltanet_scan(
         beta=b_t,
         scale=1.0,
     )
-    return cast(torch.Tensor, o_t).transpose(1, 2).contiguous().float()
+    o_out = cast(torch.Tensor, o_t)
+    return o_out if blhd else o_out.transpose(1, 2).contiguous().float()
 
 
 def _resolve_device_type(x: torch.Tensor) -> str:
@@ -532,6 +584,9 @@ class ChunkedGatedDeltaNet(nn.Module):
         self,
         x: torch.Tensor,
         valid_mask: torch.Tensor | None = None,
+        *,
+        blhd: bool = False,
+        tc_dtype: torch.dtype | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
         b, seq_len, _ = x.shape
@@ -544,29 +599,27 @@ class ChunkedGatedDeltaNet(nn.Module):
                 (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
                 dim=0,
             ).to(x.dtype)
+            qkv_5d = nn_func.linear(x, qkv_w).view(
+                b, seq_len, 3, self.n_heads, self.head_dim
+            )
             q_raw, k_raw, v = (
-                nn_func.linear(x, qkv_w)
-                .view(b, seq_len, 3, self.n_heads, self.head_dim)
-                .permute(2, 0, 3, 1, 4)
+                qkv_5d.permute(2, 0, 1, 3, 4) if blhd else qkv_5d.permute(2, 0, 3, 1, 4)
             )
         else:
-            q_raw = (
-                self.q_proj(x)
-                .view(b, seq_len, self.n_heads, self.head_dim)
-                .transpose(1, 2)
-            )
-            k_raw = (
-                self.k_proj(x)
-                .view(b, seq_len, self.n_heads, self.head_dim)
-                .transpose(1, 2)
-            )
-            v = (
-                self.v_proj(x)
-                .view(b, seq_len, self.n_heads, self.head_dim)
-                .transpose(1, 2)
-            )
+            q_raw = self.q_proj(x).view(b, seq_len, self.n_heads, self.head_dim)
+            k_raw = self.k_proj(x).view(b, seq_len, self.n_heads, self.head_dim)
+            v = self.v_proj(x).view(b, seq_len, self.n_heads, self.head_dim)
+            if not blhd:
+                q_raw = q_raw.transpose(1, 2)
+                k_raw = k_raw.transpose(1, 2)
+                v = v.transpose(1, 2)
         q = self._l2_norm(q_raw.float())
         k = self._l2_norm(k_raw.float())
+        if tc_dtype is not None:
+            q = q.to(tc_dtype)
+            k = k.to(tc_dtype)
+            if v.dtype != tc_dtype:
+                v = v.to(tc_dtype)
         if isinstance(self.a_proj, nn.Linear) and isinstance(self.b_proj, nn.Linear):
             ab_w = torch.cat((self.a_proj.weight, self.b_proj.weight), dim=0).to(
                 x.dtype
@@ -577,13 +630,20 @@ class ChunkedGatedDeltaNet(nn.Module):
                 else None
             )
             a_raw, b_raw = nn_func.linear(x, ab_w, ab_b).chunk(2, dim=-1)
-            log_a = nn_func.logsigmoid(a_raw.float()).transpose(1, 2)
-            beta = torch.sigmoid(b_raw.float()).transpose(1, 2)
+            log_a = nn_func.logsigmoid(a_raw.float())
+            beta = torch.sigmoid(b_raw.float())
         else:
-            log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)
-            beta = torch.sigmoid(self.b_proj(x).float()).transpose(1, 2)
+            log_a = nn_func.logsigmoid(self.a_proj(x).float())
+            beta = torch.sigmoid(self.b_proj(x).float())
+        if not blhd:
+            log_a = log_a.transpose(1, 2)
+            beta = beta.transpose(1, 2)
         if valid_mask is not None:
-            vm3 = valid_mask.to(torch.bool).view(b, 1, seq_len)
+            vm3 = (
+                valid_mask.to(torch.bool).view(b, seq_len, 1)
+                if blhd
+                else valid_mask.to(torch.bool).view(b, 1, seq_len)
+            )
             vm4 = vm3.unsqueeze(-1)
             q = q.masked_fill(~vm4, 0.0)
             k = k.masked_fill(~vm4, 0.0)
@@ -597,6 +657,8 @@ class ChunkedGatedDeltaNet(nn.Module):
         x: torch.Tensor,
         *,
         valid_mask: torch.Tensor | None = None,
+        blhd: bool = False,
+        tc_dtype: torch.dtype | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
         if (
@@ -606,21 +668,32 @@ class ChunkedGatedDeltaNet(nn.Module):
         ):
             runtime.mark_dynamic_dims(x, (0, 1))
             runtime.mark_dynamic_dims(valid_mask, (0, 1))
+            if blhd:
+                return self._compiled_prep(x, valid_mask, blhd=True, tc_dtype=tc_dtype)
             return self._compiled_prep(x, valid_mask)
-        return self._prep_impl(x, valid_mask)
+        return self._prep_impl(x, valid_mask, blhd=blhd, tc_dtype=tc_dtype)
 
     def _finish_output_impl(
         self,
         o: torch.Tensor,
         x: torch.Tensor,
+        *,
+        blhd: bool = False,
     ) -> torch.Tensor:
         """Apply zero-bias RMSNorm, SiLU/sigmoid output gating, and projection."""
         b, seq_len, _ = x.shape
         dev_type = _resolve_device_type(x)
+        o_in = (
+            o.float() if (x.dtype == torch.float32 and o.dtype != torch.float32) else o
+        )
         with torch.amp.autocast(device_type=dev_type, enabled=False):
-            o_norm = self.group_norm(o.float())
+            o_norm = self.group_norm(o_in)
         o_cast = o_norm.to(x.dtype)
-        o_flat = o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
+        o_flat = (
+            o_cast.reshape(b, seq_len, self.d_model)
+            if blhd
+            else o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
+        )
         gated = o_flat * torch.sigmoid(self.out_gate(x))
         return self.out_drop(self.out_proj(gated))
 
@@ -628,6 +701,8 @@ class ChunkedGatedDeltaNet(nn.Module):
         self,
         o: torch.Tensor,
         x: torch.Tensor,
+        *,
+        blhd: bool = False,
     ) -> torch.Tensor:
         """Apply zero-bias RMSNorm, SiLU/sigmoid output gating, and projection."""
         if (
@@ -635,10 +710,12 @@ class ChunkedGatedDeltaNet(nn.Module):
             and not torch.compiler.is_compiling()
             and int(x.shape[1]) > 1
         ):
-            runtime.mark_dynamic_dims(o, (0, 2))
+            runtime.mark_dynamic_dims(o, (0, 1) if blhd else (0, 2))
             runtime.mark_dynamic_dims(x, (0, 1))
+            if blhd:
+                return self._compiled_finish_output(o, x, blhd=True)
             return self._compiled_finish_output(o, x)
-        return self._finish_output_impl(o, x)
+        return self._finish_output_impl(o, x, blhd=blhd)
 
     def _run_scan(
         self,
@@ -653,17 +730,24 @@ class ChunkedGatedDeltaNet(nn.Module):
         causal_tril_mask: torch.Tensor,
         eye_c: torch.Tensor,
         eye_dh: torch.Tensor,
+        blhd: bool = False,
     ) -> torch.Tensor:
         """Execute chunked WY DeltaNet scan via ``fla-core`` or compiled WY fallback."""
         global _FLA_RUNTIME_DISABLED
-        use_fla, tc_dtype = _supports_fla_deltanet(q, v)
+        use_fla, tc_dtype = _supports_fla_deltanet(q, v, blhd=blhd)
         if use_fla:
             try:
-                return _run_fla_deltanet_scan(q, k, v, log_a, beta, tc_dtype)
+                return _run_fla_deltanet_scan(q, k, v, log_a, beta, tc_dtype, blhd=blhd)
             except Exception as exc:
                 if not _is_fla_fallback_error(exc):
                     raise
                 _FLA_RUNTIME_DISABLED = True
+        if blhd:
+            q = q.transpose(1, 2)
+            k = k.transpose(1, 2)
+            v = v.transpose(1, 2)
+            log_a = log_a.transpose(1, 2)
+            beta = beta.transpose(1, 2)
         scan_fn = (
             self._compiled_scan
             if (
@@ -676,7 +760,7 @@ class ChunkedGatedDeltaNet(nn.Module):
         if scan_fn is self._compiled_scan:
             for tensor in (q, k, v, log_a, beta):
                 runtime.mark_dynamic_dims(tensor, (0, 2))
-        return scan_fn(
+        out = scan_fn(
             q,
             k,
             v,
@@ -688,6 +772,7 @@ class ChunkedGatedDeltaNet(nn.Module):
             eye_c=eye_c,
             eye_dh=eye_dh,
         )
+        return out.transpose(1, 2) if blhd else out
 
     def forward(
         self,
@@ -711,23 +796,31 @@ class ChunkedGatedDeltaNet(nn.Module):
         _, seq_len, _ = x.shape
         if seq_len == 0:
             return x
-        q, k, v, log_a, beta = self._prep(x, valid_mask=valid_mask)
         if recurrent:
+            q, k, v, log_a, beta = self._prep(x, valid_mask=valid_mask)
             o = gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
-        else:
-            o = self._run_scan(
-                q,
-                k,
-                v,
-                log_a,
-                beta,
-                chunk_size=self.chunk_size,
-                strict_tril_mask=cast(torch.Tensor, self._strict_tril_mask),
-                causal_tril_mask=cast(torch.Tensor, self._causal_tril_mask),
-                eye_c=cast(torch.Tensor, self._eye_c),
-                eye_dh=cast(torch.Tensor, self._eye_dh),
-            )
-        return self._finish_output(o, x)
+            return self._finish_output(o, x)
+        use_fla, tc_dtype = _can_use_fla_for_input(x, self.head_dim)
+        q, k, v, log_a, beta = self._prep(
+            x,
+            valid_mask=valid_mask,
+            blhd=use_fla,
+            tc_dtype=tc_dtype if use_fla else None,
+        )
+        o = self._run_scan(
+            q,
+            k,
+            v,
+            log_a,
+            beta,
+            chunk_size=self.chunk_size,
+            strict_tril_mask=cast(torch.Tensor, self._strict_tril_mask),
+            causal_tril_mask=cast(torch.Tensor, self._causal_tril_mask),
+            eye_c=cast(torch.Tensor, self._eye_c),
+            eye_dh=cast(torch.Tensor, self._eye_dh),
+            blhd=use_fla,
+        )
+        return self._finish_output(o, x, blhd=use_fla)
 
     def init_static_state(
         self,
@@ -826,21 +919,29 @@ def bidirectional_gated_deltanet_forward(
         y_bwd = torch.flip(dn_bwd(bwd_in, valid_mask=m_rev), dims=[1])
         return y_fwd, y_bwd
 
-    qf, kf, vf, laf, bf = dn_fwd._prep(x, valid_mask=valid_mask)
-    qb, kb, vb, lab, bb = dn_bwd._prep(bwd_in, valid_mask=m_rev)
+    use_fla, tc_dtype = _can_use_fla_for_input(x, dn_fwd.head_dim)
+    cat_dim = 2 if use_fla else 1
+    fla_dt = tc_dtype if use_fla else None
+    qf, kf, vf, laf, bf = dn_fwd._prep(
+        x, valid_mask=valid_mask, blhd=use_fla, tc_dtype=fla_dt
+    )
+    qb, kb, vb, lab, bb = dn_bwd._prep(
+        bwd_in, valid_mask=m_rev, blhd=use_fla, tc_dtype=fla_dt
+    )
     o_all = dn_fwd._run_scan(
-        torch.cat([qf, qb], dim=1),
-        torch.cat([kf, kb], dim=1),
-        torch.cat([vf, vb], dim=1),
-        torch.cat([laf, lab], dim=1),
-        torch.cat([bf, bb], dim=1),
+        torch.cat([qf, qb], dim=cat_dim),
+        torch.cat([kf, kb], dim=cat_dim),
+        torch.cat([vf, vb], dim=cat_dim),
+        torch.cat([laf, lab], dim=cat_dim),
+        torch.cat([bf, bb], dim=cat_dim),
         chunk_size=dn_fwd.chunk_size,
         strict_tril_mask=cast(torch.Tensor, dn_fwd._strict_tril_mask),
         causal_tril_mask=cast(torch.Tensor, dn_fwd._causal_tril_mask),
         eye_c=cast(torch.Tensor, dn_fwd._eye_c),
         eye_dh=cast(torch.Tensor, dn_fwd._eye_dh),
+        blhd=use_fla,
     )
-    o_f, o_b = o_all.split(dn_fwd.n_heads, dim=1)
-    y_fwd = dn_fwd._finish_output(o_f, x)
-    y_bwd = torch.flip(dn_bwd._finish_output(o_b, bwd_in), dims=[1])
+    o_f, o_b = o_all.split(dn_fwd.n_heads, dim=cat_dim)
+    y_fwd = dn_fwd._finish_output(o_f, x, blhd=use_fla)
+    y_bwd = torch.flip(dn_bwd._finish_output(o_b, bwd_in, blhd=use_fla), dims=[1])
     return y_fwd, y_bwd

@@ -197,7 +197,14 @@ def forward_k4_itgpt_step(
                 if isinstance(step_idx, torch.Tensor)
                 else float(step_idx) * inv_freq
             )
-            rope_cos_sin = (angles.cos(), angles.sin())
+            dev_type = h.device.type
+            rope_dtype = (
+                torch.get_autocast_dtype(dev_type)
+                if dev_type in ("cuda", "cpu", "xla")
+                and torch.is_autocast_enabled(dev_type)
+                else h.dtype
+            )
+            rope_cos_sin = (angles.cos().to(rope_dtype), angles.sin().to(rope_dtype))
 
     slot_idx: torch.Tensor | None = None
     kv_valid_mask: torch.Tensor | None = None

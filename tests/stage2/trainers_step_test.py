@@ -512,7 +512,7 @@ class SelectionTrainersStepTest(unittest.TestCase):
             compiled_ema_kernel(0.995, *shadows_c, *srcs_c)
             for n, p in mdl_a.named_parameters():
                 if p.requires_grad:
-                    ref_shadow[n].mul_(0.995).add_(p.detach().float(), alpha=0.005)
+                    ref_shadow[n].lerp_(p.detach().float(), 1.0 - 0.995)
 
         for p_a, p_b in zip(mdl_a.parameters(), mdl_b.parameters(), strict=True):
             torch.testing.assert_close(p_a, p_b, atol=1e-6, rtol=1e-6)

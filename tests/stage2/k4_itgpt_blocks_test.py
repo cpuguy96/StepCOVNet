@@ -162,3 +162,181 @@ def test_k4_itgpt_blocks_tpu_non_shared_empty_and_no_copy_branches() -> None:
         motif_cand_valid=torch.ones(1, 2, 2, dtype=torch.bool),
     )
     assert out_nc["logits"].shape == (1, 2, constants.N_ARROW_CLASSES)
+
+
+def test_cross_block_no_repeat_bias_parity_and_gradients() -> None:
+    """Verify non-TPU cross attention matches the .repeat() bias formula without 8x copy."""
+    from unittest import mock
+
+    from stepcovnet.stage2 import models
+
+    torch.manual_seed(3)
+    stream_dim, n_heads, q_len, kv_len = 16, 4, 6, 8
+    cross_rp = k4_itgpt_blocks.K4ItgptCrossBlock(
+        stream_dim, n_heads, dropout=0.0, use_rel_pos_bias=True
+    ).eval()
+    cross_nr = k4_itgpt_blocks.K4ItgptCrossBlock(
+        stream_dim, n_heads, dropout=0.0, use_rel_pos_bias=False
+    ).eval()
+
+    def _ref_cross(
+        blk: k4_itgpt_blocks.K4ItgptCrossBlock,
+        queries: torch.Tensor,
+        kv_streams: torch.Tensor,
+        *,
+        memory_mask: torch.Tensor | None,
+        rdrop_dedup_audio: bool,
+    ) -> torch.Tensor:
+        b, ql, n_g, d_g = queries.shape
+        kl = int(kv_streams.shape[1])
+        qn = blk.norm_q(queries)
+        if rdrop_dedup_audio:
+            b_kv, r_mult = b // 2, 2
+            q_4d = (
+                blk.q_proj(qn)
+                .view(2, b_kv, ql, n_g, blk.n_heads, blk.head_dim)
+                .permute(1, 4, 0, 3, 2, 5)
+                .reshape(b_kv, blk.n_heads, 2 * n_g * ql, blk.head_dim)
+            )
+            kvn = blk.norm_kv(kv_streams[:b_kv])
+            mm_kv = memory_mask[:b_kv] if memory_mask is not None else None
+        else:
+            b_kv, r_mult = b, 1
+            q_4d = (
+                blk.q_proj(qn)
+                .view(b, ql, n_g, blk.n_heads, blk.head_dim)
+                .permute(0, 3, 2, 1, 4)
+                .reshape(b, blk.n_heads, n_g * ql, blk.head_dim)
+            )
+            kvn = blk.norm_kv(kv_streams)
+            mm_kv = memory_mask
+        k_base = (
+            blk.k_proj(kvn).view(b_kv, kl, blk.n_heads, blk.head_dim).transpose(1, 2)
+        )
+        v_base = (
+            blk.v_proj(kvn).view(b_kv, kl, blk.n_heads, blk.head_dim).transpose(1, 2)
+        )
+        attn_mask: torch.Tensor | None = mm_kv
+        if blk.rel_pos_bias is not None:
+            q_pos = torch.arange(ql)
+            k_pos = torch.arange(kl)
+            buckets = models._t5_relative_position_bucket(
+                k_pos[None, :] - q_pos[:, None],
+                num_buckets=blk.num_buckets,
+                max_distance=blk.max_distance,
+            )
+            bias = (
+                blk.rel_pos_bias(buckets)
+                .permute(2, 0, 1)
+                .unsqueeze(0)
+                .to(q_4d.dtype)
+                .repeat(1, 1, r_mult * n_g, 1)
+            )
+            if mm_kv is not None:
+                bias = bias.masked_fill(~mm_kv.to(torch.bool), -1e4)
+            attn_mask = bias
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q_4d, k_base, v_base, attn_mask=attn_mask, dropout_p=0.0
+        )
+        merged = (
+            out.view(b_kv, blk.n_heads, 2, n_g, ql, blk.head_dim)
+            .permute(2, 0, 4, 3, 1, 5)
+            .reshape(b, ql, n_g, d_g)
+            if r_mult == 2
+            else out.view(b, blk.n_heads, n_g, ql, blk.head_dim)
+            .permute(0, 3, 2, 1, 4)
+            .reshape(b, ql, n_g, d_g)
+        )
+        x = queries + blk.out_proj(merged)
+        return x + blk.ffn_out(torch.nn.functional.gelu(blk.ffn_in(blk.norm_ffn(x))))
+
+    orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+    mask_shapes: list[tuple[int, ...] | None] = []
+
+    def _spy_sdpa(*args: object, **kwargs: object) -> torch.Tensor:
+        am = kwargs.get("attn_mask")
+        mask_shapes.append(tuple(am.shape) if isinstance(am, torch.Tensor) else None)
+        return orig_sdpa(*args, **kwargs)  # type: ignore[arg-type]
+
+    for b_kv in (1, 2):
+        for rdrop in (False, True):
+            b = b_kv * (2 if rdrop else 1)
+            for use_mask in (False, True):
+                q = torch.randn(b, q_len, 4, stream_dim, requires_grad=True)
+                kv = torch.randn(b, kv_len, stream_dim, requires_grad=True)
+                mm = torch.ones(b, 1, 1, kv_len, dtype=torch.bool) if use_mask else None
+                if mm is not None:
+                    mm[:, :, :, -2:] = False
+
+                cross_rp.zero_grad(set_to_none=True)
+                mask_shapes.clear()
+                with mock.patch.object(
+                    torch.nn.functional, "scaled_dot_product_attention", _spy_sdpa
+                ):
+                    y_new = cross_rp(q, kv, memory_mask=mm, rdrop_dedup_audio=rdrop)
+                assert len(mask_shapes) == 1, mask_shapes
+                r_mult = 2 if rdrop else 1
+                expected_mask_b = b_kv if use_mask else 1
+                expected_mask_q = q_len if b_kv == 1 else (r_mult * 4 * q_len)
+                assert mask_shapes[0] == (
+                    expected_mask_b,
+                    n_heads,
+                    expected_mask_q,
+                    kv_len,
+                ), mask_shapes
+                loss_new = y_new.square().sum()
+                loss_new.backward()
+                g_q_new = q.grad.detach().clone()
+                g_kv_new = kv.grad.detach().clone()
+                g_rp_new = cross_rp.rel_pos_bias.weight.grad.detach().clone()
+
+                q_ref = q.detach().clone().requires_grad_(True)
+                kv_ref = kv.detach().clone().requires_grad_(True)
+                cross_rp.zero_grad(set_to_none=True)
+                y_ref = _ref_cross(
+                    cross_rp,
+                    q_ref,
+                    kv_ref,
+                    memory_mask=mm,
+                    rdrop_dedup_audio=rdrop,
+                )
+                y_ref.square().sum().backward()
+                torch.testing.assert_close(y_new, y_ref, atol=1e-5, rtol=1e-5)
+                torch.testing.assert_close(g_q_new, q_ref.grad, atol=1e-5, rtol=1e-5)
+                torch.testing.assert_close(g_kv_new, kv_ref.grad, atol=1e-5, rtol=1e-5)
+                torch.testing.assert_close(
+                    g_rp_new, cross_rp.rel_pos_bias.weight.grad, atol=1e-5, rtol=1e-5
+                )
+
+    # Verify training=True with dropout > 0 for b_kv==1 (masked) and b_kv>1 (unmasked/masked).
+    cross_drop = k4_itgpt_blocks.K4ItgptCrossBlock(
+        stream_dim, n_heads, dropout=0.1, use_rel_pos_bias=True
+    ).train()
+    for b_kv, use_mask in ((1, True), (2, False), (2, True)):
+        qd = torch.randn(b_kv * 2, q_len, 4, stream_dim, requires_grad=True)
+        kvd = torch.randn(b_kv * 2, kv_len, stream_dim, requires_grad=True)
+        mmd = torch.ones(b_kv * 2, 1, 1, kv_len, dtype=torch.bool) if use_mask else None
+        if mmd is not None:
+            mmd[:, :, :, -2:] = False
+        yd = cross_drop(qd, kvd, memory_mask=mmd, rdrop_dedup_audio=True)
+        assert yd.shape == qd.shape and torch.isfinite(yd).all()
+        yd.square().sum().backward()
+        assert qd.grad is not None and torch.isfinite(qd.grad).all()
+
+    # Also verify non-TPU rel_pos_bias=False and TPU rdrop_dedup_audio=True branches.
+    q2 = torch.randn(2, q_len, 4, stream_dim)
+    kv2 = torch.randn(2, kv_len, stream_dim)
+    for rdrop in (False, True):
+        y_nr = cross_nr(q2, kv2, rdrop_dedup_audio=rdrop)
+        y_nr_ref = _ref_cross(
+            cross_nr, q2, kv2, memory_mask=None, rdrop_dedup_audio=rdrop
+        )
+        torch.testing.assert_close(y_nr, y_nr_ref, atol=1e-5, rtol=1e-5)
+    with mock.patch.object(
+        k4_itgpt_blocks.runtime, "is_tpu_device", return_value=True, autospec=True
+    ):
+        y_tpu_rd = cross_rp(q2, kv2, rdrop_dedup_audio=True)
+        y_tpu_ref = _ref_cross(
+            cross_rp, q2, kv2, memory_mask=None, rdrop_dedup_audio=True
+        )
+        torch.testing.assert_close(y_tpu_rd, y_tpu_ref, atol=1e-5, rtol=1e-5)

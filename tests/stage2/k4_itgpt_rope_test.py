@@ -104,3 +104,138 @@ def test_rope_cuda_fp16_layernorm_empty_and_valid_mask_branches() -> None:
     assert attn(x4, valid_mask=vm).shape == (2, 3, 4, 16)
     x3 = torch.randn(2, 3, 16)
     assert attn(x3, valid_mask=vm).shape == (2, 3, 16)
+
+
+def test_rope_native_dtype_parity_and_mismatched_cos_sin() -> None:
+    """Verify fp32-trig/native-dtype RoPE matches fp32 reference within ULP bounds."""
+    torch.manual_seed(5)
+    attn = k4_itgpt_rope.K4RoPECausalSelfAttention(16, 4, dropout=0.0).eval()
+    inv_freq = attn.inv_freq
+    rot_pairs = int(inv_freq.numel())
+    seq_len = 6
+
+    cs_f32 = k4_itgpt_rope.build_rope_cos_sin(seq_len, inv_freq, torch.device("cpu"))
+    assert cs_f32 is not None
+    assert cs_f32[0].dtype == torch.float32 and cs_f32[1].dtype == torch.float32
+
+    for target_dt, tol in ((torch.bfloat16, 2e-2), (torch.float16, 3e-3)):
+        cs_dt = k4_itgpt_rope.build_rope_cos_sin(
+            seq_len, inv_freq, torch.device("cpu"), dtype=target_dt
+        )
+        assert cs_dt is not None
+        assert cs_dt[0].dtype == target_dt and cs_dt[1].dtype == target_dt
+        assert torch.equal(cs_dt[0], cs_f32[0].to(target_dt))
+        assert torch.equal(cs_dt[1], cs_f32[1].to(target_dt))
+
+        x_f32 = torch.randn(2, 4, seq_len, 4, dtype=torch.float32)
+        x_dt = x_f32.to(target_dt)
+        ref = k4_itgpt_rope.apply_rope(x_f32, inv_freq, rope_cos_sin=cs_f32)
+        got = k4_itgpt_rope.apply_rope(x_dt, inv_freq, rope_cos_sin=cs_dt)
+        assert got.dtype == target_dt
+        torch.testing.assert_close(got.float(), ref, atol=tol, rtol=tol)
+
+        # apply_rope / apply_rope_at_pos without precomputed cos/sin.
+        got_nc = k4_itgpt_rope.apply_rope(x_dt, inv_freq)
+        assert got_nc.dtype == target_dt
+        torch.testing.assert_close(got_nc.float(), ref, atol=tol, rtol=tol)
+        ref_pos = k4_itgpt_rope.apply_rope_at_pos(x_f32[:, :, 3:4], inv_freq, 3)
+        got_pos = k4_itgpt_rope.apply_rope_at_pos(x_dt[:, :, 3:4], inv_freq, 3)
+        assert got_pos.dtype == target_dt
+        torch.testing.assert_close(got_pos.float(), ref_pos, atol=tol, rtol=tol)
+
+    # Mismatched cos/sin dtypes (both directions) and partial rot_dim.
+    x_bf = torch.randn(1, 2, seq_len, rot_pairs * 2 + 2, dtype=torch.bfloat16)
+    out_mix_a = k4_itgpt_rope._rotate_with_cos_sin(
+        x_bf, cs_f32[0].to(torch.bfloat16), cs_f32[1], rot_pairs
+    )
+    out_mix_b = k4_itgpt_rope._rotate_with_cos_sin(
+        x_bf, cs_f32[0], cs_f32[1].to(torch.bfloat16), rot_pairs
+    )
+    assert out_mix_a.dtype == torch.bfloat16
+    assert out_mix_b.dtype == torch.bfloat16
+    assert torch.equal(out_mix_a[..., rot_pairs * 2 :], x_bf[..., rot_pairs * 2 :])
+    torch.testing.assert_close(out_mix_a, out_mix_b, atol=0.0, rtol=0.0)
+
+    # K4RoPECausalSelfAttention casts fp32 rope_cos_sin once per block for 3D & 4D.
+    attn_bf = (
+        k4_itgpt_rope.K4RoPECausalSelfAttention(16, 4, dropout=0.0)
+        .to(dtype=torch.bfloat16)
+        .eval()
+    )
+    x4_bf = torch.randn(2, seq_len, 4, 16, dtype=torch.bfloat16)
+    x3_bf = torch.randn(2, seq_len, 16, dtype=torch.bfloat16)
+    cs_bf = k4_itgpt_rope.build_rope_cos_sin(
+        seq_len, inv_freq, torch.device("cpu"), dtype=torch.bfloat16
+    )
+    y4_cast = attn_bf(x4_bf, rope_cos_sin=cs_f32)
+    y4_nat = attn_bf(x4_bf, rope_cos_sin=cs_bf)
+    assert y4_cast.dtype == torch.bfloat16
+    torch.testing.assert_close(y4_cast, y4_nat, atol=0.0, rtol=0.0)
+    y3_cast = attn_bf(x3_bf, rope_cos_sin=cs_f32)
+    y3_nat = attn_bf(x3_bf, rope_cos_sin=cs_bf)
+    assert y3_cast.dtype == torch.bfloat16
+    torch.testing.assert_close(y3_cast, y3_nat, atol=0.0, rtol=0.0)
+
+    # Mixed (cos_bf16, sin_fp32) tuple casts both entries cleanly + backward grads.
+    cs_mixed = (cs_bf[0], cs_f32[1])
+    x4_mg = x4_bf.detach().clone().requires_grad_(True)
+    y4_mix = attn_bf(x4_mg, rope_cos_sin=cs_mixed)
+    torch.testing.assert_close(y4_mix, y4_nat, atol=0.0, rtol=0.0)
+    y4_mix.float().square().sum().backward()
+    assert x4_mg.grad is not None and torch.isfinite(x4_mg.grad).all()
+    x3_mg = x3_bf.detach().clone().requires_grad_(True)
+    y3_mix = attn_bf(x3_mg, rope_cos_sin=cs_mixed)
+    torch.testing.assert_close(y3_mix, y3_nat, atol=0.0, rtol=0.0)
+    y3_mix.float().square().sum().backward()
+    assert x3_mg.grad is not None and torch.isfinite(x3_mg.grad).all()
+
+    # Autocast bf16 through K4StreamItgptSelectionModel builds bf16 cos/sin once.
+    from unittest import mock
+
+    from stepcovnet.stage2 import constants
+    from stepcovnet.stage2.models.families import k4_itgpt_model
+
+    mdl = k4_itgpt_model.K4StreamItgptSelectionModel(
+        aux_dim=6,
+        audio_feature_type=constants.AUDIO_TYPE_NONE,
+        context_len=8,
+        d_model=32,
+        n_heads=4,
+        stream_heads=2,
+        n_pre_cross_layers=1,
+        n_cross_layers=0,
+        n_post_cross_layers=0,
+        dropout=0.0,
+    ).eval()
+    seen_dtypes: list[torch.dtype | None] = []
+    orig_build = k4_itgpt_rope.build_rope_cos_sin
+
+    def _spy_build(
+        sl: int,
+        inv: torch.Tensor,
+        dev: torch.device,
+        *,
+        dtype: torch.dtype | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        seen_dtypes.append(dtype)
+        return orig_build(sl, inv, dev, dtype=dtype)
+
+    toks = torch.full((1, 4), constants.START_TOKEN_ID, dtype=torch.long)
+    aux = torch.zeros(1, 4, 6)
+    with (
+        mock.patch.object(k4_itgpt_model, "build_rope_cos_sin", _spy_build),
+        torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16),
+    ):
+        out_ac = mdl(toks, aux)
+    assert seen_dtypes == [torch.bfloat16]
+    assert torch.isfinite(out_ac["logits"]).all()
+
+    # Freerun decode under bf16 autocast also produces finite bf16-safe logits.
+    from stepcovnet.stage2.models.families import k4_itgpt_freerun
+
+    cache = k4_itgpt_freerun.init_k4_itgpt_freerun_cache(mdl, aux)
+    with torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16):
+        out_step, _ = k4_itgpt_freerun.forward_k4_itgpt_step(
+            mdl, toks[:, :1], aux[:, :1], cache, step_idx=0
+        )
+    assert torch.isfinite(out_step["logits"]).all()

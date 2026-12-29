@@ -428,11 +428,17 @@ class FullSongCausalMemoryHead(nn.Module):
             )
             p_copy = p_copy * is_arrow.unsqueeze(1).float()
             safe_arrows = past_arrows_for_copy.clamp(0, constants.N_ARROW_CLASSES - 1)
-            copy_dt = dtype if dtype == torch.bfloat16 else p_copy.dtype
-            arrow_one_hot = nn_func.one_hot(safe_arrows, constants.N_ARROW_CLASSES).to(
-                copy_dt
-            )
-            copy_dist = torch.bmm(p_copy.to(copy_dt), arrow_one_hot).float()
+            if h.device.type == "cuda":
+                idx = safe_arrows.unsqueeze(1).expand(b, q_len, -1)
+                copy_dist = p_copy.new_zeros(
+                    (b, q_len, constants.N_ARROW_CLASSES)
+                ).scatter_add(-1, idx, p_copy)
+            else:
+                copy_dt = dtype if dtype == torch.bfloat16 else p_copy.dtype
+                arrow_one_hot = nn_func.one_hot(
+                    safe_arrows, constants.N_ARROW_CLASSES
+                ).to(copy_dt)
+                copy_dist = torch.bmm(p_copy.to(copy_dt), arrow_one_hot).float()
             beta = nn_func.softplus(self.copy_scale.float()) * torch.sigmoid(
                 self.copy_gate_proj(h_out).float()
             )

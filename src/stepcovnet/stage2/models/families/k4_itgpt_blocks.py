@@ -213,100 +213,136 @@ class K4ItgptCrossBlock(nn.Module):
         )
         if kv_batch == b or is_rdrop_shared:
             qn_5d = self.norm_q(queries)
+            q_raw = self.q_proj(qn_5d)
             if is_rdrop_shared:
                 b_kv = b // 2
                 r_mult = 2
-                q_4d = (
-                    self.q_proj(qn_5d)
-                    .view(2, b_kv, q_len, n_g, self.n_heads, self.head_dim)
-                    .permute(1, 4, 0, 3, 2, 5)
-                    .reshape(b_kv, self.n_heads, 2 * n_g * q_len, self.head_dim)
-                )
                 kvn = self.norm_kv(kv_streams[:b_kv])
-                k_base = (
-                    self.k_proj(kvn)
-                    .view(b_kv, kv_len, self.n_heads, self.head_dim)
-                    .transpose(1, 2)
-                )
-                v_base = (
-                    self.v_proj(kvn)
-                    .view(b_kv, kv_len, self.n_heads, self.head_dim)
-                    .transpose(1, 2)
-                )
                 mem_mask_kv = memory_mask[:b_kv] if memory_mask is not None else None
             else:
                 b_kv = b
                 r_mult = 1
-                q_4d = (
-                    self.q_proj(qn_5d)
-                    .view(b, q_len, n_g, self.n_heads, self.head_dim)
-                    .permute(0, 3, 2, 1, 4)
-                    .reshape(b, self.n_heads, n_g * q_len, self.head_dim)
-                )
                 kvn = self.norm_kv(kv_streams)
-                k_base = (
-                    self.k_proj(kvn)
-                    .view(b, kv_len, self.n_heads, self.head_dim)
-                    .transpose(1, 2)
-                )
-                v_base = (
-                    self.v_proj(kvn)
-                    .view(b, kv_len, self.n_heads, self.head_dim)
-                    .transpose(1, 2)
-                )
                 mem_mask_kv = memory_mask
+            k_base = (
+                self.k_proj(kvn)
+                .view(b_kv, kv_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+            v_base = (
+                self.v_proj(kvn)
+                .view(b_kv, kv_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
 
-            if runtime.is_tpu_device(queries.device):
-                scale = 1.0 / math.sqrt(float(self.head_dim))
-                scores = torch.matmul(q_4d * scale, k_base.transpose(-2, -1))
-                if self.rel_pos_bias is not None and buckets is not None:
-                    bias_base = (
-                        self.rel_pos_bias(buckets).permute(2, 0, 1).to(scores.dtype)
-                    )
-                    scores = (
-                        scores.view(b_kv, self.n_heads, r_mult * n_g, q_len, kv_len)
-                        + bias_base.view(1, self.n_heads, 1, q_len, kv_len)
-                    ).view(b_kv, self.n_heads, r_mult * n_g * q_len, kv_len)
+            on_tpu = runtime.is_tpu_device(queries.device)
+            # PyTorch fused SDPA kernels (Flash/MemEfficient) require 4D inputs
+            # (sdp_utils_cpp.h:346 rejects 5D tensors and falls back to MATH).
+            # At b_kv == 1 we use 1 fused 4D call with zero-copy K/V .expand()
+            # and a 1x (1, H, q_len, kv_len) bias. At b_kv > 1 we keep 1 single
+            # batched 4D call rather than splitting into n_groups sequential launches.
+            if (
+                not on_tpu
+                and b_kv == 1
+                and self.rel_pos_bias is not None
+                and buckets is not None
+            ):
+                n_groups = r_mult * n_g
+                q_g = (
+                    q_raw.view(2, 1, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(0, 3, 1, 4, 2, 5)
+                    .reshape(n_groups, self.n_heads, q_len, self.head_dim)
+                    if is_rdrop_shared
+                    else q_raw.view(1, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(2, 0, 3, 1, 4)
+                    .reshape(n_groups, self.n_heads, q_len, self.head_dim)
+                )
+                bias = (
+                    self.rel_pos_bias(buckets)
+                    .permute(2, 0, 1)
+                    .unsqueeze(0)
+                    .to(q_g.dtype)
+                )
                 if mem_mask_kv is not None:
-                    scores = scores.masked_fill(~mem_mask_kv.to(torch.bool), -1e4)
-                scores_s = scores if scores.dtype == torch.bfloat16 else scores.float()
-                probs = nn_func.softmax(scores_s, dim=-1).to(q_4d.dtype)
-                if self.training and self.dropout > 0.0:
-                    probs = nn_func.dropout(probs, p=self.dropout, training=True)
-                attn_out = torch.matmul(probs, v_base)
-            else:
-                attn_mask: torch.Tensor | None = mem_mask_kv
-                if self.rel_pos_bias is not None and buckets is not None:
-                    bias = (
-                        self.rel_pos_bias(buckets)
-                        .permute(2, 0, 1)
-                        .unsqueeze(0)
-                        .to(q_4d.dtype)
-                        .repeat(1, 1, r_mult * n_g, 1)
-                    )
-                    if mem_mask_kv is not None:
-                        pad_mask = ~mem_mask_kv.to(torch.bool)
-                        bias = bias.masked_fill(pad_mask, -1e4)
-                    attn_mask = bias
-
-                attn_out = models._tpu_or_sdpa_attention(
-                    q_4d,
-                    k_base,
-                    v_base,
-                    attn_mask=attn_mask,
+                    bias = bias.masked_fill(~mem_mask_kv.to(torch.bool), -1e4)
+                out_g = models._tpu_or_sdpa_attention(
+                    q_g,
+                    k_base.expand(n_groups, self.n_heads, kv_len, self.head_dim),
+                    v_base.expand(n_groups, self.n_heads, kv_len, self.head_dim),
+                    attn_mask=bias,
                     dropout_p=self.dropout,
                     training=self.training,
                 )
-
-            if r_mult == 2:
+                merged = (
+                    out_g.view(2, n_g, self.n_heads, q_len, self.head_dim)
+                    .permute(0, 3, 1, 2, 4)
+                    .reshape(b, q_len, n_g, d_g)
+                    if r_mult == 2
+                    else out_g.permute(2, 0, 1, 3).reshape(b, q_len, n_g, d_g)
+                )
+            else:
+                q_4d = (
+                    q_raw.view(2, b_kv, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(1, 4, 0, 3, 2, 5)
+                    .reshape(b_kv, self.n_heads, 2 * n_g * q_len, self.head_dim)
+                    if is_rdrop_shared
+                    else q_raw.view(b, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(0, 3, 2, 1, 4)
+                    .reshape(b, self.n_heads, n_g * q_len, self.head_dim)
+                )
+                if on_tpu:
+                    scale = 1.0 / math.sqrt(float(self.head_dim))
+                    scores = torch.matmul(q_4d * scale, k_base.transpose(-2, -1))
+                    if self.rel_pos_bias is not None and buckets is not None:
+                        bias_base = (
+                            self.rel_pos_bias(buckets).permute(2, 0, 1).to(scores.dtype)
+                        )
+                        scores = (
+                            scores.view(b_kv, self.n_heads, r_mult * n_g, q_len, kv_len)
+                            + bias_base.view(1, self.n_heads, 1, q_len, kv_len)
+                        ).view(b_kv, self.n_heads, r_mult * n_g * q_len, kv_len)
+                    if mem_mask_kv is not None:
+                        scores = scores.masked_fill(~mem_mask_kv.to(torch.bool), -1e4)
+                    scores_s = (
+                        scores if scores.dtype == torch.bfloat16 else scores.float()
+                    )
+                    probs = nn_func.softmax(scores_s, dim=-1).to(q_4d.dtype)
+                    if self.training and self.dropout > 0.0:
+                        probs = nn_func.dropout(probs, p=self.dropout, training=True)
+                    attn_out = torch.matmul(probs, v_base)
+                else:
+                    attn_mask: torch.Tensor | None = mem_mask_kv
+                    if self.rel_pos_bias is not None and buckets is not None:
+                        n_groups = r_mult * n_g
+                        bias_base = (
+                            self.rel_pos_bias(buckets)
+                            .permute(2, 0, 1)
+                            .unsqueeze(0)
+                            .to(q_4d.dtype)
+                        )
+                        if mem_mask_kv is not None:
+                            bias_5d = bias_base.unsqueeze(2).expand(
+                                1, self.n_heads, n_groups, q_len, kv_len
+                            )
+                            attn_mask = bias_5d.masked_fill(
+                                ~mem_mask_kv.to(torch.bool).unsqueeze(2), -1e4
+                            ).view(b_kv, self.n_heads, n_groups * q_len, kv_len)
+                        else:
+                            attn_mask = bias_base.repeat(1, 1, n_groups, 1)
+                    attn_out = models._tpu_or_sdpa_attention(
+                        q_4d,
+                        k_base,
+                        v_base,
+                        attn_mask=attn_mask,
+                        dropout_p=self.dropout,
+                        training=self.training,
+                    )
                 merged = (
                     attn_out.view(b_kv, self.n_heads, 2, n_g, q_len, self.head_dim)
                     .permute(2, 0, 4, 3, 1, 5)
                     .reshape(b, q_len, n_g, d_g)
-                )
-            else:
-                merged = (
-                    attn_out.view(b, self.n_heads, n_g, q_len, self.head_dim)
+                    if r_mult == 2
+                    else attn_out.view(b, self.n_heads, n_g, q_len, self.head_dim)
                     .permute(0, 3, 2, 1, 4)
                     .reshape(b, q_len, n_g, d_g)
                 )

@@ -84,11 +84,14 @@ def test_model_ema_foreach_add_fallback_and_untracked_params() -> None:
     def _boom_foreach_add(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("unsupported")
 
+    prev_foreach_lerp = torch._foreach_lerp_
     prev_foreach_add = torch._foreach_add_
     try:
+        torch._foreach_lerp_ = None  # type: ignore[assignment]
         torch._foreach_add_ = _boom_foreach_add  # type: ignore[assignment]
         tracker.update(net)
     finally:
+        torch._foreach_lerp_ = prev_foreach_lerp
         torch._foreach_add_ = prev_foreach_add
 
     for name, expected in ref.items():
@@ -97,6 +100,85 @@ def test_model_ema_foreach_add_fallback_and_untracked_params() -> None:
     net.untracked = nn.Parameter(torch.ones(2))  # type: ignore[attr-defined]
     with tracker.average_parameters(net):
         pass
+
+
+def test_model_ema_foreach_lerp_fast_path_and_fallback() -> None:
+    """Verify fused _foreach_lerp_ is used when available and falls back cleanly."""
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(4, 3), nn.Linear(3, 2))
+    tracker = ema.ModelEMA(net, momentum=0.9)
+    with torch.no_grad():
+        for p in net.parameters():
+            p.add_(torch.randn_like(p))
+    ref = {k: v.clone() for k, v in tracker.shadow.items()}
+    for name, param in net.named_parameters():
+        ref[name].mul_(0.9).add_(param.detach().float(), alpha=0.1)
+
+    orig_lerp = torch._foreach_lerp_
+    lerp_calls: list[int] = []
+
+    def _spy_lerp(
+        shadows: list[torch.Tensor],
+        srcs: list[torch.Tensor],
+        weight: float,
+    ) -> None:
+        lerp_calls.append(len(shadows))
+        orig_lerp(shadows, srcs, weight)
+
+    def _forbid_mul(*_a: object, **_kw: object) -> None:
+        raise AssertionError("_foreach_mul_ must not run when _foreach_lerp_ succeeds")
+
+    prev_lerp = torch._foreach_lerp_
+    prev_mul = torch._foreach_mul_
+    try:
+        torch._foreach_lerp_ = _spy_lerp  # type: ignore[assignment]
+        torch._foreach_mul_ = _forbid_mul  # type: ignore[assignment]
+        tracker.update(net)
+    finally:
+        torch._foreach_lerp_ = prev_lerp
+        torch._foreach_mul_ = prev_mul
+    assert lerp_calls == [len(ref)]
+    for name, expected in ref.items():
+        torch.testing.assert_close(tracker.shadow[name], expected, atol=1e-6, rtol=1e-6)
+
+    # Mixed dtype params (bf16 model -> fp32 shadows) invoke _foreach_lerp_ and match reference.
+    net_bf = nn.Sequential(nn.Linear(4, 3), nn.Linear(3, 2)).to(dtype=torch.bfloat16)
+    tracker_bf = ema.ModelEMA(net_bf, momentum=0.8)
+    with torch.no_grad():
+        for p in net_bf.parameters():
+            p.add_(torch.randn_like(p))
+    ref_bf = {k: v.clone() for k, v in tracker_bf.shadow.items()}
+    for name, param in net_bf.named_parameters():
+        ref_bf[name].mul_(0.8).add_(param.detach().float(), alpha=0.2)
+    lerp_calls.clear()
+    try:
+        torch._foreach_lerp_ = _spy_lerp  # type: ignore[assignment]
+        torch._foreach_mul_ = _forbid_mul  # type: ignore[assignment]
+        tracker_bf.update(net_bf)
+    finally:
+        torch._foreach_lerp_ = prev_lerp
+        torch._foreach_mul_ = prev_mul
+    assert lerp_calls == [len(ref_bf)]
+    for name, expected in ref_bf.items():
+        torch.testing.assert_close(
+            tracker_bf.shadow[name], expected, atol=1e-6, rtol=1e-6
+        )
+
+    # RuntimeError in _foreach_lerp_ falls back cleanly to _foreach_mul_ + _foreach_add_.
+    ref_fb = {k: v.clone() for k, v in tracker.shadow.items()}
+    for name, param in net.named_parameters():
+        ref_fb[name].mul_(0.9).add_(param.detach().float(), alpha=0.1)
+
+    def _boom_lerp(*_a: object, **_kw: object) -> None:
+        raise RuntimeError("lerp unsupported")
+
+    try:
+        torch._foreach_lerp_ = _boom_lerp  # type: ignore[assignment]
+        tracker.update(net)
+    finally:
+        torch._foreach_lerp_ = prev_lerp
+    for name, expected in ref_fb.items():
+        torch.testing.assert_close(tracker.shadow[name], expected, atol=1e-6, rtol=1e-6)
 
 
 def test_model_ema_cross_device_and_tpu_compiled_paths() -> None:
@@ -130,6 +212,11 @@ def test_model_ema_cross_device_and_tpu_compiled_paths() -> None:
         def add_(self, other: object, *, alpha: float = 1.0) -> _FakeTpuTensor:
             val = other._data if isinstance(other, _FakeTpuTensor) else other
             self._data.add_(val, alpha=alpha)  # type: ignore[arg-type]
+            return self
+
+        def lerp_(self, end: object, weight: float) -> _FakeTpuTensor:
+            val = end._data if isinstance(end, _FakeTpuTensor) else end
+            self._data.lerp_(val, weight)  # type: ignore[arg-type]
             return self
 
     # Cross-device scalar fallback (param on fake_tpu, shadow on CPU).
@@ -168,8 +255,10 @@ def test_model_ema_cross_device_and_tpu_compiled_paths() -> None:
         tracker_ok.update(fake_tpu_model)  # type: ignore[arg-type]
     assert calls == [4, 4]
 
+    prev_foreach_lerp = torch._foreach_lerp_
     prev_foreach_mul = torch._foreach_mul_
     try:
+        torch._foreach_lerp_ = None  # type: ignore[assignment]
         torch._foreach_mul_ = None  # type: ignore[assignment]
         tracker_disabled = ema.ModelEMA(net_tpu, momentum=0.5)
         tracker_disabled.shadow = {"w": p1.clone(), "b": p2.clone()}
@@ -192,4 +281,5 @@ def test_model_ema_cross_device_and_tpu_compiled_paths() -> None:
         ):
             tracker_err.update(fake_tpu_model)  # type: ignore[arg-type]
     finally:
+        torch._foreach_lerp_ = prev_foreach_lerp
         torch._foreach_mul_ = prev_foreach_mul

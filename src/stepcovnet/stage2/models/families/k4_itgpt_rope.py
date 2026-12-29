@@ -31,15 +31,24 @@ class Bf16SafeLayerNorm(nn.LayerNorm):
 
 
 def build_rope_cos_sin(
-    seq_len: int, inv_freq: torch.Tensor, device: torch.device
+    seq_len: int,
+    inv_freq: torch.Tensor,
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
-    """Precompute ``(cos, sin)`` rotary tables for ``seq_len`` positions."""
+    """Precompute ``(cos, sin)`` rotary tables in fp32, cast once to ``dtype``."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0 or seq_len <= 0:
         return None
     pos = torch.arange(seq_len, device=device, dtype=inv_freq.dtype)
     angles = torch.outer(pos, inv_freq)
-    return angles.cos(), angles.sin()
+    cos = angles.cos()
+    sin = angles.sin()
+    if dtype is not None:
+        cos = cos.to(dtype)
+        sin = sin.to(dtype)
+    return cos, sin
 
 
 def _rotate_with_cos_sin(
@@ -48,14 +57,17 @@ def _rotate_with_cos_sin(
     sin: torch.Tensor,
     rot_pairs: int,
 ) -> torch.Tensor:
-    """Rotate leading ``2 * rot_pairs`` channels in float32 using ``(cos, sin)``."""
+    """Rotate leading ``2 * rot_pairs`` channels in ``x.dtype`` using ``(cos, sin)``."""
     rot_dim = rot_pairs * 2
-    x_rot = x[..., :rot_dim].float().unflatten(-1, (rot_pairs, 2))
+    if cos.dtype != x.dtype:
+        cos = cos.to(x.dtype)
+    if sin.dtype != x.dtype:
+        sin = sin.to(x.dtype)
+    x_rot = x[..., :rot_dim].unflatten(-1, (rot_pairs, 2))
     x1, x2 = x_rot.unbind(dim=-1)
     out_rot = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(
         -2
     )
-    out_rot = out_rot.to(x.dtype)
     if rot_dim < int(x.shape[-1]):
         return torch.cat((out_rot, x[..., rot_dim:]), dim=-1)
     return out_rot
@@ -67,7 +79,7 @@ def apply_rope(
     *,
     rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Apply rotary position embeddings along sequence axis ``-2`` in float32."""
+    """Apply rotary position embeddings along sequence axis ``-2`` in ``x.dtype``."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
@@ -77,8 +89,8 @@ def apply_rope(
         seq_len = int(x.shape[-2])
         pos = torch.arange(seq_len, device=x.device, dtype=inv_freq.dtype)
         angles = torch.outer(pos, inv_freq)
-        cos = angles.cos()
-        sin = angles.sin()
+        cos = angles.cos().to(x.dtype)
+        sin = angles.sin().to(x.dtype)
     return _rotate_with_cos_sin(x, cos, sin, rot_pairs)
 
 
@@ -89,7 +101,7 @@ def apply_rope_at_pos(
     *,
     rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Apply rotary position embeddings at scalar position ``pos_idx`` in float32."""
+    """Apply rotary position embeddings at scalar position ``pos_idx`` in ``x.dtype``."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
@@ -101,8 +113,8 @@ def apply_rope_at_pos(
             if isinstance(pos_idx, torch.Tensor)
             else float(pos_idx) * inv_freq
         )
-        cos = angles.cos()
-        sin = angles.sin()
+        cos = angles.cos().to(x.dtype)
+        sin = angles.sin().to(x.dtype)
     return _rotate_with_cos_sin(x, cos, sin, rot_pairs)
 
 
@@ -164,6 +176,13 @@ class K4RoPECausalSelfAttention(nn.Module):
                 .permute(3, 0, 2, 4, 1, 5)
                 .reshape(3, b, n_g * self.n_heads, seq_len, self.head_dim)
             )
+            if rope_cos_sin is not None and (
+                rope_cos_sin[0].dtype != q.dtype or rope_cos_sin[1].dtype != q.dtype
+            ):
+                rope_cos_sin = (
+                    rope_cos_sin[0].to(q.dtype),
+                    rope_cos_sin[1].to(q.dtype),
+                )
             q = apply_rope(q, self.inv_freq, rope_cos_sin=rope_cos_sin)
             k = apply_rope(k, self.inv_freq, rope_cos_sin=rope_cos_sin)
 
@@ -207,6 +226,13 @@ class K4RoPECausalSelfAttention(nn.Module):
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
+        if rope_cos_sin is not None and (
+            rope_cos_sin[0].dtype != q.dtype or rope_cos_sin[1].dtype != q.dtype
+        ):
+            rope_cos_sin = (
+                rope_cos_sin[0].to(q.dtype),
+                rope_cos_sin[1].to(q.dtype),
+            )
         q = apply_rope(q, self.inv_freq, rope_cos_sin=rope_cos_sin)
         k = apply_rope(k, self.inv_freq, rope_cos_sin=rope_cos_sin)
 

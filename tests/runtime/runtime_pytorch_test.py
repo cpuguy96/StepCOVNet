@@ -118,7 +118,7 @@ class RuntimeTest(unittest.TestCase):
             ema.update(model)
             for n, p in model.named_parameters():
                 if p.requires_grad:
-                    ref_shadow[n].mul_(0.95).add_(p.detach().float(), alpha=0.05)
+                    ref_shadow[n].lerp_(p.detach().float(), 1.0 - 0.95)
 
         for n, ref in ref_shadow.items():
             torch.testing.assert_close(ema.shadow[n], ref, atol=0.0, rtol=0.0)
@@ -135,14 +135,19 @@ class RuntimeTest(unittest.TestCase):
                 if n not in ref_shadow:
                     ref_shadow[n] = p.detach().float().clone()
                 else:
-                    ref_shadow[n].mul_(0.95).add_(p.detach().float(), alpha=0.05)
-        with mock.patch.object(
-            torch,
-            "_foreach_mul_",
-            side_effect=RuntimeError("unsupported"),
-            autospec=True,
-        ):
-            ema.update(model)
+                    ref_shadow[n].lerp_(p.detach().float(), 1.0 - 0.95)
+        prev_lerp = torch._foreach_lerp_
+        try:
+            torch._foreach_lerp_ = None  # type: ignore[assignment]
+            with mock.patch.object(
+                torch,
+                "_foreach_mul_",
+                side_effect=RuntimeError("unsupported"),
+                autospec=True,
+            ):
+                ema.update(model)
+        finally:
+            torch._foreach_lerp_ = prev_lerp
         for n, ref in ref_shadow.items():
             torch.testing.assert_close(ema.shadow[n], ref, atol=0.0, rtol=0.0)
 

@@ -382,11 +382,19 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 )
             )
         )
+        dev_type = h.device.type
+        rope_dtype = (
+            torch.get_autocast_dtype(dev_type)
+            if dev_type in ("cuda", "cpu", "xla")
+            and torch.is_autocast_enabled(dev_type)
+            else h.dtype
+        )
         rope_cos_sin = (
             build_rope_cos_sin(
                 seq_len,
                 cast(K4ItgptSelfBlock, ref_self_block).attn.inv_freq,
                 h.device,
+                dtype=rope_dtype,
             )
             if ref_self_block is not None
             else None

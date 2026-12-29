@@ -849,3 +849,259 @@ def test_deltanet_cuda_fla_fp16_dh32_fwd_bwd_parity() -> None:
     assert (out_fla.detach() - out_wy.detach()).abs().max().item() < 5e-3
     for gf, gw in zip(grads_fla, grads_wy, strict=True):
         assert (gf - gw).abs().max().item() < 1e-2
+
+
+def test_deltanet_blhd_fla_fast_path_parity_and_fallback() -> None:
+    """Verify blhd fla fast-path skips copies/transposes, matches WY, and falls back."""
+    torch.manual_seed(7)
+    b, seq_len, d_model, n_heads, chunk_size = 2, 16, 64, 4, 8
+    head_dim = d_model // n_heads
+    assert head_dim == 16
+
+    # _as_fla_tensor avoids copies/casts when dtype and contiguity already match.
+    t_match = torch.randn(b, seq_len, n_heads, head_dim, dtype=torch.bfloat16)
+    t_same = deltanet._as_fla_tensor(t_match, torch.bfloat16)
+    assert t_same.data_ptr() == t_match.data_ptr()
+    t_noncontig = t_match.transpose(1, 2)
+    t_contig = deltanet._as_fla_tensor(t_noncontig, torch.bfloat16)
+    assert t_contig.is_contiguous() and t_contig.data_ptr() != t_noncontig.data_ptr()
+    t_cast = deltanet._as_fla_tensor(t_match, torch.float32)
+    assert t_cast.dtype == torch.float32
+
+    seen: list[dict[str, object]] = []
+
+    class _ExactWyBlhdFla:
+        @staticmethod
+        def chunk_gated_delta_rule(
+            qt: torch.Tensor,
+            kt: torch.Tensor,
+            vt: torch.Tensor,
+            *,
+            g: torch.Tensor,
+            beta: torch.Tensor,
+            scale: float | None = None,
+        ) -> tuple[torch.Tensor, None]:
+            assert scale == 1.0
+            seen.append(
+                {
+                    "q_shape": tuple(qt.shape),
+                    "q_dtype": qt.dtype,
+                    "g_dtype": g.dtype,
+                    "b_dtype": beta.dtype,
+                    "q_ptr": qt.data_ptr(),
+                    "k_ptr": kt.data_ptr(),
+                    "v_ptr": vt.data_ptr(),
+                    "g_ptr": g.data_ptr(),
+                    "b_ptr": beta.data_ptr(),
+                }
+            )
+            out_bhld = deltanet._chunked_wy_deltanet_scan(
+                qt.transpose(1, 2),
+                kt.transpose(1, 2),
+                vt.transpose(1, 2),
+                g.transpose(1, 2),
+                beta.transpose(1, 2),
+                chunk_size=chunk_size,
+            )
+            out_blhd = out_bhld.transpose(1, 2).contiguous().to(qt.dtype)
+            seen[-1]["out_ptr"] = out_blhd.data_ptr()
+            return out_blhd, None
+
+    tc_dtype_cell = [torch.bfloat16]
+    orig_fla = deltanet._fla_gated_delta_rule
+    orig_disabled = deltanet._FLA_RUNTIME_DISABLED
+    orig_resolve_tc = deltanet._resolve_tc_dtype
+    orig_shmem = deltanet._cuda_shared_memory_per_block
+    deltanet._fla_gated_delta_rule = _ExactWyBlhdFla
+    deltanet._FLA_RUNTIME_DISABLED = False
+    deltanet._resolve_tc_dtype = lambda _q, _v: ("cuda", tc_dtype_cell[0])
+    deltanet._cuda_shared_memory_per_block = lambda _d: 101376
+    try:
+        # Direct _run_fla_deltanet_scan(blhd=True): zero copy on inputs AND output.
+        q_blhd = torch.randn(b, seq_len, n_heads, head_dim, dtype=torch.bfloat16)
+        k_blhd = torch.randn(b, seq_len, n_heads, head_dim, dtype=torch.bfloat16)
+        v_blhd = torch.randn(b, seq_len, n_heads, head_dim, dtype=torch.bfloat16)
+        g_blhd = -torch.rand(b, seq_len, n_heads, dtype=torch.float32) * 0.1
+        b_blhd = torch.rand(b, seq_len, n_heads, dtype=torch.float32)
+        out_direct = deltanet._run_fla_deltanet_scan(
+            q_blhd, k_blhd, v_blhd, g_blhd, b_blhd, torch.bfloat16, blhd=True
+        )
+        assert out_direct.dtype == torch.bfloat16
+        assert out_direct.shape == (b, seq_len, n_heads, head_dim)
+        assert seen[-1]["q_ptr"] == q_blhd.data_ptr()
+        assert seen[-1]["k_ptr"] == k_blhd.data_ptr()
+        assert seen[-1]["v_ptr"] == v_blhd.data_ptr()
+        assert seen[-1]["g_ptr"] == g_blhd.data_ptr()
+        assert seen[-1]["b_ptr"] == b_blhd.data_ptr()
+        assert seen[-1]["out_ptr"] == out_direct.data_ptr()
+
+        # _supports_fla_deltanet(..., blhd=True) checks dim 1 (seq_len), not dim 2 (n_heads).
+        q_len1 = q_blhd[:, :1, :, :]
+        assert deltanet._supports_fla_deltanet(q_len1, q_len1, blhd=True)[0] is False
+        assert deltanet._supports_fla_deltanet(q_blhd, v_blhd, blhd=True) == (
+            True,
+            torch.bfloat16,
+        )
+        assert deltanet._can_use_fla_for_input(
+            torch.randn(b, seq_len, d_model), head_dim
+        ) == (
+            True,
+            torch.bfloat16,
+        )
+        assert (
+            deltanet._can_use_fla_for_input(torch.randn(b, 1, d_model), head_dim)[0]
+            is False
+        )
+
+        # Full ChunkedGatedDeltaNet forward parity: blhd fla vs bhld WY (with valid_mask).
+        layer = deltanet.ChunkedGatedDeltaNet(
+            d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.0
+        ).to(dtype=torch.bfloat16)
+        x = torch.randn(b, seq_len, d_model, dtype=torch.bfloat16)
+        vm = torch.ones(b, seq_len, dtype=torch.bool)
+        vm[0, -3:] = False
+
+        seen.clear()
+        y_fla = layer(x, valid_mask=vm)
+        assert len(seen) == 1
+        assert seen[0]["q_shape"] == (b, seq_len, n_heads, head_dim)
+        assert seen[0]["q_dtype"] == torch.bfloat16
+        assert seen[0]["g_dtype"] == torch.float32
+        assert seen[0]["b_dtype"] == torch.float32
+
+        deltanet._FLA_RUNTIME_DISABLED = True
+        y_wy = layer(x, valid_mask=vm)
+        torch.testing.assert_close(y_fla, y_wy, atol=2e-2, rtol=2e-2)
+
+        # Exercise real torch.compile(..., backend="eager") hooks + fp32 x under
+        # bf16 tc_dtype (v.dtype != tc_dtype) and backward gradient parity vs WY.
+        deltanet._FLA_RUNTIME_DISABLED = False
+        layer_f32 = deltanet.ChunkedGatedDeltaNet(
+            d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.0
+        )
+        layer_f32._compiled_prep = torch.compile(layer_f32._prep_impl, backend="eager")
+        layer_f32._compiled_finish_output = torch.compile(
+            layer_f32._finish_output_impl, backend="eager"
+        )
+        x_f32_fla = torch.randn(
+            b, seq_len, d_model, dtype=torch.float32, requires_grad=True
+        )
+        y_f32_fla = layer_f32(x_f32_fla, valid_mask=vm)
+        y_f32_fla.square().sum().backward()
+        g_x_f32_fla = x_f32_fla.grad.detach().clone()
+        g_o_f32_fla = layer_f32.out_proj.weight.grad.detach().clone()
+
+        deltanet._FLA_RUNTIME_DISABLED = True
+        layer_f32.zero_grad(set_to_none=True)
+        x_f32_wy = x_f32_fla.detach().clone().requires_grad_(True)
+        y_f32_wy = layer_f32(x_f32_wy, valid_mask=vm)
+        y_f32_wy.square().sum().backward()
+        torch.testing.assert_close(y_f32_fla, y_f32_wy, atol=2e-2, rtol=2e-2)
+        torch.testing.assert_close(g_x_f32_fla, x_f32_wy.grad, atol=5e-2, rtol=5e-2)
+        torch.testing.assert_close(
+            g_o_f32_fla, layer_f32.out_proj.weight.grad, atol=5e-2, rtol=5e-2
+        )
+        layer_f32._compiled_prep = None
+        layer_f32._compiled_finish_output = None
+        # Eager blhd check for fp32 x -> bf16 tc_dtype (covers v.to(tc_dtype) cast).
+        deltanet._FLA_RUNTIME_DISABLED = False
+        y_f32_eager = layer_f32(x_f32_fla.detach(), valid_mask=vm)
+        torch.testing.assert_close(
+            y_f32_eager, y_f32_fla.detach(), atol=1e-5, rtol=1e-5
+        )
+
+        # Native bf16 x backward gradient parity (blhd fla vs bhld WY).
+        layer.zero_grad(set_to_none=True)
+        x_bf_fla = x.detach().clone().requires_grad_(True)
+        y_bf_fla = layer(x_bf_fla, valid_mask=vm)
+        y_bf_fla.square().sum().backward()
+        g_x_bf_fla = x_bf_fla.grad.detach().clone()
+        g_o_bf_fla = layer.out_proj.weight.grad.detach().clone()
+        deltanet._FLA_RUNTIME_DISABLED = True
+        layer.zero_grad(set_to_none=True)
+        x_bf_wy = x.detach().clone().requires_grad_(True)
+        y_bf_wy = layer(x_bf_wy, valid_mask=vm)
+        y_bf_wy.square().sum().backward()
+        torch.testing.assert_close(g_x_bf_fla, x_bf_wy.grad, atol=5e-2, rtol=5e-2)
+        torch.testing.assert_close(
+            g_o_bf_fla, layer.out_proj.weight.grad, atol=5e-2, rtol=5e-2
+        )
+
+        # Non-nn.Linear projections in blhd mode match exact WY.
+        deltanet._FLA_RUNTIME_DISABLED = False
+        layer_wrap = deltanet.ChunkedGatedDeltaNet(
+            d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.0
+        ).to(dtype=torch.bfloat16)
+        for attr in ("q_proj", "k_proj", "v_proj", "a_proj", "b_proj"):
+            lin = getattr(layer_wrap, attr)
+            setattr(layer_wrap, attr, torch.nn.Sequential(lin))
+        seen.clear()
+        y_wrap_fla = layer_wrap(x, valid_mask=vm)
+        assert len(seen) == 1
+        deltanet._FLA_RUNTIME_DISABLED = True
+        y_wrap_wy = layer_wrap(x, valid_mask=vm)
+        torch.testing.assert_close(y_wrap_fla, y_wrap_wy, atol=2e-2, rtol=2e-2)
+
+        # recurrent=True stays on bhld even when fla is enabled.
+        deltanet._FLA_RUNTIME_DISABLED = False
+        seen.clear()
+        y_rec = layer(x, valid_mask=vm, recurrent=True)
+        assert seen == []
+        assert y_rec.shape == (b, seq_len, d_model)
+
+        # bidirectional_gated_deltanet_forward uses cat_dim=2 in blhd and matches WY.
+        dn_bwd = deltanet.ChunkedGatedDeltaNet(
+            d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.0
+        ).to(dtype=torch.bfloat16)
+        seen.clear()
+        yf_fla, yb_fla = deltanet.bidirectional_gated_deltanet_forward(
+            layer, dn_bwd, x, valid_mask=vm
+        )
+        assert len(seen) == 1
+        assert seen[0]["q_shape"] == (b, seq_len, 2 * n_heads, head_dim)
+        deltanet._FLA_RUNTIME_DISABLED = True
+        yf_wy, yb_wy = deltanet.bidirectional_gated_deltanet_forward(
+            layer, dn_bwd, x, valid_mask=vm
+        )
+        torch.testing.assert_close(yf_fla, yf_wy, atol=2e-2, rtol=2e-2)
+        torch.testing.assert_close(yb_fla, yb_wy, atol=2e-2, rtol=2e-2)
+
+        # RuntimeError on blhd fla path converts cleanly to WY and returns blhd.
+        class _RuntimeErrFla:
+            @staticmethod
+            def chunk_gated_delta_rule(
+                *_a: object, **_kw: object
+            ) -> tuple[torch.Tensor, None]:
+                raise RuntimeError("blhd runtime fail")
+
+        deltanet._FLA_RUNTIME_DISABLED = False
+        deltanet._fla_gated_delta_rule = _RuntimeErrFla
+        out_fb = layer._run_scan(
+            q_blhd,
+            k_blhd,
+            v_blhd,
+            g_blhd,
+            b_blhd,
+            chunk_size=chunk_size,
+            strict_tril_mask=layer._strict_tril_mask,
+            causal_tril_mask=layer._causal_tril_mask,
+            eye_c=layer._eye_c,
+            eye_dh=layer._eye_dh,
+            blhd=True,
+        )
+        assert deltanet._FLA_RUNTIME_DISABLED is True
+        assert out_fb.shape == q_blhd.shape
+        ref_bhld = deltanet._chunked_wy_deltanet_scan(
+            q_blhd.transpose(1, 2),
+            k_blhd.transpose(1, 2),
+            v_blhd.transpose(1, 2),
+            g_blhd.transpose(1, 2),
+            b_blhd.transpose(1, 2),
+            chunk_size=chunk_size,
+        )
+        torch.testing.assert_close(out_fb, ref_bhld.transpose(1, 2))
+    finally:
+        deltanet._fla_gated_delta_rule = orig_fla
+        deltanet._FLA_RUNTIME_DISABLED = orig_disabled
+        deltanet._resolve_tc_dtype = orig_resolve_tc
+        deltanet._cuda_shared_memory_per_block = orig_shmem
