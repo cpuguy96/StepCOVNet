@@ -1014,6 +1014,28 @@ class AuditTrainLogPerfTest(unittest.TestCase):
                     "detected"
                 ]
             )
+            # Primary metric peaking at best_ep (ep 6) MUST still trigger live [OVERTRAIN-WARN] at ep 11.
+            prim_same_ep_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.8683 if i == 6 else 0.8600 - 0.001 * abs(i - 6):.4f}"
+                for i, v in enumerate(live_vals, start=1)
+            )
+            prim_same_ep_rep = audit_train_log_perf.detect_overtrain_in_text(
+                prim_same_ep_text
+            )
+            self.assertTrue(prim_same_ep_rep["detected"])
+            self.assertEqual(prim_same_ep_rep["mode"], "live")
+
+            # Primary metric peaking at best_ep + 1 (ep 7) exempts live [OVERTRAIN-WARN] at ep 11.
+            prim_next_ep_text = "\n".join(
+                f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.8690 if i == 7 else 0.8600 - 0.001 * abs(i - 7):.4f}"
+                for i, v in enumerate(live_vals, start=1)
+            )
+            self.assertFalse(
+                audit_train_log_perf.detect_overtrain_in_text(prim_next_ep_text)[
+                    "detected"
+                ]
+            )
+
             # Primary metric peaking early (before tail) still triggers WARN.
             prim_early_text = "\n".join(
                 f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.88 if i == 5 else 0.85 - 0.001 * i:.4f}"

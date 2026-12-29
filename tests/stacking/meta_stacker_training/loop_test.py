@@ -327,7 +327,7 @@ def test_train_meta_stacker_fold_early_stopping_and_validation(
         side_effect=_scripted_val_ce,
         autospec=True,
     ):
-        final_s, by_ep_s, _ = loop.train_meta_stacker_fold(
+        final_s, by_ep_s, mdl_s = loop.train_meta_stacker_fold(
             [item],
             [item],
             n_models=2,
@@ -349,6 +349,21 @@ def test_train_meta_stacker_fold_early_stopping_and_validation(
         )
     assert len(by_ep_s) == 4
     np.testing.assert_allclose(final_s[0], by_ep_s[1][0])
+    assert not np.allclose(final_s[0], by_ep_s[3][0])
+    # Verify actual restored model weights reproduce best epoch (ep 2), not last (ep 4).
+    with torch.no_grad():
+        re_delta = mdl_s(
+            torch.from_numpy(item["base_lp_topk"])[None],
+            torch.from_numpy(item["cand_xf"])[None],
+            torch.from_numpy(item["step_xf"])[None],
+            cand_valid_mask=torch.from_numpy(item["cand_valid"])[None],
+        )
+        re_full = mdl_s.apply_full_logits(
+            torch.from_numpy(item["base_lp_full"])[None],
+            torch.from_numpy(item["top_idx"])[None],
+            re_delta,
+        )[0].numpy()
+    np.testing.assert_allclose(re_full, by_ep_s[1][0], atol=1e-6)
     out_s = capsys.readouterr().out  # type: ignore[attr-defined]
     assert "[early-stop] fold stopping at ep 4/6" in out_s
     assert "best_ep=2" in out_s

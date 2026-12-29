@@ -52,14 +52,23 @@ def watch_log(
     deadline = now0 + max(0.1, float(max_seconds))
     last_activity = now0
     offset = 0
-    history_text = ""
+    completed_history = ""
+    pending_line = ""
     if not from_start and log_path.is_file():
         try:
-            offset = log_path.stat().st_size
-            history_text = log_path.read_text(encoding="utf-8", errors="replace")
+            raw0 = log_path.read_bytes()
+            offset = len(raw0)
+            text0 = raw0.decode("utf-8", errors="replace")
+            nl0 = text0.rfind("\n")
+            if nl0 >= 0:
+                completed_history = text0[: nl0 + 1]
+                pending_line = text0[nl0 + 1 :]
+            else:
+                pending_line = text0
         except OSError:
             offset = 0
-            history_text = ""
+            completed_history = ""
+            pending_line = ""
 
     while True:
         grew = False
@@ -68,7 +77,8 @@ def watch_log(
                 size = log_path.stat().st_size
                 if size < offset:
                     offset = 0
-                    history_text = ""
+                    completed_history = ""
+                    pending_line = ""
                 if size > offset:
                     grew = True
                     last_activity = time.monotonic()
@@ -77,7 +87,15 @@ def watch_log(
                         raw = fh.read(size - offset)
                     offset = size
                     chunk = raw.decode("utf-8", errors="replace")
-                    history_text += chunk
+                    combined = pending_line + chunk
+                    nl = combined.rfind("\n")
+                    if nl >= 0:
+                        new_completed = combined[: nl + 1]
+                        pending_line = combined[nl + 1 :]
+                        completed_history += new_completed
+                    else:
+                        new_completed = ""
+                        pending_line = combined
                     hits, lines, is_complete = scan_chunk(chunk)
                     if hits:
                         total_lines = len(lines)
@@ -112,23 +130,32 @@ def watch_log(
                                 flush=True,
                             )
                         return 1
-                    if is_complete or any(h in chunk for h in _VAL_LINE_HINTS):
+                    if is_complete:
                         ot = audit_train_log_perf.detect_overtrain_in_text(
-                            history_text,
-                            include_post_run=True if is_complete else None,
+                            completed_history + pending_line,
+                            include_post_run=True,
                         )
-                        if ot["detected"]:
-                            print(
-                                f"[watch-run-perf] ANOMALY (OVERTRAIN_WARN) in {log_path}:",
-                                flush=True,
-                            )
-                            print(f"  {ot['message']}", flush=True)
-                            print(
-                                "[watch-run-perf] Abort or early-stop to avoid wasting "
-                                "compute on an overtraining tail.",
-                                flush=True,
-                            )
-                            return 1
+                    elif new_completed and any(
+                        h in new_completed for h in _VAL_LINE_HINTS
+                    ):
+                        ot = audit_train_log_perf.detect_overtrain_in_text(
+                            completed_history,
+                            include_post_run=None,
+                        )
+                    else:
+                        ot = {"detected": False}
+                    if ot["detected"]:
+                        print(
+                            f"[watch-run-perf] ANOMALY (OVERTRAIN_WARN) in {log_path}:",
+                            flush=True,
+                        )
+                        print(f"  {ot['message']}", flush=True)
+                        print(
+                            "[watch-run-perf] Abort or early-stop to avoid wasting "
+                            "compute on an overtraining tail.",
+                            flush=True,
+                        )
+                        return 1
                     if is_complete:
                         print(
                             f"[watch-run-perf] Clean completion detected in {log_path}.",

@@ -837,6 +837,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--early_stopping_min_epochs",
+        "--early_stop_min_epochs",
+        dest="early_stopping_min_epochs",
         type=int,
         default=0,
         help="Minimum completed epochs before early stopping may trigger (0 disables).",
@@ -858,21 +860,29 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: cabc.Sequence[str] | None = None) -> int:
     """Train and evaluate Stage-2A Bidirectional Note-Kind Planner."""
-    args = build_parser().parse_args(argv)
-    if args.config:
-        cfg_blob = json.loads(pathlib.Path(args.config).read_text(encoding="utf-8"))
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    pre_parser.add_argument("--config", default="")
+    pre_args, _ = pre_parser.parse_known_args(argv)
+    parser = build_parser()
+    if pre_args.config:
+        cfg_blob = json.loads(pathlib.Path(pre_args.config).read_text(encoding="utf-8"))
         if "dataset" in cfg_blob and "model" in cfg_blob:
-            args.base_config = args.config
+            parser.set_defaults(base_config=pre_args.config)
         else:
             key_aliases = {
                 "early_stop_patience": "early_stopping_patience",
                 "early_stop_min_delta": "early_stopping_min_delta",
+                "early_stop_min_epochs": "early_stopping_min_epochs",
             }
+            valid_dests = {act.dest for act in parser._actions}
+            overrides: dict[str, Any] = {}
             for k, v in cfg_blob.items():
                 key_s = str(k)
                 target_k = key_aliases.get(key_s, key_s)
-                if hasattr(args, target_k):
-                    setattr(args, target_k, v)
+                if target_k in valid_dests:
+                    overrides[target_k] = v
+            parser.set_defaults(**overrides)
+    args = parser.parse_args(argv)
     kpa.validate_s2a_aug_params(
         s1_grid_drop_prob=float(args.s1_grid_drop_prob),
         s1_grid_insert_prob=float(args.s1_grid_insert_prob),

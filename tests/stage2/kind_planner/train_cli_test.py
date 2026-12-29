@@ -1637,3 +1637,88 @@ def test_kind_planner_early_stopping_validation_warmup_and_best_ema_eval(
     assert w_metrics["best_epoch"] == 1
     assert w_metrics["stopped_epoch"] == 4
     assert w_metrics["early_stopped"] is True
+
+    # Case 3: Explicit CLI overrides JSON (--config has patience=1, CLI sets patience=0).
+    out_ov = tmp_path / "out_es_override"
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool, autospec=True
+        ),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_ov = kind_planner_train_cli.main(
+            [
+                "--config",
+                str(planner_cfg),
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(out_ov),
+                "--epochs",
+                "3",
+                "--lr",
+                "0.0",
+                "--early_stopping_patience",
+                "0",
+            ]
+        )
+    assert rc_ov == 0
+    ov_metrics = json.loads((out_ov / "val_metrics.json").read_text(encoding="utf-8"))
+    assert ov_metrics["early_stopped"] is False
+    assert ov_metrics["stopped_epoch"] == 3
+
+    # Case 4: Unmocked real evaluate_pool plateau run (lr=0.0) stops at exact ep 1 + 2 = 3.
+    out_real = tmp_path / "out_es_real"
+    with (
+        mock.patch.object(
+            s2_loader, "load_selection_split", return_value=[], autospec=True
+        ),
+        mock.patch.object(
+            kpf, "build_or_load_chart_pool", return_value=pool, autospec=True
+        ),
+        mock.patch.object(
+            torch.cuda, "is_available", return_value=False, autospec=True
+        ),
+    ):
+        rc_real = kind_planner_train_cli.main(
+            [
+                "--base_config",
+                str(base_cfg),
+                "--output_dir",
+                str(out_real),
+                "--d_model",
+                "16",
+                "--n_heads",
+                "4",
+                "--n_layers",
+                "1",
+                "--epochs",
+                "6",
+                "--batch_size",
+                "2",
+                "--warmup_epochs",
+                "1",
+                "--early_stopping_patience",
+                "2",
+                "--early_stopping_min_delta",
+                "5e-4",
+                "--lr",
+                "0.0",
+                "--rdrop_weight",
+                "0.0",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_real == 0
+    real_metrics = json.loads(
+        (out_real / "val_metrics.json").read_text(encoding="utf-8")
+    )
+    assert real_metrics["early_stopped"] is True
+    assert 1 <= real_metrics["best_epoch"] <= 3
+    assert real_metrics["stopped_epoch"] == 3

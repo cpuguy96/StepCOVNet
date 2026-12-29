@@ -245,6 +245,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--early_stopping_min_epochs",
+        "--early_stop_min_epochs",
+        dest="early_stopping_min_epochs",
         type=int,
         default=0,
         help="Minimum completed epochs before CV fold early stopping may trigger (0 disables).",

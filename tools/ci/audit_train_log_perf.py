@@ -177,14 +177,16 @@ def detect_overtrain_in_text(
             consec_rising += 1
         else:
             break
-    rising_start_ep = (
-        points[len(points) - 1 - consec_rising][0] if consec_rising > 0 else last_ep
+    live_window_start_ep = (
+        points[len(points) - 1 - min(consec_rising, OVERTRAIN_LIVE_PATIENCE_EPOCHS)][0]
+        if consec_rising > 0
+        else last_ep
     )
     prim_improved_live = False
     prim_peaked_in_tail = False
     if primary_points:
         best_prim_ep, _best_prim_val = max(primary_points, key=lambda p: p[1])
-        prim_improved_live = best_prim_ep >= rising_start_ep
+        prim_improved_live = consec_rising > 0 and best_prim_ep > live_window_start_ep
         prim_peaked_in_tail = last_tot > 0 and best_prim_ep > last_tot * (
             1.0 - OVERTRAIN_POST_TAIL_FRAC
         )

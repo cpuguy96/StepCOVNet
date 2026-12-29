@@ -411,3 +411,85 @@ def test_watch_run_perf_live_overtrain_mid_run_and_post_run_and_healthy(
         )
         == 0
     )
+
+
+def test_watch_run_perf_chunk_boundaries_and_partial_lines(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Split mid-token ("val_" / "nll=0.4001") AND split before trailing "kind=" so an
+    # improving primary metric on ep 11 suppresses a false live OVERTRAIN_WARN.
+    split_ok = tmp_path / "split_kind_ok.log"
+    base_vals = [
+        0.49,
+        0.4112,
+        0.3917,
+        0.3823,
+        0.3744,
+        0.3737,
+        0.3767,
+        0.3828,
+        0.3893,
+        0.3948,
+    ]
+    base_lines = [
+        f"[ep {i:03d}/020] val_nll={v:.4f} kind={0.8500 - 0.001 * abs(i - 6):.4f}"
+        for i, v in enumerate(base_vals, start=1)
+    ]
+    # Write WITHOUT trailing newline to cover pending_line initial seed branch.
+    split_ok.write_text(
+        "\n".join(base_lines) + "\n[ep 011/020] val_",
+        encoding="utf-8",
+    )
+
+    def _finish_ep11_with_kind() -> None:
+        time.sleep(0.06)
+        with split_ok.open("a", encoding="utf-8") as fh:
+            fh.write("nll=0.4001 ")
+        time.sleep(0.06)
+        with split_ok.open("a", encoding="utf-8") as fh:
+            fh.write("kind=0.9000\n")
+
+    t_ok = threading.Thread(target=_finish_ep11_with_kind, daemon=True)
+    t_ok.start()
+    rc_ok = watch_run_perf.watch_log(
+        split_ok, interval_s=0.04, max_seconds=0.45, stall_seconds=0.0
+    )
+    t_ok.join(timeout=2.0)
+    assert rc_ok == 0
+
+    # Same split WITHOUT improving kind= MUST trigger OVERTRAIN_WARN once '\n' arrives.
+    split_warn = tmp_path / "split_warn.log"
+    split_warn.write_text("[ep 001/020] val_", encoding="utf-8")
+
+    def _write_diverging_split() -> None:
+        time.sleep(0.06)
+        with split_warn.open("a", encoding="utf-8") as fh:
+            fh.write("nll=0.4900\n" + "\n".join(base_lines[1:]) + "\n[ep 011/020] val_")
+        time.sleep(0.06)
+        with split_warn.open("a", encoding="utf-8") as fh:
+            fh.write("nll=0.4001 kind=0.8400\n")
+
+    t_w = threading.Thread(target=_write_diverging_split, daemon=True)
+    t_w.start()
+    rc_w = watch_run_perf.watch_log(
+        split_warn, interval_s=0.04, max_seconds=2.0, stall_seconds=0.0
+    )
+    t_w.join(timeout=2.0)
+    assert rc_w == 1
+    assert "OVERTRAIN_WARN" in capsys.readouterr().out
+
+    # OSError during initial read_bytes() attach is tolerated cleanly.
+    from unittest import mock
+
+    with mock.patch.object(
+        watch_run_perf.pathlib.Path,
+        "read_bytes",
+        side_effect=OSError("attach read error"),
+        autospec=True,
+    ):
+        assert (
+            watch_run_perf.watch_log(
+                split_ok, interval_s=0.04, max_seconds=0.05, stall_seconds=0.0
+            )
+            == 0
+        )
