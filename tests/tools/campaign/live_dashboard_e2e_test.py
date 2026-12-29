@@ -137,10 +137,15 @@ class LiveDashboardE2ETest(unittest.TestCase):
                 "experiments/e2e/ood_pack/eval_e2e.json",
                 "experiments/e2e/run1/ood_eval.json",
                 "experiments/e2e/ood/eval_e2e.json",
+                "experiments/e2e/eval_ood.v2/eval_e2e.json",
+                "_tmp/e2e_cand_ood.json",
             ):
                 op = root / ood_rel
                 op.parent.mkdir(parents=True, exist_ok=True)
                 op.write_text(json.dumps(_sample_e2e_json(0.8910)), encoding="utf-8")
+            self.assertTrue(lde.is_blind_ood_name("_tmp/e2e_cand_ood.json"))
+            self.assertTrue(lde.is_blind_ood_name("experiments/e2e/eval_ood.v2/eval_e2e.json"))
+            self.assertFalse(lde.is_blind_ood_name("experiments/e2e/good_run/eval_e2e.json"))
 
             bad_p = root / "_tmp" / "e2e_bad.json"
             bad_p.write_text("{bad", encoding="utf-8")
@@ -168,7 +173,7 @@ class LiveDashboardE2ETest(unittest.TestCase):
 
             bundle = lde.load_e2e_reports(root, max_reports=10)
             self.assertEqual(len(bundle["id_reports"]), 3)
-            self.assertEqual(len(bundle["ood_reports"]), 4)
+            self.assertEqual(len(bundle["ood_reports"]), 6)
             self.assertTrue(all(not r["is_ood"] for r in bundle["trajectory"]))
             self.assertNotIn("ood", bundle["baselines_by_suite"])
             self.assertIn("id_mg", bundle["baselines_by_suite"])

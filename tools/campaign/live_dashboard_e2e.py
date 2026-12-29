@@ -8,7 +8,7 @@ import re
 import time
 from typing import Any
 
-_OOD_SEGMENT_RE = re.compile(r"(?:^|[/\\_-])ood(?:$|[/\\_-])")
+_OOD_SEGMENT_RE = re.compile(r"(?:^|[/\\._-])ood(?:$|[/\\._-])")
 
 _IGNORED_AGG_KEYS: frozenset[str] = frozenset(
     {
