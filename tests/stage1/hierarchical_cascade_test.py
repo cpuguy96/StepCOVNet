@@ -396,60 +396,75 @@ def test_corrupt_parent_probs_validation_behavior_and_fullgraph_compile() -> Non
     )
     assert bool(soft_hits.any())
 
-    # Full-graph torch.compile parity (zero graph breaks, zero .item()).
+    # Full-graph dynamic torch.compile parity across two distinct (B, T) shapes.
     head = cascade_head.HierarchicalSubsetCascadeHead(16)
     _set_nonzero_cascade_weights(head)
     head.eval()
-    compiled_head = torch.compile(head, fullgraph=True)
-    base_l = torch.randn(2, 16, constants.N_SLOTS)
-    h_b = torch.randn(2, 16, 16)
-    c_d = torch.tensor([[1.0], [1.8]])
-    p_d = torch.tensor([[2.0], [2.6]])
-    bpm = torch.tensor([[140.0], [160.0]])
-    bm_b = bm[:2] > 0.5
-    anz_b = bm_b.clone()
-    out_eager, kd_e, ad_e = head(
-        base_l,
-        h_b,
-        parent_probs=p[:2],
-        child_density=c_d,
-        parent_density=p_d,
-        bpm=bpm,
-        beat_mask=bm_b,
-        audio_nonzero=anz_b,
-        has_parent=torch.tensor([[1.0], [0.0]]),
-    )
-    out_comp, kd_c, ad_c = compiled_head(
-        base_l,
-        h_b,
-        parent_probs=p[:2],
-        child_density=c_d,
-        parent_density=p_d,
-        bpm=bpm,
-        beat_mask=bm_b,
-        audio_nonzero=anz_b,
-        has_parent=torch.tensor([[1.0], [0.0]]),
-    )
-    torch.testing.assert_close(out_comp, out_eager, atol=1e-5, rtol=1e-5)
-    assert (
-        kd_e is not None and kd_c is not None and ad_e is not None and ad_c is not None
-    )
-    torch.testing.assert_close(kd_c, kd_e, atol=1e-5, rtol=1e-5)
-    torch.testing.assert_close(ad_c, ad_e, atol=1e-5, rtol=1e-5)
+    compiled_head = torch.compile(head, fullgraph=True, dynamic=True)
+    for b_dyn, t_dyn in ((2, 16), (3, 24)):
+        base_l = torch.randn(b_dyn, t_dyn, constants.N_SLOTS)
+        h_b = torch.randn(b_dyn, t_dyn, 16)
+        p_dyn = torch.zeros(b_dyn, t_dyn, constants.N_SLOTS)
+        p_dyn[:, :, 0] = 1.0
+        c_d = torch.full((b_dyn, 1), 1.2)
+        p_d = torch.full((b_dyn, 1), 2.2)
+        bpm = torch.full((b_dyn, 1), 145.0)
+        bm_b = torch.ones(b_dyn, t_dyn, dtype=torch.bool)
+        anz_b = bm_b.clone()
+        hp_dyn = torch.ones(b_dyn, 1)
+        hp_dyn[-1, 0] = 0.0
+        out_eager, kd_e, ad_e = head(
+            base_l,
+            h_b,
+            parent_probs=p_dyn,
+            child_density=c_d,
+            parent_density=p_d,
+            bpm=bpm,
+            beat_mask=bm_b,
+            audio_nonzero=anz_b,
+            has_parent=hp_dyn,
+        )
+        out_comp, kd_c, ad_c = compiled_head(
+            base_l,
+            h_b,
+            parent_probs=p_dyn,
+            child_density=c_d,
+            parent_density=p_d,
+            bpm=bpm,
+            beat_mask=bm_b,
+            audio_nonzero=anz_b,
+            has_parent=hp_dyn,
+        )
+        torch.testing.assert_close(out_comp, out_eager, atol=1e-5, rtol=1e-5)
+        assert (
+            kd_e is not None
+            and kd_c is not None
+            and ad_e is not None
+            and ad_c is not None
+        )
+        torch.testing.assert_close(kd_c, kd_e, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(ad_c, ad_e, atol=1e-5, rtol=1e-5)
 
     compiled_corrupt = torch.compile(
-        cascade_head.corrupt_parent_probs_for_training, fullgraph=True
+        cascade_head.corrupt_parent_probs_for_training,
+        fullgraph=True,
+        dynamic=True,
     )
-    pc_out, hpc_out = compiled_corrupt(
-        p[:2],
-        hp[:2],
-        bm[:2],
-        mask_dropout_prob=0.15,
-        none_prob=0.25,
-        fp_noise_prob=0.05,
-        soft_jitter_prob=0.5,
-    )
-    assert pc_out.shape == p[:2].shape and hpc_out.shape == hp[:2].shape
+    for b_dyn, t_dyn in ((2, 16), (3, 24)):
+        p_in = torch.zeros(b_dyn, t_dyn, constants.N_SLOTS)
+        p_in[:, :, 0] = 1.0
+        hp_in = torch.ones(b_dyn, 1)
+        bm_in = torch.ones(b_dyn, t_dyn)
+        pc_out, hpc_out = compiled_corrupt(
+            p_in,
+            hp_in,
+            bm_in,
+            mask_dropout_prob=0.15,
+            none_prob=0.25,
+            fp_noise_prob=0.05,
+            soft_jitter_prob=0.5,
+        )
+        assert pc_out.shape == p_in.shape and hpc_out.shape == hp_in.shape
 
 
 @pytest.mark.parametrize(

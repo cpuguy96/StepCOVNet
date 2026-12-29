@@ -259,11 +259,13 @@ def predict_cascade_charts_slots_and_holds(
                 tensor_inputs_1 = forward.prepare_eval_tensor_inputs(
                     inputs_1, target_device, amp_dtype
                 )
+                del inputs_1
                 n_real = int(mask_1[0].sum().item())
                 with runtime.autocast_context(target_device, amp_dtype):
                     prefix = typing.cast(typing.Any, unwrapped).encode_audio_prefix(
                         tensor_inputs_1
                     )
+                del tensor_inputs_1
                 audio_nz_1 = typing.cast(torch.Tensor, prefix["audio_nonzero"])
                 beat_mask_1 = typing.cast(torch.Tensor, prefix["beat_mask"])
                 active_gate_1 = (
@@ -336,6 +338,7 @@ def predict_cascade_charts_slots_and_holds(
                     onset_out[global_idx] = onset_slice
                     for bucket_key, arr in aux_slices.items():
                         aux_buckets[bucket_key][global_idx] = arr
+                del prefix
     finally:
         if was_training:
             model.train()

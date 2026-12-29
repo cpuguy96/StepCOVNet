@@ -381,6 +381,18 @@ class HierarchicalSubsetCascadeHead(nn.Module):
             return final_logits, keep_delta, add_delta
 
 
+def _rand_uniform_like(
+    ref: torch.Tensor,
+    generator: torch.Generator | None,
+) -> torch.Tensor:
+    """Sample ``Uniform[0, 1)`` matching ``ref`` safely under ``dynamic=True`` compile."""
+    if generator is None:
+        return torch.rand_like(ref, dtype=torch.float32)
+    return torch.rand(
+        ref.shape, dtype=torch.float32, device=ref.device, generator=generator
+    )
+
+
 def corrupt_parent_probs_for_training(
     parent_slots: torch.Tensor,
     has_parent: torch.Tensor,
@@ -442,24 +454,24 @@ def corrupt_parent_probs_for_training(
     valid_3d = (beat_mask > 0.5).to(dtype=torch.float32).unsqueeze(-1)
 
     if none_p > 0.0:
-        keep_sample = (
-            torch.rand((batch_size, 1), device=dev, generator=generator) >= none_p
-        ).to(dtype=torch.float32)
+        keep_sample = (_rand_uniform_like(hp, generator) >= none_p).to(
+            dtype=torch.float32
+        )
         hp = hp * keep_sample
 
     is_pos = p_clean > 0.5
     p_noisy = p_clean
     if drop_p > 0.0:
-        keep_pos = (
-            torch.rand(p_clean.shape, device=dev, generator=generator) >= drop_p
-        ).to(dtype=torch.float32)
+        keep_pos = (_rand_uniform_like(p_clean, generator) >= drop_p).to(
+            dtype=torch.float32
+        )
         p_noisy = torch.where(is_pos, p_noisy * keep_pos, p_noisy)
 
     if soft_p > 0.0:
         kept_pos = p_noisy > 0.5
-        do_soft = torch.rand(p_clean.shape, device=dev, generator=generator) < soft_p
-        soft_val = _SOFT_JITTER_MIN_PROB + _SOFT_JITTER_SPAN * torch.rand(
-            p_clean.shape, device=dev, generator=generator
+        do_soft = _rand_uniform_like(p_clean, generator) < soft_p
+        soft_val = _SOFT_JITTER_MIN_PROB + _SOFT_JITTER_SPAN * _rand_uniform_like(
+            p_clean, generator
         )
         p_noisy = torch.where(kept_pos & do_soft, soft_val, p_noisy)
 
@@ -469,12 +481,10 @@ def corrupt_parent_probs_for_training(
         )
         musical_mask[0, 0, list(_MUSICAL_NOISE_SLOTS)] = True
         add_fp = (
-            (~is_pos)
-            & musical_mask
-            & (torch.rand(p_clean.shape, device=dev, generator=generator) < fp_p)
+            (~is_pos) & musical_mask & (_rand_uniform_like(p_clean, generator) < fp_p)
         )
-        fp_val = _FP_NOISE_MIN_PROB + _FP_NOISE_SPAN * torch.rand(
-            p_clean.shape, device=dev, generator=generator
+        fp_val = _FP_NOISE_MIN_PROB + _FP_NOISE_SPAN * _rand_uniform_like(
+            p_clean, generator
         )
         p_noisy = torch.where(add_fp, fp_val, p_noisy)
 
