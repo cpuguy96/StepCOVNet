@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from tools.release import portable_templates, windows_signing
+from tools.release import license_compliance, portable_templates, windows_signing
 
 _MAKENSIS_TIMEOUT_SEC: float = 300.0
 _SIGN_TIMEOUT_SEC: float = 120.0
@@ -147,7 +147,7 @@ VIAddVersionKey "FileDescription" "StepCOVNet Desktop Launcher"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
-VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
+VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"
 
 !define EXPECTED_STAMP_PREFIX "{safe_stamp}_"
 !define EXPECTED_PREFIX_LEN "{len(safe_stamp) + 1}"
@@ -301,6 +301,10 @@ def render_windows_setup_nsi(
         mui_icon_lines = (
             f'!define MUI_ICON "{ico_posix}"\n!define MUI_UNICON "{ico_posix}"\n'
         )
+    uninstall_license_lines = "\n".join(
+        f'  Delete "$INSTDIR\\{name}"'
+        for name in license_compliance.BUNDLED_LICENSE_FILES
+    )
 
     return f"""; Auto-generated StepCOVNet Windows Setup Installer (NSIS MUI2)
 Unicode true
@@ -323,7 +327,7 @@ VIAddVersionKey "FileDescription" "StepCOVNet Desktop Installer"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
-VIAddVersionKey "LegalCopyright" "Apache-2.0 License"
+VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"
 
 {mui_icon_lines}!define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "StepCOVNet Setup"
@@ -374,6 +378,7 @@ Section "Uninstall"
   Delete "$INSTDIR\\Launch StepCOVNet.bat"
   Delete "$INSTDIR\\StepCOVNet CLI.bat"
   Delete "$INSTDIR\\README-PORTABLE.txt"
+{uninstall_license_lines}
   Delete "$INSTDIR\\Uninstall.exe"
   RMDir /r "$INSTDIR\\app"
   RMDir /r "$INSTDIR\\bin"

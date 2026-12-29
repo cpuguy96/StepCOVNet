@@ -281,10 +281,18 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             (stage / "app").mkdir(parents=True)
             (stage / "bin").mkdir(parents=True)
             (stage / "bin" / "uv").write_bytes(b"mach-o-uv")
+            for lic_name in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (stage / lic_name).write_text(f"{lic_name}\n", encoding="utf-8")
             icon_png = tmp_p / "icon.png"
             icon_png.write_bytes(_FAKE_PNG_512)
             out_dir = tmp_p / "dist"
             observed_cmds: list[list[str]] = []
+            expect_licenses = True
 
             def _fake_dmg_tool(
                 cmd: list[str], **_kw: object
@@ -299,6 +307,14 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                 app_dir = dmg_root / "StepCOVNet.app"
                 assert (app_dir / "Contents" / "Info.plist").is_file()
                 assert (app_dir / "Contents" / "MacOS" / "StepCOVNet").is_file()
+                if expect_licenses:
+                    for lic_name in (
+                        "LICENSE",
+                        "NOTICE",
+                        "LICENSE-WEIGHTS",
+                        "THIRD_PARTY_LICENSES.md",
+                    ):
+                        assert (app_dir / "Contents" / "Resources" / lic_name).is_file()
                 assert (dmg_root / "Applications").is_symlink()
                 dmg_out.write_bytes(b"UDZO-DMG-BYTES")
                 return subprocess.CompletedProcess(
@@ -354,6 +370,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                 self.assertTrue(res_darwin.artifact_path.is_file())
 
                 # Fallback to xorriso on Linux via CLI main() without icon_png or bin/uv.
+                expect_licenses = False
                 stage_minimal = tmp_p / "stage_mac_min"
                 (stage_minimal / "app").mkdir(parents=True)
                 stdout = io.StringIO()
@@ -465,10 +482,18 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
             (stage / "app").mkdir(parents=True)
             (stage / "bin").mkdir(parents=True)
             (stage / "bin" / "uv").write_bytes(b"\x7fELF-uv")
+            for lic_name in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (stage / lic_name).write_text(f"{lic_name}\n", encoding="utf-8")
             icon_png = tmp_p / "icon.png"
             icon_png.write_bytes(_FAKE_PNG_512)
             out_dir = tmp_p / "dist"
             observed_env: list[tuple[str, str]] = []
+            expect_appimage_licenses = True
 
             def _fake_appimagetool(
                 cmd: list[str], **kw: object
@@ -490,6 +515,22 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                     / "metainfo"
                     / "net.stepcov.desktop.appdata.xml"
                 ).is_file()
+                if expect_appimage_licenses:
+                    for lic_name in (
+                        "LICENSE",
+                        "NOTICE",
+                        "LICENSE-WEIGHTS",
+                        "THIRD_PARTY_LICENSES.md",
+                    ):
+                        assert (appdir / lic_name).is_file()
+                        assert (
+                            appdir
+                            / "usr"
+                            / "share"
+                            / "licenses"
+                            / "stepcovnet"
+                            / lic_name
+                        ).is_file()
                 out_img.write_bytes(b"\x7fELF-appimage-bytes")
                 return subprocess.CompletedProcess(
                     args=cmd, returncode=0, stdout="ok", stderr=""
@@ -543,6 +584,7 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                 self.assertFalse(m_stage.call_args.kwargs["prune"])
 
                 # CLI main() path without icon_png or bin/uv.
+                expect_appimage_licenses = False
                 stage_min = tmp_p / "stage_lin_min"
                 (stage_min / "app").mkdir(parents=True)
                 stdout = io.StringIO()

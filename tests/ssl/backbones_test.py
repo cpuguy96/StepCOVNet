@@ -113,7 +113,10 @@ class SslBackbonesModuleTest(unittest.TestCase):
 
         with _block_module("torch"), self.assertRaises(ImportError):
             ssl_backbones.require_torch()
-        with _block_module("omar_rq"), self.assertRaises(ImportError):
+        with (
+            _block_module("omar_rq"),
+            self.assertRaisesRegex(ImportError, r"AGPL-3\.0.*stepcovnet\[omar-rq\]"),
+        ):
             ssl_backbones.load_omar_rq_model("omar-missing", "cpu")
         with _block_module("muq"), self.assertRaises(ImportError):
             ssl_backbones.load_muq_model("muq-missing", "cpu")

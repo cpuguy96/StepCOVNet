@@ -122,7 +122,20 @@ class PublishWeightsReleaseTest(unittest.TestCase):
             data = json.loads(manifest.read_text(encoding="utf-8"))
             self.assertEqual(len(data["assets"]), 2)
             self.assertIn("/releases/download/weights", data["base_url"])
+            self.assertIn("LICENSE-WEIGHTS", data["license"])
+            self.assertTrue(data["license_url"].endswith("/blob/HEAD/LICENSE-WEIGHTS"))
             self.assertIn("fast", data["presets"])
+
+            # LICENSE-WEIGHTS is staged automatically when present in repo_root.
+            (root / "LICENSE-WEIGHTS").write_text(
+                "Non-commercial weights notice\n", encoding="utf-8"
+            )
+            stage_dir_lic = pathlib.Path(tmp) / "stage_lic"
+            staged_lic, _ = publish_weights_release.stage_assets_for_upload(
+                assets, stage_dir_lic, repo_root=root, preset_names=["fast"]
+            )
+            self.assertEqual(len(staged_lic), 5)
+            self.assertTrue((stage_dir_lic / "LICENSE-WEIGHTS").is_file())
             self.assertEqual(data["presets"]["fast"]["asset_name"], "preset--fast.json")
             self.assertEqual(data["presets"]["fast"]["version"], "v1")
             self.assertEqual(
@@ -196,6 +209,9 @@ class PublishWeightsReleaseTest(unittest.TestCase):
             self.assertEqual(len(published), 2)
             self.assertEqual(list((root / "models").glob(".publish_stage_*")), [])
             self.assertTrue(any(c[1:3] == ["release", "create"] for c in seen_cmds))
+            create_cmd = next(c for c in seen_cmds if c[1:3] == ["release", "create"])
+            notes_val = create_cmd[create_cmd.index("--notes") + 1]
+            self.assertIn("LICENSE-WEIGHTS", notes_val)
             upload_cmd = next(c for c in seen_cmds if c[1:3] == ["release", "upload"])
             self.assertIn("--clobber", upload_cmd)
 
@@ -237,6 +253,34 @@ class PublishWeightsReleaseTest(unittest.TestCase):
             ):
                 publish_weights_release.publish_weights_release(repo_root=good_root)
 
+            def _fail_edit(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[1:3] == ["release", "view"]:
+                    return subprocess.CompletedProcess(
+                        args=cmd, returncode=0, stdout="ok", stderr=""
+                    )
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=1, stdout="", stderr="edit denied"
+                )
+
+            with (
+                mock.patch.object(
+                    publish_weights_release,
+                    "resolve_gh_binary",
+                    return_value="/usr/bin/gh",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    publish_weights_release.subprocess,
+                    "run",
+                    side_effect=_fail_edit,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "release edit"),
+            ):
+                publish_weights_release.publish_weights_release(repo_root=good_root)
+
             def _fail_upload(
                 cmd: list[str], **_kw: object
             ) -> subprocess.CompletedProcess[str]:
@@ -244,7 +288,7 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                     return subprocess.CompletedProcess(
                         args=cmd, returncode=0, stdout="C:\\staged\\file\n", stderr=""
                     )
-                if cmd[1:3] == ["release", "view"]:
+                if cmd[1:3] in (["release", "view"], ["release", "edit"]):
                     return subprocess.CompletedProcess(
                         args=cmd, returncode=0, stdout="ok", stderr=""
                     )
@@ -283,7 +327,18 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                 [],
             )
 
-            # Native POSIX gh (non-.exe) uses standard temp dir and POSIX paths.
+            # Native POSIX gh (non-.exe) uses standard temp dir and POSIX paths,
+            # and updates release notes via gh release edit when release exists.
+            edit_cmds: list[list[str]] = []
+
+            def _ok_existing(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                edit_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
             with (
                 mock.patch.object(
                     publish_weights_release,
@@ -294,9 +349,7 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                 mock.patch.object(
                     publish_weights_release.subprocess,
                     "run",
-                    return_value=subprocess.CompletedProcess(
-                        args=[], returncode=0, stdout="ok", stderr=""
-                    ),
+                    side_effect=_ok_existing,
                     autospec=True,
                 ),
             ):
@@ -308,6 +361,8 @@ class PublishWeightsReleaseTest(unittest.TestCase):
                     ),
                     2,
                 )
+            edit_cmd = next(c for c in edit_cmds if c[1:3] == ["release", "edit"])
+            self.assertIn("LICENSE-WEIGHTS", edit_cmd[edit_cmd.index("--notes") + 1])
 
             # gh.exe without /mnt/c/Users falls back to default tempfile dir.
             orig_is_dir = pathlib.Path.is_dir

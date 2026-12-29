@@ -1,0 +1,31 @@
+StepCOVNet
+Copyright 2019-2026 Chimezie Iwuanyanwu (cpuguy96)
+
+This product includes software developed by Chimezie Iwuanyanwu (cpuguy96)
+and StepCOVNet contributors (https://github.com/cpuguy96/StepCOVNet).
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+===========================================================================
+Third-Party Attributions & Scope Notices
+===========================================================================
+
+1. Adapted Source Code (MIT License)
+   Parts of src/stepcovnet/beat_tracking/beat_this/ are adapted from
+   Beat This! (https://github.com/CPJKU/beat_this):
+     Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria
+   Licensed under the MIT License (full text in THIRD_PARTY_LICENSES.md).
+
+2. Bundled Release Components
+   Desktop binary releases bundle third-party runtimes and tools (such as
+   astral-sh/uv, and in self-contained Linux AppImages: CPython, PySide6/Qt6
+   under LGPL-3.0-only, libsndfile under LGPL-2.1-or-later, and libsoxr
+   under LGPL-2.1-or-later). See THIRD_PARTY_LICENSES.md for complete
+   component licenses and LGPL relinking information.
+
+3. Model Weights & Optional External Extractors
+   The Apache-2.0 license applies to StepCOVNet source code only. Released
+   StepCOVNet checkpoints and third-party pretrained audio backbones are
+   subject to separate non-commercial terms (see LICENSE-WEIGHTS). The
+   optional third-party 'omar-rq' package (AGPL-3.0) is decoupled from
+   default installs and is not bundled in Apache-2.0 binary releases.

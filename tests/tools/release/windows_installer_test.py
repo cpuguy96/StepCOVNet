@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from tests.tools.release.windows_signing_test import make_synthetic_pe
-from tools.release import portable_templates, windows_installer
+from tools.release import license_compliance, portable_templates, windows_installer
 
 
 def _extract_outfile(nsi_text: str) -> pathlib.Path:
@@ -46,7 +46,10 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         )
         self.assertIn(".venv\\.stepcovnet-stamp", launcher_nsi)
         self.assertIn('--app-root "$EXEDIR\\."', launcher_nsi)
-        self.assertIn("LegalCopyright", launcher_nsi)
+        self.assertIn(
+            f'VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"',
+            launcher_nsi,
+        )
         self.assertNotIn("stepcovnet-desktop-gui.exe", launcher_nsi)
         self.assertNotIn("pythonw.exe", launcher_nsi)
         self.assertIn(".venv\\Scripts\\python.exe", launcher_nsi)
@@ -138,6 +141,10 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
             icon_path=ico,
         )
         self.assertIn('!include "MUI2.nsh"', setup_nsi)
+        self.assertIn(
+            f'VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"',
+            setup_nsi,
+        )
         self.assertIn('InstallDir "$LOCALAPPDATA\\Programs\\StepCOVNet"', setup_nsi)
         self.assertIn("RequestExecutionLevel user", setup_nsi)
         self.assertIn("SetCompressor /SOLID lzma", setup_nsi)
@@ -147,6 +154,8 @@ class WindowsInstallerTemplatesTest(unittest.TestCase):
         )
         self.assertIn('CreateShortCut "$DESKTOP\\StepCOVNet.lnk"', setup_nsi)
         self.assertIn('Section "Uninstall"', setup_nsi)
+        for lic_name in license_compliance.BUNDLED_LICENSE_FILES:
+            self.assertIn(f'Delete "$INSTDIR\\{lic_name}"', setup_nsi)
         for managed_dir in (
             "app",
             "bin",

@@ -28,4 +28,5 @@ PY="$STEPCOVNET_WSL_PYTHON"
 "$PY" -c "import zlib"
 
 "$UV" pip install --python "$PY" -U pip -q
-"$UV" pip install --python "$PY" --no-upgrade -e ".[dev,ssl]" -q
+# Local research/training venv includes optional omar-rq extractor (excluded from Apache-2.0 binary releases)
+"$UV" pip install --python "$PY" --no-upgrade -e ".[dev,ssl,omar-rq]" -q

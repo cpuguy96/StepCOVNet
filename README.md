@@ -41,7 +41,9 @@ git clone https://github.com/cpuguy96/StepCOVNet.git
 cd StepCOVNet
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install .             # Development extras: pip install .[dev]
+pip install .                   # Core Apache-2.0 library + permissive SSL backbones
+pip install ".[omar-rq]"        # Required for current champion/fast presets (optional AGPL-3.0 / CC BY-NC-SA 4.0)
+# Development extras: pip install ".[dev]"
 ```
 
 ### 2. Generate Charts
@@ -56,7 +58,7 @@ python scripts/generate.py \
   --output_dir "output/StepMania_Songs"
 ```
 
-Missing checkpoints for `--preset champion` or `--preset fast` auto-download with SHA-256 verification from the public GitHub `weights` release (disable via `--no-auto_download_preset` or `HF_HUB_OFFLINE=1`; private `rclone` mirror: `python scripts/sync_generation_models.py --pull`). Use `--preset fast` for single-take low-VRAM inference (`--list_presets` to inspect `configs/generation/`), or `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file. After `pip install .`, `stepcovnet-generate` and `stepcovnet-desktop` are also on `PATH`.
+Missing checkpoints for `--preset champion` or `--preset fast` auto-download with SHA-256 verification from the public GitHub `weights` release (non-commercial research/personal use — see [LICENSE-WEIGHTS](LICENSE-WEIGHTS); disable via `--no-auto_download_preset` or `HF_HUB_OFFLINE=1`; private `rclone` mirror: `python scripts/sync_generation_models.py --pull`). Use `--preset fast` for single-take low-VRAM inference (`--list_presets` to inspect `configs/generation/`), or `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file. After `pip install .`, `stepcovnet-generate` and `stepcovnet-desktop` are also on `PATH`.
 
 **Desktop App (Native Installer or From Source):**
 
@@ -65,10 +67,12 @@ Download the native desktop app (`Windows Microsoft Store .msix / .exe`, `macOS 
 To run the Desktop Studio from source:
 
 ```bash
-pip install ".[desktop]"
+pip install ".[desktop]"          # Apache-2.0 desktop shell + offline runtime (add .[omar-rq] for current presets)
 npm --prefix web ci && npm --prefix web run build:desktop
 python scripts/generate_ui.py
 ```
+
+> **Note on `omar-rq` (AGPL-3.0):** Bundled Apache-2.0 desktop installers intentionally exclude `omar-rq`. Use Online mode in Desktop Studio (or install optional `omar-rq` separately into your local environment if your use complies with AGPL-3.0 / CC BY-NC-SA 4.0) when running the current OMAR-RQ-backed `champion`/`fast` presets offline.
 
 <details>
 <summary>Full CLI reference (<code>scripts/generate.py</code>)</summary>
@@ -214,8 +218,11 @@ Pass `--tpu V5E1` with `--extra-args "--device tpu"` to target Colab TPUs.
 
 ```text
 StepCOVNet/
-├── AGENTS.md           # Agent & docs entry point
-├── LICENSE             # Apache 2.0 license
+├── AGENTS.md                   # Agent & docs entry point
+├── LICENSE                     # Apache 2.0 license (source code)
+├── LICENSE-WEIGHTS             # Non-commercial weights & pretrained backbone terms
+├── NOTICE                      # Copyright & attribution notice
+├── THIRD_PARTY_LICENSES.md     # Third-party & LGPL/optional AGPL notices
 ├── README.md
 ├── pre_submit.py       # Local CI checks (ruff, pyright, pytest, notebooks)
 ├── configs/            # Experiment, eval, CI & generation presets
@@ -264,10 +271,12 @@ python scripts/install_git_hooks.py           # Tracked pre-push CI parity hook
 ## Credits
 
 - **Research & Architectures:** [Dance Dance Convolution](https://arxiv.org/pdf/1703.06891.pdf), [DDCL](https://arxiv.org/abs/2507.01644), and [ITGPT](https://arxiv.org/abs/2607.14148)
-- **Neural Beat Tracking:** Adapted from [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter, & Widmer, ISMIR 2024; MIT License)
-- **Legacy Onset Foundation:** Derived from [musical-onset-efficient](https://github.com/ronggong/musical-onset-efficient)
+- **Neural Beat Tracking:** Adapted from [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter, & Widmer, ISMIR 2024; MIT License — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md))
+- **Early 2019 Prototype Inspiration:** Original 2019 prototype was inspired by [musical-onset-efficient](https://github.com/ronggong/musical-onset-efficient) (no code retained in the current PyTorch codebase)
 - **Collaboration:** Special thanks to [Jhaco](https://github.com/jhaco) for support and collaboration
 
 ## License
 
-Licensed under the [Apache 2.0 License](LICENSE).
+- **Source code:** Licensed under the [Apache 2.0 License](LICENSE) (see [NOTICE](NOTICE)).
+- **Model weights & pretrained audio backbones:** Released StepCOVNet checkpoints and upstream `MERT` / `MuQ` (`CC BY-NC 4.0`) and `OMAR-RQ` (`CC BY-NC-SA 4.0`) weights are for **non-commercial research and personal use only**; `HDemucs` carries dataset-derived TorchAudio terms and `Beat This!` is MIT with an upstream training-audio caveat — see [LICENSE-WEIGHTS](LICENSE-WEIGHTS).
+- **Third-party & optional components:** See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (including bundled desktop LGPL relinking notices and the optional unbundled AGPL-3.0 `omar-rq` extra).

@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from tools.release import build_portable_bundle
+from tools.release import build_portable_bundle, license_compliance
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -72,6 +72,10 @@ desktop = ["torch", "torchaudio", "Pillow"]
     res_dir.mkdir(parents=True)
     (res_dir / "icon.ico").write_bytes(b"\x00\x00\x01\x00")
     (res_dir / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (root / "LICENSE").write_text("Apache-2.0\n", encoding="utf-8")
+    (root / "NOTICE").write_text("Copyright Notice\n", encoding="utf-8")
+    (root / "LICENSE-WEIGHTS").write_text("Non-commercial weights\n", encoding="utf-8")
+    (root / "THIRD_PARTY_LICENSES.md").write_text("Third-party\n", encoding="utf-8")
 
     wheel_path = root / "stepcovnet-9.9.9-py3-none-any.whl"
     wheel_path.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
@@ -91,6 +95,17 @@ class MetadataAndPlatformHelpersTest(unittest.TestCase):
         self.assertIn("Pillow", deps)
         self.assertNotIn("notebook", deps)
         self.assertNotIn("tensorboard", deps)
+        self.assertNotIn(
+            "omar-rq",
+            {license_compliance.normalize_requirement_name(d) for d in deps},
+        )
+        online_deps = build_portable_bundle.read_pyproject_desktop_online_requirements(
+            _REPO_ROOT / "pyproject.toml"
+        )
+        self.assertNotIn(
+            "omar-rq",
+            {license_compliance.normalize_requirement_name(d) for d in online_deps},
+        )
 
     def test_read_pyproject_metadata_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +116,16 @@ class MetadataAndPlatformHelpersTest(unittest.TestCase):
             p.write_text("[project]\nversion = '1.0'\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "desktop"):
                 build_portable_bundle.read_pyproject_desktop_metadata(p)
+            p.write_text(
+                '[project]\nversion = "1.0"\n[project.optional-dependencies]\n'
+                'desktop = ["torch", "omar-rq"]\n'
+                'desktop-online = ["Pillow", "omar_rq>=0.1"]\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "omar-rq"):
+                build_portable_bundle.read_pyproject_desktop_metadata(p)
+            with self.assertRaisesRegex(ValueError, "omar-rq"):
+                build_portable_bundle.read_pyproject_desktop_online_requirements(p)
 
     def test_collect_referenced_stage1_configs_real_and_edge_cases(self) -> None:
         cfgs = build_portable_bundle.collect_referenced_stage1_configs(_REPO_ROOT)
@@ -351,6 +376,10 @@ def test_build_portable_bundle_all_platforms_and_zip_modes(
             assert f"{prefix}/app/configs/baselines/base_run_z.json" in names
             assert f"{prefix}/resources/icon.ico" in names
             assert f"{prefix}/resources/icon.png" in names
+            assert f"{prefix}/LICENSE" in names
+            assert f"{prefix}/NOTICE" in names
+            assert f"{prefix}/LICENSE-WEIGHTS" in names
+            assert f"{prefix}/THIRD_PARTY_LICENSES.md" in names
             # Data files never inherit host 0o755 execute bits.
             fast_mode = (
                 zf.getinfo(f"{prefix}/app/configs/generation/fast.json").external_attr
@@ -462,6 +491,8 @@ class BuildPortableBundleTest(unittest.TestCase):
                 (fake_repo / "pyproject.toml").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
+            for lic_name in license_compliance.BUNDLED_LICENSE_FILES:
+                (minimal_repo / lic_name).write_text(f"{lic_name}\n", encoding="utf-8")
             res_min = build_portable_bundle.build_portable_bundle(
                 repo_root=minimal_repo,
                 platform_id="linux-x64",
@@ -470,6 +501,17 @@ class BuildPortableBundleTest(unittest.TestCase):
                 embed_uv=False,
             )
             self.assertTrue(res_min.archive_path.is_file())
+
+            # Missing required license file fails strict bundling.
+            (minimal_repo / "NOTICE").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "NOTICE"):
+                build_portable_bundle.build_portable_bundle(
+                    repo_root=minimal_repo,
+                    platform_id="linux-x64",
+                    output_dir=out_dir,
+                    wheel_path=wheel_path,
+                    embed_uv=False,
+                )
 
             with self.assertRaisesRegex(ValueError, "https://"):
                 build_portable_bundle.build_portable_bundle(

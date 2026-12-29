@@ -12,7 +12,12 @@ import subprocess
 import tempfile
 import zipfile
 
-from tools.release import portable_templates, windows_msix_manifest, windows_signing
+from tools.release import (
+    license_compliance,
+    portable_templates,
+    windows_msix_manifest,
+    windows_signing,
+)
 
 DEFAULT_DESCRIPTION = windows_msix_manifest.DEFAULT_DESCRIPTION
 DEFAULT_DISPLAY_NAME = windows_msix_manifest.DEFAULT_DISPLAY_NAME
@@ -38,6 +43,7 @@ _REQUIRED_MSIX_ENTRIES: tuple[str, ...] = (
     "Assets/Square44x44Logo.scale-100.png",
     "Assets/Square150x150Logo.scale-100.png",
     "app/bundle_manifest.json",
+    *license_compliance.BUNDLED_LICENSE_FILES,
 )
 
 
@@ -87,7 +93,9 @@ def stage_msix_layout(
         Resolved path to ``layout_dir``.
 
     Raises:
-        FileNotFoundError: If ``staging_dir``, ``launcher_exe``, or ``icon_png`` is missing.
+        FileNotFoundError: If ``staging_dir``, ``launcher_exe``, ``icon_png``, or
+            required license files are missing.
+        ValueError: If staged requirements reference a disallowed copyleft package.
         RuntimeError: If ``launcher_exe`` is not a valid Win32 PE binary.
     """
     src_dir = staging_dir.resolve()
@@ -98,6 +106,21 @@ def stage_msix_layout(
         raise FileNotFoundError(f"MSIX launcher executable not found: {launcher}")
     if launcher.read_bytes()[:2] != windows_signing.PE_MAGIC:
         raise RuntimeError(f"Expected valid Win32 PE launcher at {launcher}")
+
+    for req_name in ("requirements-desktop.txt", "requirements-desktop-online.txt"):
+        req_file = src_dir / "app" / req_name
+        if req_file.is_file():
+            license_compliance.validate_requirements_file(req_file)
+    missing_lic = [
+        name
+        for name in license_compliance.BUNDLED_LICENSE_FILES
+        if not (src_dir / name).is_file()
+    ]
+    if missing_lic:
+        raise FileNotFoundError(
+            f"MSIX staging directory {src_dir} missing required license file(s): "
+            f"{', '.join(missing_lic)}"
+        )
 
     dest = layout_dir.resolve()
     if dest.exists():

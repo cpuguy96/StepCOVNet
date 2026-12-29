@@ -464,6 +464,26 @@ class LinuxAppImageRuntimeTest(unittest.TestCase):
                     requirements_path=req,
                 )
 
+            # Disallowed AGPL package in requirements fails before invoking uv.
+            bad_req = tmp_p / "requirements-bad.txt"
+            bad_req.write_text("torch\nomar-rq\n", encoding="utf-8")
+            with (
+                mock.patch.object(
+                    linux_appimage_runtime.subprocess,
+                    "run",
+                    autospec=True,
+                ) as m_bad_run,
+                self.assertRaisesRegex(ValueError, "omar-rq"),
+            ):
+                linux_appimage_runtime.stage_bundled_python_runtime(
+                    appdir=appdir,
+                    uv_bin=uv_bin,
+                    python_version="3.13",
+                    wheel_path=whl,
+                    requirements_path=bad_req,
+                )
+            m_bad_run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

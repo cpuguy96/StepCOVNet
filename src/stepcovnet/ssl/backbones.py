@@ -51,7 +51,11 @@ def load_omar_rq_model(model_name: str, device: str):
             import omar_rq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
         except ImportError as exc:
             raise ImportError(
-                "OMAR-RQ extraction requires the optional 'omar-rq' package."
+                "OMAR-RQ extraction requires the optional third-party 'omar-rq' "
+                "package (licensed under AGPL-3.0; weights CC BY-NC-SA 4.0), which "
+                "is not bundled with Apache-2.0 StepCOVNet releases. Install it "
+                "separately if your use complies with its terms: "
+                'pip install "stepcovnet[omar-rq]" (or "uv pip install omar-rq").'
             ) from exc
         model = omar_rq.get_model(model_id=model_name, device=target_dev)
         model.eval()

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
-from tools.release import portable_templates
+from tools.release import license_compliance, portable_templates
 
 _STAGE_TIMEOUT_SEC: float = 900.0
 _LDD_TIMEOUT_SEC: float = 30.0
@@ -651,6 +651,7 @@ def stage_bundled_python_runtime(
     Raises:
         FileNotFoundError: If ``uv_bin``, ``wheel_path``, or ``requirements_path``
             does not exist.
+        ValueError: If ``requirements_path`` contains a disallowed copyleft package.
         RuntimeError: If any ``uv`` installation or bytecode compilation step fails.
     """
     uv_exe = uv_bin.resolve()
@@ -659,6 +660,8 @@ def stage_bundled_python_runtime(
     for label, p in (("uv binary", uv_exe), ("wheel", whl), ("requirements", req)):
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
+
+    license_compliance.validate_requirements_file(req)
 
     safe_py_ver = portable_templates.validate_template_token(
         python_version, field_name="python_version"

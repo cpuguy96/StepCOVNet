@@ -1,3 +1,7 @@
+# Adapted from Beat This! (https://github.com/CPJKU/beat_this)
+# Original work: Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria
+# Licensed under the MIT License (full text in THIRD_PARTY_LICENSES.md).
+# Modifications: Copyright 2026 Chimezie Iwuanyanwu (cpuguy96), Apache-2.0.
 """Self-contained pure-PyTorch inference implementation of Beat This! (ISMIR 2024).
 
 Implements the Beat This! neural beat and downbeat tracker architecture,

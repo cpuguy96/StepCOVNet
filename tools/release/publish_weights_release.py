@@ -14,7 +14,7 @@ import uuid
 
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.generator import preset_loading, preset_sync, presets
-from tools.release import sync_generation_models
+from tools.release import license_compliance, sync_generation_models
 
 DEFAULT_WEIGHTS_TAG: str = "weights"
 DEFAULT_REPO: str = "cpuguy96/StepCOVNet"
@@ -220,6 +220,8 @@ def stage_assets_for_upload(
         "repo": repo,
         "tag": tag,
         "base_url": f"https://github.com/{repo}/releases/download/{tag}",
+        "license": license_compliance.WEIGHTS_LICENSE_SUMMARY,
+        "license_url": f"https://github.com/{repo}/blob/HEAD/LICENSE-WEIGHTS",
         "assets": manifest_entries,
     }
     if presets_meta:
@@ -228,6 +230,12 @@ def stage_assets_for_upload(
         json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8"
     )
     staged_paths.append(manifest_path)
+    if repo_root is not None:
+        weights_license = repo_root / "LICENSE-WEIGHTS"
+        if weights_license.is_file():
+            dst_license = stage_dir / "LICENSE-WEIGHTS"
+            shutil.copy2(weights_license, dst_license)
+            staged_paths.append(dst_license)
     return staged_paths, manifest_path
 
 
@@ -330,7 +338,8 @@ def publish_weights_release(
             )
             notes = (
                 "SHA-256 verified generation preset checkpoints for StepCOVNet Desktop "
-                "(Fast & Best presets). Downloaded automatically from the Models tab."
+                "(Fast & Best presets). Downloaded automatically from the Models tab.\n\n"
+                f"License: {license_compliance.WEIGHTS_LICENSE_SUMMARY}."
             )
             if view_res.returncode != 0:
                 create_res = subprocess.run(
@@ -361,6 +370,27 @@ def publish_weights_release(
                     raise RuntimeError(
                         f"gh release create {tag!r} failed: "
                         f"{create_res.stderr.strip()}{view_hint}"
+                    )
+            else:
+                edit_res = subprocess.run(
+                    [
+                        resolved_gh,
+                        "release",
+                        "edit",
+                        tag,
+                        "--repo",
+                        repo,
+                        "--notes",
+                        notes,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60.0,
+                    check=False,
+                )
+                if edit_res.returncode != 0:
+                    raise RuntimeError(
+                        f"gh release edit {tag!r} failed: {edit_res.stderr.strip()}"
                     )
 
             cli_files = [_to_cli_path(p, gh_bin=resolved_gh) for p in staged_paths]

@@ -9,7 +9,7 @@ description = "Audio to StepMania chart generator using deep learning"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE", "LICENSE-WEIGHTS", "THIRD_PARTY_LICENSES.md"]
 authors = [
     { name = "cpuguy96" }
 ]
@@ -25,7 +25,8 @@ classifiers = [
 ]
 keywords = ["stepmania", "rhythm-game", "music", "neural-network", "deep-learning"]
 
-# Core: library, CLI/UI chart generation (including SSL audio encoders), scripts, and notebooks
+# Core: library, CLI/UI chart generation (permissive SSL audio encoders), scripts, and notebooks.
+# OMAR-RQ (AGPL-3.0 code / CC BY-NC-SA 4.0 weights) is intentionally opt-in via .[omar-rq].
 dependencies = [
     "tensorboard",
     "torch",
@@ -33,7 +34,6 @@ dependencies = [
     "transformers",
     "hf-xet",
     "muq",
-    "omar-rq",
     "librosa",
     "scipy",
     "matplotlib",
@@ -54,8 +54,11 @@ dev = [
     "pre-commit",
     "psutil",
 ]
-# Backwards-compatible alias; SSL audio backbones are now included in base dependencies.
+# Backwards-compatible alias; permissive SSL audio backbones (MERT/MuQ) are in base dependencies.
 ssl = []
+# Optional AGPL-3.0 OMAR-RQ extractor (weights CC BY-NC-SA 4.0). Decoupled from base/[desktop]
+# so Apache-2.0 wheels and bundled desktop releases never ship AGPL-3.0 code.
+omar-rq = ["omar-rq"]
 # Minimal desktop shell runtime (~65 MB) for instant Online mode (zero ML deps; upgrades to [desktop] on demand)
 desktop-online = [
     "Pillow",
@@ -65,14 +68,14 @@ desktop-online = [
     "QtPy>=2.4; sys_platform == 'linux'",
     "PySide6>=6.7; sys_platform == 'linux'",
 ]
-# Full offline desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard)
+# Full offline desktop inference runtime for portable uv bundles (no Jupyter/TensorBoard;
+# excludes AGPL-3.0 omar-rq so bundled releases remain Apache-2.0)
 desktop = [
     "torch",
     "torchaudio",
     "transformers",
     "hf-xet",
     "muq",
-    "omar-rq",
     "librosa",
     "scipy",
     "soundfile",

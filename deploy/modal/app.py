@@ -83,7 +83,11 @@ GPU_APT_PACKAGES: tuple[str, ...] = (
 
 # Python packages installed in the Modal L4 GPU container. Mirrors all non-GUI packages in
 # ``pyproject.toml [project.optional-dependencies].desktop`` plus ``fla-core`` (Triton
-# DeltaNet kernels on L4) and ``matplotlib``. Beat This! is built directly into
+# DeltaNet kernels on L4), ``matplotlib``, and the optional ``omar-rq`` extractor (AGPL-3.0;
+# decoupled from Apache-2.0 desktop releases and retained here only while shipped presets
+# such as ``fast`` and ``champion`` still use OMAR-RQ Stage-1 checkpoints — Corresponding
+# Source is publicly hosted on GitHub and linked from stepcov.net, and the service operates
+# non-commercially per LICENSE-WEIGHTS). Beat This! is built directly into
 # ``stepcovnet.beat_tracking.beat_this`` (pure PyTorch) and needs no extra pip package.
 GPU_PIP_PACKAGES: tuple[str, ...] = (
     "torch",

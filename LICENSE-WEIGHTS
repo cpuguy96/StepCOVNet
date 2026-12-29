@@ -1,0 +1,79 @@
+StepCOVNet Model Weights & Pretrained Backbone License Notice
+=============================================================
+
+Copyright 2019-2026 Chimezie Iwuanyanwu (cpuguy96)
+
+1. Separation of Source Code and Model Weights
+----------------------------------------------
+StepCOVNet source code in this repository is licensed under the Apache
+License, Version 2.0 (see LICENSE). That Apache-2.0 grant applies strictly
+to the StepCOVNet software source code and does NOT grant commercial rights
+to StepCOVNet's released model weights or to third-party pretrained audio
+models downloaded at runtime.
+
+2. StepCOVNet Released Checkpoints (Non-Commercial Only)
+--------------------------------------------------------
+Pretrained StepCOVNet checkpoints published via GitHub Releases (tag
+`weights`, including Stage-1, Stage-2, Stage-2A, and MetaStacker `.pt`
+files referenced by `configs/generation/champion.json` and `fast.json`) are
+released strictly for **non-commercial research, educational, and personal
+use**.
+
+Reasons for this restriction:
+- StepCOVNet's shipped checkpoints were trained on feature representations
+  extracted from third-party self-supervised audio models whose pretrained
+  weights carry Non-Commercial (CC BY-NC / CC BY-NC-SA) or dataset-derived
+  research restrictions (listed below).
+- Training and evaluation charts derive from community StepMania/ITG dance
+  packs and copyrighted audio tracks that remain the property of their
+  respective creators and rights holders.
+
+Do NOT use StepCOVNet's released checkpoints in commercial products, paid
+services, or monetized pipelines without independently retraining all
+models from scratch on commercially cleared data and commercially licensed
+feature extractors.
+
+3. Third-Party Pretrained Backbones Downloaded at Runtime
+---------------------------------------------------------
+Running StepCOVNet inference presets downloads upstream pretrained model
+weights directly from their original hosts. You are responsible for
+complying with each upstream license:
+
+- **MERT (`m-a-p/MERT-v1-330M`)**
+  Host: https://huggingface.co/m-a-p/MERT-v1-330M
+  Weights License: Creative Commons Attribution-NonCommercial 4.0
+  International (CC BY-NC 4.0) — Non-Commercial only.
+
+- **MuQ (`OpenMuQ/MuQ-large-msd-iter`)**
+  Host: https://huggingface.co/OpenMuQ/MuQ-large-msd-iter
+  Weights License: Creative Commons Attribution-NonCommercial 4.0
+  International (CC BY-NC 4.0) — Non-Commercial only.
+  (`muq` Python package code is MIT-licensed.)
+
+- **OMAR-RQ (`mtg-upf/omar-rq-multifeature-25hz-fsq`) [Optional]**
+  Weights Host: https://huggingface.co/mtg-upf/omar-rq-multifeature-25hz-fsq
+  Code Host: https://github.com/MTG/omar-rq
+  Weights License: Creative Commons Attribution-NonCommercial-ShareAlike
+  4.0 International (CC BY-NC-SA 4.0) — Non-Commercial, ShareAlike.
+  Upstream `MTG/omar-rq` Python package code is licensed under GNU AGPL-3.0
+  and is intentionally decoupled from StepCOVNet's default installs and
+  Apache-2.0 binary releases (opt-in via `pip install "stepcovnet[omar-rq]"`
+  only if your use complies with AGPL-3.0 and CC BY-NC-SA 4.0).
+
+- **HDemucs (`torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS`)**
+  Host: PyTorch / TorchAudio (`github.com/pytorch/audio`)
+  Code License: BSD-2-Clause (`torchaudio`) / MIT (`facebookresearch/demucs`).
+  Weights Terms: Trained on MUSDB-HQ plus additional Meta internal data;
+  per TorchAudio's pretrained model disclaimer, dataset-derived terms apply
+  and users must verify permission for non-research or commercial use.
+
+- **Beat This! (`final0.ckpt`)**
+  Host: https://github.com/CPJKU/beat_this (CPJKU / JKU Linz)
+  Code & Weights License: MIT License (note upstream authors' caveat that
+  some training audio files are copyrighted or CC-restricted).
+
+4. Disclaimer
+-------------
+All released checkpoints are provided "AS IS", WITHOUT WARRANTY OF ANY KIND,
+express or implied. Nothing in this file modifies the Apache-2.0 license
+governing StepCOVNet's own source code.

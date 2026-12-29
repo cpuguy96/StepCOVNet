@@ -14,7 +14,12 @@ import subprocess
 import sys
 import tempfile
 
-from tools.release import appimage_zsync, linux_appimage_runtime, portable_templates
+from tools.release import (
+    appimage_zsync,
+    license_compliance,
+    linux_appimage_runtime,
+    portable_templates,
+)
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
 _BUILD_TIMEOUT_SEC: float = 600.0
@@ -782,6 +787,7 @@ def build_macos_dmg(
         res_dir.mkdir(parents=True)
 
         shutil.copytree(src_dir, bundle_dst)
+        license_compliance.copy_license_files(src_dir, res_dir)
         has_icon = False
         if icon_png is not None:
             build_icns_from_png(icon_png, res_dir / "AppIcon.icns")
@@ -941,6 +947,9 @@ def build_linux_appimage(
     with tempfile.TemporaryDirectory(prefix="stepcovnet_appimage_") as tmp:
         appdir = pathlib.Path(tmp) / "StepCOVNet.AppDir"
         shutil.copytree(src_dir, appdir)
+        license_compliance.copy_license_files(
+            src_dir, appdir / "usr" / "share" / "licenses" / "stepcovnet"
+        )
 
         desktop_text = render_linux_desktop_entry(version=safe_ver)
         (appdir / "stepcovnet.desktop").write_text(desktop_text, encoding="utf-8")

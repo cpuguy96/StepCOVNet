@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from unittest import mock
 
-from tools.release import ms_store_publish
+from tools.release import license_compliance, ms_store_publish
 
 
 def _make_valid_msix(path: pathlib.Path) -> pathlib.Path:
@@ -27,6 +27,8 @@ def _make_valid_msix(path: pathlib.Path) -> pathlib.Path:
         zf.writestr("Assets/Square44x44Logo.scale-100.png", b"png")
         zf.writestr("Assets/Square150x150Logo.scale-100.png", b"png")
         zf.writestr("app/bundle_manifest.json", '{"version":"2.1.1"}')
+        for lic_name in license_compliance.BUNDLED_LICENSE_FILES:
+            zf.writestr(lic_name, f"{lic_name}\n")
     return path
 
 

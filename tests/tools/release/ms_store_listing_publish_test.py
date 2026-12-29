@@ -10,7 +10,7 @@ import urllib.request
 import zipfile
 from unittest import mock
 
-from tools.release import ms_store_payload, ms_store_publish
+from tools.release import license_compliance, ms_store_payload, ms_store_publish
 
 
 class _FakeHttpResponse:
@@ -37,6 +37,8 @@ def _make_msix(path: pathlib.Path, version: str = "2.2.0") -> pathlib.Path:
         zf.writestr("Assets/Square44x44Logo.scale-100.png", b"png")
         zf.writestr("Assets/Square150x150Logo.scale-100.png", b"png")
         zf.writestr("app/bundle_manifest.json", json.dumps({"version": version}))
+        for lic_name in license_compliance.BUNDLED_LICENSE_FILES:
+            zf.writestr(lic_name, f"{lic_name}\n")
     return path
 
 

@@ -145,6 +145,16 @@ class WindowsMsixTest(unittest.TestCase):
             (staging / "app" / "bundle_manifest.json").write_text(
                 '{"version":"2.1.0"}', encoding="utf-8"
             )
+            (staging / "app" / "requirements-desktop.txt").write_text(
+                "torch\nPillow\n", encoding="utf-8"
+            )
+            for lic_name in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (staging / lic_name).write_text(f"{lic_name}\n", encoding="utf-8")
             launcher = tmp_p / "StepCOVNet.exe"
             launcher.write_bytes(make_synthetic_pe(signed=False))
             layout = tmp_p / "layout"
@@ -187,6 +197,42 @@ class WindowsMsixTest(unittest.TestCase):
                 windows_msix.stage_msix_layout(
                     staging_dir=staging,
                     launcher_exe=bad_launcher,
+                    icon_png=icon_png,
+                    layout_dir=layout,
+                    version="2.1.0",
+                )
+
+            # Disallowed AGPL requirement in staged requirements fails MSIX staging.
+            bad_req_staging = tmp_p / "bad_req_staging"
+            (bad_req_staging / "app").mkdir(parents=True)
+            (bad_req_staging / "app" / "requirements-desktop.txt").write_text(
+                "torch\nomar-rq\n", encoding="utf-8"
+            )
+            for lic_name in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (bad_req_staging / lic_name).write_text(
+                    f"{lic_name}\n", encoding="utf-8"
+                )
+            with self.assertRaisesRegex(ValueError, "omar-rq"):
+                windows_msix.stage_msix_layout(
+                    staging_dir=bad_req_staging,
+                    launcher_exe=launcher,
+                    icon_png=icon_png,
+                    layout_dir=layout,
+                    version="2.1.0",
+                )
+
+            # Missing legal file fails MSIX staging.
+            no_lic_staging = tmp_p / "no_lic_staging"
+            (no_lic_staging / "app").mkdir(parents=True)
+            with self.assertRaisesRegex(FileNotFoundError, "missing required license"):
+                windows_msix.stage_msix_layout(
+                    staging_dir=no_lic_staging,
+                    launcher_exe=launcher,
                     icon_png=icon_png,
                     layout_dir=layout,
                     version="2.1.0",
@@ -264,6 +310,16 @@ class WindowsMsixTest(unittest.TestCase):
             (staging / "app" / "bundle_manifest.json").write_text(
                 '{"version":"2.1.0"}', encoding="utf-8"
             )
+            (staging / "app" / "requirements-desktop.txt").write_text(
+                "torch\nPillow\n", encoding="utf-8"
+            )
+            for lic_name in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (staging / lic_name).write_text(f"{lic_name}\n", encoding="utf-8")
             launcher = tmp_p / "StepCOVNet.exe"
             launcher.write_bytes(make_synthetic_pe(signed=False))
             icon_png = _write_test_icon(tmp_p / "icon.png")

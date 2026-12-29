@@ -122,6 +122,10 @@ jobs:
           if git rev-parse -q --verify refs/tags/nightly >/dev/null 2>&1 && \
              git diff --quiet refs/tags/nightly HEAD -- \
               pyproject.toml \
+              LICENSE \
+              NOTICE \
+              LICENSE-WEIGHTS \
+              THIRD_PARTY_LICENSES.md \
               src/stepcovnet \
               configs/generation \
               configs/stage1 \
@@ -135,6 +139,7 @@ jobs:
               web/src/components \
               web/src/styles/global.css \
               tools/release/build_portable_bundle.py \
+              tools/release/license_compliance.py \
               tools/release/portable_templates.py \
               tools/release/windows_installer.py \
               tools/release/windows_msix.py \
@@ -333,12 +338,13 @@ jobs:
           shopt -s nullglob
           python3 - <<'PY'
           import hashlib, json, pathlib, subprocess, zipfile
-          from tools.release import unix_installers, windows_installer
+          from tools.release import license_compliance, unix_installers, windows_installer
 
           dist = pathlib.Path("dist")
 
           wheels = sorted((dist / "wheel").glob("stepcovnet-*.whl"))
           assert len(wheels) == 1, f"Expected 1 wheel in dist/wheel, got {wheels}"
+          license_compliance.validate_wheel_metadata(wheels[0])
           with zipfile.ZipFile(wheels[0]) as wf:
               w_names = set(wf.namelist())
               assert "stepcovnet/desktop/ui_dist/index.html" in w_names, (
@@ -397,6 +403,17 @@ jobs:
                   names = set(zf.namelist())
                   assert any(n.endswith("/app/bundle_manifest.json") for n in names)
                   assert any(n.endswith("/app/requirements-desktop.txt") for n in names)
+                  for req_file in ("/app/requirements-desktop.txt", "/app/requirements-desktop-online.txt"):
+                      req_entry = next((n for n in names if n.endswith(req_file)), None)
+                      assert req_entry is not None, f"Portable bundle {zp.name} missing {req_file}"
+                      license_compliance.validate_bundled_requirements(
+                          zf.read(req_entry).decode("utf-8").splitlines(),
+                          source_label=f"{zp.name}:{req_file}",
+                      )
+                  for lic_name in license_compliance.BUNDLED_LICENSE_FILES:
+                      assert any(n.endswith(f"/{lic_name}") for n in names), (
+                          f"Portable bundle {zp.name} missing {lic_name}"
+                      )
                   assert any("/app/stepcovnet-" in n and n.endswith(".whl") for n in names)
                   assert any(n.endswith("/app/configs/generation/fast.json") for n in names)
                   assert any(n.endswith("/app/configs/generation/priors/song_density_prior.json") for n in names)
@@ -538,7 +555,7 @@ jobs:
             --publisher-display-name "$env:MS_STORE_PUBLISHER_DISPLAY_NAME" `
             --display-name "$env:MS_STORE_DISPLAY_NAME"
 
-          python -c "import hashlib, pathlib, subprocess, tempfile, zipfile; from tools.release import windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace(chr(92), '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png'}.issubset(names), names; pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB)')"
+          python -c "import hashlib, pathlib, subprocess, tempfile, zipfile; from tools.release import license_compliance, windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace(chr(92), '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png', *license_compliance.BUNDLED_LICENSE_FILES}.issubset(names), names; pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB)')"
 
       - name: Upload Windows Microsoft Store .msix artifact
         uses: actions/upload-artifact@v7
@@ -627,6 +644,9 @@ jobs:
           test -x "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
           test -f "$mount_point/StepCOVNet.app/Contents/Info.plist"
           test -f "$mount_point/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          for lic in LICENSE NOTICE LICENSE-WEIGHTS THIRD_PARTY_LICENSES.md; do
+            test -f "$mount_point/StepCOVNet.app/Contents/Resources/$lic"
+          done
           test -x "$mount_point/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
           test -L "$mount_point/Applications"
           bash -n "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
@@ -725,6 +745,9 @@ jobs:
           test -x "$extract_dir/StepCOVNet.app/Contents/MacOS/StepCOVNet"
           test -f "$extract_dir/StepCOVNet.app/Contents/Info.plist"
           test -f "$extract_dir/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          for lic in LICENSE NOTICE LICENSE-WEIGHTS THIRD_PARTY_LICENSES.md; do
+            test -f "$extract_dir/StepCOVNet.app/Contents/Resources/$lic"
+          done
           test -x "$extract_dir/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
           test -L "$extract_dir/Applications"
           test "$(readlink "$extract_dir/Applications")" = "/Applications"
@@ -905,6 +928,14 @@ jobs:
           desktop-file-validate "$check_dir/squashfs-root/stepcovnet.desktop"
           appstreamcli validate-tree --no-net "$check_dir/squashfs-root"
           test -x "$check_dir/squashfs-root/usr/python/bin/python3"
+          for lic in LICENSE NOTICE LICENSE-WEIGHTS THIRD_PARTY_LICENSES.md; do
+            test -f "$check_dir/squashfs-root/$lic"
+            test -f "$check_dir/squashfs-root/usr/share/licenses/stepcovnet/$lic"
+          done
+          if compgen -G "$check_dir/squashfs-root/usr/python/lib/python*/site-packages/omar_rq*" >/dev/null; then
+            echo "Forbidden AGPL-3.0 omar_rq package bundled in AppImage site-packages" >&2
+            exit 1
+          fi
           test -f "$check_dir/squashfs-root/usr/lib/libxcb-cursor.so.0"
           for forbidden in libc.so.6 libGL.so.1 libEGL.so.1 libgbm.so.1 libdbus-1.so.3 libglib-2.0.so.0 libnss3.so; do
             if [[ -e "$check_dir/squashfs-root/usr/lib/$forbidden" ]]; then

@@ -34,7 +34,7 @@ import urllib.request
 import zipfile
 from typing import Any
 
-from tools.release import portable_templates
+from tools.release import license_compliance, portable_templates
 
 DEFAULT_PYTHON_VERSION: str = "3.13"
 DEFAULT_UV_VERSION: str = "0.11.26"
@@ -158,7 +158,8 @@ def read_pyproject_desktop_metadata(
         Tuple ``(version, desktop_requirements)``.
 
     Raises:
-        ValueError: If version or ``desktop`` optional dependencies are missing.
+        ValueError: If version or ``desktop`` optional dependencies are missing,
+            or if a disallowed copyleft package is listed.
     """
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     project = data.get("project", {})
@@ -171,7 +172,10 @@ def read_pyproject_desktop_metadata(
         raise ValueError(
             f"Missing non-empty [project.optional-dependencies].desktop in {pyproject_path}"
         )
-    return version, [str(item).strip() for item in desktop_deps if str(item).strip()]
+    return version, license_compliance.validate_bundled_requirements(
+        desktop_deps,
+        source_label=f"{pyproject_path.name} [desktop]",
+    )
 
 
 def read_pyproject_desktop_online_requirements(
@@ -186,12 +190,18 @@ def read_pyproject_desktop_online_requirements(
 
     Returns:
         List of requirement specifiers for the thin Online desktop shell.
+
+    Raises:
+        ValueError: If a disallowed copyleft package is listed.
     """
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     opt_deps = data.get("project", {}).get("optional-dependencies", {})
     online_deps = opt_deps.get("desktop-online")
     if isinstance(online_deps, list) and online_deps:
-        return [str(item).strip() for item in online_deps if str(item).strip()]
+        return license_compliance.validate_bundled_requirements(
+            online_deps,
+            source_label=f"{pyproject_path.name} [desktop-online]",
+        )
     _, desktop_deps = read_pyproject_desktop_metadata(pyproject_path)
     return desktop_deps
 
@@ -616,12 +626,10 @@ def build_portable_bundle(
     )
     safe_weights_url = _validate_manifest_weights_url(weights_base_url)
 
-    version, desktop_deps = read_pyproject_desktop_metadata(
-        repo_root / "pyproject.toml"
-    )
-    desktop_online_deps = read_pyproject_desktop_online_requirements(
-        repo_root / "pyproject.toml"
-    )
+    pyproject_path = repo_root / "pyproject.toml"
+    license_compliance.validate_pyproject_bundled_dependencies(pyproject_path)
+    version, desktop_deps = read_pyproject_desktop_metadata(pyproject_path)
+    desktop_online_deps = read_pyproject_desktop_online_requirements(pyproject_path)
     safe_version = portable_templates.validate_template_token(
         version, field_name="version"
     )
@@ -652,6 +660,7 @@ def build_portable_bundle(
             shutil.copy2(resolved_wheel, bundled_wheel)
         else:
             bundled_wheel = build_wheel(repo_root, app_dir)
+        license_compliance.validate_wheel_metadata(bundled_wheel)
 
         req_path = app_dir / "requirements-desktop.txt"
         req_path.write_text("\n".join(desktop_deps) + "\n", encoding="utf-8")
@@ -676,6 +685,8 @@ def build_portable_bundle(
                 dst_res_dir = stage_root / "resources"
                 dst_res_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(icon_file, dst_res_dir / icon_name)
+
+        license_compliance.copy_license_files(repo_root, stage_root, strict=True)
 
         executable_rel_paths: list[str] = []
         uv_embedded = False

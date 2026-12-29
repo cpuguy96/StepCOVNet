@@ -3,7 +3,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
 const cliCommands = [
   "git clone https://github.com/cpuguy96/StepCOVNet.git",
-  "cd StepCOVNet && pip install .",
+  'cd StepCOVNet && pip install ".[omar-rq]"',
   "stepcovnet-generate --audio_path song.mp3 --output_dir out --all_difficulties",
 ];
 
@@ -63,7 +63,7 @@ const msStorePageUrl = msStoreId
               Unlimited offline songs
             </li>
             <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
-              Free &amp; open source
+              Apache 2.0 code &middot; Non-commercial weights
             </li>
           </ul>
         </div>
@@ -218,6 +218,13 @@ const msStorePageUrl = msStoreId
               </div>
             ))}
           </div>
+          <p class="mt-4 pt-3 border-t border-white/[0.07] text-xs text-[#94A3B8] leading-relaxed">
+            Code is Apache 2.0; optional{" "}
+            <span class="sc-mono text-[#CBD5E1]">.[omar-rq]</span> installs the AGPL-3.0 audio extractor required by current presets (non-commercial weights). See{" "}
+            <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/LICENSE-WEIGHTS" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">LICENSE-WEIGHTS</a>{" "}
+            and{" "}
+            <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/THIRD_PARTY_LICENSES.md" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">THIRD_PARTY_LICENSES.md</a>.
+          </p>
         </div>
       </div>
     </section>
