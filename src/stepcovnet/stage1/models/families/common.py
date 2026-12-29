@@ -116,6 +116,59 @@ def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
     return conv(x)
 
 
+def any_nonzero(x: torch.Tensor, *, start_dim: int = 2) -> torch.Tensor:
+    """Return bool mask marking rows with any non-zero value from ``start_dim``.
+
+    Mathematically equivalent to ``x.abs().amax(dim=tuple(range(start_dim, x.ndim))) > 0``
+    for finite tensors while avoiding full-size ``abs()`` allocations
+    (saving ~805 MiB at ``B=4, T=1024, 48f, D=2048`` fp16) and executing in
+    one reduction pass (exact-zero preserving including ``-0.0``, NaN-propagating,
+    CPU/CUDA/TPU-safe, and ``torch.compile``-safe).
+
+    Args:
+        x: Input tensor of any floating, integer, or bool dtype.
+        start_dim: Leading dimension index to start reducing from (inclusive).
+
+    Returns:
+        Boolean tensor of shape ``x.shape[:start_dim]``.
+    """
+    out = x
+    for _ in range(max(0, x.ndim - int(start_dim))):
+        out = out.any(dim=-1)
+    return out if out.dtype == torch.bool else out.ne(0)
+
+
+def dilated_conv1d_last_channel(
+    conv: nn.Conv1d,
+    x: torch.Tensor,
+) -> torch.Tensor:
+    """Apply symmetric dilated ``nn.Conv1d`` along ``dim=1`` with channels last.
+
+    Eliminates NLC-to-NCHW transposes and cuDNN ``conv1D_NCHW_wgrad_general``
+    fallbacks while preserving exact ``state_dict`` keys and using GEMMs.
+
+    Args:
+        conv: Dense ``nn.Conv1d`` with ``groups == 1`` and ``stride == (1,)``.
+        x: Channel-last tensor ``(B, L, C_in)``.
+
+    Returns:
+        Convolved tensor ``(B, L, C_out)`` matching ``x`` dtype.
+    """
+    k = int(conv.kernel_size[0])
+    d = int(conv.dilation[0])
+    pad = int(conv.padding[0])
+    seq_len = int(x.shape[1])
+    xp = nn_func.pad(x, (0, 0, pad, pad)) if pad > 0 else x
+    w = conv.weight.to(dtype=x.dtype)
+    acc = nn_func.linear(xp[:, :seq_len], w[:, :, 0])
+    for idx in range(1, k):
+        off = idx * d
+        acc = acc + nn_func.linear(xp[:, off : off + seq_len], w[:, :, idx])
+    if conv.bias is not None:
+        acc = acc + conv.bias.to(dtype=x.dtype)
+    return acc
+
+
 def depthwise_conv_last_channel(
     conv: nn.Conv1d,
     x: torch.Tensor,
@@ -568,6 +621,8 @@ __all__ = [
     "ARCH_STAGE1_SELECTIVE_SSM",
     "SUPPORTED_ARCHES",
     "fp32_linear",
+    "any_nonzero",
+    "dilated_conv1d_last_channel",
     "depthwise_conv1d",
     "depthwise_conv_last_channel",
     "pool_subbeat_conv1d",

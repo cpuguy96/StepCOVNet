@@ -45,10 +45,11 @@ class RmsNorm(nn.Module):
         x_fp32 = inputs.float()
         # Exact-zero tokens (from zero-grounded silence_negative or padding) have
         # d(RMSNorm)/dx = 1/sqrt(eps) = 1e3, which compounds to 1e15 per Conformer
-        # block (>1e38 Inf/NaN across 4+ blocks in bf16). Using `ne(0.0).any()`
-        # keeps exact-zero rows at 0.0 with zero grad while preserving IEEE-754
-        # NaN propagation (`NaN != 0.0` is True) and bit-identical non-zero rows.
-        nonzero = x_fp32.ne(0.0).any(dim=-1, keepdim=True)
+        # block (>1e38 Inf/NaN across 4+ blocks in bf16). Calling `inputs.any()`
+        # before casting avoids allocating a full-size bool mask from `x_fp32`
+        # while keeping exact-zero rows at 0.0 (including -0.0), preserving IEEE-754
+        # NaN propagation (`bool(NaN)` is True), and staying bit-identical on non-zeros.
+        nonzero = inputs.any(dim=-1, keepdim=True)
         if (
             not torch.compiler.is_compiling()
             and hasattr(nn_func, "rms_norm")

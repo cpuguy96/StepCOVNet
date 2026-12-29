@@ -823,7 +823,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         )
         beat_inject = self._add_song_progress(beat_inject, inputs, beat_mask)
         audio = inputs["audio"]
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio, start_dim=2)
         h_sub24 = hidden.reshape(
             batch_size, n_beats, self.subbeat_frames_out, self.d_model
         )

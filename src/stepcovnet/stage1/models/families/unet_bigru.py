@@ -228,7 +228,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         hb = self._add_beat_audio_context(hb, inputs, beat_ctx, beat_mask)
         hb = self._add_song_progress(hb, inputs, beat_mask)
         audio = inputs["audio"]
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio, start_dim=2)
         prefix: dict[str, torch.Tensor | None] = {
             "hb": hb,
             "skip24": skip24,
@@ -395,10 +395,12 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
                 )
                 * m_24
             )
-            d24 = (
-                d24 * (1.0 + torch.tanh(self.transient_skip_film(t_flat)))
-                + self.transient_skip_proj(t_flat)
-            ) * m_24
+            film_proj_w = torch.cat(
+                (self.transient_skip_film.weight, self.transient_skip_proj.weight),
+                dim=0,
+            ).to(dtype=d24.dtype)
+            t_film, t_proj = nn_func.linear(t_flat, film_proj_w).chunk(2, dim=-1)
+            d24 = (d24 * (1.0 + torch.tanh(t_film)) + t_proj) * m_24
         d24 = self.dec24_film(d24, joint_cond, mask=m_24)
         common.mark_dynamic_dims(d24, (0, 1))
         common.mark_dynamic_dims(m_24, (0, 1))
@@ -692,7 +694,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         has_parent = inputs.get("has_parent")
         audio_nonzero: torch.Tensor | None = None
         if parent_probs is not None:
-            audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+            audio_nonzero = common.any_nonzero(audio, start_dim=2)
             hb = self._apply_parent_beat_conditioning(
                 hb,
                 parent_probs,

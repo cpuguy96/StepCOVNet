@@ -124,7 +124,7 @@ def _resolve_valid_masks(
         audio_nonzero.to(dtype=torch.bool)
         if audio_nonzero is not None
         else (
-            audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+            common.any_nonzero(audio, start_dim=2)
             if audio is not None
             else beat_mask_eff
         )
@@ -207,7 +207,7 @@ def apply_aux_heads(
             if audio_nonzero is not None:
                 trans_logits = trans_logits * audio_nonzero.to(dtype=torch.float32)
             elif audio is not None:
-                audio_nz = (audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0).to(
+                audio_nz = common.any_nonzero(audio, start_dim=2).to(
                     dtype=torch.float32
                 )
                 trans_logits = trans_logits * audio_nz

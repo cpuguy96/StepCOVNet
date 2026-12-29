@@ -235,7 +235,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
         global_h = self._add_song_progress(global_h, inputs, beat_mask)
         audio = inputs["audio"]
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio, start_dim=2)
         return {
             "global_h": global_h,
             "h_sub24": h_sub24,

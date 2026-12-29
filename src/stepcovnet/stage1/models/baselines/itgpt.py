@@ -43,6 +43,7 @@ from stepcovnet.stage1.models.baselines.transformer import (
     ItgptRmsNorm,
     _init_linear_or_conv,
 )
+from stepcovnet.stage1.models.families import common
 
 __all__ = [
     "ItgptBeatAuxHead",
@@ -450,7 +451,7 @@ class ItgptPlacementModel(nn.Module):
             global_h = global_h + self.song_progress_proj(
                 song_progress[:, :n_beats].to(global_h.dtype)
             )
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio, start_dim=2)
         return {
             "global_h": global_h,
             "audio_nonzero": audio_nonzero,

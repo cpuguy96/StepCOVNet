@@ -9,7 +9,7 @@ residual head.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -18,6 +18,7 @@ from torch.nn import functional as nn_func
 from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import constants
 from stepcovnet.stage1.models.baselines import transformer
+from stepcovnet.stage1.models.families import common
 
 _N_SUBDIV_GROUPS = 6
 _N_DENSITY_STATS = 4
@@ -117,20 +118,12 @@ class GlobalSongStyleRefiner(nn.Module):
         self.hidden_dim = resolved_hidden
 
         idx_groups = build_subdivision_index_groups(self.n_slots)
-        buffer_names = (
-            "_idx_quarter",
-            "_idx_8th",
-            "_idx_16th_off",
-            "_idx_24th",
-            "_idx_32nd",
-            "_idx_micro",
-        )
-        for buf_name, indices in zip(buffer_names, idx_groups, strict=True):
-            self.register_buffer(
-                buf_name,
-                torch.tensor(indices, dtype=torch.long),
-                persistent=False,
-            )
+        subdiv_mat = torch.zeros((self.n_slots, len(idx_groups)), dtype=torch.float32)
+        for col, indices in enumerate(idx_groups):
+            if indices:
+                subdiv_mat[list(indices), col] = 1.0 / float(len(indices))
+        self.register_buffer("_subdiv_weights", subdiv_mat, persistent=False)
+        self._compiled_forward: Any = None
 
         local_in_dim = self.d_model + self.n_slots + _LOCAL_EXTRA_DIMS
         song_in_dim = _N_SUBDIV_GROUPS + _N_DENSITY_STATS + self.d_model
@@ -170,7 +163,7 @@ class GlobalSongStyleRefiner(nn.Module):
             pc.init_xavier_uniform(mod)
 
     def _compute_subdivision_probs(self, p_valid: torch.Tensor) -> torch.Tensor:
-        """Compute per-beat mean probability across the 6 subdivision groups.
+        """Compute per-beat mean probability across the 6 subdivision groups in one GEMM.
 
         Args:
             p_valid: Masked Pass-1 slot probabilities ``(B, T, 48)``.
@@ -179,38 +172,17 @@ class GlobalSongStyleRefiner(nn.Module):
             Float32 tensor of shape ``(B, T, 6)`` ordered as
             ``[quarter, 8th, 16th_off, 24th, 32nd, micro]``.
         """
-        idx_bufs = (
-            cast(torch.Tensor, self._idx_quarter),
-            cast(torch.Tensor, self._idx_8th),
-            cast(torch.Tensor, self._idx_16th_off),
-            cast(torch.Tensor, self._idx_24th),
-            cast(torch.Tensor, self._idx_32nd),
-            cast(torch.Tensor, self._idx_micro),
-        )
-        return torch.stack(
-            [p_valid.index_select(-1, idx).mean(dim=-1) for idx in idx_bufs],
-            dim=-1,
-        )
+        weights = cast(torch.Tensor, self._subdiv_weights).to(dtype=p_valid.dtype)
+        return torch.matmul(p_valid, weights)
 
-    def forward(
+    def _forward_impl(
         self,
         h_beats: torch.Tensor,
         draft_logits: torch.Tensor,
         beat_mask: torch.Tensor,
         audio_nonzero: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Refine Pass-1 draft logits using whole-song style conditioning.
-
-        Args:
-            h_beats: Beat-level encoder representations ``(B, T, d_model)``.
-            draft_logits: Pass-1 48-slot logits ``(B, T, 48)``.
-            beat_mask: Valid-beat mask ``(B, T)``.
-            audio_nonzero: Non-silent beat mask ``(B, T)``.
-
-        Returns:
-            Tuple ``(final_logits, draft_logits)`` in float32, each of shape
-            ``(B, T, 48)``.
-        """
+        """Compile-friendly inner forward path."""
         dev_type = (
             h_beats.device.type
             if h_beats.device.type in ("cuda", "cpu", "tpu", "xla")
@@ -287,12 +259,45 @@ class GlobalSongStyleRefiner(nn.Module):
             x = self.in_proj(local_in) * valid_3d
             x = (x * (1.0 + torch.tanh(gamma)) + beta) * valid_3d
 
-            c1 = self.conv1(x.transpose(1, 2)).transpose(1, 2) * valid_3d
+            c1 = common.dilated_conv1d_last_channel(self.conv1, x) * valid_3d
             x = (x + nn_func.gelu(self.norm1(c1))) * valid_3d
 
-            c2 = self.conv2(x.transpose(1, 2)).transpose(1, 2) * valid_3d
+            c2 = common.dilated_conv1d_last_channel(self.conv2, x) * valid_3d
             x = (x + nn_func.gelu(self.norm2(c2))) * valid_3d
 
             head_out = self.head_out(x) * valid_3d
             final_logits = draft_fp32 + self.scale * torch.tanh(head_out) * valid_3d
             return final_logits, draft_fp32
+
+    def forward(
+        self,
+        h_beats: torch.Tensor,
+        draft_logits: torch.Tensor,
+        beat_mask: torch.Tensor,
+        audio_nonzero: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Refine Pass-1 draft logits using whole-song style conditioning.
+
+        Args:
+            h_beats: Beat-level encoder representations ``(B, T, d_model)``.
+            draft_logits: Pass-1 48-slot logits ``(B, T, 48)``.
+            beat_mask: Valid-beat mask ``(B, T)``.
+            audio_nonzero: Non-silent beat mask ``(B, T)``.
+
+        Returns:
+            Tuple ``(final_logits, draft_logits)`` in float32, each of shape
+            ``(B, T, 48)``.
+        """
+        if (
+            self._compiled_forward is not None
+            and not torch.compiler.is_compiling()
+            and int(draft_logits.shape[1]) > 0
+        ):
+            common.mark_dynamic_dims(h_beats, (0, 1))
+            common.mark_dynamic_dims(draft_logits, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(audio_nonzero, (0, 1))
+            return self._compiled_forward(
+                h_beats, draft_logits, beat_mask, audio_nonzero
+            )
+        return self._forward_impl(h_beats, draft_logits, beat_mask, audio_nonzero)

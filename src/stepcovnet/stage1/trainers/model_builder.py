@@ -603,6 +603,13 @@ def compile_placement_blocks(model: nn.Module) -> None:
             and getattr(he_any, "_compiled_forward_all", None) is None
         ):
             he_any._compiled_forward_all = torch.compile(hold_all_impl, dynamic=None)
+    for head_name in ("cascade_head", "global_style_refiner"):
+        head_mod = getattr(model, head_name, None)
+        if isinstance(head_mod, nn.Module):
+            h_any: Any = head_mod
+            h_impl = getattr(h_any, "_forward_impl", None)
+            if callable(h_impl) and getattr(h_any, "_compiled_forward", None) is None:
+                h_any._compiled_forward = torch.compile(h_impl, dynamic=None)
     use_ctx = bool(getattr(model, "use_audio_context", False))
     use_nov = bool(getattr(model, "use_acoustic_novelty", False))
     if (

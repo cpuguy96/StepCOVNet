@@ -22,11 +22,15 @@ OCTAVE_MODE_IDENTITY = 0
 OCTAVE_MODE_DOUBLE = 1
 
 
+_DOUBLE_CHUNK_SRC_BEATS = 64
+
+
 def _halve_beat_frames(
     row: torch.Tensor,
     n_half: int,
     *,
     impulse_indices: tuple[int, ...] = (),
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Merge ``2 * n_half`` beats of ``(T, F, ...)`` into ``n_half`` beats.
 
@@ -37,11 +41,16 @@ def _halve_beat_frames(
         row: Single-sample beat-frame tensor of shape ``(T, F, ...)``.
         n_half: Number of output half-time beats (``<= T // 2``).
         impulse_indices: Last-axis channel indices that receive max-pooling.
+        out: Optional preallocated output tensor matching ``row`` (zeroed in-place).
 
     Returns:
         Zero-padded tensor with the same shape and dtype as ``row``.
     """
-    out = torch.zeros_like(row)
+    if out is None:
+        out_t = torch.zeros_like(row)
+    else:
+        out.zero_()
+        out_t = out
     f_per_beat = int(row.shape[1])
     src = row[: 2 * n_half]
     # Flatten 2 adjacent beats -> (n_half, F, 2, *rest)
@@ -55,8 +64,8 @@ def _halve_beat_frames(
         valid_imp = imp_idx[(imp_idx >= 0) & (imp_idx < int(row.shape[-1]))]
         if int(valid_imp.numel()) > 0:
             merged[:, :, valid_imp] = paired[:, :, :, valid_imp].amax(dim=2)
-    out[:n_half] = merged
-    return out
+    out_t[:n_half] = merged
+    return out_t
 
 
 def _double_beat_frames(
@@ -64,10 +73,13 @@ def _double_beat_frames(
     n_src: int,
     *,
     impulse_indices: tuple[int, ...] = (),
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Split ``n_src`` beats of ``(T, F, ...)`` into ``2 * n_src`` beats.
 
-    Sustained channels linearly upsample ``n_src * F -> 2 * n_src * F``;
+    Sustained channels linearly upsample ``n_src * F -> 2 * n_src * F`` in
+    bounded beat chunks (with 1-beat overlap so ``align_corners=False`` is
+    exact across chunk boundaries without allocating a full-row float32 copy);
     impulse channels place each peak on its exact even slot ``2 * s`` so
     transients stay crisp without smearing onto neighboring frames.
 
@@ -75,35 +87,51 @@ def _double_beat_frames(
         row: Single-sample beat-frame tensor of shape ``(T, F, ...)``.
         n_src: Number of source beats to double (``2 * n_src <= T``).
         impulse_indices: Last-axis channel indices placed cleanly on even frames.
+        out: Optional preallocated output tensor matching ``row`` (zeroed in-place).
 
     Returns:
         Zero-padded tensor with the same shape and dtype as ``row``.
     """
-    out = torch.zeros_like(row)
-    n_out = 2 * n_src
+    if out is None:
+        out_t = torch.zeros_like(row)
+    else:
+        out.zero_()
+        out_t = out
     f_per_beat = int(row.shape[1])
     orig_rest = row.shape[2:]
-    src_flat = row[:n_src].reshape(n_src * f_per_beat, -1)
-    # Linearly upsample (1, C, L) -> (1, C, 2*L)
-    up_t = (
-        nn_func.interpolate(
-            src_flat.to(dtype=torch.float32).transpose(0, 1).unsqueeze(0),
-            size=n_out * f_per_beat,
-            mode="linear",
-            align_corners=False,
-        )
-        .squeeze(0)
-        .transpose(0, 1)
-        .to(dtype=row.dtype)
-    )
+    valid_imp: torch.Tensor | None = None
     if impulse_indices and row.ndim == 3:
         imp_idx = torch.tensor(impulse_indices, device=row.device, dtype=torch.long)
-        valid_imp = imp_idx[(imp_idx >= 0) & (imp_idx < int(row.shape[-1]))]
-        if int(valid_imp.numel()) > 0:
+        cand = imp_idx[(imp_idx >= 0) & (imp_idx < int(row.shape[-1]))]
+        if int(cand.numel()) > 0:
+            valid_imp = cand
+    for a in range(0, n_src, _DOUBLE_CHUNK_SRC_BEATS):
+        b = min(n_src, a + _DOUBLE_CHUNK_SRC_BEATS)
+        lo = max(0, a - 1)
+        hi = min(n_src, b + 1)
+        c_src = hi - lo
+        src_flat = row[lo:hi].reshape(c_src * f_per_beat, -1)
+        up_full = (
+            nn_func.interpolate(
+                src_flat.to(dtype=torch.float32).transpose(0, 1).unsqueeze(0),
+                size=2 * c_src * f_per_beat,
+                mode="linear",
+                align_corners=False,
+            )
+            .squeeze(0)
+            .transpose(0, 1)
+            .to(dtype=row.dtype)
+        )
+        i0 = 2 * (a - lo) * f_per_beat
+        i1 = 2 * (b - lo) * f_per_beat
+        up_t = up_full[i0:i1]
+        if valid_imp is not None:
+            src_interior = row[a:b].reshape((b - a) * f_per_beat, -1)
+            up_t = up_t.clone()
             up_t[:, valid_imp] = 0
-            up_t[0::2, valid_imp] = src_flat[:, valid_imp]
-    out[:n_out] = up_t.reshape(n_out, f_per_beat, *orig_rest)
-    return out
+            up_t[0::2, valid_imp] = src_interior[:, valid_imp]
+        out_t[2 * a : 2 * b] = up_t.reshape(2 * (b - a), f_per_beat, *orig_rest)
+    return out_t
 
 
 def _halve_slots_row(row: torch.Tensor, n_half: int, *, noisy_or: bool) -> torch.Tensor:
@@ -345,6 +373,7 @@ def apply_tempo_octave_aug(
     training: bool = True,
     modes: Sequence[int] | None = None,
     generator: torch.Generator | None = None,
+    valid_beat_counts: Sequence[int] | None = None,
 ) -> tuple[
     dict[str, torch.Tensor],
     torch.Tensor,
@@ -447,7 +476,11 @@ def apply_tempo_octave_aug(
                 subslot_offsets,
                 hold_dur_targets,
             )
-        valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+        valid_counts = (
+            list(valid_beat_counts)
+            if valid_beat_counts is not None and len(valid_beat_counts) == batch_size
+            else (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+        )
     else:
         u_vals = torch.rand(
             (batch_size, 2),
@@ -468,7 +501,11 @@ def apply_tempo_octave_aug(
                 subslot_offsets,
                 hold_dur_targets,
             )
-        valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+        valid_counts = (
+            list(valid_beat_counts)
+            if valid_beat_counts is not None and len(valid_beat_counts) == batch_size
+            else (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+        )
         if bpm_tensor is None:
             bpm_cpu = None
             bpm_scalar_vals = None
@@ -522,7 +559,16 @@ def apply_tempo_octave_aug(
             hold_dur_targets,
         )
 
-    out_inputs = {k: v.clone() for k, v in inputs.items()}
+    out_inputs: dict[str, torch.Tensor] = {}
+    for k, v in inputs.items():
+        if k in ("audio", "transient", "beat_act"):
+            out_t = torch.empty_like(v)
+            for b_idx, mode in enumerate(chosen_modes):
+                if mode == OCTAVE_MODE_IDENTITY:
+                    out_t[b_idx].copy_(v[b_idx])
+            out_inputs[k] = out_t
+        else:
+            out_inputs[k] = v.clone()
     out_slots = slots.clone()
     out_mask = mask.clone()
     out_hold = hold_slots.clone() if hold_slots is not None else None
@@ -545,13 +591,19 @@ def apply_tempo_octave_aug(
         if mode == OCTAVE_MODE_HALF:
             n_new = n_val // 2
             if n_new <= 0:
+                for k_copy in ("audio", "transient", "beat_act"):
+                    if k_copy in out_inputs:
+                        out_inputs[k_copy][b_idx].copy_(inputs[k_copy][b_idx])
                 continue
-            out_inputs["audio"][b_idx] = _halve_beat_frames(
-                inputs["audio"][b_idx], n_new
+            _halve_beat_frames(
+                inputs["audio"][b_idx], n_new, out=out_inputs["audio"][b_idx]
             )
             if "transient" in out_inputs:
-                out_inputs["transient"][b_idx] = _halve_beat_frames(
-                    inputs["transient"][b_idx], n_new, impulse_indices=tr_imp
+                _halve_beat_frames(
+                    inputs["transient"][b_idx],
+                    n_new,
+                    impulse_indices=tr_imp,
+                    out=out_inputs["transient"][b_idx],
                 )
             if "beat_act" in out_inputs:
                 ba_ch = (
@@ -559,8 +611,11 @@ def apply_tempo_octave_aug(
                     if inputs["beat_act"].ndim == 4
                     else ()
                 )
-                out_inputs["beat_act"][b_idx] = _halve_beat_frames(
-                    inputs["beat_act"][b_idx], n_new, impulse_indices=ba_ch
+                _halve_beat_frames(
+                    inputs["beat_act"][b_idx],
+                    n_new,
+                    impulse_indices=ba_ch,
+                    out=out_inputs["beat_act"][b_idx],
                 )
             if "song_progress" in out_inputs:
                 out_inputs["song_progress"][b_idx] = _halve_progress_row(
@@ -620,13 +675,19 @@ def apply_tempo_octave_aug(
             n_src = min(n_val, max_t // 2)
             n_new = 2 * n_src
             if n_src <= 0:
+                for k_copy in ("audio", "transient", "beat_act"):
+                    if k_copy in out_inputs:
+                        out_inputs[k_copy][b_idx].copy_(inputs[k_copy][b_idx])
                 continue
-            out_inputs["audio"][b_idx] = _double_beat_frames(
-                inputs["audio"][b_idx], n_src
+            _double_beat_frames(
+                inputs["audio"][b_idx], n_src, out=out_inputs["audio"][b_idx]
             )
             if "transient" in out_inputs:
-                out_inputs["transient"][b_idx] = _double_beat_frames(
-                    inputs["transient"][b_idx], n_src, impulse_indices=tr_imp
+                _double_beat_frames(
+                    inputs["transient"][b_idx],
+                    n_src,
+                    impulse_indices=tr_imp,
+                    out=out_inputs["transient"][b_idx],
                 )
             if "beat_act" in out_inputs:
                 ba_ch = (
@@ -634,8 +695,11 @@ def apply_tempo_octave_aug(
                     if inputs["beat_act"].ndim == 4
                     else ()
                 )
-                out_inputs["beat_act"][b_idx] = _double_beat_frames(
-                    inputs["beat_act"][b_idx], n_src, impulse_indices=ba_ch
+                _double_beat_frames(
+                    inputs["beat_act"][b_idx],
+                    n_src,
+                    impulse_indices=ba_ch,
+                    out=out_inputs["beat_act"][b_idx],
                 )
             if "song_progress" in out_inputs:
                 out_inputs["song_progress"][b_idx] = _double_progress_row(

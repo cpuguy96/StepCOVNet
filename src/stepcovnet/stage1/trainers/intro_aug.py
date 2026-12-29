@@ -9,6 +9,7 @@ import torch
 
 from stepcovnet.slot48 import spectral48
 from stepcovnet.stage1 import audio_context
+from stepcovnet.stage1.models.families import common
 
 __all__ = [
     "DEFAULT_AUDIBLE_INTRO_MAX_BEATS",
@@ -78,6 +79,7 @@ def apply_intro_crop_aug(
     training: bool = True,
     crop_shifts: Sequence[int] | None = None,
     generator: torch.Generator | None = None,
+    valid_beat_counts: Sequence[int] | None = None,
 ) -> tuple[
     dict[str, torch.Tensor],
     torch.Tensor,
@@ -161,7 +163,11 @@ def apply_intro_crop_aug(
             hold_dur_targets,
         )
 
-    valid_counts = (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+    valid_counts = (
+        list(valid_beat_counts)
+        if valid_beat_counts is not None and len(valid_beat_counts) == batch_size
+        else (mask > 0.5).sum(dim=1).detach().cpu().tolist()
+    )
     shifts: list[int] = []
     if crop_shifts is not None:
         if len(crop_shifts) != batch_size:
@@ -337,8 +343,7 @@ def compute_audible_intro_beat_weights(
         audible = beat_rms > rms_thresh
     else:
         audio = inputs["audio"]
-        reduce_dims = tuple(range(2, audio.ndim))
-        audible = audio[:, :n_beats].abs().amax(dim=reduce_dims) > 0.0
+        audible = common.any_nonzero(audio[:, :n_beats], start_dim=2)
 
     downweight_mask = in_intro & audible
     ones = torch.ones_like(mask, dtype=torch.float32)

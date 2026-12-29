@@ -196,7 +196,7 @@ class TransientSubBeatEncoder(nn.Module):
         batch_size, n_beats, n_frames, _ = t_sub.shape
         n_rows = batch_size * n_beats
         m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = t_sub.abs().amax(dim=(-2, -1)) > 0.0
+        t_nz = common.any_nonzero(t_sub, start_dim=2)
         active_b = m_b & t_nz
         m_sub = (
             common.expand_beat_mask(m_b, 1).reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
@@ -229,7 +229,7 @@ class TransientSubBeatEncoder(nn.Module):
         if int(transient.shape[2]) != constants.N_SLOTS:
             return fused, t_feat24, None
         m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
+        t_nz = common.any_nonzero(transient, start_dim=2)
         active_b = m_b & t_nz
         t_feat48 = self._encode_dws_conv(
             transient,
@@ -295,7 +295,7 @@ class TransientSubBeatEncoder(nn.Module):
     ) -> torch.Tensor:
         batch_size, n_beats, _, _ = transient_feat48.shape
         m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = transient_feat48.abs().amax(dim=(-2, -1)) > 0.0
+        t_nz = common.any_nonzero(transient_feat48, start_dim=2)
         active_b = m_b & t_nz
         active_48 = common.expand_beat_mask(active_b, constants.N_SLOTS).reshape(
             batch_size, n_beats, constants.N_SLOTS, 1
@@ -319,8 +319,11 @@ class TransientSubBeatEncoder(nn.Module):
         else:
             raise ValueError(f"Expected h_sub frames 24 or 48, got {in_frames}")
         t48 = transient_feat48.to(dtype=h_sub24.dtype) * active_48_dtype
-        gamma48 = torch.tanh(self.slot48_film_proj(t48))
-        res48 = self.slot48_res_proj(t48)
+        s48_w = torch.cat(
+            (self.slot48_film_proj.weight, self.slot48_res_proj.weight), dim=0
+        ).to(dtype=h_sub24.dtype)
+        gamma48_raw, res48 = nn_func.linear(t48, s48_w).chunk(2, dim=-1)
+        gamma48 = torch.tanh(gamma48_raw)
         mod48 = nn_func.gelu((h_up48 * gamma48 + res48) * active_48_dtype)
         mod48 = mod48 * active_48_dtype
         delta = common.fp32_linear(mod48, self.slot48_logit_head).squeeze(-1)
@@ -517,7 +520,7 @@ class SubBeatSkipHead(nn.Module):
             and transient_feat48 is not None
         ):
             t48 = transient_feat48.to(dtype=hidden.dtype)
-            active_48_b = (t48.abs().amax(dim=(-2, -1)) > 0.0) & beat_mask.to(
+            active_48_b = common.any_nonzero(t48, start_dim=2) & beat_mask.to(
                 dtype=torch.bool
             )
             active_48 = common.expand_beat_mask(active_48_b, constants.N_SLOTS).reshape(
@@ -532,10 +535,11 @@ class SubBeatSkipHead(nn.Module):
                 )
                 .reshape(batch_size, n_beats, constants.N_SLOTS, self.d_skip)
             )
-            delta_h48 = (
-                hidden_48 * torch.tanh(self.transient_film(t48_masked))
-                + self.transient_proj(t48_masked)
-            ) * active_48_dtype
+            t48_w = torch.cat(
+                (self.transient_film.weight, self.transient_proj.weight), dim=0
+            ).to(dtype=hidden.dtype)
+            t48_film, t48_proj = nn_func.linear(t48_masked, t48_w).chunk(2, dim=-1)
+            delta_h48 = (hidden_48 * torch.tanh(t48_film) + t48_proj) * active_48_dtype
             delta_pair = delta_h48.reshape(
                 batch_size, n_beats, n_frames, self.slots_per_frame, self.d_skip
             )

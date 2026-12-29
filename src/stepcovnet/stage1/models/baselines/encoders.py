@@ -790,7 +790,17 @@ class ItgptHoldEventHead(nn.Module):
             m_beat = beat_mask.to(dtype=feat.dtype).unsqueeze(-1)
             feat = feat * m_beat
         if self.temporal_conv is not None and self.temporal_norm is not None:
-            conv_out = self.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
+            conv_in = feat
+            k = int(self.temporal_conv.kernel_size[0])
+            pad = int(self.temporal_conv.padding[0])
+            seq_len = int(conv_in.shape[1])
+            xp = nn_func.pad(conv_in, (0, 0, pad, pad))
+            w = self.temporal_conv.weight.squeeze(1).to(dtype=conv_in.dtype)
+            conv_out = xp[:, :seq_len] * w[:, 0]
+            for idx in range(1, k):
+                conv_out = conv_out + xp[:, idx : idx + seq_len] * w[:, idx]
+            if self.temporal_conv.bias is not None:
+                conv_out = conv_out + self.temporal_conv.bias.to(dtype=conv_in.dtype)
             if m_beat is not None:
                 conv_out = conv_out * m_beat
             feat = feat + nn_func.gelu(self.temporal_norm(conv_out))

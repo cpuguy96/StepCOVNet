@@ -105,8 +105,10 @@ def compute_batch_loss(
     subslot_offsets: torch.Tensor | None = None,
     hold_dur_targets: torch.Tensor | None = None,
     training: bool = True,
+    valid_beat_counts: list[int] | tuple[int, ...] | None = None,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
+    mask_before_intro = mask
     if training and flags.intro_crop_prob > 0.0:
         (
             inputs,
@@ -130,6 +132,7 @@ def compute_batch_loss(
             max_beats=flags.intro_crop_max_beats,
             difficulty_is_density=flags.difficulty_is_density,
             training=True,
+            valid_beat_counts=valid_beat_counts,
         )
         if not is_tpu:
             for key in (
@@ -174,6 +177,9 @@ def compute_batch_loss(
             double_max_bpm=flags.tempo_octave_double_max_bpm,
             difficulty_is_density=flags.difficulty_is_density,
             training=True,
+            valid_beat_counts=(
+                valid_beat_counts if mask is mask_before_intro else None
+            ),
         )
         if not is_tpu:
             for key in (
@@ -655,6 +661,11 @@ def run_train_epoch(
                 subslot_offsets=subslot_offsets,
                 hold_dur_targets=hold_dur_targets,
                 training=raw_model.training,
+                valid_beat_counts=(
+                    list(precomputed_real_counts)
+                    if precomputed_real_counts is not None
+                    else None
+                ),
             )
 
             loss_det = loss.detach().float()

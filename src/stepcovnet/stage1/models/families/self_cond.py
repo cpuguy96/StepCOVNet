@@ -10,6 +10,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.stage1 import audio_context, constants
+from stepcovnet.stage1.models.families import common
 
 PHRASE_BLOCK_LENGTHS: tuple[int, int, int] = (4, 8, 16)
 PHRASE_REPEAT_SIM_THRESHOLD: float = 0.85
@@ -236,7 +237,7 @@ def build_self_cond_draft_probs(
     if audio_nonzero is None:
         audio_req = inputs["audio"]
         beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio_req)
-        audio_nonzero = audio_req.abs().amax(dim=tuple(range(2, audio_req.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio_req, start_dim=2)
     else:
         raw_bm = inputs.get("beat_mask")
         beat_mask = (
@@ -379,7 +380,7 @@ def apply_draft_conditioning(
         return global_h
     if audio_nonzero is None:
         assert audio is not None
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        audio_nonzero = common.any_nonzero(audio, start_dim=2)
     m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
     active_mask = (
         (beat_mask.to(dtype=torch.bool) & audio_nonzero)

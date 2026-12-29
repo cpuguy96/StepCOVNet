@@ -9,7 +9,7 @@ raw ``meter`` or difficulty-tier inputs.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -18,6 +18,7 @@ from torch.nn import functional as nn_func
 from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import constants, global_style
 from stepcovnet.stage1.models.baselines import transformer
+from stepcovnet.stage1.models.families import common
 
 CASCADE_SCALAR_COND_DIM = 5
 _N_SUBDIV_GROUPS = 6
@@ -31,6 +32,19 @@ _SOFT_JITTER_SPAN = 0.34
 _MUSICAL_NOISE_SLOTS: tuple[int, ...] = tuple(
     sorted(set(constants.INDICES_16TH) | set(constants.INDICES_24TH))
 )
+_MUSICAL_MASK_CACHE: dict[torch.device, torch.Tensor] = {}
+
+
+def _get_musical_noise_mask(device: torch.device) -> torch.Tensor:
+    """Return cached ``(1, 1, 48)`` bool mask for 16th/24th FP-noise slots."""
+    cached = _MUSICAL_MASK_CACHE.get(device)
+    if cached is not None:
+        return cached
+    mask = torch.zeros((1, 1, constants.N_SLOTS), dtype=torch.bool, device=device)
+    mask[0, 0, list(_MUSICAL_NOISE_SLOTS)] = True
+    if not torch.compiler.is_compiling():
+        _MUSICAL_MASK_CACHE[device] = mask
+    return mask
 
 
 def _encode_pack_invariant_scalars(
@@ -78,15 +92,24 @@ def _resolve_has_parent_gate(
     return has_parent.float().reshape(batch_size, 1, 1).clamp(0.0, 1.0)
 
 
+def _build_subdivision_weight_matrix(
+    idx_groups: tuple[tuple[int, ...], ...],
+    n_slots: int,
+) -> torch.Tensor:
+    """Build ``(n_slots, 6)`` float32 mean-pooling weight matrix for subdivision probs."""
+    mat = torch.zeros((n_slots, len(idx_groups)), dtype=torch.float32)
+    for col, indices in enumerate(idx_groups):
+        if indices:
+            mat[list(indices), col] = 1.0 / float(len(indices))
+    return mat
+
+
 def _compute_subdivision_probs(
     p_valid: torch.Tensor,
-    idx_bufs: tuple[torch.Tensor, ...],
+    subdiv_weights: torch.Tensor,
 ) -> torch.Tensor:
-    """Compute per-beat mean probability across the 6 subdivision groups."""
-    return torch.stack(
-        [p_valid.index_select(-1, idx).mean(dim=-1) for idx in idx_bufs],
-        dim=-1,
-    )
+    """Compute per-beat mean probability across the 6 subdivision groups in one GEMM."""
+    return torch.matmul(p_valid, subdiv_weights.to(dtype=p_valid.dtype))
 
 
 class HierarchicalSubsetCascadeHead(nn.Module):
@@ -144,23 +167,12 @@ class HierarchicalSubsetCascadeHead(nn.Module):
         self.kernel_size = int(kernel_size)
 
         idx_groups = global_style.build_subdivision_index_groups(self.n_slots)
-        for buf_name, indices in zip(
-            (
-                "_idx_quarter",
-                "_idx_8th",
-                "_idx_16th_off",
-                "_idx_24th",
-                "_idx_32nd",
-                "_idx_micro",
-            ),
-            idx_groups,
-            strict=True,
-        ):
-            self.register_buffer(
-                buf_name,
-                torch.tensor(indices, dtype=torch.long),
-                persistent=False,
-            )
+        self.register_buffer(
+            "_subdiv_weights",
+            _build_subdivision_weight_matrix(idx_groups, self.n_slots),
+            persistent=False,
+        )
+        self._compiled_forward: Any = None
 
         beat_cond_in_dim = (
             self.n_slots + _PARENT_SUMMARY_EXTRA_DIMS + CASCADE_SCALAR_COND_DIM
@@ -220,15 +232,8 @@ class HierarchicalSubsetCascadeHead(nn.Module):
         ):
             pc.init_xavier_uniform(mod)
 
-    def _subdiv_buffers(self) -> tuple[torch.Tensor, ...]:
-        return (
-            cast(torch.Tensor, self._idx_quarter),
-            cast(torch.Tensor, self._idx_8th),
-            cast(torch.Tensor, self._idx_16th_off),
-            cast(torch.Tensor, self._idx_24th),
-            cast(torch.Tensor, self._idx_32nd),
-            cast(torch.Tensor, self._idx_micro),
-        )
+    def _subdiv_weights_buf(self) -> torch.Tensor:
+        return cast(torch.Tensor, self._subdiv_weights)
 
     def project_parent_beat(
         self,
@@ -257,7 +262,9 @@ class HierarchicalSubsetCascadeHead(nn.Module):
         )
         gate_3d = valid_f.unsqueeze(-1) * has_par_3d
         p_par = parent_probs.float().clamp(0.0, 1.0) * gate_3d
-        par_subdiv = _compute_subdivision_probs(p_par, self._subdiv_buffers()) * gate_3d
+        par_subdiv = (
+            _compute_subdivision_probs(p_par, self._subdiv_weights_buf()) * gate_3d
+        )
         par_sum = p_par.sum(dim=-1, keepdim=True) * gate_3d
         par_max = p_par.amax(dim=-1, keepdim=True) * gate_3d
         if parent_density is None:
@@ -269,6 +276,94 @@ class HierarchicalSubsetCascadeHead(nn.Module):
         cond_bcast = cond_5.unsqueeze(1).expand(batch_size, n_beats, -1) * gate_3d
         feat = torch.cat([p_par, par_subdiv, par_sum, par_max, cond_bcast], dim=-1)
         return self.parent_beat_proj(feat) * gate_3d
+
+    def _forward_impl(
+        self,
+        base_logits: torch.Tensor,
+        h_beats: torch.Tensor,
+        parent_probs: torch.Tensor,
+        child_density: torch.Tensor,
+        parent_density: torch.Tensor | None,
+        bpm: torch.Tensor,
+        beat_mask: torch.Tensor,
+        audio_nonzero: torch.Tensor,
+        has_parent: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compile-friendly inner forward path with guaranteed non-None ``parent_probs``."""
+        dev_type = (
+            h_beats.device.type
+            if h_beats.device.type in ("cuda", "cpu", "tpu", "xla")
+            else "cpu"
+        )
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            base_fp32 = base_logits.float()
+            batch_size, n_beats, _ = base_fp32.shape
+            if n_beats == 0:
+                zeros = torch.zeros_like(base_fp32)
+                return base_fp32, zeros, zeros
+
+            valid_f = (
+                beat_mask.to(dtype=torch.bool) & audio_nonzero.to(dtype=torch.bool)
+            ).to(dtype=torch.float32)
+            has_par_3d = _resolve_has_parent_gate(
+                has_parent, batch_size=batch_size, device=base_fp32.device
+            )
+            gate_3d = valid_f.unsqueeze(-1) * has_par_3d
+
+            p_par = parent_probs.float().clamp(0.0, 1.0) * gate_3d
+            p_base = torch.sigmoid(base_fp32) * gate_3d
+            h_fp32 = h_beats.float() * gate_3d
+
+            par_subdiv = (
+                _compute_subdivision_probs(p_par, self._subdiv_weights_buf()) * gate_3d
+            )
+            par_beat_dens = p_par.sum(dim=-1) * valid_f
+            par_beat_max = p_par.amax(dim=-1) * valid_f
+            denom = valid_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+            emp_par_dens = par_beat_dens.sum(dim=1, keepdim=True) / denom
+            par_dens_eff = (
+                emp_par_dens
+                if parent_density is None
+                else parent_density.float().reshape(batch_size, 1)
+            )
+            par_contrast = (par_beat_dens - emp_par_dens) * valid_f
+
+            cond_5 = _encode_pack_invariant_scalars(child_density, par_dens_eff, bpm)
+            cond_h = nn_func.gelu(self.cond_mlp_in(cond_5))
+            gamma, beta = self.cond_mlp_out(cond_h).unsqueeze(1).chunk(2, dim=-1)
+
+            local_in = (
+                torch.cat(
+                    [
+                        h_fp32,
+                        p_par,
+                        p_base,
+                        par_subdiv,
+                        par_beat_dens.unsqueeze(-1),
+                        par_beat_max.unsqueeze(-1),
+                        par_contrast.unsqueeze(-1),
+                    ],
+                    dim=-1,
+                )
+                * gate_3d
+            )
+            x = self.in_proj(local_in) * gate_3d
+            x = (x * (1.0 + torch.tanh(gamma)) + beta) * gate_3d
+
+            c1 = common.dilated_conv1d_last_channel(self.conv1, x) * gate_3d
+            x = (x + nn_func.gelu(self.norm1(c1))) * gate_3d
+
+            c2 = common.dilated_conv1d_last_channel(self.conv2, x) * gate_3d
+            x = (x + nn_func.gelu(self.norm2(c2))) * gate_3d
+
+            c4 = common.dilated_conv1d_last_channel(self.conv4, x) * gate_3d
+            x = (x + nn_func.gelu(self.norm4(c4))) * gate_3d
+
+            keep_delta = self.keep_head(x) * gate_3d
+            add_delta = self.add_head(x) * gate_3d
+            cascade_delta = p_par * keep_delta + (1.0 - p_par) * add_delta
+            final_logits = base_fp32 + gate_3d * cascade_delta
+            return final_logits, keep_delta, add_delta
 
     def forward(
         self,
@@ -304,81 +399,38 @@ class HierarchicalSubsetCascadeHead(nn.Module):
         """
         if parent_probs is None:
             return base_logits.float(), None, None
-
-        dev_type = (
-            h_beats.device.type
-            if h_beats.device.type in ("cuda", "cpu", "tpu", "xla")
-            else "cpu"
+        if (
+            self._compiled_forward is not None
+            and not torch.compiler.is_compiling()
+            and int(base_logits.shape[1]) > 0
+        ):
+            common.mark_dynamic_dims(base_logits, (0, 1))
+            common.mark_dynamic_dims(h_beats, (0, 1))
+            common.mark_dynamic_dims(parent_probs, (0, 1))
+            common.mark_dynamic_dims(beat_mask, (0, 1))
+            common.mark_dynamic_dims(audio_nonzero, (0, 1))
+            return self._compiled_forward(
+                base_logits,
+                h_beats,
+                parent_probs,
+                child_density,
+                parent_density,
+                bpm,
+                beat_mask,
+                audio_nonzero,
+                has_parent,
+            )
+        return self._forward_impl(
+            base_logits,
+            h_beats,
+            parent_probs,
+            child_density,
+            parent_density,
+            bpm,
+            beat_mask,
+            audio_nonzero,
+            has_parent,
         )
-        with torch.amp.autocast(device_type=dev_type, enabled=False):
-            base_fp32 = base_logits.float()
-            batch_size, n_beats, _ = base_fp32.shape
-            if n_beats == 0:
-                zeros = torch.zeros_like(base_fp32)
-                return base_fp32, zeros, zeros
-
-            valid_f = (
-                beat_mask.to(dtype=torch.bool) & audio_nonzero.to(dtype=torch.bool)
-            ).to(dtype=torch.float32)
-            has_par_3d = _resolve_has_parent_gate(
-                has_parent, batch_size=batch_size, device=base_fp32.device
-            )
-            gate_3d = valid_f.unsqueeze(-1) * has_par_3d
-
-            p_par = parent_probs.float().clamp(0.0, 1.0) * gate_3d
-            p_base = torch.sigmoid(base_fp32) * gate_3d
-            h_fp32 = h_beats.float() * gate_3d
-
-            par_subdiv = (
-                _compute_subdivision_probs(p_par, self._subdiv_buffers()) * gate_3d
-            )
-            par_beat_dens = p_par.sum(dim=-1) * valid_f
-            par_beat_max = p_par.amax(dim=-1) * valid_f
-            denom = valid_f.sum(dim=1, keepdim=True).clamp_min(1.0)
-            emp_par_dens = par_beat_dens.sum(dim=1, keepdim=True) / denom
-            par_dens_eff = (
-                emp_par_dens
-                if parent_density is None
-                else parent_density.float().reshape(batch_size, 1)
-            )
-            par_contrast = (par_beat_dens - emp_par_dens) * valid_f
-
-            cond_5 = _encode_pack_invariant_scalars(child_density, par_dens_eff, bpm)
-            cond_h = nn_func.gelu(self.cond_mlp_in(cond_5))
-            gamma, beta = self.cond_mlp_out(cond_h).unsqueeze(1).chunk(2, dim=-1)
-
-            local_in = (
-                torch.cat(
-                    [
-                        h_fp32,
-                        p_par,
-                        p_base,
-                        par_subdiv,
-                        par_beat_dens.unsqueeze(-1),
-                        par_beat_max.unsqueeze(-1),
-                        par_contrast.unsqueeze(-1),
-                    ],
-                    dim=-1,
-                )
-                * gate_3d
-            )
-            x = self.in_proj(local_in) * gate_3d
-            x = (x * (1.0 + torch.tanh(gamma)) + beta) * gate_3d
-
-            c1 = self.conv1(x.transpose(1, 2)).transpose(1, 2) * gate_3d
-            x = (x + nn_func.gelu(self.norm1(c1))) * gate_3d
-
-            c2 = self.conv2(x.transpose(1, 2)).transpose(1, 2) * gate_3d
-            x = (x + nn_func.gelu(self.norm2(c2))) * gate_3d
-
-            c4 = self.conv4(x.transpose(1, 2)).transpose(1, 2) * gate_3d
-            x = (x + nn_func.gelu(self.norm4(c4))) * gate_3d
-
-            keep_delta = self.keep_head(x) * gate_3d
-            add_delta = self.add_head(x) * gate_3d
-            cascade_delta = p_par * keep_delta + (1.0 - p_par) * add_delta
-            final_logits = base_fp32 + gate_3d * cascade_delta
-            return final_logits, keep_delta, add_delta
 
 
 def _rand_uniform_like(
@@ -476,10 +528,7 @@ def corrupt_parent_probs_for_training(
         p_noisy = torch.where(kept_pos & do_soft, soft_val, p_noisy)
 
     if fp_p > 0.0:
-        musical_mask = torch.zeros(
-            (1, 1, constants.N_SLOTS), dtype=torch.bool, device=dev
-        )
-        musical_mask[0, 0, list(_MUSICAL_NOISE_SLOTS)] = True
+        musical_mask = _get_musical_noise_mask(dev)
         add_fp = (
             (~is_pos) & musical_mask & (_rand_uniform_like(p_clean, generator) < fp_p)
         )

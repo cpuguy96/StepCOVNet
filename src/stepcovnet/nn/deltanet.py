@@ -521,8 +521,21 @@ class ChunkedGatedDeltaNet(nn.Module):
             )
         q = self._l2_norm(q_raw.float())
         k = self._l2_norm(k_raw.float())
-        log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)
-        beta = torch.sigmoid(self.b_proj(x).float()).transpose(1, 2)
+        if isinstance(self.a_proj, nn.Linear) and isinstance(self.b_proj, nn.Linear):
+            ab_w = torch.cat((self.a_proj.weight, self.b_proj.weight), dim=0).to(
+                x.dtype
+            )
+            ab_b = (
+                torch.cat((self.a_proj.bias, self.b_proj.bias), dim=0).to(x.dtype)
+                if self.a_proj.bias is not None and self.b_proj.bias is not None
+                else None
+            )
+            a_raw, b_raw = nn_func.linear(x, ab_w, ab_b).chunk(2, dim=-1)
+            log_a = nn_func.logsigmoid(a_raw.float()).transpose(1, 2)
+            beta = torch.sigmoid(b_raw.float()).transpose(1, 2)
+        else:
+            log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)
+            beta = torch.sigmoid(self.b_proj(x).float()).transpose(1, 2)
         if valid_mask is not None:
             vm3 = valid_mask.to(torch.bool).view(b, 1, seq_len)
             vm4 = vm3.unsqueeze(-1)
@@ -780,6 +793,6 @@ def bidirectional_gated_deltanet_forward(
         eye_dh=cast(torch.Tensor, dn_fwd._eye_dh),
     )
     o_f, o_b = o_all.split(dn_fwd.n_heads, dim=1)
-    y_fwd = dn_fwd._finish_output(o_f.contiguous(), x)
-    y_bwd = torch.flip(dn_bwd._finish_output(o_b.contiguous(), bwd_in), dims=[1])
+    y_fwd = dn_fwd._finish_output(o_f, x)
+    y_bwd = torch.flip(dn_bwd._finish_output(o_b, bwd_in), dims=[1])
     return y_fwd, y_bwd
