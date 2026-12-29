@@ -610,13 +610,20 @@ class TorchBackendManagerTest(unittest.TestCase):
                     # Post-upgrade stale .venv (older stamp_id prefix) must trigger fresh overlay rebuild.
                     stamp.write_text("1.9.0_py3.13_old_old_auto\n", encoding="ascii")
                     observed_cmds.clear()
-                    snap_upg = mgr.start("cuda")
+                    overlay_finishes: list[dict[str, object]] = []
+                    snap_upg = mgr.start(
+                        "offline_cuda", on_finish=overlay_finishes.append
+                    )
                     q_upg = mgr.subscribe(snap_upg["op_id"])
                     assert q_upg is not None
                     upg_evs = []
                     while (ev := q_upg.get(timeout=5.0)) is not None:
                         upg_evs.append(ev)
                     self.assertEqual(upg_evs[-1]["status"], "done")
+                    self.assertTrue(upg_evs[-1]["restart_required"])
+                    self.assertIn("restart StepCOVNet", upg_evs[-1]["message"])
+                    self.assertEqual(len(overlay_finishes), 1)
+                    self.assertEqual(overlay_finishes[0]["status"], "done")
                     self.assertEqual(len(observed_cmds), 4)
                     self.assertEqual(
                         stamp.read_text(encoding="ascii").strip(),

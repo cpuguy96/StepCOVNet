@@ -812,6 +812,13 @@ export default function DesktopApp() {
       pushToast("Pick a song first", "warning");
       return;
     }
+    if (effectiveRunMode === "online" && track.duration_sec > 360) {
+      pushToast(
+        "Online mode supports tracks up to 6 minutes. Switch to Offline mode for longer tracks.",
+        "warning",
+      );
+      return;
+    }
     const payload = {
       audio_path: track.audio_path,
       output_dir: outputDir.trim(),
@@ -821,8 +828,12 @@ export default function DesktopApp() {
       settings: { ...prefs.settings, run_mode: effectiveRunMode, bpm: bpmOverride },
     };
     if (effectiveRunMode === "online") {
+      const reqToken =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       pendingOnlineJobRef.current = payload;
-      setOnlineVerifyReqId(`v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      setOnlineVerifyReqId(reqToken);
       return;
     }
     await launchGenerationRequest(payload);
@@ -858,8 +869,12 @@ export default function DesktopApp() {
         settings: { ...prefs.settings, run_mode: effectiveRunMode, bpm: bpmOverride },
       };
       if (effectiveRunMode === "online") {
+        const reqToken =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         pendingOnlineJobRef.current = payload;
-        setOnlineVerifyReqId(`v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+        setOnlineVerifyReqId(reqToken);
         return;
       }
       await launchGenerationRequest(payload);
@@ -1138,16 +1153,23 @@ export default function DesktopApp() {
     [pushToast, refreshModels],
   );
 
-  // Resume pending preset download automatically after Windows Offline Engine relaunch
+  // Resume pending preset download automatically after Windows/AppImage Offline Engine relaunch,
+  // or clear stale pending_offline_preset if setup was cancelled and engine is still absent.
   useEffect(() => {
     const pendingPreset = prefs.pending_offline_preset;
     if (
       !pendingPreset ||
       pendingAutoDownloadStartedRef.current ||
       models === null ||
-      models.hardware.probing ||
-      !offlineEngineInstalled
+      models.hardware.probing
     ) {
+      return;
+    }
+    if (!offlineEngineInstalled) {
+      pendingAutoDownloadStartedRef.current = true;
+      void savePrefs({ pending_offline_preset: "" })
+        .then(setPrefs)
+        .catch(() => {});
       return;
     }
     const presetObj = models.presets.find((p) => p.key === pendingPreset);
@@ -1202,7 +1224,7 @@ export default function DesktopApp() {
                 run_mode: "offline",
                 ...(downloadPreset ? { preset: downloadPreset } : {}),
               });
-              if (downloadPreset) {
+              if (downloadPreset && !ev.restart_required) {
                 void savePrefs({ pending_offline_preset: "" })
                   .then(setPrefs)
                   .catch(() => {});

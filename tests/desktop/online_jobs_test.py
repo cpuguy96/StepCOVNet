@@ -112,14 +112,17 @@ class OnlineJobsTest(unittest.TestCase):
             self.assertEqual(
                 online_jobs.resolve_cloud_api_url(), "https://custom.stepcov.net"
             )
+        self.assertEqual(
+            online_jobs.resolve_cloud_api_url(""),
+            online_jobs.DEFAULT_CLOUD_API_URL,
+        )
         for bad in (
             "http://example.com",
             "ftp://stepcov.net",
             "file:///etc/passwd",
-            "",
         ):
             with self.assertRaises(ValueError):
-                online_jobs.resolve_cloud_api_url(bad if bad else "http://evil.local")
+                online_jobs.resolve_cloud_api_url(bad)
 
     def test_execute_online_generation_end_to_end_folder_and_standalone(self) -> None:
         stub = _CloudStubState()
@@ -469,11 +472,13 @@ class OnlineJobsTest(unittest.TestCase):
 
             # Cancellation during poll wait.
             stub_c = _CloudStubState()
-            stub_c.poll_responses = [(200, {"status": "running", "stage": 1})]
+            stub_c.poll_responses = [(200, {"status": "running", "stage": True})]
             srv_c, url_c = _start_cloud_stub(stub_c)
+            cancel_timer = None
             try:
                 cancel_mid = threading.Event()
-                threading.Timer(0.05, cancel_mid.set).start()
+                cancel_timer = threading.Timer(0.05, cancel_mid.set)
+                cancel_timer.start()
                 with self.assertRaises(online_jobs.OnlineJobCancelledError):
                     online_jobs.execute_online_generation(
                         audio_path=str(audio),
@@ -488,26 +493,159 @@ class OnlineJobsTest(unittest.TestCase):
                         max_poll_attempts=2,
                     )
             finally:
+                if cancel_timer is not None:
+                    cancel_timer.cancel()
+                    cancel_timer.join(timeout=1.0)
                 srv_c.shutdown()
                 srv_c.server_close()
 
-            # Repeated URLError during polling fails with connection-lost error.
+            # HTTP 302 redirect is rejected cleanly without following redirects.
+            class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                    return
+
+                def do_POST(self) -> None:  # noqa: N802
+                    self.send_response(302)
+                    self.send_header("Location", "http://127.0.0.1:1/hijack")
+                    self.end_headers()
+
+            redir_srv = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), _RedirectHandler
+            )
+            threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
+                    online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(tmp_p),
+                        settings={"run_mode": "online"},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=str,
+                        turnstile_token="tok",
+                        cloud_api_url=f"http://127.0.0.1:{redir_srv.server_port}",
+                        poll_interval_sec=0.0,
+                    )
+            finally:
+                redir_srv.shutdown()
+                redir_srv.server_close()
+
+            # Oversized JSON response is rejected cleanly.
+            stub_big = _CloudStubState()
+            stub_big.create_body = {"job_id": "job_ok_1234", "pad": "x" * 200}
+            srv_big, url_big = _start_cloud_stub(stub_big)
+            try:
+                with (
+                    mock.patch.object(online_jobs, "ONLINE_MAX_RESPONSE_BYTES", 32),
+                    self.assertRaisesRegex(RuntimeError, "maximum allowed size"),
+                ):
+                    online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(tmp_p),
+                        settings={"run_mode": "online"},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=str,
+                        turnstile_token="tok",
+                        cloud_api_url=url_big,
+                        poll_interval_sec=0.0,
+                    )
+            finally:
+                srv_big.shutdown()
+                srv_big.server_close()
+
+            # Oversized artwork b64 is ignored safely; pre-existing symlink is rejected;
+            # atomic write cleans up temp file if os.replace fails.
+            stub_art = _CloudStubState()
+            stub_art.poll_responses = [
+                (200, {"status": "running", "stage": True}),
+                (
+                    200,
+                    {
+                        "status": "completed",
+                        "sm_text": _SAMPLE_SM,
+                        "banner_b64": "A" * 64,
+                    },
+                ),
+            ]
+            srv_art, url_art = _start_cloud_stub(stub_art)
+            try:
+                with mock.patch.object(online_jobs, "ONLINE_MAX_ART_B64_CHARS", 16):
+                    art_chart = online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(tmp_p / "art_cap"),
+                        settings={"run_mode": "online"},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=str,
+                        turnstile_token="tok",
+                        cloud_api_url=url_art,
+                        poll_interval_sec=0.0,
+                    )
+                self.assertEqual(art_chart["banner_url"], "")
+
+                sym_out = tmp_p / "sym_out"
+                sym_dir = sym_out / "ok"
+                sym_dir.mkdir(parents=True)
+                (sym_dir / "ok.wav").symlink_to(audio)
+                stub_art.poll_calls = 1
+                with self.assertRaisesRegex(ValueError, "symlinked"):
+                    online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(sym_out),
+                        settings={"run_mode": "online"},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=str,
+                        turnstile_token="tok",
+                        cloud_api_url=url_art,
+                        poll_interval_sec=0.0,
+                    )
+
+                stub_art.poll_calls = 1
+                with (
+                    mock.patch.object(
+                        pathlib.Path,
+                        "replace",
+                        side_effect=OSError("disk full"),
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(OSError, "disk full"),
+                ):
+                    online_jobs.execute_online_generation(
+                        audio_path=str(audio),
+                        output_dir=str(tmp_p / "replace_fail"),
+                        settings={"run_mode": "online"},
+                        cancel_event=threading.Event(),
+                        on_stage=lambda *_: None,
+                        register_media=str,
+                        turnstile_token="tok",
+                        cloud_api_url=url_art,
+                        poll_interval_sec=0.0,
+                    )
+            finally:
+                srv_art.shutdown()
+                srv_art.server_close()
+
+            # Repeated TimeoutError / HTTPException during polling fails with connection-lost error.
             stub_net = _CloudStubState()
             srv_net, url_net = _start_cloud_stub(stub_net)
-            real_urlopen = online_jobs.urllib.request.urlopen
+            real_open = online_jobs.urllib.request.OpenerDirector.open
 
-            def _drop_on_poll(req: object, *args: object, **kwargs: object) -> object:
+            def _drop_on_poll(
+                self_op: object, req: object, *args: object, **kwargs: object
+            ) -> object:
                 if getattr(req, "get_method", lambda: "")() == "GET":
-                    raise online_jobs.urllib.error.URLError("connection dropped")
-                return real_urlopen(req, *args, **kwargs)  # type: ignore[arg-type]
+                    raise TimeoutError("read timed out")
+                return real_open(self_op, req, *args, **kwargs)  # type: ignore[arg-type]
 
             try:
                 with (
                     mock.patch.object(
-                        online_jobs.urllib.request,
-                        "urlopen",
-                        side_effect=_drop_on_poll,
+                        online_jobs.urllib.request.OpenerDirector,
+                        "open",
                         autospec=True,
+                        side_effect=_drop_on_poll,
                     ),
                     self.assertRaisesRegex(RuntimeError, "Lost connection"),
                 ):

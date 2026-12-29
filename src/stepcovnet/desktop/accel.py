@@ -303,11 +303,20 @@ class TorchBackendManager:
         self._close_window_getter = close_window_getter
         self._lock = threading.Lock()
         self._ops: dict[str, dict[str, typing.Any]] = {}
+        self._finish_cbs: dict[
+            str, collections.abc.Callable[[dict[str, typing.Any]], None]
+        ] = {}
         self._subscribers: dict[
             str, list[queue.Queue[dict[str, typing.Any] | None]]
         ] = {}
 
-    def start(self, backend: str) -> dict[str, typing.Any]:
+    def start(
+        self,
+        backend: str,
+        *,
+        on_finish: collections.abc.Callable[[dict[str, typing.Any]], None]
+        | None = None,
+    ) -> dict[str, typing.Any]:
         """Start switching the portable PyTorch runtime to ``"cuda"`` or ``"cpu"``.
 
         On Windows portable installs with ``app/first_run_setup.ps1``, spawns
@@ -417,6 +426,8 @@ class TorchBackendManager:
                 }
             self._ops[op_id] = snapshot
             self._subscribers[op_id] = []
+            if not use_windows_relaunch and on_finish is not None:
+                self._finish_cbs[op_id] = on_finish
 
         if use_windows_relaunch:
             try:
@@ -489,9 +500,12 @@ class TorchBackendManager:
             payload = dict(snap)
             subs = list(self._subscribers.get(op_id, []))
             self._subscribers[op_id] = []
+            finish_cb = self._finish_cbs.pop(op_id, None)
         for q in subs:
             q.put(payload)
             q.put(None)
+        if finish_cb is not None:
+            finish_cb(payload)
 
     def _launch_windows_updater(
         self,
@@ -572,6 +586,7 @@ class TorchBackendManager:
         bundled_py = resolve_bundled_python_bin()
         venv_dir = root / ".venv"
         venv_py = venv_dir / "bin" / "python"
+        used_overlay_venv = False
         try:
             if backend_label == "cpu" and bundled_py is not None:
                 # AppRun falls back to the bundled CPU runtime when the overlay
@@ -594,6 +609,7 @@ class TorchBackendManager:
                     _load_bundle_manifest(root).get("stamp_id", "")
                 ).strip(),
             ):
+                used_overlay_venv = True
                 # First-time CUDA opt-in or post-upgrade AppImage refresh: install a
                 # persistent Python under cache/uv_python so the overlay .venv never
                 # symlinks into an ephemeral /tmp/.mount_* AppImage path and always
@@ -669,13 +685,16 @@ class TorchBackendManager:
                 importlib.invalidate_caches()
             shutil.rmtree(root / "cache" / "uv_cache", ignore_errors=True)
             is_fresh_offline = backend_label.startswith("offline_")
+            needs_restart = (not is_fresh_offline) or used_overlay_venv
             self._finish_op(
                 op_id,
                 status="done",
                 progress=1.0,
-                restart_required=not is_fresh_offline,
+                restart_required=needs_restart,
                 message=(
-                    "Offline AI engine installed and ready."
+                    "Offline AI engine installed; restart StepCOVNet to apply."
+                    if is_fresh_offline and used_overlay_venv
+                    else "Offline AI engine installed and ready."
                     if is_fresh_offline
                     else "GPU acceleration installed; restart StepCOVNet to apply."
                     if backend_label == "cuda"

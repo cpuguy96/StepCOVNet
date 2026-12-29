@@ -1212,38 +1212,83 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             if path == "/api/models/acceleration":
                 raw_backend = str(body.get("backend") or "").strip().lower()
                 raw_dl_preset = str(body.get("download_preset") or "").strip().lower()
-                prev_pending = state.prefs.pending_offline_preset
-                prev_mode = state.prefs.settings.run_mode
-                prev_preset = state.prefs.settings.preset
-                if raw_backend.startswith("offline_") and raw_dl_preset in {
-                    "fast",
-                    "champion",
-                }:
-                    state.update_prefs(
-                        {
-                            "pending_offline_preset": raw_dl_preset,
-                            "settings": {
-                                "run_mode": "offline",
-                                "preset": raw_dl_preset,
-                            },
-                        }
-                    )
-                elif raw_backend.startswith("offline_"):
-                    state.update_prefs({"settings": {"run_mode": "offline"}})
-                try:
-                    snap = state.accel.start(raw_backend)
-                except Exception:
-                    if raw_backend.startswith("offline_"):
-                        state.update_prefs(
+                dl_preset = (
+                    raw_dl_preset if raw_dl_preset in {"fast", "champion"} else ""
+                )
+                with state.admission_lock():
+                    if (
+                        state.jobs.is_running()
+                        or state.queue.is_running()
+                        or state.downloads.is_running()
+                    ):
+                        self._send_json(
+                            409,
                             {
-                                "pending_offline_preset": prev_pending,
-                                "settings": {
-                                    "run_mode": prev_mode,
-                                    "preset": prev_preset,
-                                },
-                            }
+                                "error": (
+                                    "Wait for the active chart generation or download "
+                                    "to finish before updating the local AI engine."
+                                )
+                            },
                         )
+                        return True
+                    op_token = state.try_acquire_model_op("accel")
+                    if op_token is None:
+                        self._send_json(
+                            409,
+                            {
+                                "error": (
+                                    "Wait for the active model operation to finish "
+                                    "before updating the local AI engine."
+                                )
+                            },
+                        )
+                        return True
+
+                released = False
+
+                def _release_accel_op() -> None:
+                    nonlocal released
+                    if not released:
+                        released = True
+                        state.release_model_op(op_token)
+
+                def _on_accel_finish(final_snap: dict[str, typing.Any]) -> None:
+                    try:
+                        if final_snap.get(
+                            "status"
+                        ) == "done" and raw_backend.startswith("offline_"):
+                            patch_settings: dict[str, typing.Any] = {
+                                "run_mode": "offline"
+                            }
+                            if dl_preset:
+                                patch_settings["preset"] = dl_preset
+                            patch: dict[str, typing.Any] = {"settings": patch_settings}
+                            if dl_preset and bool(final_snap.get("restart_required")):
+                                patch["pending_offline_preset"] = dl_preset
+                            state.update_prefs(patch)
+                    finally:
+                        _release_accel_op()
+
+                try:
+                    snap = state.accel.start(raw_backend, on_finish=_on_accel_finish)
+                except Exception:
+                    _release_accel_op()
                     raise
+                if snap.get("relaunching"):
+                    if raw_backend.startswith("offline_"):
+                        relaunch_settings: dict[str, typing.Any] = {
+                            "run_mode": "offline"
+                        }
+                        relaunch_patch: dict[str, typing.Any] = {
+                            "settings": relaunch_settings
+                        }
+                        if dl_preset:
+                            relaunch_patch["pending_offline_preset"] = dl_preset
+                            relaunch_settings["preset"] = dl_preset
+                        state.update_prefs(relaunch_patch)
+                    _release_accel_op()
+                elif snap.get("status") != "running":
+                    _release_accel_op()
                 self._send_json(202, snap)
                 return True
             if path == "/api/models/import":

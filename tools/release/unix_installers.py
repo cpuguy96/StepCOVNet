@@ -214,16 +214,17 @@ if [[ -n "$TORCH_BACKEND" ]]; then
 else
     TORCH_BACKEND="online"
 fi
+OFFLINE_REQUESTED=0
 REINSTALL=0
 EXTRA_ARGS=()
 
 for arg in "$@"; do
     case "$arg" in
         --reinstall) REINSTALL=1 ;;
-        --online) TORCH_BACKEND="online"; EXPLICIT_BACKEND=1 ;;
-        --offline) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
-        --cpu) TORCH_BACKEND="cpu"; EXPLICIT_BACKEND=1 ;;
-        --gpu) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1 ;;
+        --online) TORCH_BACKEND="online"; EXPLICIT_BACKEND=1; OFFLINE_REQUESTED=0 ;;
+        --offline) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1; OFFLINE_REQUESTED=1 ;;
+        --cpu) TORCH_BACKEND="cpu"; EXPLICIT_BACKEND=1; OFFLINE_REQUESTED=0 ;;
+        --gpu) TORCH_BACKEND="auto"; EXPLICIT_BACKEND=1; OFFLINE_REQUESTED=0 ;;
         *) EXTRA_ARGS+=("$arg") ;;
     esac
 done
@@ -259,7 +260,9 @@ elif [[ "$CURRENT_STAMP" == "{stamp}_"* ]]; then
         OLD_BACKEND="$SAVED_BACKEND"
     fi
 fi
-if [[ "$EXPLICIT_BACKEND" -eq 0 && "$REINSTALL" -eq 0 && -n "$OLD_BACKEND" ]]; then
+if [[ "$OFFLINE_REQUESTED" -eq 1 && "$REINSTALL" -eq 0 && -n "$OLD_BACKEND" && "$OLD_BACKEND" != "online" ]]; then
+    TORCH_BACKEND="$OLD_BACKEND"
+elif [[ "$EXPLICIT_BACKEND" -eq 0 && "$REINSTALL" -eq 0 && -n "$OLD_BACKEND" ]]; then
     TORCH_BACKEND="$OLD_BACKEND"
 fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"

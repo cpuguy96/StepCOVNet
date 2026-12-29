@@ -1465,38 +1465,178 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(st4, 200)
         self.assertIsNone(hdr4.get("Cache-Control"))
 
-        # POST /api/models/acceleration persists download_preset and rolls back on failure.
+        # POST /api/models/acceleration guards busy state, commits prefs only on
+        # success/relaunch, and leaves prefs untouched on failure.
+        self.state.update_prefs(
+            {"pending_offline_preset": "", "settings": {"run_mode": "online"}}
+        )
+        with mock.patch.object(
+            self.state.jobs, "is_running", return_value=True, autospec=True
+        ):
+            st_busy, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu"},
+            )
+            self.assertEqual(st_busy, 409)
+
+        held_tok = self.state.try_acquire_model_op("import")
+        assert held_tok is not None
+        try:
+            st_mod_busy, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu"},
+            )
+            self.assertEqual(st_mod_busy, 409)
+        finally:
+            self.state.release_model_op(held_tok)
+
+        # Windows relaunch writes pending_offline_preset + offline mode after start() succeeds.
         with mock.patch.object(
             self.state.accel,
             "start",
             return_value={
-                "op_id": "op1",
+                "op_id": "op_win",
                 "backend": "offline_cpu",
-                "status": "running",
+                "status": "relaunching",
+                "relaunching": True,
             },
             autospec=True,
         ):
-            st_ok, _, raw_ok = _request(
+            st_win, _, raw_win = _request(
                 self.port,
                 "POST",
                 "/api/models/acceleration",
                 headers=self.tok_hdr,
                 body={"backend": "offline_cpu", "download_preset": "champion"},
             )
-            self.assertEqual(st_ok, 202)
-            self.assertEqual(json.loads(raw_ok)["op_id"], "op1")
+            self.assertEqual(st_win, 202)
+            self.assertEqual(json.loads(raw_win)["op_id"], "op_win")
             self.assertEqual(self.state.prefs.pending_offline_preset, "champion")
             self.assertEqual(self.state.prefs.settings.run_mode, "offline")
 
-            st_ok2, _, _ = _request(
+            st_win2, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "cuda"},
+            )
+            self.assertEqual(st_win2, 202)
+
+            st_win3, _, _ = _request(
                 self.port,
                 "POST",
                 "/api/models/acceleration",
                 headers=self.tok_hdr,
                 body={"backend": "offline_cuda"},
             )
-            self.assertEqual(st_ok2, 202)
+            self.assertEqual(st_win3, 202)
 
+        # POSIX async finish commits run_mode/preset only on status="done" and sets
+        # pending_offline_preset only when restart_required=True; error leaves prefs intact.
+        self.state.update_prefs(
+            {"pending_offline_preset": "", "settings": {"run_mode": "online"}}
+        )
+        captured_cb: list[object] = []
+
+        def _fake_posix_start(
+            backend: str, *, on_finish: object = None
+        ) -> dict[str, object]:
+            captured_cb.append(on_finish)
+            return {
+                "op_id": "op_posix",
+                "backend": backend,
+                "status": "running",
+                "relaunching": False,
+            }
+
+        with mock.patch.object(
+            self.state.accel, "start", side_effect=_fake_posix_start, autospec=True
+        ):
+            st_err_cb, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu", "download_preset": "fast"},
+            )
+            self.assertEqual(st_err_cb, 202)
+            cb_err = captured_cb.pop()
+            assert callable(cb_err)
+            cb_err({"status": "error", "restart_required": False})
+            self.assertEqual(self.state.prefs.settings.run_mode, "online")
+            self.assertEqual(self.state.prefs.pending_offline_preset, "")
+
+            st_done_cb, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu", "download_preset": "fast"},
+            )
+            self.assertEqual(st_done_cb, 202)
+            cb_done = captured_cb.pop()
+            assert callable(cb_done)
+            cb_done({"status": "done", "restart_required": False})
+            self.assertEqual(self.state.prefs.settings.run_mode, "offline")
+            self.assertEqual(self.state.prefs.pending_offline_preset, "")
+
+            st_restart_cb, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cuda", "download_preset": "champion"},
+            )
+            self.assertEqual(st_restart_cb, 202)
+            cb_restart = captured_cb.pop()
+            assert callable(cb_restart)
+            cb_restart({"status": "done", "restart_required": True})
+            self.assertEqual(self.state.prefs.pending_offline_preset, "champion")
+
+            st_no_preset_cb, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu"},
+            )
+            self.assertEqual(st_no_preset_cb, 202)
+            cb_np = captured_cb.pop()
+            assert callable(cb_np)
+            cb_np({"status": "done", "restart_required": False})
+
+            # Duplicate release call is idempotent.
+            cb_np({"status": "done", "restart_required": False})
+
+        # Immediate non-running, non-relaunching snapshot releases op_token cleanly.
+        with mock.patch.object(
+            self.state.accel,
+            "start",
+            return_value={
+                "op_id": "op_imm",
+                "backend": "cuda",
+                "status": "done",
+                "relaunching": False,
+            },
+            autospec=True,
+        ):
+            st_imm, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "cuda"},
+            )
+            self.assertEqual(st_imm, 202)
+
+        # Synchronous start() error releases op_token and leaves prefs untouched.
         with mock.patch.object(
             self.state.accel,
             "start",
@@ -1511,17 +1651,7 @@ class DesktopApiIntegrationTest(unittest.TestCase):
                 body={"backend": "offline_cpu", "download_preset": "fast"},
             )
             self.assertEqual(st_err, 400)
-            # Rolled back to previous pending_offline_preset ('champion').
             self.assertEqual(self.state.prefs.pending_offline_preset, "champion")
-
-            st_err2, _, _ = _request(
-                self.port,
-                "POST",
-                "/api/models/acceleration",
-                headers=self.tok_hdr,
-                body={"backend": "cuda"},
-            )
-            self.assertEqual(st_err2, 400)
 
 
 if __name__ == "__main__":

@@ -179,7 +179,7 @@ def read_pyproject_desktop_online_requirements(
 ) -> list[str]:
     """Read lightweight ``[desktop-online]`` requirements from ``pyproject.toml``.
 
-    Falls back to ``[desktop]`` shell entries if ``desktop-online`` is absent.
+    Falls back to ``[desktop]`` requirements if ``desktop-online`` is absent.
 
     Args:
         pyproject_path: Path to ``pyproject.toml``.
@@ -709,8 +709,12 @@ def build_portable_bundle(
         wheel_sha256 = compute_sha256(bundled_wheel)
         req_sha256 = compute_sha256(req_path)
         online_req_sha256 = compute_sha256(online_req_path)
+        combined_req_sha256 = hashlib.sha256(
+            f"{req_sha256}:{online_req_sha256}".encode("ascii")
+        ).hexdigest()
         stamp_id = (
-            f"{safe_version}_py{safe_py_ver}_{wheel_sha256[:12]}_{req_sha256[:12]}"
+            f"{safe_version}_py{safe_py_ver}_{wheel_sha256[:12]}_"
+            f"{combined_req_sha256[:12]}"
         )
 
         manifest: dict[str, Any] = {

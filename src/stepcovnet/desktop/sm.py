@@ -77,7 +77,7 @@ def probe_audio_info(audio_path: str | pathlib.Path) -> tuple[float, int, int, s
         info = _require_soundfile().info(str(path))
         fmt = str(info.format or ext).upper()
         return (float(info.duration), int(info.samplerate), int(info.channels), fmt)
-    except (OSError, RuntimeError, ValueError):
+    except (ImportError, OSError, RuntimeError, ValueError):
         pass
     if path.suffix.lower() == ".wav":
         try:

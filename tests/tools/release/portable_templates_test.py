@@ -191,6 +191,15 @@ class PortableTemplatesTest(unittest.TestCase):
         self.assertIn("$script:HasExistingRuntime", ps1.content)
         self.assertIn("Updating StepCOVNet", ps1.content)
         self.assertIn("$script:CurrentUpdateMode", ps1.content)
+        self.assertIn(
+            '($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq "online")',
+            ps1.content,
+        )
+        self.assertIn('$script:CurrentUpdateMode -eq "offline_upgrade"', ps1.content)
+        self.assertIn(
+            'elseif ($Offline) { if ($script:HasExistingRuntime -and ($script:OldBackend -ine "online")) { $script:OldBackend } else { "cpu" } }',
+            ps1.content,
+        )
         self.assertIn("Fast update failed (exit $rc)", ps1.content)
         self.assertIn("$script:ForceFullSetup = $true", ps1.content)
         self.assertIn(sha, ps1.content)

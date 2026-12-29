@@ -31,6 +31,14 @@ export function OnlineVerifyModal({
   const [interactive, setInteractive] = useState(false);
   const [slowWaiting, setSlowWaiting] = useState(false);
   const settledRef = useRef(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onTokenRef = useRef(onToken);
+  const onErrorRef = useRef(onError);
+  const onCancelRef = useRef(onCancel);
+
+  onTokenRef.current = onToken;
+  onErrorRef.current = onError;
+  onCancelRef.current = onCancel;
 
   const normalizedCloudUrl = useMemo(
     () => (cloudApiUrl || "https://stepcov.net").replace(/\/+$/, ""),
@@ -67,6 +75,8 @@ export function OnlineVerifyModal({
     const onMessage = (ev: MessageEvent) => {
       if (settledRef.current) return;
       if (ev.origin !== expectedOrigin) return;
+      const frameWin = iframeRef.current?.contentWindow;
+      if (frameWin && ev.source !== frameWin) return;
       const data = ev.data as {
         type?: string;
         requestId?: string;
@@ -84,10 +94,10 @@ export function OnlineVerifyModal({
         data.token.trim().length > 0
       ) {
         settledRef.current = true;
-        onToken(data.token.trim());
+        onTokenRef.current(data.token.trim());
       } else if (data.type === "stepcovnet:turnstile:error") {
         settledRef.current = true;
-        onError(
+        onErrorRef.current(
           data.message ||
             "Online verification failed. Check your connection and retry.",
         );
@@ -97,7 +107,7 @@ export function OnlineVerifyModal({
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         settledRef.current = true;
-        onCancel();
+        onCancelRef.current();
       }
     };
 
@@ -108,7 +118,7 @@ export function OnlineVerifyModal({
     const timeoutTimer = window.setTimeout(() => {
       if (!settledRef.current) {
         settledRef.current = true;
-        onError(
+        onErrorRef.current(
           "Online verification timed out. Check your internet connection or switch to Offline mode.",
         );
       }
@@ -122,7 +132,7 @@ export function OnlineVerifyModal({
       window.removeEventListener("message", onMessage);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, expectedOrigin, requestId, onToken, onError, onCancel]);
+  }, [open, expectedOrigin, requestId]);
 
   if (!open) return null;
 
@@ -157,6 +167,7 @@ export function OnlineVerifyModal({
         </div>
         <div className="p-2 bg-[#06080C]">
           <iframe
+            ref={iframeRef}
             title={IFRAME_TITLE}
             aria-label={IFRAME_TITLE}
             src={iframeSrc}

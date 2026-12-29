@@ -202,7 +202,7 @@ if (Test-Path -LiteralPath $script:StampFile) {{
 $script:HasExistingRuntime = (-not $Reinstall) -and (Test-Path -LiteralPath $script:VenvPy) -and (-not [string]::IsNullOrEmpty($script:OldBackend))
 $script:HasNvidiaGpu = (Test-Path -LiteralPath "$env:SystemRoot\\System32\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvml.dll") -or (Test-Path -LiteralPath "$env:SystemRoot\\Sysnative\\nvidia-smi.exe") -or ($null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue))
 $script:ExplicitBackend = $Cpu -or $Gpu -or $Offline -or $Online -or (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND))
-$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu -or $Offline) {{ "cpu" }} elseif ($Online) {{ "online" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} elseif ($script:HasExistingRuntime) {{ $script:OldBackend }} else {{ "online" }}
+$script:TorchBackend = if ($Gpu) {{ "auto" }} elseif ($Cpu) {{ "cpu" }} elseif ($Offline) {{ if ($script:HasExistingRuntime -and ($script:OldBackend -ine "online")) {{ $script:OldBackend }} else {{ "cpu" }} }} elseif ($Online) {{ "online" }} elseif (-not [string]::IsNullOrWhiteSpace($env:STEPCOVNET_TORCH_BACKEND)) {{ $env:STEPCOVNET_TORCH_BACKEND }} elseif ($script:HasExistingRuntime) {{ $script:OldBackend }} else {{ "online" }}
 $script:TorchOnlyMode = [bool]$TorchOnly
 $script:ForceFullSetup = [bool]$Reinstall
 $script:CurrentUpdateMode = "full"
@@ -663,7 +663,7 @@ function Begin-Setup([string]$backend) {{
         $script:Steps = @(
             @{{ Pill = 2; Pct = 45; Args = @("pip", "install", "--python", $script:VenvPy, "--reinstall-package", "torch", "--reinstall-package", "torchaudio", "--torch-backend", $script:TorchBackend, "-r", $script:ReqPath) }}
         )
-    }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldBackend -ieq "online") -and ($script:TorchBackend -ine "online")) {{
+    }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq "online") -and ($script:TorchBackend -ine "online")) {{
         $script:CurrentUpdateMode = "offline_upgrade"
         $form.Text = "Installing Offline Engine"
         $titleLabel.Text = "Installing Offline Engine"
@@ -776,7 +776,7 @@ $installBtn.Add_Click({{
     Begin-Setup $chosen
 }})
 $retryBtn.Add_Click({{
-    if ($script:CurrentUpdateMode -eq "deps") {{
+    if ($script:CurrentUpdateMode -eq "deps" -or $script:CurrentUpdateMode -eq "offline_upgrade") {{
         $script:DepsRetryCount++
         if ($script:DepsRetryCount -ge 2) {{
             $script:ForceFullSetup = $true
@@ -886,6 +886,7 @@ set "UV_CACHE_DIR=%APP_ROOT_NORM%\\cache\\uv_cache"
 
 set "TORCH_BACKEND=%STEPCOVNET_TORCH_BACKEND%"
 set "EXPLICIT_BACKEND=0"
+set "OFFLINE_REQUESTED=0"
 if not "%TORCH_BACKEND%"=="" set "EXPLICIT_BACKEND=1"
 if "%TORCH_BACKEND%"=="" set "TORCH_BACKEND=online"
 set "FORCE_REINSTALL=0"
@@ -897,24 +898,28 @@ if "%~1"=="" goto args_done
 if /I "%~1"=="--online" (
     set "TORCH_BACKEND=online"
     set "EXPLICIT_BACKEND=1"
+    set "OFFLINE_REQUESTED=0"
     shift
     goto parse_args
 )
 if /I "%~1"=="--offline" (
     set "TORCH_BACKEND=cpu"
     set "EXPLICIT_BACKEND=1"
+    set "OFFLINE_REQUESTED=1"
     shift
     goto parse_args
 )
 if /I "%~1"=="--cpu" (
     set "TORCH_BACKEND=cpu"
     set "EXPLICIT_BACKEND=1"
+    set "OFFLINE_REQUESTED=0"
     shift
     goto parse_args
 )
 if /I "%~1"=="--gpu" (
     set "TORCH_BACKEND=auto"
     set "EXPLICIT_BACKEND=1"
+    set "OFFLINE_REQUESTED=0"
     shift
     goto parse_args
 )
@@ -981,6 +986,7 @@ if /I not "%OLD_PY:~0,2%"=="py" (
     set "OLD_BACKEND="
     goto backend_resolved
 )
+if "%OFFLINE_REQUESTED%"=="1" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" if /I not "%OLD_BACKEND%"=="online" set "TORCH_BACKEND=%OLD_BACKEND%"
 if "%EXPLICIT_BACKEND%"=="0" if "%FORCE_REINSTALL%"=="0" if not "%OLD_BACKEND%"=="" set "TORCH_BACKEND=%OLD_BACKEND%"
 :backend_resolved
 set "EXPECTED_STAMP={stamp}_%TORCH_BACKEND%"
@@ -1317,6 +1323,7 @@ export UV_CACHE_DIR="$APP_ROOT/cache/uv_cache"
 
 TORCH_BACKEND="${{STEPCOVNET_TORCH_BACKEND:-}}"
 EXPLICIT_BACKEND=0
+OFFLINE_REQUESTED=0
 if [[ -n "$TORCH_BACKEND" ]]; then
     EXPLICIT_BACKEND=1
 else
@@ -1330,21 +1337,25 @@ while [[ $# -gt 0 ]]; do
         --online)
             TORCH_BACKEND="online"
             EXPLICIT_BACKEND=1
+            OFFLINE_REQUESTED=0
             shift
             ;;
         --offline)
             TORCH_BACKEND="{offline_default_backend}"
             EXPLICIT_BACKEND=1
+            OFFLINE_REQUESTED=1
             shift
             ;;
         --cpu)
             TORCH_BACKEND="cpu"
             EXPLICIT_BACKEND=1
+            OFFLINE_REQUESTED=0
             shift
             ;;
         --gpu)
             TORCH_BACKEND="auto"
             EXPLICIT_BACKEND=1
+            OFFLINE_REQUESTED=0
             shift
             ;;
         --reinstall)
@@ -1394,7 +1405,9 @@ elif [[ "$CURRENT_STAMP" == "{stamp}_"* ]]; then
         OLD_BACKEND="$SAVED_BACKEND"
     fi
 fi
-if [[ "$EXPLICIT_BACKEND" == "0" && "$FORCE_REINSTALL" == "0" && -n "$OLD_BACKEND" ]]; then
+if [[ "$OFFLINE_REQUESTED" == "1" && "$FORCE_REINSTALL" == "0" && -n "$OLD_BACKEND" && "$OLD_BACKEND" != "online" ]]; then
+    TORCH_BACKEND="$OLD_BACKEND"
+elif [[ "$EXPLICIT_BACKEND" == "0" && "$FORCE_REINSTALL" == "0" && -n "$OLD_BACKEND" ]]; then
     TORCH_BACKEND="$OLD_BACKEND"
 fi
 EXPECTED_STAMP="{stamp}_${{TORCH_BACKEND}}"

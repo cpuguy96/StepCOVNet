@@ -80,6 +80,25 @@ class DesktopSmHelpersTest(unittest.TestCase):
             self.assertAlmostEqual(fallback[0], 0.5, places=2)
             self.assertEqual(fallback[1:], (8000, 1, "WAV"))
 
+            # Thin desktop-online installs omit soundfile entirely: probe_audio_info
+            # must catch ModuleNotFoundError and fall back cleanly without crashing.
+            saved_sf = desktop_sm.__dict__.pop("soundfile", None)
+            try:
+                with mock.patch.object(
+                    desktop_sm.importlib,
+                    "import_module",
+                    side_effect=ModuleNotFoundError("No module named 'soundfile'"),
+                    autospec=True,
+                ):
+                    online_wav = desktop_sm.probe_audio_info(wav_p)
+                    online_mp3 = desktop_sm.probe_audio_info(bad_mp3)
+            finally:
+                if saved_sf is not None:
+                    desktop_sm.__dict__["soundfile"] = saved_sf
+            self.assertAlmostEqual(online_wav[0], 0.5, places=2)
+            self.assertEqual(online_wav[1:], (8000, 1, "WAV"))
+            self.assertEqual(online_mp3, (0.0, 0, 0, "MP3"))
+
     def test_read_and_upsert_sm_tag(self) -> None:
         self.assertEqual(desktop_sm.read_sm_tag(_SAMPLE_SM, "title"), "Test Track")
         self.assertEqual(desktop_sm.read_sm_tag(_SAMPLE_SM, "missing"), "")

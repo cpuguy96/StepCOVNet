@@ -180,6 +180,29 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
       env,
     );
     expect(badTs.status).toBe(403);
+
+    const disabledRes = await handleDesktopJobCreate(
+      new Request("https://stepcov.net/api/desktop/jobs", {
+        method: "POST",
+        headers: { "CF-Connecting-IP": "198.51.100.24" },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+      makeEnv({ UPLOAD_ENABLED: "false" }),
+    );
+    expect(disabledRes.status).toBe(503);
+
+    const wrongMethod = await handleDesktopJobCreate(
+      new Request("https://stepcov.net/api/desktop/jobs", { method: "DELETE" }),
+      env,
+    );
+    expect(wrongMethod.status).toBe(405);
+
+    const badJobId = await handleDesktopJobPoll(
+      new Request("https://stepcov.net/api/desktop/jobs/..bad!"),
+      env,
+      "..bad!",
+    );
+    expect(badJobId.status).toBe(400);
   });
 
   it("serves /desktop-verify with loopback frame-ancestors CSP and strips X-Frame-Options", async () => {

@@ -13,12 +13,13 @@ import base64
 import binascii
 import collections.abc
 import datetime
+import http.client
 import json
 import mimetypes
 import os
 import pathlib
 import re
-import shutil
+import tempfile
 import threading
 import typing
 import urllib.error
@@ -38,6 +39,9 @@ ONLINE_MAX_POLL_ATTEMPTS: int = 90
 ONLINE_MAX_TRANSIENT_POLL_ERRORS: int = 3
 _POST_TIMEOUT_SEC: float = 45.0
 _POLL_TIMEOUT_SEC: float = 20.0
+ONLINE_MAX_RESPONSE_BYTES: int = 32 * 1024 * 1024
+_MAX_ERROR_BYTES: int = 64 * 1024
+ONLINE_MAX_ART_B64_CHARS: int = (8 * 1024 * 1024 // 3) * 4
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 _SAFE_IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
@@ -107,7 +111,7 @@ def _read_http_error_message(exc: urllib.error.HTTPError) -> str:
     """Extract a human-readable error message from a JSON or text HTTP error."""
     detail = ""
     try:
-        raw = exc.read()
+        raw = exc.read(_MAX_ERROR_BYTES)
         parsed = json.loads(raw.decode("utf-8", errors="replace"))
         if isinstance(parsed, dict):
             detail = str(parsed.get("error") or parsed.get("detail") or "").strip()
@@ -135,10 +139,54 @@ def _read_http_error_message(exc: urllib.error.HTTPError) -> str:
 def _decode_optional_b64(raw: typing.Any) -> bytes | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
+    stripped = raw.strip()
+    if len(stripped) > ONLINE_MAX_ART_B64_CHARS:
+        return None
     try:
-        return base64.b64decode(raw.strip(), validate=True)
+        return base64.b64decode(stripped, validate=True)
     except (binascii.Error, ValueError):
         return None
+
+
+def _atomic_write_bytes_no_symlink(dest: pathlib.Path, data: bytes) -> None:
+    """Atomically write ``data`` to ``dest``, rejecting pre-existing symlinks."""
+    if dest.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlinked file: {dest.name}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=str(dest.parent),
+    )
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        tmp_path.replace(dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject HTTP 3xx redirects to prevent scheme downgrade or host hijacking."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: typing.Any,
+        code: int,
+        msg: str,
+        headers: typing.Any,
+        newurl: str,
+    ) -> None:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Unexpected redirect from online generation service.",
+            headers,
+            fp,
+        )
 
 
 def _safe_jacket_filename(raw_name: typing.Any) -> str:
@@ -181,9 +229,14 @@ def _http_json(
     *,
     timeout: float,
 ) -> dict[str, typing.Any]:
-    """Execute ``req`` and decode a JSON dictionary response."""
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        raw = resp.read()
+    """Execute ``req`` without following redirects and decode a bounded JSON object."""
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+        raw = resp.read(ONLINE_MAX_RESPONSE_BYTES + 1)
+    if len(raw) > ONLINE_MAX_RESPONSE_BYTES:
+        raise RuntimeError(
+            "Online generation response exceeded the maximum allowed size."
+        )
     try:
         payload = json.loads(raw.decode("utf-8"))
     except ValueError as exc:
@@ -251,15 +304,6 @@ def execute_online_generation(
     if not src_audio.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
-    size_bytes = int(src_audio.stat().st_size)
-    if size_bytes <= 0:
-        raise ValueError("Selected audio file is empty.")
-    if size_bytes > ONLINE_MAX_AUDIO_BYTES:
-        raise ValueError(
-            "Audio file exceeds the 25 MB online limit. "
-            "Switch to Offline mode to generate larger tracks locally."
-        )
-
     clean_token = str(turnstile_token or "").strip()
     if not clean_token:
         raise ValueError(
@@ -276,9 +320,17 @@ def execute_online_generation(
     resolved_artist = (artist or "").strip()
     resolved_subtitle = (subtitle or "").strip()
 
-    on_stage("audio", 0.08, "Uploading audio to cloud GPU", None)
-    audio_bytes = src_audio.read_bytes()
+    with src_audio.open("rb") as fh:
+        audio_bytes = fh.read(ONLINE_MAX_AUDIO_BYTES + 1)
+    if not audio_bytes:
+        raise ValueError("Selected audio file is empty.")
+    if len(audio_bytes) > ONLINE_MAX_AUDIO_BYTES:
+        raise ValueError(
+            "Audio file exceeds the 25 MB online limit. "
+            "Switch to Offline mode to generate larger tracks locally."
+        )
     _check_cancel()
+    on_stage("audio", 0.08, "Uploading audio to cloud GPU", None)
 
     create_req = urllib.request.Request(
         f"{base_url}/api/desktop/jobs",
@@ -297,7 +349,12 @@ def execute_online_generation(
         created = _http_json(create_req, timeout=_POST_TIMEOUT_SEC)
     except urllib.error.HTTPError as exc:
         raise RuntimeError(_read_http_error_message(exc)) from exc
-    except urllib.error.URLError as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+        OSError,
+    ) as exc:
         raise RuntimeError(
             "Could not reach stepcov.net. Check your internet connection or "
             "switch to Offline mode."
@@ -335,7 +392,12 @@ def execute_online_generation(
                     raise RuntimeError(_read_http_error_message(exc)) from exc
                 continue
             raise RuntimeError(_read_http_error_message(exc)) from exc
-        except urllib.error.URLError as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            http.client.HTTPException,
+            OSError,
+        ) as exc:
             transient_errors += 1
             if transient_errors >= ONLINE_MAX_TRANSIENT_POLL_ERRORS:
                 raise RuntimeError(
@@ -354,7 +416,11 @@ def execute_online_generation(
             raise RuntimeError(err_msg)
 
         raw_stage = status_payload.get("stage")
-        stage_num = raw_stage if isinstance(raw_stage, int) else 0
+        stage_num = (
+            raw_stage
+            if isinstance(raw_stage, int) and not isinstance(raw_stage, bool)
+            else 0
+        )
         stage_id, stage_prog, stage_msg = _MODAL_STAGE_MAP.get(
             stage_num, ("beats", 0.25, "Running on cloud GPU")
         )
@@ -417,8 +483,8 @@ def execute_online_generation(
         song_dir = base_dir / safe_stem
         song_dir.mkdir(parents=True, exist_ok=True)
         staged_audio = song_dir / src_audio.name
-        if staged_audio.resolve() != src_audio.resolve():
-            shutil.copy2(src_audio, staged_audio)
+        if staged_audio.is_symlink() or staged_audio.resolve() != src_audio.resolve():
+            _atomic_write_bytes_no_symlink(staged_audio, audio_bytes)
         served_audio_path = str(staged_audio.resolve())
 
         banner_name = ""
@@ -426,7 +492,7 @@ def execute_online_generation(
         if banner_bytes:
             banner_name = "banner.png"
             banner_path = song_dir / banner_name
-            banner_path.write_bytes(banner_bytes)
+            _atomic_write_bytes_no_symlink(banner_path, banner_bytes)
             banner_url = register_media(banner_path)
 
         bg_name = ""
@@ -434,7 +500,7 @@ def execute_online_generation(
         if bg_bytes:
             bg_name = "background.png"
             bg_path = song_dir / bg_name
-            bg_path.write_bytes(bg_bytes)
+            _atomic_write_bytes_no_symlink(bg_path, bg_bytes)
             bg_url = register_media(bg_path)
 
         jacket_name = ""
@@ -442,7 +508,7 @@ def execute_online_generation(
         if jacket_bytes:
             jacket_name = _safe_jacket_filename(completed.get("jacket_filename"))
             jacket_path = song_dir / jacket_name
-            jacket_path.write_bytes(jacket_bytes)
+            _atomic_write_bytes_no_symlink(jacket_path, jacket_bytes)
             cover_url = register_media(jacket_path)
 
         sm_text = _rewrite_sm_header_tags(
