@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-08](journal/2026-12-29/JRN-20261229-08.md) | 2026-12-29 17:12:00 | steering | Enforce holistic 4-edge ergonomics, both-direction playfield symmetry, concise sentence-case verbs, unified Results stepper parity, and pre-presentation sweep gate |
 | [JRN-20261229-07](journal/2026-12-29/JRN-20261229-07.md) | 2026-12-29 16:34:00 | steering | Enforce unified cross-platform UI design system, clean Pause-to-Options separation, direct-tap lanes, zero-shift rails, and player-focused copy |
 | [JRN-20261229-06](journal/2026-12-29/JRN-20261229-06.md) | 2026-12-29 16:05:00 | steering | Dual-stage WSL2 and Windows browser upload sandboxes before escalating protected-origin blocks |
 | [JRN-20261229-05](journal/2026-12-29/JRN-20261229-05.md) | 2026-12-29 15:29:00 | steering | Detect superseded git commits in offline push-state probe, fix dashboard stale-file precedence, and ban dismissing recurring false-positive alarms |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261227-13](journal/2026-12-27/JRN-20261227-13.md) | 2026-12-27 23:59:00 | steering | Overhaul all 7 publication figures (F1–F7) with print palette restraint, inline schematics, and unmocked 7-figure Agg bbox/glyph guards |
 | [JRN-20261227-12](journal/2026-12-27/JRN-20261227-12.md) | 2026-12-27 23:39:00 | steering | Sync README, PIPELINE_ARCHITECTURE, web walkthrough, and paper F2_pipeline with mechanical cross-repo CI parity guards |
 | [JRN-20261227-11](journal/2026-12-27/JRN-20261227-11.md) | 2026-12-27 22:26:00 | steering | Make new-machine Drive workspace & preset bootstrap autonomous and torch-free in AGENTS.md and colab-gpu-stepcovnet |
-| [JRN-20261227-10](journal/2026-12-27/JRN-20261227-10.md) | 2026-12-27 21:20:00 | steering | Surface Champion-to-Fast distillation lineage visually & accurately in architecture SVG footer with config-backed KD guards |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

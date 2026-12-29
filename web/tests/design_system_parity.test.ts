@@ -27,7 +27,17 @@ const SHARED_CORE_TOKENS = [
   "--sc-violet",
   "--sc-amber",
   "--sc-emerald",
+  "--sc-touch-min",
+  "--sc-cta-min",
+  "--sc-status-bar",
+  "--sc-gesture-guard",
+  "--sc-gutter",
   "--sc-control-rail-w",
+  "--sc-space-1",
+  "--sc-space-2",
+  "--sc-space-3",
+  "--sc-space-4",
+  "--sc-space-6",
 ] as const;
 
 function stripCssComments(css: string): string {

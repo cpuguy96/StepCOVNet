@@ -193,6 +193,22 @@ def test_parse_service_account_json_errors() -> None:
                 }
             )
         )
+    for bad_uri in (
+        "https://user@oauth2.googleapis.com/token",
+        "https://user:pass@oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com:8443/token",
+        "https://oauth2.googleapis.com/token\\evil",
+    ):
+        with pytest.raises(ValueError, match="Invalid Google OAuth token_uri format"):
+            play_store_upload.parse_service_account_json(
+                json.dumps(
+                    {
+                        "client_email": "bot@example.com",
+                        "private_key": "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+                        "token_uri": bad_uri,
+                    }
+                )
+            )
 
 
 def test_format_release_notes_defaults_and_truncation() -> None:
@@ -571,3 +587,92 @@ def test_cli_dry_run_summary_and_missing_env(
     rc_missing = play_store_upload.main(["--aab", str(aab)])
     assert rc_missing == 2
     assert "PLAY_SERVICE_ACCOUNT_JSON" in capsys.readouterr().err
+
+    monkeypatch.setenv("PLAY_SERVICE_ACCOUNT_JSON", _make_sa_json(priv_pem, kid=None))
+    rc_env = play_store_upload.main(["--aab", str(aab), "--dry-run"])
+    assert rc_env == 0
+    assert "Dry-run OK" in capsys.readouterr().out
+
+
+def test_remaining_openssl_json_and_api_error_branches(tmp_path: pathlib.Path) -> None:
+    priv_pem, _ = _generate_test_rsa_keypair(tmp_path)
+    aab = _make_valid_aab(tmp_path)
+    creds_no_kid = play_store_upload.parse_service_account_json(
+        _make_sa_json(priv_pem, kid=None)
+    )
+    tok = play_store_upload.build_signed_jwt(creds_no_kid, now_epoch=1_700_000_000)
+    assert "kid" not in json.loads(_b64url_decode(tok.split(".")[0]))
+
+    with (
+        mock.patch.object(shutil, "which", return_value=None, autospec=True),
+        pytest.raises(RuntimeError, match="openssl executable not found"),
+    ):
+        play_store_upload.build_signed_jwt(creds_no_kid)
+
+    bad_key_creds = play_store_upload.parse_service_account_json(
+        _make_sa_json("-----BEGIN PRIVATE KEY-----\nbad-pem\n-----END PRIVATE KEY-----")
+    )
+    with pytest.raises(RuntimeError, match="openssl RS256 signing failed"):
+        play_store_upload.build_signed_jwt(bad_key_creds)
+
+    sa_json = _make_sa_json(priv_pem)
+    with (
+        mock.patch.object(
+            urllib.request,
+            "urlopen",
+            return_value=_FakeHttpResponse(b"{bad-json"),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="Invalid JSON"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+
+    def fake_no_edit_id(
+        req: urllib.request.Request, timeout: float = 0.0
+    ) -> _FakeHttpResponse:
+        del timeout
+        if req.full_url.endswith("/token"):
+            return _FakeHttpResponse(json.dumps({"access_token": "tok"}).encode())
+        return _FakeHttpResponse(b"{}")
+
+    with (
+        mock.patch.object(
+            urllib.request, "urlopen", side_effect=fake_no_edit_id, autospec=True
+        ),
+        pytest.raises(RuntimeError, match="did not include 'id'"),
+    ):
+        play_store_upload.upload_aab_to_play_store(
+            aab_path=aab, service_account_json=sa_json
+        )
+
+    for bad_vc, err_pat in (
+        ("not-an-int", "Invalid Play versionCode"),
+        (0, "Non-positive"),
+    ):
+
+        def fake_vc(
+            req: urllib.request.Request,
+            timeout: float = 0.0,
+            vc: object = bad_vc,
+        ) -> _FakeHttpResponse:
+            del timeout
+            url, method = req.full_url, req.get_method()
+            if url.endswith("/token"):
+                return _FakeHttpResponse(json.dumps({"access_token": "tok"}).encode())
+            if url.endswith("/edits") and method == "POST":
+                return _FakeHttpResponse(json.dumps({"id": "e4"}).encode())
+            if "/bundles?uploadType=media" in url:
+                return _FakeHttpResponse(json.dumps({"versionCode": vc}).encode())
+            return _FakeHttpResponse(b"")
+
+        with (
+            mock.patch.object(
+                urllib.request, "urlopen", side_effect=fake_vc, autospec=True
+            ),
+            pytest.raises(RuntimeError, match=err_pat),
+        ):
+            play_store_upload.upload_aab_to_play_store(
+                aab_path=aab, service_account_json=sa_json
+            )

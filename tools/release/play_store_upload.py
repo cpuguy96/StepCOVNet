@@ -56,14 +56,7 @@ _LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 
 @dataclasses.dataclass(frozen=True)
 class ServiceAccountCredentials:
-    """Validated Google Play service-account credentials parsed from JSON.
-
-    Attributes:
-        client_email: Service account email used as JWT ``iss``.
-        private_key: PEM-encoded RSA private key for RS256 signing.
-        token_uri: HTTPS OAuth 2.0 token endpoint URL.
-        private_key_id: Optional key ID placed in the JWT ``kid`` header.
-    """
+    """Validated Google Play service-account credentials parsed from JSON."""
 
     client_email: str
     private_key: str
@@ -73,18 +66,7 @@ class ServiceAccountCredentials:
 
 @dataclasses.dataclass(frozen=True)
 class PlayUploadResult:
-    """Outcome summary returned by :func:`upload_aab_to_play_store`.
-
-    Attributes:
-        package_name: Android application ID (e.g. ``net.stepcov.app``).
-        track: Google Play track name (``internal``, ``alpha``, ``beta``, etc.).
-        status: Track release status (``completed`` or ``draft``).
-        edit_id: Google Play Edit ID (``"dry-run"`` when ``dry_run=True``).
-        version_code: ``versionCode`` assigned by Google Play (``0`` on dry run).
-        sha256: Lowercase hex SHA-256 digest of the uploaded ``.aab``.
-        release_name: Play Console release display name.
-        committed: Whether the Play Edit was committed live.
-    """
+    """Outcome summary returned by :func:`upload_aab_to_play_store`."""
 
     package_name: str
     track: str
@@ -180,9 +162,17 @@ def parse_service_account_json(raw_json: str) -> ServiceAccountCredentials:
         str(parsed.get("token_uri") or DEFAULT_TOKEN_URL).strip(),
         field_name="token_uri",
     )
-    host = (urllib.parse.urlsplit(token_uri).hostname or "").lower()
+    parts = urllib.parse.urlsplit(token_uri)
+    host = (parts.hostname or "").lower()
     if host not in _ALLOWED_TOKEN_HOSTS:
         raise ValueError(f"Unsupported Google OAuth token_uri host: {host!r}")
+    if (
+        parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+        or "\\" in token_uri
+    ):
+        raise ValueError(f"Invalid Google OAuth token_uri format: {token_uri!r}")
     raw_kid = parsed.get("private_key_id")
     kid = str(raw_kid).strip() if isinstance(raw_kid, str) and raw_kid.strip() else None
     return ServiceAccountCredentials(
@@ -229,15 +219,8 @@ def _sign_rs256_with_openssl(signing_input: bytes, private_key_pem: str) -> byte
     with tempfile.TemporaryDirectory(prefix="stepcov_play_jwt_") as tmp_dir:
         key_path = pathlib.Path(tmp_dir) / "sa.key"
         fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            fh = os.fdopen(fd, "w", encoding="utf-8")
-        except Exception:
-            os.close(fd)
-            raise
-        with fh:
-            fh.write(private_key_pem)
-            if not private_key_pem.endswith("\n"):
-                fh.write("\n")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(private_key_pem.rstrip("\n") + "\n")
         proc = subprocess.run(
             [openssl_bin, "dgst", "-sha256", "-sign", str(key_path)],
             input=signing_input,
@@ -292,9 +275,8 @@ def build_signed_jwt(
 def _scrub_secrets(text: str, secrets: collections.abc.Sequence[str]) -> str:
     """Return ``text`` with every non-empty secret string replaced."""
     out = text
-    for secret in secrets:
-        if secret:
-            out = ms_store_payload.scrub_secret(out, secret)
+    for secret in filter(None, secrets):
+        out = ms_store_payload.scrub_secret(out, secret)
     return out
 
 

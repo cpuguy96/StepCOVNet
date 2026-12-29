@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261227-10](2026-12-27/JRN-20261227-10.md) | 2026-12-27 21:20:00 | steering | Surface Champion-to-Fast distillation lineage visually & accurately in architecture SVG footer with config-backed KD guards |
 | [JRN-20261227-09](2026-12-27/JRN-20261227-09.md) | 2026-12-27 21:04:00 | steering | Make architecture SVG self-contained with 3-role distinction, enlarged schematics, live-accurate Stage 2A priors, and zero-math preset counts |
 | [JRN-20261227-08](2026-12-27/JRN-20261227-08.md) | 2026-12-27 20:21:00 | steering | Enforce restrained monochrome palette, structural-only scope, README-scale legibility, and plain difficulty copy on architecture SVGs |
 | [JRN-20261227-07](2026-12-27/JRN-20261227-07.md) | 2026-12-27 23:22:00 | steering | Ban opposing absolute canvas overlays, enforce 4-viewport pairwise non-overlap across modals/views, and eliminate Tooltip click-focus flicker |

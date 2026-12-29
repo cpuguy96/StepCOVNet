@@ -1,7 +1,7 @@
 /* Canonical StepCOVNet cross-platform design tokens.
  * Imported by Website (web/src/styles/global.css), Desktop Studio
  * (web/desktop/desktop.css via global.css), and Mobile App (mobile/src/index.css).
- * See docs/DESIGN_SYSTEM.md for full usage rules and platform adaptations.
+ * See docs/DESIGN_SYSTEM.md for full usage rules, ergonomics, and platform adaptations.
  */
 :root {
   /* Surfaces — Dark Listening Room obsidian ladder */
@@ -27,6 +27,16 @@
   --sc-amber: #f59e0b;
   --sc-emerald: #10b981;
 
-  /* Layout & zero-shift control geometry */
+  /* Ergonomics, safe-area guards & 8dp spacing ladder (Apple HIG 44pt / Material 3 48dp) */
+  --sc-touch-min: 44px;
+  --sc-cta-min: 48px;
+  --sc-status-bar: 44px;
+  --sc-gesture-guard: 34px;
+  --sc-gutter: 16px;
   --sc-control-rail-w: 180px;
+  --sc-space-1: 4px;
+  --sc-space-2: 8px;
+  --sc-space-3: 12px;
+  --sc-space-4: 16px;
+  --sc-space-6: 24px;
 }
