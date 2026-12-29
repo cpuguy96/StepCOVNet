@@ -659,14 +659,15 @@ def maybe_halve_doubletime_from_onset_envelope(
         if q_dom == dom_parity and q_ratio <= DOUBLETIME_MAX_QUARTER_PARITY_RATIO:
             n_agree_q += 1
 
-    if n_active_q < 3 or n_agree_q < 3:
-        return beat_grid
-    if float(n_agree_q) / float(n_active_q) < DOUBLETIME_MIN_QUARTER_MATCH_FRAC:
+    if (
+        n_active_q < 3
+        or n_agree_q < 3
+        or float(n_agree_q) / float(n_active_q) < DOUBLETIME_MIN_QUARTER_MATCH_FRAC
+    ):
         return beat_grid
 
+    # bt.size >= 16 above guarantees halved_bt.size >= 8.
     halved_bt = bt[dom_parity::2]
-    if halved_bt.size < 2:
-        return beat_grid
     orig_db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
     halved_db = _align_halved_downbeats(halved_bt, orig_db)
     return beat_grid_mod.BeatGrid(

@@ -860,6 +860,165 @@ class LatticeHalftimeTest(unittest.TestCase):
             )
         )
 
+    def test_doubletime_halving_edge_guards_and_downbeat_fallback(self) -> None:
+        # _align_halved_downbeats empty inputs and far-away downbeats fallback.
+        halved_bt = np.arange(0.5, 10.5, 0.5, dtype=np.float64)
+        self.assertEqual(
+            lattice_halftime._align_halved_downbeats(
+                halved_bt, np.zeros(0, dtype=np.float64)
+            ).size,
+            0,
+        )
+        far_db = lattice_halftime._align_halved_downbeats(
+            halved_bt, np.array([0.25, 0.75], dtype=np.float64), inlier_tol_sec=0.01
+        )
+        np.testing.assert_array_equal(far_db, halved_bt[::4])
+
+        dur = 40.0
+        dt = 0.005
+        env_t = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi_200 = 60.0 / 200.0
+        bt = 0.05 + np.arange(int((dur - 0.5) / ibi_200), dtype=np.float64) * ibi_200
+        env_clean = _gaussian_env(env_t, [(bt[0::2], 1.0), (bt[1::2], 0.05)])
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::8],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        # 1. Non-positive dt guard (env_times[1] == env_times[0]).
+        bad_t = env_t.copy()
+        bad_t[1] = bad_t[0]
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid, env_clean, bad_t
+            ),
+            grid,
+        )
+
+        # 2. Strong half-beat sub-peak shifted +10ms inside +-2-bin half_win
+        #    passes half-tempo comb gain check, then rejects on full_comb_ratio > 0.55.
+        env_sub = _gaussian_env(
+            env_t, [(bt[0::2], 1.0), (bt[0::2] + ibi_200 + 0.010, 0.70)], sigma=0.004
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid, env_sub, env_t
+            ),
+            grid,
+        )
+
+        # 3. Fewer than 12 beats inside [env_times[0], dur] returns unchanged.
+        bt_late = 38.0 + np.arange(20, dtype=np.float64) * ibi_200
+        grid_late = beat_grid.BeatGrid(
+            beat_times=bt_late,
+            downbeat_times=bt_late[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_late, env_clean, env_t
+            ),
+            grid_late,
+        )
+
+        # 4. Beats shifted 0.15s off attacks onto uniform floor -> comb passes,
+        #    but even/odd samples are equal (parity_ratio ~= 1.0 > 0.45) -> rejects.
+        env_floor = 0.05 + env_clean
+        bt_off = bt + 0.15
+        grid_off = beat_grid.BeatGrid(
+            beat_times=bt_off,
+            downbeat_times=bt_off[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_off, env_floor, env_t
+            ),
+            grid_off,
+        )
+
+        # 5. Opposite low-band kick parity (kicks on odd beats while full-band env
+        #    peaks on even beats) rejects at the low-band verification guard.
+        sr = 22050
+        y_opp = np.zeros(int(round(dur * sr)), dtype=np.float32)
+        _add_kick_and_hat(y_opp, sr, bt[1::2], kick_amp=0.95, hat_amp=0.0)
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid, env_clean, env_t, y=y_opp, sr=sr
+            ),
+            grid,
+        )
+
+        # 6. Without audio (y=None), with short audio (t_lo.size < 64), and with
+        #    audio covering < 12 beats (bt_lo.size < 12), halving still succeeds
+        #    when full-band + quarter checks pass.
+        res_no_y = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_clean, env_t
+        )
+        self.assertAlmostEqual(float(res_no_y.bpm), 100.0, places=2)
+
+        res_short_y = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_clean, env_t, y=np.zeros(2048, dtype=np.float32), sr=sr
+        )
+        self.assertAlmostEqual(float(res_short_y.bpm), 100.0, places=2)
+
+        res_few_lo = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_clean, env_t, y=np.zeros(sr * 2, dtype=np.float32), sr=sr
+        )
+        self.assertAlmostEqual(float(res_few_lo.bpm), 100.0, places=2)
+
+        # 6. Quarter checks: empty quarter mask (env_times starts after dur/4),
+        #    quiet quarter (< 0.15 * mean_env), quarter with < 2 beats, and
+        #    1 disagreeing quarter out of 4 (3/4 = 75% passes) vs 2/4 (fails).
+        # 6a. Empty Q0 mask (starting before even beat bt[36]=10.85) + 3 agreeing
+        #     quarters (Q1, Q2, Q3) -> skips Q0 and halves cleanly.
+        mask_no_q0 = env_t >= 10.80
+        res_no_q0 = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_clean[mask_no_q0], env_t[mask_no_q0]
+        )
+        self.assertAlmostEqual(float(res_no_q0.bpm), 100.0, places=2)
+
+        # 6b. Quiet Q0 (< 0.15 * mean_env) + 3 agreeing quarters -> skips Q0, halves.
+        env_quiet_q0 = env_clean.copy()
+        env_quiet_q0[env_t < 10.0] = 0.0
+        res_quiet = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_quiet_q0, env_t
+        )
+        self.assertAlmostEqual(float(res_quiet.bpm), 100.0, places=2)
+
+        # 6c. 1 disagreeing quarter (Q3 flipped to odd) + 3 agreeing -> 3/4 passes.
+        env_q3_flip = env_clean.copy()
+        q3_mask = env_t >= 30.0
+        bt_q3_odd = bt[1::2][bt[1::2] >= 30.0]
+        bt_q3_even = bt[0::2][bt[0::2] >= 30.0]
+        env_q3_flip[q3_mask] = _gaussian_env(
+            env_t[q3_mask], [(bt_q3_odd, 0.8), (bt_q3_even, 0.05)]
+        )
+        res_q3 = lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+            grid, env_q3_flip, env_t
+        )
+        self.assertAlmostEqual(float(res_q3.bpm), 100.0, places=2)
+
+        # 6d. Grid starts at 29.9s (so Q0..Q2 have < 2 beats and Q3 alone has active
+        #     beats -> n_active_q < 3 -> rejects).
+        bt_q3_only = 29.9 + np.arange(32, dtype=np.float64) * ibi_200
+        grid_q3_only = beat_grid.BeatGrid(
+            beat_times=bt_q3_only,
+            downbeat_times=bt_q3_only[::4],
+            bpm=200.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        self.assertIs(
+            lattice_halftime.maybe_halve_doubletime_from_onset_envelope(
+                grid_q3_only, env_clean, env_t
+            ),
+            grid_q3_only,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

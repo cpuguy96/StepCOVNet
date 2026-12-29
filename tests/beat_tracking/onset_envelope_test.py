@@ -38,6 +38,11 @@ class OnsetEnvelopeTest(unittest.TestCase):
         )
         self.assertEqual(empty_lb.size, 0)
         self.assertEqual(empty_lt.size, 0)
+        neg_lb, neg_lt = onset_envelope.compute_lowband_onset_envelope(
+            y, sr, max_hz=-1.0
+        )
+        self.assertEqual(neg_lb.size, 0)
+        self.assertEqual(neg_lt.size, 0)
 
         with tempfile.TemporaryDirectory() as tmp:
             wav = pathlib.Path(tmp) / "clicks.wav"
