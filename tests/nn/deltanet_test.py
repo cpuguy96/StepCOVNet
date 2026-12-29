@@ -607,10 +607,11 @@ def test_deltanet_optional_fla_import_guard_and_edge_paths(
             dtype=torch.bfloat16,
             shape=(1, 2, 4, 16),
         )
-        assert probe_mod._supports_fla_deltanet(fake_cuda_q, fake_cuda_q) == (
-            False,
-            torch.bfloat16,
-        )
+        with torch.amp.autocast("cuda", enabled=False):
+            assert probe_mod._supports_fla_deltanet(fake_cuda_q, fake_cuda_q) == (
+                False,
+                torch.bfloat16,
+            )
     finally:
         builtins.__import__ = orig_import
 
