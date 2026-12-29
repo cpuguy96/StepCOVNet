@@ -19,6 +19,7 @@ from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.stage1 import beat_hmm, config, constants, datasets, losses
 from stepcovnet.stage1.models.baselines import itgpt as models
 from stepcovnet.stage1.trainers import (
+    cascade_training,
     checkpoints,
     common,
     cuda_prefetch,
@@ -473,9 +474,12 @@ def train_placement(
         if max_pinned_slab > 0:
             train_loader_kwargs["pin_audio_buffers"] = True
             train_loader_kwargs["max_pinned_audio_bytes"] = max_pinned_slab
-    train_iter: Any = iter(
-        datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
+    train_loader = (
+        cascade_training.build_cascade_dataloader(train_charts, **train_loader_kwargs)
+        if experiment.model.use_hierarchical_cascade
+        else datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
     )
+    train_iter: Any = iter(train_loader)
     val_loader_kwargs: dict[str, Any] = {
         "max_beats": experiment.dataset.max_beats,
         "seed": experiment.run.seed + 1,

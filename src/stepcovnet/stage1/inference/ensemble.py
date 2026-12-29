@@ -10,7 +10,7 @@ import torch
 
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1 import evaluation as itgpt_eval
-from stepcovnet.stage1.inference import audio_cache, decoding, loaders
+from stepcovnet.stage1.inference import audio_cache, cascade, decoding, loaders
 from stepcovnet.stage1.models.families import axial2d
 
 __all__ = [
@@ -333,8 +333,12 @@ def predict_member_presets(
             act_shift=act_shift,
             preserve_dummy_density=preserve_dummy_density,
         )
+        use_cascade_pack = bool(
+            n_presets > 1 and cascade.model_supports_hierarchical_cascade(member_model)
+        )
         need_batched = bool(
-            s1_shift_tta
+            use_cascade_pack
+            or s1_shift_tta
             or s1_bar_phase_tta
             or force_batched
             or want_hold
@@ -397,11 +401,26 @@ def predict_member_presets(
             if card_w > 0.0:
                 predict_kw["beat_card_weight"] = card_w
 
-        probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
-            member_model,
-            charts,
-            **predict_kw,
-        )
+        if use_cascade_pack:
+            cascade_kw: dict[str, Any] = {
+                key: val
+                for key, val in predict_kw.items()
+                if key not in ("batch_size", "shared_inputs_cache")
+            }
+            cascade_kw["n_presets"] = n_presets
+            probs_batch, hs_batch, he_batch = (
+                cascade.predict_cascade_charts_slots_and_holds(
+                    member_model,
+                    charts,
+                    **cascade_kw,
+                )
+            )
+        else:
+            probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
+                member_model,
+                charts,
+                **predict_kw,
+            )
         if hmm_aux_target is not None and aux_out is not None:
             if want_card and "beat_card_logits" in aux_out:
                 reduced_card = decoding.reduce_tta_outputs(

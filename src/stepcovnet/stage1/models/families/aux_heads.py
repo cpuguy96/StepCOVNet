@@ -103,6 +103,35 @@ def add_song_progress(
     return (global_h + self.song_progress_proj(progress.to(global_h.dtype))) * m
 
 
+def _resolve_valid_masks(
+    logits_fp32: torch.Tensor,
+    *,
+    audio: torch.Tensor | None,
+    beat_mask: torch.Tensor | None,
+    audio_nonzero: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Resolve boolean ``(beat_mask, audio_nonzero)`` masks without syncing."""
+    beat_mask_eff = (
+        beat_mask.to(dtype=torch.bool)
+        if beat_mask is not None
+        else torch.ones(
+            logits_fp32.shape[:2],
+            dtype=torch.bool,
+            device=logits_fp32.device,
+        )
+    )
+    audio_nz = (
+        audio_nonzero.to(dtype=torch.bool)
+        if audio_nonzero is not None
+        else (
+            audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+            if audio is not None
+            else beat_mask_eff
+        )
+    )
+    return beat_mask_eff, audio_nz
+
+
 def apply_aux_heads(
     self: Any,
     logits: torch.Tensor,
@@ -111,6 +140,11 @@ def apply_aux_heads(
     audio: torch.Tensor | None = None,
     beat_mask: torch.Tensor | None = None,
     audio_nonzero: torch.Tensor | None = None,
+    parent_probs: torch.Tensor | None = None,
+    parent_density: torch.Tensor | None = None,
+    child_density: torch.Tensor | None = None,
+    bpm: torch.Tensor | None = None,
+    has_parent: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
     """Apply optional aux heads and whole-song style refinement."""
     aux: dict[str, torch.Tensor] | None = None
@@ -181,23 +215,11 @@ def apply_aux_heads(
                 trans_logits = trans_logits * beat_mask.to(dtype=torch.float32)
             aux["beat_transition_logits"] = trans_logits
         if self.global_style_refiner is not None:
-            beat_mask_eff = (
-                beat_mask.to(dtype=torch.bool)
-                if beat_mask is not None
-                else torch.ones(
-                    logits_fp32.shape[:2],
-                    dtype=torch.bool,
-                    device=logits_fp32.device,
-                )
-            )
-            audio_nz = (
-                audio_nonzero.to(dtype=torch.bool)
-                if audio_nonzero is not None
-                else (
-                    audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
-                    if audio is not None
-                    else beat_mask_eff
-                )
+            beat_mask_eff, audio_nz = _resolve_valid_masks(
+                logits_fp32,
+                audio=audio,
+                beat_mask=beat_mask,
+                audio_nonzero=audio_nonzero,
             )
             logits_fp32, draft_slot_logits = self.global_style_refiner(
                 h_fp32,
@@ -208,6 +230,34 @@ def apply_aux_heads(
             if aux is None:
                 aux = {}
             aux["draft_slot_logits"] = draft_slot_logits
+        cascade_mod = getattr(self, "cascade_head", None)
+        if (
+            cascade_mod is not None
+            and parent_probs is not None
+            and child_density is not None
+            and bpm is not None
+        ):
+            beat_mask_c, audio_nz_c = _resolve_valid_masks(
+                logits_fp32,
+                audio=audio,
+                beat_mask=beat_mask,
+                audio_nonzero=audio_nonzero,
+            )
+            logits_fp32, keep_delta, add_delta = cascade_mod(
+                logits_fp32,
+                h_fp32,
+                parent_probs=parent_probs,
+                child_density=child_density,
+                parent_density=parent_density,
+                bpm=bpm,
+                beat_mask=beat_mask_c,
+                audio_nonzero=audio_nz_c,
+                has_parent=has_parent,
+            )
+            if aux is None:
+                aux = {}
+            aux["cascade_keep_delta"] = keep_delta
+            aux["cascade_add_delta"] = add_delta
         if self.offset_head is not None:
             if aux is None:
                 aux = {}

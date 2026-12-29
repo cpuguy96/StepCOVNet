@@ -55,6 +55,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -115,6 +116,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
@@ -158,6 +160,10 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
+        *,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run difficulty/BPM-conditioned suffix from a cached audio prefix."""
         (
@@ -175,6 +181,16 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
         global_h = self._apply_draft_conditioning(
             hb, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
+        )
+        global_h = self._apply_parent_beat_conditioning(
+            global_h,
+            parent_probs,
+            child_density=difficulty,
+            parent_density=parent_density,
+            bpm=bpm,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+            has_parent=has_parent,
         )
         attn_mask = common.build_sdpa_mask(beat_mask)
         common.mark_dynamic_dims(joint_cond, 0)
@@ -200,6 +216,11 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             audio_nonzero=audio_nonzero,
             transient_feat=transient_feat,
             transient_feat48=transient_feat48,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=difficulty,
+            bpm=bpm,
+            has_parent=has_parent,
         )
 
     def forward_from_audio_prefix(
@@ -209,6 +230,9 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
         beat_mask = prefix["beat_mask"]
@@ -228,7 +252,13 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         return self._run_with_self_conditioning(
             {"beat_mask": bm_b},
             lambda draft: self._forward_from_audio_prefix_with_draft(
-                prefix, bpm, difficulty, draft
+                prefix,
+                bpm,
+                difficulty,
+                draft,
+                parent_probs=parent_probs,
+                parent_density=parent_density,
+                has_parent=has_parent,
             ),
             draft_probs=draft_probs,
             audio_nonzero=anz_b,
@@ -242,7 +272,13 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         """Run one Sub-Beat U-Net + BiGLA/BiDeltaNet pass with optional draft probs."""
         prefix = self.encode_audio_prefix(inputs)
         return self._forward_from_audio_prefix_with_draft(
-            prefix, inputs["bpm"], inputs["difficulty"], draft_probs
+            prefix,
+            inputs["bpm"],
+            inputs["difficulty"],
+            draft_probs,
+            parent_probs=inputs.get("parent_probs"),
+            parent_density=inputs.get("parent_density"),
+            has_parent=inputs.get("has_parent"),
         )
 
     def model_config(self) -> dict[str, object]:
@@ -326,6 +362,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -375,6 +412,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
@@ -444,6 +482,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -494,6 +533,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
             use_global_song_style=use_global_song_style,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,

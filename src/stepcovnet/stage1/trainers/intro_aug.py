@@ -197,7 +197,7 @@ def apply_intro_crop_aug(
         )
 
     new_inputs = dict(inputs)
-    for key in ("audio", "transient", "beat_act", "struct_bar"):
+    for key in ("audio", "transient", "beat_act", "struct_bar", "parent_probs"):
         if key in inputs:
             new_inputs[key] = _left_crop_tensor(inputs[key], shifts, fill_value=0)
     new_slots = _left_crop_tensor(slots, shifts, fill_value=0)
@@ -218,6 +218,15 @@ def apply_intro_crop_aug(
         new_dens = (new_slots.float() * valid_f.unsqueeze(-1)).sum(dim=(1, 2)) / denom
         new_inputs["difficulty"] = new_dens.view_as(inputs["difficulty"]).to(
             dtype=inputs["difficulty"].dtype
+        )
+    if "parent_probs" in new_inputs and "parent_density" in inputs:
+        valid_p = (new_mask > 0.5).float()
+        denom_p = torch.clamp(valid_p.sum(dim=1), min=1.0)
+        new_p_dens = (new_inputs["parent_probs"].float() * valid_p.unsqueeze(-1)).sum(
+            dim=(1, 2)
+        ) / denom_p
+        new_inputs["parent_density"] = new_p_dens.view_as(inputs["parent_density"]).to(
+            dtype=inputs["parent_density"].dtype
         )
 
     new_hold = (

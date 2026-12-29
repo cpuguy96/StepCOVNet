@@ -337,6 +337,10 @@ def apply_silence_negative_aug_impl(
     new_teacher = teacher_probs.clone() if teacher_probs is not None else None
     beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
     transient = inputs["transient"].clone() if "transient" in inputs else None
+    parent_probs = inputs["parent_probs"].clone() if "parent_probs" in inputs else None
+    parent_density = (
+        inputs["parent_density"].clone() if "parent_density" in inputs else None
+    )
     computed_counts = (
         [int(v) for v in mask.sum(dim=1).tolist()]
         if real_beat_counts is None
@@ -355,6 +359,10 @@ def apply_silence_negative_aug_impl(
                 beat_act[b_idx].zero_()
             if transient is not None:
                 transient[b_idx].zero_()
+            if parent_probs is not None:
+                parent_probs[b_idx].zero_()
+            if parent_density is not None:
+                parent_density[b_idx].zero_()
         else:
             max_span = min(32, max(4, n_real // 3))
             span_len = rng.randint(4, max_span)
@@ -369,11 +377,17 @@ def apply_silence_negative_aug_impl(
                 beat_act[b_idx, start : start + span_len].zero_()
             if transient is not None:
                 transient[b_idx, start : start + span_len].zero_()
+            if parent_probs is not None:
+                parent_probs[b_idx, start : start + span_len].zero_()
     updated = {**inputs, "audio": audio}
     if beat_act is not None:
         updated["beat_act"] = beat_act
     if transient is not None:
         updated["transient"] = transient
+    if parent_probs is not None:
+        updated["parent_probs"] = parent_probs
+    if parent_density is not None:
+        updated["parent_density"] = parent_density
     return updated, new_slots, new_hold, new_teacher
 
 

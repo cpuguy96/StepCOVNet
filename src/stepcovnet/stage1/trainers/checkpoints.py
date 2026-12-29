@@ -45,6 +45,7 @@ OPTIONAL_WARMSTART_PREFIXES = (
     "trans_head.",
     "beat_vocab_patterns",
     "global_style_refiner.",
+    "cascade_head.",
     "beat_mert.sec_norm.",
     "beat_mert.sec_proj0.",
     "beat_mert.fusion_gate.",

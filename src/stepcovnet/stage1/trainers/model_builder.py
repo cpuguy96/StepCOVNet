@@ -254,6 +254,29 @@ def build_model(
             "'bigla_conformer', 'conformer', and 'stage1_selective_ssm', "
             f"got {arch!r}"
         )
+    if m_cfg.use_hierarchical_cascade:
+        if d_cfg.difficulty_source != constants.DIFFICULTY_SOURCE_DENSITY:
+            raise ValueError(
+                "use_hierarchical_cascade=True requires dataset.difficulty_source='density' "
+                "(pack-invariant conditioning only), got "
+                f"{d_cfg.difficulty_source!r}"
+            )
+        if arch not in (
+            constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU,
+            constants.MODEL_ARCH_CONFORMER,
+            constants.MODEL_ARCH_BIGLA_CONFORMER,
+            constants.MODEL_ARCH_DELTANET_CONFORMER,
+            constants.MODEL_ARCH_UNET_BIGLA,
+            constants.MODEL_ARCH_UNET_DELTANET,
+            constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        ):
+            raise ValueError(
+                "use_hierarchical_cascade=True is only supported for "
+                "'subbeat_unet_bigru', 'conformer', 'bigla_conformer', "
+                "'deltanet_conformer', 'unet_bigla', 'unet_deltanet', and "
+                f"'stage1_axial_2d', got {arch!r}"
+            )
+        arch_common_kwargs["use_hierarchical_cascade"] = True
     if m_cfg.use_struct_bar and arch == constants.MODEL_ARCH_ITGPT:
         raise ValueError(
             "use_struct_bar=True is not supported for legacy model_arch='itgpt'; "

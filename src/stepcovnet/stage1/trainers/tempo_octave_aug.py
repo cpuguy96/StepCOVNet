@@ -578,6 +578,14 @@ def apply_tempo_octave_aug(
                 )
                 out_inputs["struct_bar"][b_idx] = sb_out
             out_slots[b_idx] = _halve_slots_row(slots[b_idx], n_new, noisy_or=False)
+            if "parent_probs" in out_inputs:
+                out_inputs["parent_probs"][b_idx] = _halve_slots_row(
+                    inputs["parent_probs"][b_idx], n_new, noisy_or=False
+                )
+            if "parent_density" in out_inputs:
+                out_inputs["parent_density"][b_idx] = (
+                    inputs["parent_density"][b_idx] * 2.0
+                ).clamp(constants.MIN_DENSITY, constants.MAX_DENSITY)
             if out_hold is not None and hold_slots is not None:
                 out_hold[b_idx] = _halve_hold_slots_row(hold_slots[b_idx], n_new)
             if out_tprobs is not None and teacher_probs is not None:
@@ -639,6 +647,14 @@ def apply_tempo_octave_aug(
                 sb_out[:n_new] = sb_row[:n_src].repeat_interleave(2, dim=0)
                 out_inputs["struct_bar"][b_idx] = sb_out
             out_slots[b_idx] = _double_slots_row(slots[b_idx], n_src)
+            if "parent_probs" in out_inputs:
+                out_inputs["parent_probs"][b_idx] = _double_slots_row(
+                    inputs["parent_probs"][b_idx], n_src
+                )
+            if "parent_density" in out_inputs:
+                out_inputs["parent_density"][b_idx] = (
+                    inputs["parent_density"][b_idx] * 0.5
+                ).clamp(constants.MIN_DENSITY, constants.MAX_DENSITY)
             if out_hold is not None and hold_slots is not None:
                 out_hold[b_idx] = _double_hold_slots_row(hold_slots[b_idx], n_src)
             if out_tprobs is not None and teacher_probs is not None:

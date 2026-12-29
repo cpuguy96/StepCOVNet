@@ -14,6 +14,7 @@ from stepcovnet.stage1 import audio_context, constants, global_style
 from stepcovnet.stage1.models.baselines import encoders
 from stepcovnet.stage1.models.families import (
     aux_heads,
+    cascade_head,
     common,
     self_cond,
     subbeat_encoder,
@@ -45,6 +46,8 @@ class BaseStage1PlacementModel(nn.Module):
     self_cond_mask_top_ratio: float
     use_global_song_style: bool
     global_style_refiner: global_style.GlobalSongStyleRefiner | None
+    use_hierarchical_cascade: bool
+    cascade_head: cascade_head.HierarchicalSubsetCascadeHead | None
     use_frame_ssl_attention: bool
     subslot_offset_head: bool
     preserve_primary_layers: bool
@@ -428,6 +431,64 @@ class BaseStage1PlacementModel(nn.Module):
         self.self_cond_mask_top_ratio = 0.0
         self.use_global_song_style = False
         self.global_style_refiner = None
+        self.use_hierarchical_cascade = False
+        self.cascade_head = None
+
+    def _init_hierarchical_cascade(
+        self,
+        *,
+        beat_width: int,
+        use_hierarchical_cascade: bool = False,
+    ) -> None:
+        """Initialize optional W2-A top-down hierarchical subset cascade head.
+
+        Registers zero parameters when ``use_hierarchical_cascade=False`` and
+        enforces pack-invariant density conditioning when enabled.
+
+        Raises:
+            ValueError: If enabled with non-density ``difficulty_source``.
+        """
+        self.use_hierarchical_cascade = bool(use_hierarchical_cascade)
+        if self.use_hierarchical_cascade:
+            if self.difficulty_source != constants.DIFFICULTY_SOURCE_DENSITY:
+                raise ValueError(
+                    "use_hierarchical_cascade=True requires difficulty_source='density' "
+                    "(pack-invariant conditioning only), got "
+                    f"{self.difficulty_source!r}"
+                )
+            self.cascade_head = cascade_head.HierarchicalSubsetCascadeHead(
+                beat_width,
+                n_slots=constants.N_SLOTS,
+            )
+        else:
+            self.cascade_head = None
+
+    def _apply_parent_beat_conditioning(
+        self,
+        global_h: torch.Tensor,
+        parent_probs: torch.Tensor | None,
+        *,
+        child_density: torch.Tensor,
+        parent_density: torch.Tensor | None,
+        bpm: torch.Tensor,
+        beat_mask: torch.Tensor,
+        audio_nonzero: torch.Tensor,
+        has_parent: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Inject zero-init parent beat features into ``global_h`` when active."""
+        if self.cascade_head is None or parent_probs is None:
+            return global_h
+        delta = self.cascade_head.project_parent_beat(
+            parent_probs,
+            child_density=child_density,
+            parent_density=parent_density,
+            bpm=bpm,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+            has_parent=has_parent,
+        )
+        m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
+        return (global_h + delta.to(dtype=global_h.dtype)) * m_beat
 
     def _init_global_song_style(
         self,
@@ -689,6 +750,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["beat_transition_head"] = self.beat_transition_head
         if self.use_global_song_style:
             cfg["use_global_song_style"] = self.use_global_song_style
+        if self.use_hierarchical_cascade:
+            cfg["use_hierarchical_cascade"] = self.use_hierarchical_cascade
         if self.secondary_feature_dim > 0:
             cfg["secondary_feature_dim"] = self.secondary_feature_dim
         if self.tertiary_feature_dim > 0:
@@ -729,6 +792,11 @@ class BaseStage1PlacementModel(nn.Module):
         audio: torch.Tensor | None = None,
         beat_mask: torch.Tensor | None = None,
         audio_nonzero: torch.Tensor | None = None,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        child_density: torch.Tensor | None = None,
+        bpm: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         return aux_heads.apply_aux_heads(
             self,
@@ -737,6 +805,11 @@ class BaseStage1PlacementModel(nn.Module):
             audio=audio,
             beat_mask=beat_mask,
             audio_nonzero=audio_nonzero,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=child_density,
+            bpm=bpm,
+            has_parent=has_parent,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -770,13 +843,19 @@ class BaseStage1PlacementModel(nn.Module):
             and callable(suffix_fn)
         ):
             prefix = cast(Callable[[dict[str, torch.Tensor]], Any], encode_fn)(inputs)
+            prefix_kw: dict[str, Any] = {
+                "bpm": inputs["bpm"],
+                "difficulty": inputs["difficulty"],
+            }
+            if "parent_probs" in inputs:
+                prefix_kw["parent_probs"] = inputs["parent_probs"]
+                if "parent_density" in inputs:
+                    prefix_kw["parent_density"] = inputs["parent_density"]
+                if "has_parent" in inputs:
+                    prefix_kw["has_parent"] = inputs["has_parent"]
             return cast(
                 tuple[torch.Tensor, dict[str, torch.Tensor] | None],
-                suffix_fn(
-                    prefix,
-                    bpm=inputs["bpm"],
-                    difficulty=inputs["difficulty"],
-                ),
+                suffix_fn(prefix, **prefix_kw),
             )
         return self._run_with_self_conditioning(
             inputs,

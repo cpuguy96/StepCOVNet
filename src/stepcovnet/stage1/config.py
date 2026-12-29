@@ -383,6 +383,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     beat_cardinality_head: bool = False
     beat_transition_head: bool = False
     use_global_song_style: bool = False
+    use_hierarchical_cascade: bool = False
     use_hold_duration_head: bool = False
     use_frame_ssl_attention: bool = False
     subslot_offset_head: bool = False
@@ -826,6 +827,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
     stems_drum_dropout_prob: float = 0.0
     song_progress_dropout_prob: float = 0.0
     eval_neutral_song_progress: bool = False
+    cascade_parent_mask_dropout_prob: float = 0.15
+    cascade_parent_none_prob: float = 0.25
+    cascade_parent_fp_noise_prob: float = 0.01
+    cascade_parent_soft_jitter_prob: float = 0.50
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -1115,6 +1120,23 @@ class ItgptRunConfig(_DataclassConfigMixin):
             inclusive_high=True,
         )
         self.eval_neutral_song_progress = bool(self.eval_neutral_song_progress)
+        for _c_name, _c_val, _c_hi in (
+            (
+                "cascade_parent_mask_dropout_prob",
+                self.cascade_parent_mask_dropout_prob,
+                False,
+            ),
+            ("cascade_parent_none_prob", self.cascade_parent_none_prob, True),
+            ("cascade_parent_fp_noise_prob", self.cascade_parent_fp_noise_prob, False),
+            (
+                "cascade_parent_soft_jitter_prob",
+                self.cascade_parent_soft_jitter_prob,
+                True,
+            ),
+        ):
+            if not math.isfinite(float(_c_val)):
+                raise ValueError(f"{_c_name} must be finite, got {_c_val!r}")
+            _serde.require_in_range(_c_name, _c_val, 0.0, 1.0, inclusive_high=_c_hi)
 
 
 @dataclasses.dataclass

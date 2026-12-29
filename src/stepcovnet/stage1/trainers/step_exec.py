@@ -14,6 +14,7 @@ from stepcovnet import runtime
 from stepcovnet.stage1 import config
 from stepcovnet.stage1.trainers import (
     augmentation,
+    cascade_training,
     common,
     drumless_aug,
     intro_aug,
@@ -58,12 +59,18 @@ def _run_model_forward(
     prefix: dict[str, torch.Tensor | None] | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
     if prefix is not None:
-        logits, aux = callables.forward_from_prefix_fn(
-            prefix,
-            bpm=step_inputs["bpm"],
-            difficulty=step_inputs["difficulty"],
-            draft_probs=step_draft,
-        )
+        prefix_kw: dict[str, Any] = {
+            "bpm": step_inputs["bpm"],
+            "difficulty": step_inputs["difficulty"],
+            "draft_probs": step_draft,
+        }
+        if "parent_probs" in step_inputs:
+            prefix_kw["parent_probs"] = step_inputs["parent_probs"]
+            if "parent_density" in step_inputs:
+                prefix_kw["parent_density"] = step_inputs["parent_density"]
+            if "has_parent" in step_inputs:
+                prefix_kw["has_parent"] = step_inputs["has_parent"]
+        logits, aux = callables.forward_from_prefix_fn(prefix, **prefix_kw)
         return logits, (aux if use_aux_forward else None)
     if use_aux_forward:
         return (
@@ -133,6 +140,7 @@ def compute_batch_loss(
                 "beat_act",
                 "struct_bar",
                 "song_progress",
+                "parent_probs",
             ):
                 if key in inputs:
                     runtime.mark_dynamic_dims(inputs[key], (0, 1))
@@ -236,6 +244,18 @@ def compute_batch_loss(
         )
         if not is_tpu and "transient" in inputs:
             runtime.mark_dynamic_dims(inputs["transient"], (0, 1))
+    if training and flags.use_hierarchical_cascade and "parent_probs" in inputs:
+        inputs = cascade_training.prepare_cascade_batch_inputs(
+            inputs,
+            mask,
+            mask_dropout_prob=flags.cascade_parent_mask_dropout_prob,
+            none_prob=flags.cascade_parent_none_prob,
+            fp_noise_prob=flags.cascade_parent_fp_noise_prob,
+            soft_jitter_prob=flags.cascade_parent_soft_jitter_prob,
+            training=True,
+        )
+        if not is_tpu:
+            runtime.mark_dynamic_dims(inputs["parent_probs"], (0, 1))
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets

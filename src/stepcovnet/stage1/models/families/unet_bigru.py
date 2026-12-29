@@ -52,6 +52,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -185,6 +186,10 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             common.init_linear_or_conv(layer)
         nn.init.zeros_(self.beat_resid_head.weight)
         nn.init.zeros_(self.beat_resid_head.bias)
+        self._init_hierarchical_cascade(
+            beat_width=self.d_beat,
+            use_hierarchical_cascade=use_hierarchical_cascade,
+        )
 
     def _encode_subbeat_unet_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
@@ -359,6 +364,11 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         audio_nonzero: torch.Tensor | None = None,
         transient_feat: torch.Tensor | None = None,
         transient_feat48: torch.Tensor | None = None,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        child_density: torch.Tensor | None = None,
+        bpm: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run U-Net decoder from beat bottleneck back to 48-slot logits + aux."""
         batch_size, n_beats = beat_mask.shape
@@ -412,6 +422,11 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             audio=audio,
             beat_mask=beat_mask,
             audio_nonzero=audio_nonzero,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=child_density,
+            bpm=bpm,
+            has_parent=has_parent,
         )
 
 
@@ -464,6 +479,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -511,6 +527,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
@@ -588,6 +605,9 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run conditioned BiGRU bottleneck + U-Net decoder from cached audio prefix."""
         del draft_probs
@@ -604,6 +624,16 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             transient_feat,
             transient_feat48,
         ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
+        hb = self._apply_parent_beat_conditioning(
+            hb,
+            parent_probs,
+            child_density=difficulty,
+            parent_density=parent_density,
+            bpm=bpm,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+            has_parent=has_parent,
+        )
         gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=False)
         global_h = (
             hb + nn_func.gelu(self.bottleneck_proj(self.bottleneck_norm(gru_out)))
@@ -620,6 +650,11 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             audio_nonzero=audio_nonzero,
             transient_feat=transient_feat,
             transient_feat48=transient_feat48,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=difficulty,
+            bpm=bpm,
+            has_parent=has_parent,
         )
 
     def forward_with_aux(
@@ -651,6 +686,23 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             transient_feat,
             transient_feat48,
         ) = self._encode_subbeat_unet(inputs)
+        audio = inputs["audio"]
+        parent_probs = inputs.get("parent_probs")
+        parent_density = inputs.get("parent_density")
+        has_parent = inputs.get("has_parent")
+        audio_nonzero: torch.Tensor | None = None
+        if parent_probs is not None:
+            audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+            hb = self._apply_parent_beat_conditioning(
+                hb,
+                parent_probs,
+                child_density=inputs["difficulty"],
+                parent_density=parent_density,
+                bpm=inputs["bpm"],
+                beat_mask=beat_mask,
+                audio_nonzero=audio_nonzero,
+                has_parent=has_parent,
+            )
 
         gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=all_valid_hint)
         global_h = (
@@ -666,9 +718,15 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             m_6,
             m_24,
             joint_cond,
-            audio=inputs["audio"],
+            audio=audio,
+            audio_nonzero=audio_nonzero,
             transient_feat=transient_feat,
             transient_feat48=transient_feat48,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=inputs["difficulty"],
+            bpm=inputs["bpm"],
+            has_parent=has_parent,
         )
 
     def model_config(self) -> dict[str, object]:

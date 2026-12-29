@@ -63,6 +63,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -199,6 +200,10 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             beat_width=self.d_model,
             use_global_song_style=use_global_song_style,
         )
+        self._init_hierarchical_cascade(
+            beat_width=self.d_model,
+            use_hierarchical_cascade=use_hierarchical_cascade,
+        )
 
     def encode_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
@@ -246,6 +251,10 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
+        *,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run difficulty/BPM-conditioned suffix from a cached audio prefix."""
         global_h = prefix["global_h"]
@@ -275,6 +284,16 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         _, joint_cond = self.cond_encoder(bpm, difficulty)
         global_h = self._apply_draft_conditioning(
             global_h, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
+        )
+        global_h = self._apply_parent_beat_conditioning(
+            global_h,
+            parent_probs,
+            child_density=difficulty,
+            parent_density=parent_density,
+            bpm=bpm,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+            has_parent=has_parent,
         )
 
         attn_mask = common.build_sdpa_mask(beat_mask)
@@ -310,7 +329,15 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             logits, h_sub24, transient_feat48, beat_mask
         )
         return self._apply_aux_heads(
-            logits, global_h, beat_mask=beat_mask, audio_nonzero=audio_nonzero
+            logits,
+            global_h,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+            parent_probs=parent_probs,
+            parent_density=parent_density,
+            child_density=difficulty,
+            bpm=bpm,
+            has_parent=has_parent,
         )
 
     def forward_from_audio_prefix(
@@ -320,6 +347,9 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
         beat_mask = prefix["beat_mask"]
@@ -339,7 +369,13 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         return self._run_with_self_conditioning(
             {"beat_mask": bm_b},
             lambda draft: self._forward_from_audio_prefix_with_draft(
-                prefix, bpm, difficulty, draft
+                prefix,
+                bpm,
+                difficulty,
+                draft,
+                parent_probs=parent_probs,
+                parent_density=parent_density,
+                has_parent=has_parent,
             ),
             draft_probs=draft_probs,
             audio_nonzero=anz_b,
@@ -353,7 +389,13 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
         prefix = self.encode_audio_prefix(inputs)
         return self._forward_from_audio_prefix_with_draft(
-            prefix, inputs["bpm"], inputs["difficulty"], draft_probs
+            prefix,
+            inputs["bpm"],
+            inputs["difficulty"],
+            draft_probs,
+            parent_probs=inputs.get("parent_probs"),
+            parent_density=inputs.get("parent_density"),
+            has_parent=inputs.get("has_parent"),
         )
 
 
@@ -406,6 +448,7 @@ class Stage1Conformer(BaseConformerFamily):
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -455,6 +498,7 @@ class Stage1Conformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
@@ -540,6 +584,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -591,6 +636,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
@@ -686,6 +732,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        use_hierarchical_cascade: bool = False,
         secondary_feature_dim: int = 0,
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
@@ -737,6 +784,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            use_hierarchical_cascade=use_hierarchical_cascade,
             secondary_feature_dim=secondary_feature_dim,
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,

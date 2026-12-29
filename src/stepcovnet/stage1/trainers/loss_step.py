@@ -93,6 +93,11 @@ class LossFlags:
     stems_drum_dropout_prob: float = 0.0
     song_progress_dropout_prob: float = 0.0
     eval_neutral_song_progress: bool = False
+    use_hierarchical_cascade: bool = False
+    cascade_parent_mask_dropout_prob: float = 0.15
+    cascade_parent_none_prob: float = 0.25
+    cascade_parent_fp_noise_prob: float = 0.01
+    cascade_parent_soft_jitter_prob: float = 0.50
 
 
 @dataclasses.dataclass(frozen=True)
@@ -301,6 +306,11 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         stems_drum_dropout_prob=float(r_cfg.stems_drum_dropout_prob),
         song_progress_dropout_prob=float(r_cfg.song_progress_dropout_prob),
         eval_neutral_song_progress=bool(r_cfg.eval_neutral_song_progress),
+        use_hierarchical_cascade=bool(m_cfg.use_hierarchical_cascade),
+        cascade_parent_mask_dropout_prob=float(r_cfg.cascade_parent_mask_dropout_prob),
+        cascade_parent_none_prob=float(r_cfg.cascade_parent_none_prob),
+        cascade_parent_fp_noise_prob=float(r_cfg.cascade_parent_fp_noise_prob),
+        cascade_parent_soft_jitter_prob=float(r_cfg.cascade_parent_soft_jitter_prob),
     )
 
 
