@@ -588,11 +588,17 @@ def test_loop_tight_dual_ssl_48f_and_epoch1_empty_cache(tmp_path: pathlib.Path) 
         mock_empty = stack.enter_context(
             mock.patch.object(torch.cuda, "empty_cache", autospec=True)
         )
+        mock_reset_peak = stack.enter_context(
+            mock.patch.object(torch.cuda, "reset_peak_memory_stats", autospec=True)
+        )
         loop.train_placement(exp)
 
-    # T4 Dual-SSL 48f uses val_eval_batch_size=2 and empties cache at Ep 1 boundary
-    assert seen_val_bs == [2, 2]
+    # T4 Dual-SSL 48f batches inference_mode eval at 3, empties cache at Ep 1
+    # boundary, and resets peak VRAM stats once after logging diagnostics so
+    # Ep 2+ [perf-steady] doesn't latch Ep 1's TorchInductor compile spike.
+    assert seen_val_bs == [3, 3]
     assert mock_empty.call_count >= 3
+    mock_reset_peak.assert_called_once_with(torch.device("cuda"))
 
 
 def test_song_cache_max_beats_pad_overflow_and_closure_identity() -> None:

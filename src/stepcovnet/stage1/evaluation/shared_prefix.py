@@ -133,6 +133,9 @@ def _charts_share_audio_inputs(
     ref_sb = getattr(c0, "struct_bar", None)
     return all(
         c.song_key == c0.song_key
+        # Require exact n_beats match: song_progress normalizes by (n_beats - 1)
+        # and cross-beat Conv1d frontends leak tail beats across differing lengths.
+        # (global_style_refiner runs in the suffix, so it already gets per-chart masks.)
         and int(c.n_beats) == n_b
         and _same_audio_buffer(c.beat_audio, ref_audio)
         and _same_optional_buffer(getattr(c, "transient_features", None), ref_tr)

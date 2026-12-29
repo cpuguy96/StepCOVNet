@@ -763,6 +763,7 @@ class LoopTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(torch.cuda, "empty_cache", autospec=True),
+                mock.patch.object(torch.cuda, "reset_peak_memory_stats", autospec=True),
                 mock.patch.object(
                     trainers, "resolve_train_num_workers", return_value=0, autospec=True
                 ),

@@ -1278,7 +1278,7 @@ meta = {
 # Write a detached wrapper script that runs training, optional eval, packs results, and writes train.done
 wrapper = run_dir / "_runner.py"
 wrapper.write_text(f"""
-import datetime, json, os, pathlib, shlex, subprocess, sys
+import datetime, json, math, os, pathlib, shlex, subprocess, sys
 
 os.chdir({str(work)!r})
 run_dir = pathlib.Path({str(run_dir)!r})
@@ -1295,6 +1295,13 @@ env["PYTHONUNBUFFERED"] = "1"
 aux_cache_dir = pathlib.Path({str(work)!r}) / "data" / "selection_aux_cache" / "v1"
 if aux_cache_dir.is_dir():
     env.setdefault("STEPCOVNET_AUX_CACHE_DIR", str(aux_cache_dir))
+_aux_max_raw = env.get("STEPCOVNET_AUX_CACHE_MAX_GIB", "").strip()
+try:
+    _aux_max_val = float(_aux_max_raw)
+except ValueError:
+    _aux_max_val = float("nan")
+if not (math.isfinite(_aux_max_val) and _aux_max_val > 0.0):
+    env["STEPCOVNET_AUX_CACHE_MAX_GIB"] = "64"
 if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
     os.makedirs("/content/xla_cache", exist_ok=True)
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
@@ -1398,6 +1405,7 @@ if [[ -n "$DATASETS" ]]; then
       --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
       --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
       --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
+      --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
       -f "$TMPD/bootstrap_and_start.py" || boot_rc=$?
     if [[ "$boot_rc" -eq 0 ]]; then
       break
@@ -1426,6 +1434,7 @@ else
     --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
     --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
     --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
+    --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
     -f "$TMPD/bootstrap_and_start.py"
 fi
 REMOTE_RUNNING="1"

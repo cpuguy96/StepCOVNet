@@ -559,21 +559,29 @@ def train_placement(
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
     tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
+    wide_ssl_48f = int(tertiary_feature_dim) > 0 or (
+        int(secondary_feature_dim) > 0
+        and int(experiment.dataset.n_frames_per_beat) >= 48
+    )
     constrained_vram = cuda_total_vram_gib is not None and cuda_total_vram_gib <= 10.5
     tight_wide_ssl_vram = (
-        cuda_total_vram_gib is not None
-        and cuda_total_vram_gib <= 16.5
-        and (
-            int(tertiary_feature_dim) > 0
-            or (
-                int(secondary_feature_dim) > 0
-                and int(experiment.dataset.n_frames_per_beat) >= 48
-            )
-        )
+        cuda_total_vram_gib is not None and cuda_total_vram_gib <= 16.5 and wide_ssl_48f
     )
-    val_eval_batch_size = (
-        8 if is_tpu else (2 if (constrained_vram or tight_wide_ssl_vram) else 4)
-    )
+    # Eval runs under torch.inference_mode() (zero backward activations), capped
+    # conservatively with training state (model + AdamW) resident in VRAM.
+    if is_tpu or (cuda_total_vram_gib is not None and cuda_total_vram_gib > 30.0):
+        val_eval_batch_size = 8
+    elif constrained_vram:
+        val_eval_batch_size = 2
+    elif cuda_total_vram_gib is None or cuda_total_vram_gib <= 16.5:
+        val_eval_batch_size = 3 if tight_wide_ssl_vram else 4
+    elif (
+        wide_ssl_48f
+        or str(experiment.model.model_arch) == constants.MODEL_ARCH_STAGE1_AXIAL_2D
+    ):
+        val_eval_batch_size = 4
+    else:
+        val_eval_batch_size = 6
     last_completed_epoch = start_epoch
 
     buffers = loss_step.build_criterion_buffers(criterion, raw_model)
@@ -605,6 +613,11 @@ def train_placement(
     min_steady_gpu_s: float | None = None
     steady_offset = 3 if (is_compiled and target_device.type == "cuda") else 2
     steady_epoch = min(total_epochs, start_epoch + steady_offset)
+    # Keep compiled eval in eager mode: switching to inference_mode() triggers
+    # grad_mode recompiles for B=1 and dynamic B>=2 across all 5 families (13-25
+    # frames), and BiGLA additionally recompiles on variable T in gla.py:488
+    # (while offset < n_prev:). Conformer/UNetDeltaNet/Axial2D/ITGPT show
+    # max_diff=0.0 and 0 late recompiles once compiled.
     eager_eval_on_compiled = bool(is_compiled and not is_tpu)
     try:
         if use_cuda_prefetch:
@@ -758,7 +771,7 @@ def train_placement(
                     if cuda_total_vram_gib is not None:
                         torch.cuda.empty_cache()
                 elif cuda_total_vram_gib is not None and (
-                    epoch_num == 1
+                    epoch_num == start_epoch + 1
                     or torch.cuda.memory_reserved(target_device)
                     > 0.80 * cuda_total_vram_gib * float(1024**3)
                 ):
@@ -787,6 +800,10 @@ def train_placement(
                     steady_epoch=steady_epoch,
                     prior_min_steady_gpu_s=min_steady_gpu_s,
                 )
+                if epoch_num == start_epoch + 1 and cuda_total_vram_gib is not None:
+                    # Drop first-epoch TorchInductor compile spike AFTER logging
+                    # diagnostics so Ep 2+ [perf-steady] reports steady-state peak.
+                    torch.cuda.reset_peak_memory_stats(target_device)
                 if epoch_num >= steady_epoch and float(gpu_s) > 0.0:
                     min_steady_gpu_s = (
                         float(gpu_s)

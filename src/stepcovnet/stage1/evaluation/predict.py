@@ -40,6 +40,38 @@ __all__ = [
 ]
 
 
+def _resolve_cuda_val_budgets(
+    target_device: torch.device,
+    *,
+    cuda_total_vram_gib: float | None = None,
+) -> tuple[int, int]:
+    """Return ``(chunk_token_budget, suffix_token_budget)`` for CUDA eval.
+
+    Under ``torch.inference_mode()`` with training state resident:
+    ``<= 10.5 GiB`` / unknown (RTX 2080) -> ``(1024, 2560)``,
+    ``10.5–16.5 GiB`` (T4) -> ``(1536, 3072)``,
+    ``16.5–30.0 GiB`` (L4) -> ``(2048, 4096)``,
+    ``> 30.0 GiB`` (A100) -> ``(4096, 8192)``.
+    """
+    if target_device.type != "cuda":
+        return 1024, 2560
+    vram_gib = cuda_total_vram_gib
+    if vram_gib is None and torch.cuda.is_available():
+        try:
+            vram_gib = float(
+                torch.cuda.get_device_properties(target_device).total_memory
+            ) / float(1024**3)
+        except (AssertionError, RuntimeError, TypeError, ValueError):
+            vram_gib = None
+    if vram_gib is None or vram_gib <= 10.5:
+        return 1024, 2560
+    if vram_gib <= 16.5:
+        return 1536, 3072
+    if vram_gib <= 30.0:
+        return 2048, 4096
+    return 4096, 8192
+
+
 def should_drop_eval_page_cache(
     device_type: str,
     n_unique_songs: int,
@@ -279,6 +311,7 @@ def predict_charts_slots_and_holds(
     host_ram_gib = (
         runtime.get_system_ram_gib() if target_device.type == "cuda" else None
     )
+    chunk_token_budget, suffix_token_budget = _resolve_cuda_val_budgets(target_device)
     if (
         any(datasets.is_lazy_chart(chart) for chart in charts)
         and target_device.type != "xla"
@@ -288,11 +321,12 @@ def predict_charts_slots_and_holds(
             song_groups.setdefault(chart.song_key, []).append(idx)
         song_lists = list(song_groups.values())
         if target_device.type == "cuda":
-            lazy_block_songs = (
-                max(1, min(eff_bs, 4))
-                if host_ram_gib is None or host_ram_gib >= 24.0
-                else max(1, min(eff_bs, 2))
-            )
+            if host_ram_gib is None or host_ram_gib < 24.0:
+                lazy_block_songs = max(1, min(eff_bs, 2))
+            elif chunk_token_budget <= 1536:
+                lazy_block_songs = max(1, min(eff_bs, 4))
+            else:
+                lazy_block_songs = max(eff_bs, 8)
         else:
             lazy_block_songs = 16
         lazy_cache_max_songs = 0
@@ -531,7 +565,10 @@ def predict_charts_slots_and_holds(
 
                             if shares_prefix:
                                 suffix_bs = (
-                                    max(1, min(eff_bs, 2560 // padded_len))
+                                    max(
+                                        1,
+                                        min(eff_bs, suffix_token_budget // padded_len),
+                                    )
                                     if target_device.type == "cuda"
                                     and padded_len >= 512
                                     else eff_bs
@@ -590,7 +627,9 @@ def predict_charts_slots_and_holds(
                                 continue
 
                             if target_device.type == "cuda" and padded_len >= 512:
-                                chunk_bs = max(1, min(eff_bs, 1024 // padded_len))
+                                chunk_bs = max(
+                                    1, min(eff_bs, chunk_token_budget // padded_len)
+                                )
                             else:
                                 chunk_bs = eff_bs
                             for start in range(0, len(sub_indices), chunk_bs):
