@@ -611,6 +611,16 @@ def select_best_musicality_candidate(
     active_bt = learned_verifier
     if active_bt is None and cfg.learned_verifier_path is not None:
         active_bt, _ = bt_verifier.load_bt_verifier(cfg.learned_verifier_path)
+    eff_cfg = (
+        dataclasses.replace(
+            cfg,
+            require_zero_violations=True,
+            require_zero_hands=True,
+            require_zero_sm_collisions=True,
+        )
+        if active_bt is not None
+        else cfg
+    )
     raw_scores = [
         score_candidate_musicality(
             cand_codes,
@@ -624,18 +634,24 @@ def select_best_musicality_candidate(
             ),
             orig_onsets=orig_onsets,
             stage2a_posteriors=stage2a_posteriors,
-            config=cfg,
+            config=eff_cfg,
         )
         for idx, (cand_times, cand_codes) in enumerate(candidates)
     ]
-    scores = _score_candidate_group(raw_scores, cfg, learned_verifier=active_bt)
-    best_idx = max(
-        range(n_cands),
-        key=lambda idx: (
-            1 if scores[idx].guardrails_pass else 0,
-            -scores[idx].n_guardrail_failures,
-            scores[idx].score if math.isfinite(scores[idx].score) else -math.inf,
+    scores = _score_candidate_group(raw_scores, eff_cfg, learned_verifier=active_bt)
+
+    def _rank_key(idx: int) -> tuple[float | int, ...]:
+        sc = scores[idx]
+        base = (
+            1 if sc.guardrails_pass else 0,
+            -sc.n_guardrail_failures,
+            sc.score if math.isfinite(sc.score) else -math.inf,
             -idx,
-        ),
-    )
+        )
+        if active_bt is not None:
+            hard_total = sc.n_violations + sc.n_hands + sc.sm_tick_collisions
+            return (1 if hard_total == 0 else 0, -hard_total, *base)
+        return base
+
+    best_idx = max(range(n_cands), key=_rank_key)
     return best_idx, scores

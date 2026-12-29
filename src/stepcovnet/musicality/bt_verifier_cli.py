@@ -30,6 +30,28 @@ _NORM_STD_FLOOR: float = 1e-6
 _ZSCORE_CLIP: float = 6.0
 
 
+def _assert_path_allowed(raw_path: str | pathlib.Path, *, context: str) -> pathlib.Path:
+    """Validate raw and symlink-resolved paths clear the Blind OOD firewall."""
+    path_obj = pathlib.Path(raw_path)
+    ood_firewall.assert_inner_search_allowed(path_obj, context=context)
+    resolved = path_obj.resolve()
+    ood_firewall.assert_inner_search_allowed(resolved, context=f"{context}.resolved")
+    return resolved
+
+
+def _assert_nested_allowed(obj: Any, *, context: str) -> None:
+    """Recursively validate all string values clear the Blind OOD firewall."""
+    if isinstance(obj, (str, pathlib.Path)):
+        ood_firewall.assert_inner_search_allowed(obj, context=context)
+    elif isinstance(obj, collections.abc.Mapping):
+        ood_firewall.assert_inner_search_allowed_payload(obj, source=context)
+        for key, val in obj.items():
+            _assert_nested_allowed(val, context=f"{context}.{key}")
+    elif isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            _assert_nested_allowed(item, context=f"{context}[{idx}]")
+
+
 def _validate_pack_names(packs: collections.abc.Sequence[str]) -> tuple[str, ...]:
     """Validate pack names are non-empty and clear the Blind OOD firewall."""
     out: list[str] = []
@@ -57,6 +79,9 @@ def _load_json_pairs(
     if not isinstance(payload, collections.abc.Mapping):
         raise ValueError("JSON paired dataset must be a top-level object")
     ood_firewall.assert_inner_search_allowed_payload(payload, source=path)
+    for key, val in payload.items():
+        if key != "pairs":
+            _assert_nested_allowed(val, context=f"{path}.{key}")
     pairs = payload.get("pairs")
     if not isinstance(pairs, list) or not pairs:
         raise ValueError("JSON paired dataset must contain a non-empty 'pairs' list")
@@ -75,6 +100,9 @@ def _load_json_pairs(
         ood_firewall.assert_inner_search_allowed_payload(
             item, source=f"{path}#pairs[{idx}]"
         )
+        for key, val in item.items():
+            if key not in ("win", "lose"):
+                _assert_nested_allowed(val, context=f"{path}#pairs[{idx}].{key}")
         win_obj = item.get("win")
         lose_obj = item.get("lose")
         if not isinstance(win_obj, collections.abc.Mapping) or not isinstance(
@@ -124,8 +152,7 @@ def _load_npz_pairs(
             raise ValueError(f"NPZ paired dataset missing required arrays: {missing}")
         if "metadata_json" in data.files:
             meta_raw = json.loads(str(data["metadata_json"].item()))
-            if isinstance(meta_raw, collections.abc.Mapping):
-                ood_firewall.assert_inner_search_allowed_payload(meta_raw, source=path)
+            _assert_nested_allowed(meta_raw, context=f"{path}.metadata_json")
         x_win = np.asarray(data["win"], dtype=np.float32)
         x_lose = np.asarray(data["lose"], dtype=np.float32)
         packs_raw = [str(p) for p in data["packs"].tolist()]
@@ -175,8 +202,7 @@ def load_paired_dataset(
         ValueError: If file suffix is unsupported or dataset schema is invalid.
         stepcovnet.core.ood_firewall.BlindOODFirewallError: On any Blind OOD target.
     """
-    resolved = pathlib.Path(path)
-    ood_firewall.assert_inner_search_allowed(resolved, context="data")
+    resolved = _assert_path_allowed(path, context="data")
     suffix = resolved.suffix.lower()
     if suffix == ".json":
         return _load_json_pairs(resolved)
@@ -220,13 +246,20 @@ def _standardize_np(
 
 def _assign_pack_folds(packs: tuple[str, ...], n_folds: int) -> np.ndarray:
     """Assign each pair to a fold strictly grouped by unique sorted pack name."""
+    if (
+        isinstance(n_folds, (bool, np.bool_))
+        or not isinstance(n_folds, (int, np.integer))
+        or int(n_folds) < 2
+    ):
+        raise ValueError(f"n_folds must be an integer >= 2, got {n_folds!r}")
+    k_folds = int(n_folds)
     unique_packs = sorted(set(packs))
-    if len(unique_packs) < n_folds:
+    if len(unique_packs) < k_folds:
         raise ValueError(
-            f"Need at least n_folds={n_folds} distinct packs for pack-grouped CV, "
+            f"Need at least n_folds={k_folds} distinct packs for pack-grouped CV, "
             f"got {len(unique_packs)}"
         )
-    pack_to_fold = {pack: idx % n_folds for idx, pack in enumerate(unique_packs)}
+    pack_to_fold = {pack: idx % k_folds for idx, pack in enumerate(unique_packs)}
     return np.asarray([pack_to_fold[p] for p in packs], dtype=np.int64)
 
 
@@ -271,7 +304,8 @@ def train_pack_grouped_bt_cv(
     Returns:
         Tuple ``(ensemble, report)`` containing the saved-ready ensemble and CV summary.
     """
-    folds = _assign_pack_folds(packs, int(n_folds))
+    safe_packs = _validate_pack_names(packs)
+    folds = _assign_pack_folds(safe_packs, n_folds)
     global_mean, global_std = _fit_norm_stats(x_win, x_lose)
     ensemble = bt_verifier.BTVerifierEnsemble(
         feature_names,
@@ -309,7 +343,7 @@ def train_pack_grouped_bt_cv(
         oof_win[val_mask] = rw_val
         oof_lose[val_mask] = rl_val
         fold_metrics = bt_verifier.compute_pairwise_metrics(rw_val, rl_val)
-        val_packs = sorted({packs[i] for i in np.flatnonzero(val_mask).tolist()})
+        val_packs = sorted({safe_packs[i] for i in np.flatnonzero(val_mask).tolist()})
         fold_reports.append(
             {
                 "fold": fold_idx,
@@ -333,7 +367,7 @@ def train_pack_grouped_bt_cv(
     report: dict[str, Any] = {
         "schema_version": bt_verifier.BT_VERIFIER_SCHEMA_VERSION,
         "n_pairs": int(x_win.shape[0]),
-        "n_packs": len(set(packs)),
+        "n_packs": len(set(safe_packs)),
         "n_folds": int(n_folds),
         "feature_names": list(feature_names),
         "oof_bt_pairwise_acc": oof_metrics["pairwise_acc"],
@@ -377,9 +411,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: collections.abc.Sequence[str] | None = None) -> int:
     """Run pack-grouped CV training and save the BT verifier checkpoint."""
     args = build_parser().parse_args(argv)
-    out_path = pathlib.Path(args.out)
-    ood_firewall.assert_inner_search_allowed(args.data, context="data")
-    ood_firewall.assert_inner_search_allowed(out_path, context="out")
+    out_path = _assert_path_allowed(args.out, context="out")
+    _assert_path_allowed(args.data, context="data")
     x_win, x_lose, packs, feat_names, win_rows, lose_rows = load_paired_dataset(
         args.data
     )

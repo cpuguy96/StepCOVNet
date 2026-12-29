@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import time
+import warnings
 import wave
 from typing import TypedDict
 
@@ -197,6 +198,15 @@ def test_bt_ensemble_uwo_wco_mean_imputation_training_mode_and_latency() -> None
     assert s_uwo[0] == pytest.approx(expected_mean - 0.5 * expected_std)
     assert s_wco[0] == pytest.approx(min(member_vals))
     assert s_wco[0] < s_uwo[0] < s_mean[0]
+
+    # Empty batch returns shape (0,) with zero PyTorch std() DoF warnings.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        empty_out = ens.score_feature_matrix(
+            np.zeros((0, 2), dtype=np.float32), uncertainty_mode="uwo"
+        )
+    assert empty_out.shape == (0,)
+    assert not caught
 
     # Ensure training mode is restored after inference.
     ens.train()
@@ -696,7 +706,7 @@ def test_bt_verifier_cli_schema_errors() -> None:
                 ["--data", str(two_packs), "--out", str(tmp_p / "o.pt"), "--folds", "5"]
             )
 
-        # Non-mapping NPZ metadata_json ignored cleanly.
+        # Non-mapping NPZ metadata_json (clean strings allowed, OOD blocked).
         nonmap_npz = tmp_p / "nonmap.npz"
         np.savez(
             nonmap_npz,
@@ -704,10 +714,93 @@ def test_bt_verifier_cli_schema_errors() -> None:
             lose=np.zeros((2, 2)),
             packs=np.asarray(["p0", "p1"]),
             feature_names=np.asarray(["a", "b"]),
-            metadata_json=np.array(json.dumps(["not", "a", "dict"])),
+            metadata_json=np.array(json.dumps(["general", "id"])),
         )
         xw, _, _, _, _, _ = bt_verifier_cli.load_paired_dataset(nonmap_npz)
         assert xw.shape == (2, 2)
+
+        nonmap_hidden_npz = tmp_p / "nonmap_hidden.npz"
+        np.savez(
+            nonmap_hidden_npz,
+            win=np.ones((2, 2)),
+            lose=np.zeros((2, 2)),
+            packs=np.asarray(["p0", "p1"]),
+            feature_names=np.asarray(["a", "b"]),
+            metadata_json=np.array(json.dumps(["ood_cute"])),
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_cli.load_paired_dataset(nonmap_hidden_npz)
+
+        # Pair-level metadata field (e.g. song_key) checked by firewall.
+        pair_meta_hidden = tmp_p / "pair_meta_hidden.json"
+        pair_meta_hidden.write_text(
+            json.dumps(
+                {
+                    "pairs": [
+                        {
+                            "pack": "id_pack",
+                            "song_key": "ood_multigenre/song1",
+                            "win": {},
+                            "lose": {},
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_cli.load_paired_dataset(pair_meta_hidden)
+
+        # Top-level non-pairs JSON metadata checked recursively by firewall (incl. scalars).
+        top_meta_hidden = tmp_p / "top_meta_hidden.json"
+        top_meta_hidden.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "notes": ["ok", "blind_mg_ood"],
+                    "pairs": [{"pack": "id_pack", "win": {}, "lose": {}}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_cli.load_paired_dataset(top_meta_hidden)
+
+        # Symlink pointing into Blind OOD target is blocked via resolve().
+        ood_dir = tmp_p / "ood_cute"
+        ood_dir.mkdir()
+        real_ood = ood_dir / "pairs.json"
+        real_ood.write_text(
+            json.dumps({"pairs": [{"pack": "p0", "win": {}, "lose": {}}]}),
+            encoding="utf-8",
+        )
+        benign_link = tmp_p / "benign.json"
+        benign_link.symlink_to(real_ood)
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_cli.load_paired_dataset(benign_link)
+
+        # Direct train_pack_grouped_bt_cv enforces OOD firewall & n_folds >= 2.
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_cli.train_pack_grouped_bt_cv(
+                np.ones((2, 2), dtype=np.float32),
+                np.zeros((2, 2), dtype=np.float32),
+                ("ood_cute", "id_pack"),
+                ("a", "b"),
+                [{"a": 1.0, "b": 1.0}, {"a": 1.0, "b": 1.0}],
+                [{"a": 0.0, "b": 0.0}, {"a": 0.0, "b": 0.0}],
+                n_folds=2,
+            )
+        for bad_folds in (0, 1, -2, True, 2.5):
+            with pytest.raises(ValueError, match="n_folds must be an integer >= 2"):
+                bt_verifier_cli.train_pack_grouped_bt_cv(
+                    np.ones((2, 2), dtype=np.float32),
+                    np.zeros((2, 2), dtype=np.float32),
+                    ("p0", "p1"),
+                    ("a", "b"),
+                    [{"a": 1.0, "b": 1.0}, {"a": 1.0, "b": 1.0}],
+                    [{"a": 0.0, "b": 0.0}, {"a": 0.0, "b": 0.0}],
+                    n_folds=bad_folds,  # type: ignore[arg-type]
+                )
 
 
 def test_verifier_backward_compat_and_bt_hard_legality_guardrails() -> None:
@@ -802,19 +895,60 @@ def test_verifier_backward_compat_and_bt_hard_legality_guardrails() -> None:
         assert sc_bt[4].sm_tick_collisions >= 1
         assert any("sm_tick_collisions" in f for f in sc_bt[4].guardrail_failures)
 
-        # Direct preloaded ensemble pass-through works without disk reload.
+        # Direct preloaded ensemble pass-through enforces ALL 3 hard legality gates
+        # even when learned_verifier_path=None and soft/bool flags are disabled.
         idx_pre, sc_pre = verifier.select_best_musicality_candidate(
-            [(times, clean), (times, stair)],
-            beats_per_candidate=[beats, beats],
+            [(times, clean), (times, stair), (times, stair)],
+            beats_per_candidate=[beats, beats, colliding_beats],
             config=verifier.MusicalityVerifierConfig(
-                best_of_n=2,
+                best_of_n=3,
                 learned_verifier_mode="wco",
-                require_zero_sm_collisions=True,
+                require_zero_violations=False,
+                require_zero_hands=False,
+                require_zero_sm_collisions=False,
             ),
             learned_verifier=bt_prefer_stair,
         )
         assert idx_pre == 1
         assert sc_pre[1].score > sc_pre[0].score
+        assert not sc_pre[2].guardrails_pass
+        assert any("sm_tick_collisions" in f for f in sc_pre[2].guardrail_failures)
+
+        # Hard legality strictly outranks soft guardrails when BT verifier is active:
+        # legal cand (1 soft failure: fast_jack) beats illegal cand (n_violations=1,
+        # 0 soft failures) even though illegal cand has higher BT score.
+        fast_t = np.arange(8, dtype=np.float64) * 0.10
+        fast_beats = fast_t * 2.0
+        legal_soft_fail = np.asarray(
+            [
+                _code("1000"),
+                _code("1000"),
+                _code("0100"),
+                _code("0010"),
+                _code("0001"),
+                _code("0100"),
+                _code("0010"),
+                _code("0001"),
+            ],
+            dtype=np.int64,
+        )
+        illegal_no_soft = stair.copy()
+        illegal_no_soft[3] = _code("3000")
+        idx_hard, sc_hard = verifier.select_best_musicality_candidate(
+            [(fast_t, legal_soft_fail), (times, illegal_no_soft)],
+            beats_per_candidate=[fast_beats, beats],
+            config=verifier.MusicalityVerifierConfig(
+                best_of_n=2,
+                learned_verifier_mode="uwo",
+                max_fast_single_jack_pct=3.0,
+                require_zero_violations=False,
+            ),
+            learned_verifier=bt_prefer_stair,
+        )
+        assert idx_hard == 0
+        assert sc_hard[0].n_violations == 0
+        assert sc_hard[1].n_violations == 1
+        assert sc_hard[1].score > sc_hard[0].score
 
 
 def test_best_of_n_rerank_learned_verifier_passthrough() -> None:

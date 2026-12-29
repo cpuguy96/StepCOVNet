@@ -305,6 +305,8 @@ class BTVerifierEnsemble(nn.Module):
         """
         lam = _validate_uncertainty_args(uncertainty_mode, uwo_lambda)
         member_r = self.forward_members(features)
+        if member_r.shape[1] == 0:
+            return torch.empty((0,), dtype=member_r.dtype, device=member_r.device)
         mean_r = member_r.mean(dim=0)
         if uncertainty_mode == "mean":
             return mean_r
