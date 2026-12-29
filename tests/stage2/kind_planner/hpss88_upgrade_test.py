@@ -51,7 +51,7 @@ def _make_exp() -> s2_cfg.SelectionExperimentConfig:
 
 
 def test_hpss_spectral_resolvers_pooling_and_missing_sidecar_pool(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     audio = tmp_path / "song.ogg"
     audio.write_bytes(b"")
@@ -117,6 +117,24 @@ def test_hpss_spectral_resolvers_pooling_and_missing_sidecar_pool(
     pool_v2 = kpf.build_or_load_chart_pool(
         charts, cache_root=tmp_path / "pool", split_tag="train"
     )
+    with pytest.raises(FileNotFoundError, match="accomp_hpss48"):
+        kpf.build_or_load_chart_pool(
+            charts,
+            cache_root=tmp_path / "pool",
+            split_tag="train",
+            include_accomp_hpss48=True,
+            include_spectral48_44k=True,
+            drop_raw_meter=True,
+            use_pack_invariant_rhythm=True,
+        )
+    # No DONE/meta.json written when validation fails.
+    assert (
+        not list((tmp_path / "pool").glob("*/DONE"))
+        or len(list((tmp_path / "pool").glob("*/DONE"))) == 1
+    )
+    assert len(list((tmp_path / "pool").glob("*/meta.json"))) == 1
+
+    monkeypatch.setenv("STEPCOVNET_ALLOW_MISSING_S2A_SIDECARS", "1")
     pool_v3 = kpf.build_or_load_chart_pool(
         charts,
         cache_root=tmp_path / "pool",
@@ -139,6 +157,187 @@ def test_hpss_spectral_resolvers_pooling_and_missing_sidecar_pool(
     meta = json.loads((pool_v3.pool_dir / "meta.json").read_text(encoding="utf-8"))
     assert meta["missing_accomp_hpss_songs"] == 1
     assert meta["missing_spectral_songs"] == 1
+
+
+def test_pool_signature_sidecar_invalidation_and_missing_threshold(
+    tmp_path: pathlib.Path,
+) -> None:
+    song_dir = tmp_path / "s0"
+    song_dir.mkdir()
+    audio = song_dir / "s0.ogg"
+    audio.write_bytes(b"")
+    np.save(song_dir / "s0.muq.npy", np.zeros((100, kpf.MUQ_DIM), dtype=np.float16))
+    chart = types.SimpleNamespace(
+        audio_path=str(audio),
+        difficulty="hard",
+        meter=8,
+        bpm=120.0,
+        density=2.0,
+        n_steps=2,
+        beats=np.array([0.0, 0.5], dtype=np.float64),
+        times_sec=np.array([0.0, 0.25], dtype=np.float64),
+        arrow_codes=np.array([1, 4], dtype=np.int64),
+        hold_states=np.zeros((2, 4), dtype=np.float32),
+    )
+
+    # 100% missing fails loud for spectral48_44k and accomp_hpss48 individually.
+    with pytest.raises(FileNotFoundError, match="accomp_hpss48"):
+        kpf.build_or_load_chart_pool(
+            [chart],
+            cache_root=tmp_path / "pool_hp",
+            split_tag="val",
+            include_accomp_hpss48=True,
+        )
+    assert not (tmp_path / "pool_hp").exists()
+    with pytest.raises(FileNotFoundError, match="spectral48_44k"):
+        kpf.build_or_load_chart_pool(
+            [chart],
+            cache_root=tmp_path / "pool_sp",
+            split_tag="val",
+            include_spectral48_44k=True,
+        )
+    assert not (tmp_path / "pool_sp").exists()
+
+    # Signature changes when each enabled sidecar appears or changes size.
+    sig_base = kpf._pool_signature(
+        [chart],
+        "train",
+        include_stems48=True,
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    np.save(
+        song_dir / "s0.stems48_44k.npy",
+        np.zeros((2, 48, kpf.STEMS48_44K_DIM), dtype=np.float16),
+    )
+    sig_stems = kpf._pool_signature(
+        [chart],
+        "train",
+        include_stems48=True,
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    assert sig_stems != sig_base
+
+    np.save(
+        song_dir / "s0.accomp_hpss48.npy",
+        np.zeros((2, 48, kpf.ACCOMP_HPSS48_DIM), dtype=np.float16),
+    )
+    sig_hpss = kpf._pool_signature(
+        [chart],
+        "train",
+        include_stems48=True,
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    assert sig_hpss != sig_stems
+
+    np.save(
+        song_dir / "s0.spectral48_44k.npy",
+        np.zeros((2, 48, kpf.SPECTRAL48_44K_DIM), dtype=np.float16),
+    )
+    sig_spec = kpf._pool_signature(
+        [chart],
+        "train",
+        include_stems48=True,
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    assert sig_spec != sig_hpss
+
+    # Unpacking sidecar later (resizing/updating) invalidates cached pool automatically.
+    np.save(
+        song_dir / "s0.accomp_hpss48.npy",
+        np.zeros((4, 48, kpf.ACCOMP_HPSS48_DIM), dtype=np.float16),
+    )
+    sig_hpss_v2 = kpf._pool_signature(
+        [chart],
+        "train",
+        include_stems48=True,
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    assert sig_hpss_v2 != sig_spec
+
+    # Exact 5% missing (1/20 songs) succeeds cleanly without override env var.
+    many_charts = []
+    for i in range(20):
+        sd = tmp_path / f"m{i}"
+        sd.mkdir()
+        au = sd / f"m{i}.ogg"
+        au.write_bytes(b"")
+        np.save(sd / f"m{i}.muq.npy", np.zeros((100, kpf.MUQ_DIM), dtype=np.float16))
+        if i > 0:
+            np.save(
+                sd / f"m{i}.accomp_hpss48.npy",
+                np.zeros((2, 48, kpf.ACCOMP_HPSS48_DIM), dtype=np.float16),
+            )
+            np.save(
+                sd / f"m{i}.spectral48_44k.npy",
+                np.zeros((2, 48, kpf.SPECTRAL48_44K_DIM), dtype=np.float16),
+            )
+        many_charts.append(
+            types.SimpleNamespace(
+                audio_path=str(au),
+                difficulty="hard",
+                meter=8,
+                bpm=120.0,
+                density=2.0,
+                n_steps=2,
+                beats=np.array([0.0, 0.5], dtype=np.float64),
+                times_sec=np.array([0.0, 0.25], dtype=np.float64),
+                arrow_codes=np.array([1, 4], dtype=np.int64),
+                hold_states=np.zeros((2, 4), dtype=np.float32),
+            )
+        )
+    pool_ok = kpf.build_or_load_chart_pool(
+        many_charts,
+        cache_root=tmp_path / "pool_5pct",
+        split_tag="train",
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
+    meta_ok = json.loads((pool_ok.pool_dir / "meta.json").read_text(encoding="utf-8"))
+    assert meta_ok["missing_accomp_hpss_songs"] == 1
+    assert meta_ok["missing_spectral_songs"] == 1
+
+    # Cover include_stems48=False, duplicate song in _pool_signature, and OSError in stat.
+    sig_no_stems = kpf._pool_signature(
+        [chart, chart],
+        "train",
+        include_stems48=False,
+        include_accomp_hpss48=False,
+        include_spectral48_44k=False,
+    )
+    assert isinstance(sig_no_stems, str) and len(sig_no_stems) == 16
+    assert kpf._sidecar_stat_token(None) == "0:0:0"
+    with mock.patch.object(
+        pathlib.Path, "stat", side_effect=OSError("gone"), autospec=True
+    ):
+        assert kpf._sidecar_stat_token(audio) == "0:0:0"
+
+    # Cover zero-length & empty-dt branches in pack-invariant rhythm helpers.
+    assert kpf.extract_pack_invariant_from_dt_beats(
+        np.zeros(0), n_steps=0, log_bpm_norm=0.5
+    ).shape == (0, kpf.PACK_INVARIANT_RHYTHM_DIM)
+    empty_dt = kpf.extract_pack_invariant_from_dt_beats(
+        np.array([float("nan")]), n_steps=2, log_bpm_norm=0.5
+    )
+    assert empty_dt.shape == (2, kpf.PACK_INVARIANT_RHYTHM_DIM)
+    assert float(empty_dt[0, 1:].max()) == 0.0
+    assert kpf.extract_pack_invariant_rhythm_features(np.zeros(0), bpm=120.0).shape == (
+        0,
+        kpf.PACK_INVARIANT_RHYTHM_DIM,
+    )
+
+    # Cover 0-missing path in build_or_load_chart_pool (many_charts[1:] all have sidecars).
+    kpf.build_or_load_chart_pool(
+        many_charts[1:],
+        cache_root=tmp_path / "pool_0miss",
+        split_tag="train",
+        include_accomp_hpss48=True,
+        include_spectral48_44k=True,
+    )
 
 
 def test_pack_invariant_rhythm_and_aug_consistency() -> None:

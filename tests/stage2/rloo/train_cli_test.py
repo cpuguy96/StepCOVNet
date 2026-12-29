@@ -379,6 +379,26 @@ def test_rloo_train_step_trrd_with_explicit_lambda_ce() -> None:
     assert st["trrd_delta_kl"] == 0.0
     assert np.isfinite(st["loss"])
 
+    # Eval-mode preservation when teacher_probs is supplied (hits 241->243 False branch).
+    m.eval()
+    st_eval = rloo_train_cli.rloo_train_step(
+        m,
+        ads,
+        prev_tokens=torch.tensor([[constants.START_TOKEN_ID, 1, 2, 4]] * 2),
+        targets=torch.tensor([[1, 2, 4, 8]] * 2),
+        aux=torch.randn(2, 4, 8),
+        valid_mask=torch.ones(2, 4, dtype=torch.bool),
+        optimizer=opt,
+        group_size=2,
+        chunk_len=4,
+        lambda_ce=0.0,
+        teacher_probs=tp,
+        lambda_kd=0.10,
+    )
+    assert not m.training
+    assert st_eval["ce"] == 0.0
+    assert np.isfinite(st_eval["loss"])
+
 
 def test_rloo_train_cli_teacher_logits_dir_and_ood_guard(
     tmp_path: pathlib.Path,
@@ -546,3 +566,186 @@ def test_rloo_train_cli_teacher_logits_dir_and_ood_guard(
                 "cpu",
             ]
         )
+
+
+def test_rloo_train_cli_kd_zero_keeps_ce_and_partial_kd_guard(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="data/final_data/training_index.json",
+            data_root="data/final_data",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_ITGPT,
+            d_model=32,
+            n_heads=4,
+            n_layers=1,
+            dropout_rate=0.0,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text(json.dumps(cfg.as_dict()), encoding="utf-8")
+    ch_a = _tiny_chart("final_data/a", 6)
+    ch_b = _tiny_chart("final_data/b", 6)
+    from stepcovnet.stage2.datasets import aux_features as ds_aux
+
+    real_aux_dim = int(ds_aux.build_aux_features(ch_a, cfg.dataset).shape[-1])
+    kd_dir = tmp_path / "kd_bundle"
+    kd_dir.mkdir()
+    probs = np.full((6, constants.N_ARROW_CLASSES), 1.0 / 256.0, dtype=np.float16)
+    np.savez(
+        kd_dir / "mg_clean.npz",
+        __meta__=np.array(
+            json.dumps(
+                {
+                    "format": "stepcovnet_teacher_kd_v1",
+                    "top_k": 256,
+                    "temperature": 1.0,
+                    "k4_tta": True,
+                    "blend_mode": "probs",
+                    "keys": [["final_data/a", "challenge"]],
+                }
+            )
+        ),
+        prob_0=probs,
+    )
+
+    # --teacher_logits_dir with --lambda_kd 0.0 must keep default lambda_ce=0.10.
+    out_kd0 = tmp_path / "out_kd0"
+    with (
+        mock.patch.object(
+            datasets, "load_selection_split", return_value=[ch_a], autospec=True
+        ),
+        mock.patch.object(
+            datasets,
+            "chart_sampling_weights",
+            return_value=np.array([1.0], dtype=np.float64),
+            autospec=True,
+        ),
+        mock.patch.object(
+            models,
+            "build_selection_model",
+            side_effect=lambda _exp: _tiny_model(aux_dim=real_aux_dim),
+            autospec=True,
+        ),
+        mock.patch.object(trainers_setup, "load_init_weights", autospec=True),
+        mock.patch.object(
+            rloo_lora, "check_rollback_guard", return_value=(True, []), autospec=True
+        ),
+    ):
+        rc = rloo_train_cli.main(
+            [
+                "--config",
+                str(cfg_path),
+                "--init_weights",
+                "init.pt",
+                "--out_dir",
+                str(out_kd0),
+                "--teacher_logits_dir",
+                str(kd_dir),
+                "--lambda_kd",
+                "0.0",
+                "--epochs",
+                "1",
+                "--steps_per_epoch",
+                "1",
+                "--batch_chunks",
+                "1",
+                "--chunk_len",
+                "4",
+                "--group_size",
+                "2",
+                "--lora_r",
+                "4",
+                "--eval_every",
+                "1",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc == 0
+    summary = json.loads((out_kd0 / "rloo_summary.json").read_text(encoding="utf-8"))
+    assert summary["history"][-1]["train"]["ce"] > 0.0
+
+    # Active KD (--lambda_kd > 0) with <95% coverage (1/2 = 50%) fails loud.
+    with (
+        mock.patch.object(
+            datasets, "load_selection_split", return_value=[ch_a, ch_b], autospec=True
+        ),
+        pytest.raises(ValueError, match="covers only 1/2"),
+    ):
+        rloo_train_cli.main(
+            [
+                "--config",
+                str(cfg_path),
+                "--init_weights",
+                "init.pt",
+                "--out_dir",
+                str(tmp_path / "out_partial"),
+                "--teacher_logits_dir",
+                str(kd_dir),
+                "--lambda_kd",
+                "0.10",
+                "--device",
+                "cpu",
+            ]
+        )
+
+    # Explicit override allows partial coverage and completes.
+    monkeypatch.setenv("STEPCOVNET_ALLOW_PARTIAL_TEACHER_KD", "1")
+    out_partial_ok = tmp_path / "out_partial_ok"
+    with (
+        mock.patch.object(
+            datasets, "load_selection_split", return_value=[ch_a, ch_b], autospec=True
+        ),
+        mock.patch.object(
+            datasets,
+            "chart_sampling_weights",
+            return_value=np.array([0.5, 0.5], dtype=np.float64),
+            autospec=True,
+        ),
+        mock.patch.object(
+            models,
+            "build_selection_model",
+            side_effect=lambda _exp: _tiny_model(aux_dim=real_aux_dim),
+            autospec=True,
+        ),
+        mock.patch.object(trainers_setup, "load_init_weights", autospec=True),
+        mock.patch.object(
+            rloo_lora, "check_rollback_guard", return_value=(True, []), autospec=True
+        ),
+    ):
+        rc_ok = rloo_train_cli.main(
+            [
+                "--config",
+                str(cfg_path),
+                "--init_weights",
+                "init.pt",
+                "--out_dir",
+                str(out_partial_ok),
+                "--teacher_logits_dir",
+                str(kd_dir),
+                "--lambda_kd",
+                "0.10",
+                "--epochs",
+                "1",
+                "--steps_per_epoch",
+                "1",
+                "--batch_chunks",
+                "1",
+                "--chunk_len",
+                "4",
+                "--group_size",
+                "2",
+                "--lora_r",
+                "4",
+                "--eval_every",
+                "1",
+                "--device",
+                "cpu",
+            ]
+        )
+    assert rc_ok == 0

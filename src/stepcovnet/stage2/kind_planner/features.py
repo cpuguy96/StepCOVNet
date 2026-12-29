@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import os
 import pathlib
 import time
 from collections.abc import Sequence
@@ -44,6 +45,8 @@ SPECTRAL48_44K_POOLED_DIM = (
 _LOG1P_MAX_BPM = math.log1p(400.0)
 _SUBDIV_FAST_MAX_BEAT = 0.25 + 1e-3
 _SUBDIV_EIGHTH_MAX_BEAT = 0.50 + 1e-3
+_MAX_MISSING_S2A_SIDECAR_RATIO = 0.05
+_ALLOW_MISSING_S2A_SIDECARS_ENV = "STEPCOVNET_ALLOW_MISSING_S2A_SIDECARS"
 
 
 def rhythm_feature_dim(use_pack_invariant_rhythm: bool = False) -> int:
@@ -543,10 +546,52 @@ class Stage2AChartPool:
         return len(self.charts)
 
 
+def _sidecar_stat_token(path: pathlib.Path | None) -> str:
+    """Return a compact ``exists:size:mtime_ns`` fingerprint for a sidecar file."""
+    if path is None:
+        return "0:0:0"
+    try:
+        st = path.stat()
+    except OSError:
+        return "0:0:0"
+    return f"1:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _validate_missing_sidecars(
+    *,
+    label: str,
+    suffix: str,
+    missing_songs: Sequence[str],
+    total_songs: int,
+    split_tag: str,
+) -> None:
+    """Fail loud if all or >5% of songs miss an enabled sidecar unless overridden."""
+    n_miss = len(missing_songs)
+    if n_miss <= 0 or total_songs <= 0:
+        return
+    sample = sorted(missing_songs)[:5]
+    msg = (
+        f"[stage2a-pool:{split_tag}] WARNING: missing {label} ({suffix}) for "
+        f"{n_miss}/{total_songs} songs; sample={sample}"
+    )
+    print(msg, flush=True)
+    allow_missing = os.environ.get(_ALLOW_MISSING_S2A_SIDECARS_ENV, "").strip() == "1"
+    if not allow_missing and (
+        n_miss == total_songs
+        or (n_miss / max(1, total_songs)) > _MAX_MISSING_S2A_SIDECAR_RATIO
+    ):
+        raise FileNotFoundError(
+            f"{msg}. Pre-extract '*{suffix}' sidecars before building the Stage-2A "
+            f"pool with {label} enabled (set {_ALLOW_MISSING_S2A_SIDECARS_ENV}=1 "
+            "only to explicitly override)."
+        )
+
+
 def _pool_signature(
     charts: Sequence[Any],
     split_tag: str,
     *,
+    include_stems48: bool = True,
     include_accomp_hpss48: bool = False,
     include_spectral48_44k: bool = False,
     drop_raw_meter: bool = False,
@@ -569,11 +614,25 @@ def _pool_signature(
     else:
         header = f"stage2a_v2_dedup|{split_tag}|{len(charts)}"
     h.update(header.encode())
+    song_tokens: dict[str, str] = {}
     for ch in charts:
         ap = str(ch.audio_path)
         diff = str(ch.difficulty)
         n = int(ch.n_steps)
-        h.update(f"|{ap}:{diff}:{n}".encode())
+        if ap not in song_tokens:
+            parts: list[str] = []
+            if include_stems48:
+                parts.append(f"st={_sidecar_stat_token(resolve_stems48_44k_path(ap))}")
+            if include_accomp_hpss48:
+                parts.append(
+                    f"hp={_sidecar_stat_token(resolve_accomp_hpss48_path(ap))}"
+                )
+            if include_spectral48_44k:
+                parts.append(
+                    f"sp={_sidecar_stat_token(resolve_spectral48_44k_path(ap))}"
+                )
+            song_tokens[ap] = ",".join(parts)
+        h.update(f"|{ap}:{diff}:{n}:{song_tokens[ap]}".encode())
     return h.hexdigest()[:16]
 
 
@@ -591,6 +650,7 @@ def build_or_load_chart_pool(
     sig = _pool_signature(
         charts,
         split_tag,
+        include_stems48=True,
         include_accomp_hpss48=include_accomp_hpss48,
         include_spectral48_44k=include_spectral48_44k,
         drop_raw_meter=drop_raw_meter,
@@ -601,13 +661,45 @@ def build_or_load_chart_pool(
     if done_marker.exists() and (pool_dir / "meta.json").exists():
         return Stage2AChartPool(pool_dir)
 
-    pool_dir.mkdir(parents=True, exist_ok=True)
-    total_steps = sum(int(ch.n_steps) for ch in charts)
-    r_dim = rhythm_feature_dim(use_pack_invariant_rhythm)
-
     by_song: dict[str, list[int]] = {}
     for idx, ch in enumerate(charts):
         by_song.setdefault(str(ch.audio_path), []).append(idx)
+
+    total_songs = len(by_song)
+    song_hpss_paths: dict[str, pathlib.Path | None] = {}
+    song_spec_paths: dict[str, pathlib.Path | None] = {}
+    if include_accomp_hpss48:
+        missing_hpss_songs: list[str] = []
+        for song_path in by_song:
+            hp = resolve_accomp_hpss48_path(song_path)
+            song_hpss_paths[song_path] = hp
+            if hp is None:
+                missing_hpss_songs.append(song_path)
+        _validate_missing_sidecars(
+            label="accomp_hpss48",
+            suffix=".accomp_hpss48.npy",
+            missing_songs=missing_hpss_songs,
+            total_songs=total_songs,
+            split_tag=split_tag,
+        )
+    if include_spectral48_44k:
+        missing_spec_songs: list[str] = []
+        for song_path in by_song:
+            sp = resolve_spectral48_44k_path(song_path)
+            song_spec_paths[song_path] = sp
+            if sp is None:
+                missing_spec_songs.append(song_path)
+        _validate_missing_sidecars(
+            label="spectral48_44k",
+            suffix=".spectral48_44k.npy",
+            missing_songs=missing_spec_songs,
+            total_songs=total_songs,
+            split_tag=split_tag,
+        )
+
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    total_steps = sum(int(ch.n_steps) for ch in charts)
+    r_dim = rhythm_feature_dim(use_pack_invariant_rhythm)
 
     # Pass 1 (in-memory timestamps only): count unique (song, 100Hz frame_idx) rows
     song_unique_frames: dict[str, np.ndarray] = {}
@@ -722,7 +814,7 @@ def build_or_load_chart_pool(
         song_hpss: np.ndarray | None = None
         miss_hpss = 0
         if hpss_mm is not None:
-            hpss_path = resolve_accomp_hpss48_path(song_path)
+            hpss_path = song_hpss_paths[song_path]
             if hpss_path is not None:
                 song_hpss = np.load(hpss_path, mmap_mode="r")
             else:
@@ -731,7 +823,7 @@ def build_or_load_chart_pool(
         song_spec: np.ndarray | None = None
         miss_spec = 0
         if spec_mm is not None:
-            spec_path = resolve_spectral48_44k_path(song_path)
+            spec_path = song_spec_paths[song_path]
             if spec_path is not None:
                 song_spec = np.load(spec_path, mmap_mode="r")
             else:

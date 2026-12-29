@@ -453,6 +453,35 @@ def test_trrd_soft_kd_loss_step0_exact_and_edge_cases() -> None:
         rloo_rollout.trrd_soft_kd_loss(pi_logits, teacher_probs, mix_alpha=1.5)
 
 
+def test_trrd_soft_kd_loss_low_temperature_logspace_no_underflow() -> None:
+    n_cls = constants.N_ARROW_CLASSES
+    # Row 0: clear argmax at class 3; Row 1: tied argmax at 1 & 4; Row 2: zero mass.
+    tp = torch.zeros((1, 3, n_cls), dtype=torch.float32)
+    tp[0, 0, 3] = 0.6
+    tp[0, 0, 7] = 0.4
+    tp[0, 1, 1] = 0.5
+    tp[0, 1, 4] = 0.5
+
+    for temp in (0.01, 0.001):
+        z_s = torch.zeros((1, 3, n_cls), dtype=torch.float32, requires_grad=True)
+        kd_kl, stats = rloo_rollout.trrd_soft_kd_loss(
+            z_s, tp, ref_logits=None, valid_mask=None, temperature=temp, mix_alpha=1.0
+        )
+        assert torch.isfinite(kd_kl)
+        assert stats["teacher_cov"].item() == pytest.approx(2.0 / 3.0, abs=1e-6)
+        kd_kl.backward()
+        assert z_s.grad is not None and torch.isfinite(z_s.grad).all()
+        # Argmax row targets class 3 (negative grad), not all-zero underflow.
+        assert float(z_s.grad[0, 0, 3].item()) < 0.0
+        # Tied row puts equal probability on classes 1 and 4 -> identical negative grad.
+        assert float(z_s.grad[0, 1, 1].item()) == pytest.approx(
+            float(z_s.grad[0, 1, 4].item()), abs=1e-6
+        )
+        assert float(z_s.grad[0, 1, 1].item()) < 0.0
+        # Zero-mass teacher row contributes zero gradient.
+        assert float(z_s.grad[0, 2].abs().max().item()) == 0.0
+
+
 def test_rloo_kl_loss_with_kind_kl_and_kd_loss() -> None:
     logp_pi = torch.full((2, 4, 8), -1.5, requires_grad=True)
     logp_ref = logp_pi.detach().clone()

@@ -12,6 +12,7 @@ import collections.abc as cabc
 import copy
 import json
 import math
+import os
 import pathlib
 import time
 from typing import Any
@@ -456,7 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--lambda_ce",
         type=float,
         default=None,
-        help="Hard-GT PolyLoss CE weight (defaults to 0.0 w/ KD bundle, else 0.10).",
+        help="Hard-GT PolyLoss CE weight (defaults to 0.0 w/ active KD, else 0.10).",
     )
     p.add_argument(
         "--teacher_logits_dir",
@@ -502,6 +503,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     train_charts = datasets.load_selection_split(experiment.dataset, split="train")
     val_charts = datasets.load_selection_split(experiment.dataset, split="val")
     teacher_bundle = None
+    _min_kd_coverage = 0.95
+    _allow_partial_kd_env = "STEPCOVNET_ALLOW_PARTIAL_TEACHER_KD"
     if str(args.teacher_logits_dir).strip():
         bundle_path = rloo_rollout.resolve_teacher_bundle_path(args.teacher_logits_dir)
         teacher_bundle = datasets.load_teacher_kd_bundle(bundle_path)
@@ -520,18 +523,37 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             raise ValueError(
                 f"No training charts matched teacher KD bundle: {bundle_path}"
             )
-        print(
-            f"[rloo] teacher_kd={bundle_path} matched={matched}/{len(train_charts)} "
-            f"top_k={teacher_bundle.top_k} alpha={args.trrd_mix_alpha} "
-            f"T={args.kd_temperature} lambda_kd={args.lambda_kd}",
-            flush=True,
-        )
+        effective_lambda_kd = float(args.lambda_kd)
+        kd_coverage = matched / max(1, len(train_charts))
+        if effective_lambda_kd > 0.0 and kd_coverage < _min_kd_coverage:
+            cov_msg = (
+                f"Teacher KD bundle covers only {matched}/{len(train_charts)} "
+                f"({kd_coverage:.1%}) training charts (< {_min_kd_coverage:.0%}): "
+                f"{bundle_path}"
+            )
+            allow_partial = os.environ.get(_allow_partial_kd_env, "").strip() == "1"
+            if not allow_partial:
+                raise ValueError(
+                    f"{cov_msg} (set {_allow_partial_kd_env}=1 only to "
+                    "explicitly override)."
+                )
+            print(f"[rloo] WARNING: {cov_msg}", flush=True)
+    else:
+        effective_lambda_kd = 0.0
+    kd_active = teacher_bundle is not None and effective_lambda_kd > 0.0
     effective_lambda_ce = (
-        (0.0 if teacher_bundle is not None else 0.10)
+        (0.0 if kd_active else 0.10)
         if args.lambda_ce is None
         else float(args.lambda_ce)
     )
-    effective_lambda_kd = float(args.lambda_kd) if teacher_bundle is not None else 0.0
+    if teacher_bundle is not None:
+        print(
+            f"[rloo] teacher_kd={bundle_path} matched={matched}/{len(train_charts)} "
+            f"top_k={teacher_bundle.top_k} alpha={args.trrd_mix_alpha} "
+            f"T={args.kd_temperature} lambda_kd={effective_lambda_kd} "
+            f"lambda_ce={effective_lambda_ce}",
+            flush=True,
+        )
     train_weights = datasets.chart_sampling_weights(train_charts)
     sample_ds_cfg = copy.deepcopy(experiment.dataset)
     sample_ds_cfg.batch_size, sample_ds_cfg.context_len = (

@@ -184,6 +184,7 @@ configs/**
 !configs/release/**
 !configs/stage1/**
 !configs/stage2/**
+!configs/stage2a/**
 !configs/dense/**
 !configs/event/**
 !configs/arrow/**
@@ -219,6 +220,7 @@ scripts/*
 !scripts/eval_spectral_flux_onset.py
 !scripts/extract_beat_sync_48slot_features.py
 !scripts/extract_beat_this_features.py
+!scripts/extract_chroma_features.py
 !scripts/extract_mert_features.py
 !scripts/extract_stems48_features.py
 !scripts/extract_accomp_hpss48_features.py

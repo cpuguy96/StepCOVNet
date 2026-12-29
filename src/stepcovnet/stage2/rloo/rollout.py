@@ -216,8 +216,22 @@ def trrd_soft_kd_loss(
     if temp == 1.0:
         p_t = p_t_raw / t_sum.clamp_min(1e-12).unsqueeze(-1)
     else:
-        powered = p_t_raw.pow(1.0 / temp)
-        p_t = powered / powered.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+        pos_mask = p_t_raw > 0.0
+        tiny = float(torch.finfo(p_t_raw.dtype).tiny)
+        log_p_t = torch.where(
+            pos_mask,
+            torch.log(p_t_raw.clamp_min(tiny)) / temp,
+            torch.full_like(p_t_raw, -torch.inf),
+        )
+        has_t_col = has_teacher.unsqueeze(-1) > 0.0
+        p_t = torch.where(
+            has_t_col,
+            torch.softmax(
+                torch.where(has_t_col, log_p_t, torch.zeros_like(log_p_t)),
+                dim=-1,
+            ),
+            torch.zeros_like(p_t_raw),
+        )
 
     scale = temp * temp
     if ref_logits is not None:
