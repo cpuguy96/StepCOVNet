@@ -823,6 +823,8 @@ def build_step_callables(
         forward_from_prefix_fn = raw_model.forward_from_audio_prefix
     if target_device.type == "cuda" and compile_cuda_loss:
         loss_from_outputs_fn = torch.compile(_loss_from_outputs, dynamic=None)
+        if flags.rdrop_kl_weight > 0.0:
+            rdrop_tail_fn = torch.compile(_rdrop_step_tail, dynamic=None)
     if target_device.type == "tpu":
         compile_tpu = common.resolve_facade_hook(
             "compile_tpu_callable",

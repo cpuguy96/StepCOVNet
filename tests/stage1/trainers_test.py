@@ -462,6 +462,7 @@ class ItgptTrainersTest(unittest.TestCase):
             model.level3,
             model.level4,
             model.level5,
+            model.conv_head,
             model.level6[0],
             model.level6[1],
         ]

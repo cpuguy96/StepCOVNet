@@ -90,9 +90,12 @@ def mark_dynamic_dims(
         return
     dim_list = (dims,) if isinstance(dims, int) else tuple(dims)
     ndim = int(tensor.ndim)
+    already_marked = getattr(tensor, "_dynamo_weak_dynamic_indices", None)
     for dim in dim_list:
         dim_idx = dim if dim >= 0 else ndim + dim
-        if 0 <= dim_idx < ndim:
+        if 0 <= dim_idx < ndim and (
+            already_marked is None or dim_idx not in already_marked
+        ):
             maybe_mark(tensor, dim_idx)
 
 

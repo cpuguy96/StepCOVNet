@@ -338,6 +338,9 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         # BPM-only early FiLM before hierarchical frame processing.
         hidden_bt = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
         valid_sub = common.expand_beat_mask(beat_mask, n_f)
+        common.mark_dynamic_dims(hidden_bt, (0, 1))
+        common.mark_dynamic_dims(bpm_cond, 0)
+        common.mark_dynamic_dims(valid_sub, (0, 1))
         hidden_bt = self.early_bpm_film(hidden_bt, bpm_cond, mask=valid_sub)
         hidden = hidden_bt.reshape(batch_size * n_beats, n_f, self.d_model)
 

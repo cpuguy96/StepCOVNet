@@ -106,9 +106,40 @@ def compute_batch_loss(
     hold_dur_targets: torch.Tensor | None = None,
     training: bool = True,
     valid_beat_counts: list[int] | tuple[int, ...] | None = None,
+    mark_dynamic_inputs: bool = True,
+    dynamic_dims: tuple[int, ...] = (0, 1),
 ) -> torch.Tensor:
-    """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
+    """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU).
+
+    Args:
+        inputs: Device-resident batch feature dict.
+        slots: Target slot tensor ``(B, T, 48)``.
+        mask: Valid-beat mask ``(B, T)``.
+        hold_slots: Optional hold target tensor.
+        teacher_probs: Optional KD teacher probabilities.
+        teacher_mask: Optional KD validity mask.
+        flags: Resolved auxiliary, KD, timing, and augmentation flags.
+        callables: Compiled/eager forward and loss callables.
+        buffers: Precomputed criterion tensor buffers.
+        target_device: Training device.
+        is_tpu: Whether execution targets TPU/XLA.
+        amp_dtype: Active autocast dtype (``None`` for fp32).
+        self_cond_rng: RNG for stochastic self-conditioning.
+        forward_and_loss_holder: Mutable single-element holder for fused TPU fn.
+        subslot_offsets: Optional continuous sub-slot offset targets.
+        hold_dur_targets: Optional hold-duration bucket targets.
+        training: Whether to apply train-only augmentations.
+        valid_beat_counts: Optional precomputed valid beat counts per chart.
+        mark_dynamic_inputs: Whether to call ``runtime.mark_dynamic_dims`` on
+            non-TPU inputs (set ``False`` for eager runs).
+        dynamic_dims: Tensor dimensions to mark dynamic (e.g. ``(0,)`` when
+            ``T`` matches a fixed pad bucket, or ``(0, 1)`` otherwise).
+
+    Returns:
+        Scalar step loss tensor.
+    """
     mask_before_intro = mask
+    should_mark_dynamic = bool((not is_tpu) and mark_dynamic_inputs)
     if training and flags.intro_crop_prob > 0.0:
         (
             inputs,
@@ -134,7 +165,7 @@ def compute_batch_loss(
             training=True,
             valid_beat_counts=valid_beat_counts,
         )
-        if not is_tpu:
+        if should_mark_dynamic:
             for key in (
                 "audio",
                 "mask",
@@ -146,9 +177,9 @@ def compute_batch_loss(
                 "parent_probs",
             ):
                 if key in inputs:
-                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
-            runtime.mark_dynamic_dims(slots, (0, 1))
-            runtime.mark_dynamic_dims(mask, (0, 1))
+                    runtime.mark_dynamic_dims(inputs[key], dynamic_dims)
+            runtime.mark_dynamic_dims(slots, dynamic_dims)
+            runtime.mark_dynamic_dims(mask, dynamic_dims)
     if training and flags.tempo_octave_aug_prob > 0.0:
         octave_fn = common.resolve_facade_hook(
             "apply_tempo_octave_aug",
@@ -181,7 +212,7 @@ def compute_batch_loss(
                 valid_beat_counts if mask is mask_before_intro else None
             ),
         )
-        if not is_tpu:
+        if should_mark_dynamic:
             for key in (
                 "audio",
                 "transient",
@@ -191,9 +222,9 @@ def compute_batch_loss(
                 "song_progress",
             ):
                 if key in inputs:
-                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
-            runtime.mark_dynamic_dims(slots, (0, 1))
-            runtime.mark_dynamic_dims(mask, (0, 1))
+                    runtime.mark_dynamic_dims(inputs[key], dynamic_dims)
+            runtime.mark_dynamic_dims(slots, dynamic_dims)
+            runtime.mark_dynamic_dims(mask, dynamic_dims)
     if training and flags.beat_grid_jitter_max_frames > 0:
         if callables.beat_grid_jitter_fn is not None:
             inputs, subslot_offsets = callables.beat_grid_jitter_fn(
@@ -212,11 +243,11 @@ def compute_batch_loss(
                 slots=slots,
                 inplace=(not is_tpu),
             )
-        if not is_tpu:
+        if should_mark_dynamic:
             for key in ("audio", "transient", "beat_act"):
                 if key in inputs:
-                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
-            runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
+                    runtime.mark_dynamic_dims(inputs[key], dynamic_dims)
+            runtime.mark_dynamic_dims(subslot_offsets, dynamic_dims)
     intro_beat_lw = (
         intro_aug.compute_audible_intro_beat_weights(
             inputs,
@@ -248,8 +279,8 @@ def compute_batch_loss(
             prob=flags.stems_drum_dropout_prob,
             training=True,
         )
-        if not is_tpu and "transient" in inputs:
-            runtime.mark_dynamic_dims(inputs["transient"], (0, 1))
+        if should_mark_dynamic and "transient" in inputs:
+            runtime.mark_dynamic_dims(inputs["transient"], dynamic_dims)
     if training and flags.use_hierarchical_cascade and "parent_probs" in inputs:
         inputs = cascade_training.prepare_cascade_batch_inputs(
             inputs,
@@ -260,8 +291,8 @@ def compute_batch_loss(
             soft_jitter_prob=flags.cascade_parent_soft_jitter_prob,
             training=True,
         )
-        if not is_tpu:
-            runtime.mark_dynamic_dims(inputs["parent_probs"], (0, 1))
+        if should_mark_dynamic:
+            runtime.mark_dynamic_dims(inputs["parent_probs"], dynamic_dims)
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
@@ -352,12 +383,12 @@ def compute_batch_loss(
                 aux1_d = aux2_d = None
             eff_lw1 = intro_aug.combine_beat_loss_weights(beat_lw1, aux_beat_lw)
             eff_lw2 = intro_aug.combine_beat_loss_weights(beat_lw2, aux_beat_lw)
-            if not is_tpu:
+            if should_mark_dynamic:
                 for dyn_t in (logits1, logits2, eff_lw1, eff_lw2):
-                    runtime.mark_dynamic_dims(dyn_t, (0, 1))
+                    runtime.mark_dynamic_dims(dyn_t, dynamic_dims)
                 for aux_map_d in (aux1_d, aux2_d):
                     for aux_val in (aux_map_d or {}).values():
-                        runtime.mark_dynamic_dims(aux_val, (0, 1))
+                        runtime.mark_dynamic_dims(aux_val, dynamic_dims)
             loss1 = callables.loss_from_outputs_fn(
                 logits1,
                 aux1_d,
@@ -440,11 +471,11 @@ def compute_batch_loss(
             step_draft=draft_probs_step,
             prefix=step_prefix,
         )
-        if not is_tpu:
-            runtime.mark_dynamic_dims(logits1, (0, 1))
+        if should_mark_dynamic:
+            runtime.mark_dynamic_dims(logits1, dynamic_dims)
             for aux_val in (aux1 or {}).values():
-                runtime.mark_dynamic_dims(aux_val, (0, 1))
-            runtime.mark_dynamic_dims(eff_lw_step, (0, 1))
+                runtime.mark_dynamic_dims(aux_val, dynamic_dims)
+            runtime.mark_dynamic_dims(eff_lw_step, dynamic_dims)
         return callables.loss_from_outputs_fn(
             logits1,
             aux1,
@@ -485,8 +516,49 @@ def run_train_epoch(
     tpu_sync_every: int,
     global_step: int,
     steady_epoch: int = 2,
+    global_step_stride: int = 1,
+    mark_dynamic_inputs: bool = True,
+    fixed_pad_bucket: int | None = None,
 ) -> tuple[float, int, float, float, float | None, float | None]:
-    """Execute one training epoch and return mean loss, updated step, and timings."""
+    """Execute one training epoch and return mean loss, updated step, and timings.
+
+    Args:
+        epoch_num: One-based epoch index.
+        steps_per_epoch: Micro-batches to execute in this epoch.
+        train_iter: Infinite/cyclic batch iterator.
+        raw_model: Underlying uncompiled/block-compiled Stage-1 model.
+        optimizer: Active optimizer.
+        scaler: CUDA ``GradScaler`` (disabled outside fp16).
+        ema: Optional :class:`runtime.ModelEMA` tracker.
+        experiment: Experiment config providing run/LR settings.
+        flags: Resolved loss/augmentation flags.
+        callables: Step forward/loss callables.
+        buffers: Precomputed criterion tensor buffers.
+        forward_and_loss_holder: Mutable single-element holder for fused TPU fn.
+        target_device: Training device.
+        is_tpu: Whether execution targets TPU/XLA.
+        amp_dtype: Active autocast dtype (``None`` for fp32).
+        audio_dtype: Host-to-device audio cast dtype.
+        use_grad_scaler: Whether CUDA fp16 ``GradScaler`` scaling is active.
+        silence_neg_prob: Probability of applying silence-negative augmentation.
+        silence_rng: RNG for silence-negative augmentation.
+        self_cond_rng: RNG for self-conditioning.
+        grad_accum: Micro-batches accumulated per optimizer update.
+        clipnorm: Gradient-norm clip threshold (``<= 0`` disables clipping).
+        tpu_sync_every: TPU XLA barrier sync interval in micro-batches.
+        global_step: Starting canonical micro-batch global step index.
+        steady_epoch: Epoch index used for steady-state GPU util sampling.
+        global_step_stride: Canonical micro-batch step increment per fused
+            batch (``> 1`` when VRAM-aware micro-batch fusion is active).
+        mark_dynamic_inputs: Whether to mark non-TPU inputs dynamic before
+            compiled frames (set ``False`` for eager runs).
+        fixed_pad_bucket: Optional fixed sequence-length bucket; when matched
+            by ``mask.shape[1]``, skips marking dim ``1`` while keeping dim
+            ``0`` dynamic.
+
+    Returns:
+        Tuple ``(mean_train_loss, global_step, data_s, gpu_s, peak_gpu_util_pct, peak_mem_util_pct)``.
+    """
     lr_for_step_fn = common.resolve_facade_hook(
         "learning_rate_for_step", model_builder.learning_rate_for_step
     )
@@ -509,6 +581,7 @@ def run_train_epoch(
         legacy_name="_should_tpu_sync_step",
     )
 
+    step_stride = max(1, int(global_step_stride))
     raw_model.train()
     optimizer.zero_grad(set_to_none=True)
     train_loss_accum = torch.zeros((), device=target_device, dtype=torch.float32)
@@ -525,7 +598,10 @@ def run_train_epoch(
             counters.data_s += time.perf_counter() - t_wait0
             t_gpu0 = time.perf_counter()
 
-            current_lr = lr_for_step_fn(experiment.run, counters.global_step)
+            # Align LR lookup with the canonical micro-batch index when fused.
+            current_lr = lr_for_step_fn(
+                experiment.run, counters.global_step + step_stride - 1
+            )
             set_lr_fn(optimizer, current_lr)
             raw_inputs = dict(raw_batch[0])
             raw_slots = raw_batch[1]
@@ -623,7 +699,17 @@ def run_train_epoch(
                     else None
                 )
             del raw_batch, raw_inputs, raw_slots, raw_mask, raw_hold_slots
-            if not is_tpu:
+            step_mark_dynamic = bool((not is_tpu) and mark_dynamic_inputs)
+            step_dims: tuple[int, ...] = (
+                (0,)
+                if (
+                    fixed_pad_bucket is not None
+                    and mask.ndim >= 2
+                    and int(mask.shape[1]) == int(fixed_pad_bucket)
+                )
+                else (0, 1)
+            )
+            if step_mark_dynamic:
                 for key in (
                     "audio",
                     "mask",
@@ -634,14 +720,14 @@ def run_train_epoch(
                     "song_progress",
                 ):
                     if key in inputs:
-                        runtime.mark_dynamic_dims(inputs[key], (0, 1))
-                runtime.mark_dynamic_dims(slots, (0, 1))
-                runtime.mark_dynamic_dims(mask, (0, 1))
-                runtime.mark_dynamic_dims(hold_slots, (0, 1))
-                runtime.mark_dynamic_dims(teacher_probs, (0, 1))
-                runtime.mark_dynamic_dims(teacher_mask, (0, 1))
-                runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
-                runtime.mark_dynamic_dims(hold_dur_targets, (0, 1))
+                        runtime.mark_dynamic_dims(inputs[key], step_dims)
+                runtime.mark_dynamic_dims(slots, step_dims)
+                runtime.mark_dynamic_dims(mask, step_dims)
+                runtime.mark_dynamic_dims(hold_slots, step_dims)
+                runtime.mark_dynamic_dims(teacher_probs, step_dims)
+                runtime.mark_dynamic_dims(teacher_mask, step_dims)
+                runtime.mark_dynamic_dims(subslot_offsets, step_dims)
+                runtime.mark_dynamic_dims(hold_dur_targets, step_dims)
 
             loss = compute_batch_loss(
                 inputs=inputs,
@@ -666,6 +752,8 @@ def run_train_epoch(
                     if precomputed_real_counts is not None
                     else None
                 ),
+                mark_dynamic_inputs=step_mark_dynamic,
+                dynamic_dims=step_dims,
             )
 
             loss_det = loss.detach().float()
@@ -686,7 +774,7 @@ def run_train_epoch(
             else:
                 scaled_loss.backward()
             counters.accum_count += 1
-            counters.global_step += 1
+            counters.global_step += step_stride
 
             is_last_step = step_in_epoch + 1 == steps_per_epoch
             should_sync = (

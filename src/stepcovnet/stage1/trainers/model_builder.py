@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import Any
 
@@ -464,21 +465,133 @@ def build_model(
     )
 
 
+MIN_VRAM_FOR_MICROBATCH_FUSION_GIB = 20.0
+MIN_FREE_VRAM_FOR_MICROBATCH_FUSION_GIB = 16.0
+MID_VRAM_FUSION_CAP_GIB = 36.0
+MAX_MID_VRAM_FUSED_BATCH_SIZE = 4
+AXIAL2D_FUSION_LONG_BEATS = 1024
+ENV_DISABLE_MICROBATCH_FUSION = "STEPCOVNET_DISABLE_STAGE1_MICROBATCH_FUSION"
+ENV_FORCE_AXIAL2D_24G_FUSION = "STEPCOVNET_STAGE1_FUSE_AXIAL2D_24G"
+
+
+def _is_truthy_env(value: str) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_vram_microbatch_fusion(
+    *,
+    batch_size: int,
+    grad_accum: int,
+    steps_per_epoch: int,
+    device_type: str,
+    is_tpu: bool,
+    total_vram_gib: float | None,
+    free_vram_gib: float | None = None,
+    rdrop_enabled: bool = False,
+    amp_dtype: torch.dtype | None = None,
+    model_arch: str = "",
+    max_beats: int = 0,
+    multi_ssl: bool = False,
+    disable_env: str | None = None,
+    force_axial2d_24g_env: str | None = None,
+) -> tuple[int, int, int, int]:
+    """Fuse even ``grad_accum`` micro-batches on high-VRAM CUDA GPUs.
+
+    Doubles ``batch_size`` while halving ``gradient_accumulation_steps`` and
+    ``steps_per_epoch`` so total samples/epoch and optimizer updates/epoch stay
+    exact. Never triggers on CPU/TPU, GPUs with ``< 20 GiB`` total VRAM (e.g.
+    T4 / RTX 2080), ``< 16 GiB`` free VRAM, odd ``grad_accum`` /
+    ``steps_per_epoch``, R-Drop runs, pure ``fp32`` runs, or when opted out via
+    :data:`ENV_DISABLE_MICROBATCH_FUSION`. On mid-VRAM (``< 36 GiB``) GPUs such
+    as 22 GiB L4, also fails closed when ``free_vram_gib`` is unknown, caps
+    fused ``batch_size`` at ``4``, and skips long multi-SSL ``stage1_axial_2d``
+    runs (``max_beats >= 1024``) unless :data:`ENV_FORCE_AXIAL2D_24G_FUSION` is
+    enabled.
+
+    Args:
+        batch_size: Configured micro-batch size (charts per step).
+        grad_accum: Configured ``gradient_accumulation_steps``.
+        steps_per_epoch: Configured micro-batches per epoch.
+        device_type: Target PyTorch device type string (e.g. ``"cuda"``).
+        is_tpu: Whether execution targets TPU/XLA.
+        total_vram_gib: Total GPU memory in GiB, or ``None`` if unavailable.
+        free_vram_gib: Free GPU memory in GiB from ``mem_get_info``, or ``None``.
+        rdrop_enabled: Whether R-Drop KL pairing doubles effective batch size.
+        amp_dtype: Active autocast dtype (``None`` or ``torch.float32`` runs in
+            pure fp32 and disables fusion).
+        model_arch: Stage-1 ``model_arch`` identifier.
+        max_beats: Dataset ``max_beats`` cap.
+        multi_ssl: Whether secondary or tertiary SSL streams are active.
+        disable_env: Optional override for :data:`ENV_DISABLE_MICROBATCH_FUSION`.
+        force_axial2d_24g_env: Optional override for
+            :data:`ENV_FORCE_AXIAL2D_24G_FUSION`.
+
+    Returns:
+        Tuple ``(eff_batch_size, eff_grad_accum, eff_steps_per_epoch, fusion_factor)``.
+    """
+    bs = max(1, int(batch_size))
+    ga = max(1, int(grad_accum))
+    spe = max(1, int(steps_per_epoch))
+    raw_disable = (
+        os.environ.get(ENV_DISABLE_MICROBATCH_FUSION, "")
+        if disable_env is None
+        else disable_env
+    )
+    if _is_truthy_env(raw_disable):
+        return bs, ga, spe, 1
+    if device_type != "cuda" or is_tpu:
+        return bs, ga, spe, 1
+    if rdrop_enabled or amp_dtype is None or amp_dtype == torch.float32:
+        return bs, ga, spe, 1
+    if (
+        total_vram_gib is None
+        or float(total_vram_gib) < MIN_VRAM_FOR_MICROBATCH_FUSION_GIB
+    ):
+        return bs, ga, spe, 1
+    if (
+        free_vram_gib is not None
+        and float(free_vram_gib) < MIN_FREE_VRAM_FOR_MICROBATCH_FUSION_GIB
+    ):
+        return bs, ga, spe, 1
+    if float(total_vram_gib) < MID_VRAM_FUSION_CAP_GIB:
+        if free_vram_gib is None:
+            return bs, ga, spe, 1
+        if bs * 2 > MAX_MID_VRAM_FUSED_BATCH_SIZE:
+            return bs, ga, spe, 1
+        raw_force = (
+            os.environ.get(ENV_FORCE_AXIAL2D_24G_FUSION, "")
+            if force_axial2d_24g_env is None
+            else force_axial2d_24g_env
+        )
+        if (
+            str(model_arch) == constants.MODEL_ARCH_STAGE1_AXIAL_2D
+            and int(max_beats) >= AXIAL2D_FUSION_LONG_BEATS
+            and multi_ssl
+            and not _is_truthy_env(raw_force)
+        ):
+            return bs, ga, spe, 1
+    if ga < 2 or ga % 2 != 0 or spe < 2 or spe % 2 != 0:
+        return bs, ga, spe, 1
+    return bs * 2, ga // 2, spe // 2, 2
+
+
 def compile_placement_blocks(model: nn.Module) -> None:
     """Compile repeated Stage-1 blocks in-place with automatic dynamic shapes.
 
-    Selectively compiles ``beat_mert``, ``beat_cnn``, ``level1``–``level6``
-    (ITGPT/ITGPT-v2), ``enc24_blocks`` & ``dec24_block`` (UNet variants),
-    ``sub_frontend``, ``subbeat_skip``, :class:`Axial2DBlock` sub-beat axial
-    compute (plus ``inter_beat_block`` for Conformer/BiGLA, or ``conv``/``ffn``
-    submodules when BiDelta), :class:`AdaLNZeroConformerBlock`,
-    :class:`AdaLNZeroBiGLABlock`, ``conv``/``ffn`` inside
-    :class:`AdaLNZeroBiDeltaBlock` (keeping ``ChunkedGatedDeltaNet``'s
-    ``solve_triangular`` + chunk loop eager so Inductor never stalls), and
-    ``audio_context`` extractors using ``dynamic=None`` (PyTorch automatic
-    dynamic shapes; ``dynamic=True`` on chained ``nn.Module.compile()`` calls
-    triggers ``_has_dynamo_dim_marking`` recompile storms). Preserves
-    ``state_dict()`` keys for checkpointing and EMA.
+    Selectively compiles ``beat_mert``, ``beat_cnn``, ``early_bpm_film``,
+    ``level1``–``level6`` (ITGPT/ITGPT-v2), ``enc24_blocks`` & ``dec24_block``
+    (UNet variants), ``sub_frontend``, ``conv_head`` (skipped when fused inside
+    ``_compiled_pool_and_onset``), ``subbeat_skip``, ``beat_aux``,
+    ``_compiled_pool_and_onset`` on :class:`Stage1Axial2DNet`,
+    :class:`Axial2DBlock` sub-beat axial compute (plus ``inter_beat_block`` for
+    Conformer/BiGLA, or ``conv``/``ffn`` submodules when BiDelta),
+    :class:`AdaLNZeroConformerBlock`, :class:`AdaLNZeroBiGLABlock`,
+    ``conv``/``ffn`` inside :class:`AdaLNZeroBiDeltaBlock` (keeping
+    ``ChunkedGatedDeltaNet``'s ``solve_triangular`` + chunk loop eager so
+    Inductor never stalls), and ``audio_context`` extractors using
+    ``dynamic=None`` (PyTorch automatic dynamic shapes; ``dynamic=True`` on
+    chained ``nn.Module.compile()`` calls triggers ``_has_dynamo_dim_marking``
+    recompile storms). Preserves ``state_dict()`` keys for checkpointing and EMA.
 
     Args:
         model: Placement model whose submodules will be compiled in-place.
@@ -493,9 +606,14 @@ def compile_placement_blocks(model: nn.Module) -> None:
     )
     if hasattr(torch._dynamo.config, "force_parameter_static_shapes"):
         torch._dynamo.config.force_parameter_static_shapes = False
+    pool_onset_impl = getattr(model, "_forward_pool_and_onset_impl", None)
+    has_fused_pool_and_onset = callable(pool_onset_impl) and hasattr(
+        model, "_compiled_pool_and_onset"
+    )
     for single_name in (
         "beat_mert",
         "beat_cnn",
+        "early_bpm_film",
         "level1",
         "level2",
         "level3",
@@ -503,11 +621,23 @@ def compile_placement_blocks(model: nn.Module) -> None:
         "level5",
         "dec6_block",
         "dec24_block",
+        "conv_head",
         "subbeat_skip",
+        "beat_aux",
     ):
+        if single_name == "conv_head" and has_fused_pool_and_onset:
+            continue
         single_mod = getattr(model, single_name, None)
         if isinstance(single_mod, nn.Module):
             single_mod.compile(dynamic=None)
+    if (
+        has_fused_pool_and_onset
+        and getattr(model, "_compiled_pool_and_onset", None) is None
+    ):
+        model._compiled_pool_and_onset = torch.compile(  # type: ignore[assignment]
+            pool_onset_impl,
+            dynamic=None,
+        )
     for list_name in (
         "level6",
         "enc6_blocks",
@@ -803,6 +933,13 @@ def resolve_song_locality_repeats(
 
 
 __all__ = [
+    "AXIAL2D_FUSION_LONG_BEATS",
+    "ENV_DISABLE_MICROBATCH_FUSION",
+    "ENV_FORCE_AXIAL2D_24G_FUSION",
+    "MAX_MID_VRAM_FUSED_BATCH_SIZE",
+    "MID_VRAM_FUSION_CAP_GIB",
+    "MIN_FREE_VRAM_FOR_MICROBATCH_FUSION_GIB",
+    "MIN_VRAM_FOR_MICROBATCH_FUSION_GIB",
     "build_model",
     "build_optimizer",
     "compile_placement_blocks",
@@ -811,5 +948,6 @@ __all__ = [
     "resolve_song_locality_window",
     "resolve_train_num_workers",
     "resolve_train_pin_memory",
+    "resolve_vram_microbatch_fusion",
     "set_optimizer_lr",
 ]

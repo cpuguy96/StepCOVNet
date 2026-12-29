@@ -446,6 +446,7 @@ class Axial2DBlock(nn.Module):
         m_1: torch.Tensor | None = None,
         m_24: torch.Tensor | None = None,
         m_bt: torch.Tensor | None = None,
+        mark_dynamic: bool = True,
     ) -> torch.Tensor:
         """Apply one 2D Sub-beat Local-Grid + Inter-Beat Axial block.
 
@@ -459,6 +460,9 @@ class Axial2DBlock(nn.Module):
             m_1: Optional precomputed float mask ``(B, T, 1)``.
             m_24: Optional precomputed float mask ``(B, T * 24, 1)``.
             m_bt: Optional precomputed float mask ``(B * 24, 1, T)``.
+            mark_dynamic: Mark loop-invariant mask/conditioning tensors dynamic
+                before entering compiled sub-beat frames (set ``False`` when
+                the caller already marked them outside the block loop).
 
         Returns:
             Updated 2D grid activations ``(B, T, 24, d_model)``.
@@ -474,12 +478,13 @@ class Axial2DBlock(nn.Module):
         # 1-4a. Sub-beat axial stages fused with 24->1 phase pool (compile target).
         if self._compiled_subbeat_axial_and_pool is not None:
             common.mark_dynamic_dims(h_2d, (0, 1))
-            common.mark_dynamic_dims(joint_cond, 0)
-            common.mark_dynamic_dims(beat_mask, (0, 1))
-            common.mark_dynamic_dims(win_attn_mask, 0)
-            common.mark_dynamic_dims(m_2d, (0, 1))
-            common.mark_dynamic_dims(m_24, (0, 1))
-            common.mark_dynamic_dims(m_1, (0, 1))
+            if mark_dynamic:
+                common.mark_dynamic_dims(joint_cond, 0)
+                common.mark_dynamic_dims(beat_mask, (0, 1))
+                common.mark_dynamic_dims(win_attn_mask, 0)
+                common.mark_dynamic_dims(m_2d, (0, 1))
+                common.mark_dynamic_dims(m_24, (0, 1))
+                common.mark_dynamic_dims(m_1, (0, 1))
             subbeat_fn = self._compiled_subbeat_axial_and_pool
         else:
             subbeat_fn = self._forward_subbeat_axial_and_pool
@@ -542,7 +547,8 @@ class Axial2DBlock(nn.Module):
         if self._compiled_subbeat_bcast is not None:
             common.mark_dynamic_dims(h_2d, (0, 1))
             common.mark_dynamic_dims(h_beat_out, (0, 1))
-            common.mark_dynamic_dims(m_2d, (0, 1))
+            if mark_dynamic:
+                common.mark_dynamic_dims(m_2d, (0, 1))
             return self._compiled_subbeat_bcast(h_2d, h_beat_out, m_2d)
         return self._forward_subbeat_bcast(h_2d, h_beat_out, m_2d)
 
@@ -760,6 +766,36 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             beat_width=self.d_model,
             use_hierarchical_cascade=use_hierarchical_cascade,
         )
+        self._compiled_pool_and_onset: (
+            Callable[..., tuple[torch.Tensor, torch.Tensor]] | None
+        ) = None
+
+    def _forward_pool_and_onset_impl(
+        self,
+        h_2d: torch.Tensor,
+        beat_mask: torch.Tensor,
+        m_2d: torch.Tensor,
+        m_1: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fuse ``24 -> 1`` phase pooling, beat conv head, and fp32 onset projection.
+
+        Args:
+            h_2d: 2D grid activations ``(B, T, n_frames, d_model)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+            m_2d: Float beat mask ``(B, T, 1, 1)``.
+            m_1: Float beat mask ``(B, T, 1)``.
+
+        Returns:
+            Tuple ``(global_h, logits)`` with beat features ``(B, T, d_model)``
+            and float32 onset logits ``(B, T, 48)``.
+        """
+        global_h = (
+            self.pool_norm(common.pool_subbeat_conv1d(h_2d, self.pool24, m_sub=m_2d))
+            * m_1
+        )
+        global_h = self.conv_head(global_h, beat_mask)
+        logits = common.fp32_linear(global_h, self.onset_head)
+        return global_h, logits
 
     def _build_window_attn_mask(
         self,
@@ -889,8 +925,9 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         if shared_bpm:
             m_24_1 = common.expand_beat_mask(beat_mask_1, n_f).to(h_sub24_1.dtype)
             h24_1 = h_sub24_1.reshape(1, n_beats * n_f, self.d_model)
-            h24_1 = self.early_bpm_film(h24_1, bpm_cond[:1], mask=m_24_1)
+            common.mark_dynamic_dims(h24_1, (0, 1))
             common.mark_dynamic_dims(m_24_1, (0, 1))
+            h24_1 = self.early_bpm_film(h24_1, bpm_cond[:1], mask=m_24_1)
             for blk in self.sub_frontend:
                 common.mark_dynamic_dims(h24_1, (0, 1))
                 h24_1 = blk(h24_1, m_24_1)
@@ -899,8 +936,10 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             )
         else:
             h24 = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
-            h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
+            common.mark_dynamic_dims(h24, (0, 1))
+            common.mark_dynamic_dims(bpm_cond, 0)
             common.mark_dynamic_dims(m_24, (0, 1))
+            h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
             for blk in self.sub_frontend:
                 common.mark_dynamic_dims(h24, (0, 1))
                 h24 = blk(h24, m_24)
@@ -928,6 +967,8 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
         common.mark_dynamic_dims(win_attn_mask, 0)
         common.mark_dynamic_dims(m_2d, (0, 1))
+        common.mark_dynamic_dims(m_1, (0, 1))
+        common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.blocks:
             common.mark_dynamic_dims(h_2d, (0, 1))
             h_2d = blk(
@@ -940,20 +981,19 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 m_1=m_1,
                 m_24=m_24,
                 m_bt=None,
+                mark_dynamic=False,
             )
 
-        global_h = (
-            self.pool_norm(common.pool_subbeat_conv1d(h_2d, self.pool24, m_sub=m_2d))
-            * m_1
-        )
-        global_h = self.conv_head(global_h, beat_mask)
-
-        logits = common.fp32_linear(global_h, self.onset_head)
+        if self._compiled_pool_and_onset is not None:
+            common.mark_dynamic_dims(h_2d, (0, 1))
+            global_h, logits = self._compiled_pool_and_onset(h_2d, beat_mask, m_2d, m_1)
+        else:
+            global_h, logits = self._forward_pool_and_onset_impl(
+                h_2d, beat_mask, m_2d, m_1
+            )
         if self.subbeat_skip is not None:
             common.mark_dynamic_dims(h_2d, (0, 1))
             common.mark_dynamic_dims(global_h, (0, 1))
-            common.mark_dynamic_dims(beat_mask, (0, 1))
-            common.mark_dynamic_dims(joint_cond, 0)
             common.mark_dynamic_dims(transient_feat, (0, 1))
             common.mark_dynamic_dims(transient_feat48, (0, 1))
             logits = logits + self.subbeat_skip(

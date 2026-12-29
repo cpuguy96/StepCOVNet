@@ -329,26 +329,75 @@ def train_placement(
     )
     writer = pc.open_summary_writer(experiment.run, tb_log_dir_fn)
 
-    steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
+    orig_steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
     validation_steps = max(1, int(experiment.run.validation_steps))
     total_epochs = int(experiment.run.epoch)
     is_compiled = bool(
         (target_device.type == "tpu" and eval_model is not raw_model)
         or (jit_enabled and not is_tpu)
     )
+    cuda_total_vram_gib: float | None = None
+    cuda_free_vram_gib: float | None = None
+    if target_device.type == "cuda" and torch.cuda.is_available():
+        try:
+            cuda_total_vram_gib = float(
+                torch.cuda.get_device_properties(target_device).total_memory
+            ) / float(1024**3)
+        except (RuntimeError, AssertionError):
+            cuda_total_vram_gib = None
+        if cuda_total_vram_gib is not None:
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info(target_device)
+                cuda_free_vram_gib = float(free_bytes) / float(1024**3)
+            except (RuntimeError, AssertionError, AttributeError):
+                cuda_free_vram_gib = None
+    orig_batch_size = int(experiment.dataset.batch_size)
+    orig_grad_accum = max(1, int(experiment.run.gradient_accumulation_steps))
+    batch_size, grad_accum, steps_per_epoch, fusion_factor = (
+        model_builder.resolve_vram_microbatch_fusion(
+            batch_size=orig_batch_size,
+            grad_accum=orig_grad_accum,
+            steps_per_epoch=orig_steps_per_epoch,
+            device_type=target_device.type,
+            is_tpu=is_tpu,
+            total_vram_gib=cuda_total_vram_gib,
+            free_vram_gib=cuda_free_vram_gib,
+            rdrop_enabled=bool(flags.rdrop_kl_weight > 0.0),
+            amp_dtype=amp_dtype,
+            model_arch=str(experiment.model.model_arch),
+            max_beats=int(experiment.dataset.max_beats),
+            multi_ssl=bool(
+                int(secondary_feature_dim) > 0 or int(tertiary_feature_dim) > 0
+            ),
+        )
+    )
+    if fusion_factor > 1:
+        free_msg = (
+            f"{cuda_free_vram_gib:.1f} GiB"
+            if cuda_free_vram_gib is not None
+            else "unknown"
+        )
+        print(
+            f"[stage1-perf] fused micro-batch: bs {orig_batch_size}->{batch_size}, "
+            f"grad_accum {orig_grad_accum}->{grad_accum}, "
+            f"steps_per_epoch {orig_steps_per_epoch}->{steps_per_epoch} "
+            f"(samples/ep={batch_size * steps_per_epoch}, "
+            f"updates/ep={(steps_per_epoch + grad_accum - 1) // grad_accum}, "
+            f"vram={cuda_total_vram_gib or 0.0:.1f} GiB, free={free_msg})",
+            flush=True,
+        )
     print(
         runtime.format_perf_meta_line(
             stage="itgpt",
             device=target_device,
             amp_dtype=amp_dtype,
             compiled=is_compiled,
-            batch_size=int(experiment.dataset.batch_size),
+            batch_size=batch_size,
             steps_per_epoch=steps_per_epoch,
             n_params=sum(p.numel() for p in raw_model.parameters()),
         ),
         flush=True,
     )
-    grad_accum = max(1, int(experiment.run.gradient_accumulation_steps))
     clipnorm = float(experiment.run.clipnorm)
     resolve_pin_fn = common.resolve_facade_hook(
         "resolve_train_pin_memory", model_builder.resolve_train_pin_memory
@@ -430,7 +479,7 @@ def train_placement(
     train_loader_kwargs: dict[str, Any] = {
         "max_beats": experiment.dataset.max_beats,
         "seed": experiment.run.seed + start_epoch,
-        "batch_size": experiment.dataset.batch_size,
+        "batch_size": batch_size,
         "pin_memory": pin_memory,
         "num_workers": train_workers,
         "difficulty_source": experiment.dataset.difficulty_source,
@@ -510,14 +559,6 @@ def train_placement(
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
     tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
-    cuda_total_vram_gib: float | None = None
-    if target_device.type == "cuda" and torch.cuda.is_available():
-        try:
-            cuda_total_vram_gib = float(
-                torch.cuda.get_device_properties(target_device).total_memory
-            ) / float(1024**3)
-        except (RuntimeError, AssertionError):
-            cuda_total_vram_gib = None
     constrained_vram = cuda_total_vram_gib is not None and cuda_total_vram_gib <= 10.5
     tight_wide_ssl_vram = (
         cuda_total_vram_gib is not None
@@ -616,6 +657,8 @@ def train_placement(
                 tpu_sync_every=tpu_sync_every,
                 global_step=global_step,
                 steady_epoch=steady_epoch,
+                global_step_stride=fusion_factor,
+                mark_dynamic_inputs=bool(is_compiled and not is_tpu),
             )
 
             stopped_early = False
@@ -734,7 +777,7 @@ def train_placement(
                     gpu_s=gpu_s,
                     val_s=val_s,
                     steps_per_epoch=steps_per_epoch,
-                    batch_size=int(experiment.dataset.batch_size),
+                    batch_size=batch_size,
                     target_device=target_device,
                     amp_dtype=amp_dtype,
                     is_compiled=is_compiled,
