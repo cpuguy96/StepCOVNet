@@ -490,7 +490,11 @@ def train_placement(
     }
     if train_locality_songs > 0:
         val_loader_kwargs["song_locality_songs"] = 1
-    val_loader = datasets_mod.build_dataloader(val_charts, **val_loader_kwargs)
+    val_loader = (
+        cascade_training.build_cascade_dataloader(val_charts, **val_loader_kwargs)
+        if experiment.model.use_hierarchical_cascade
+        else datasets_mod.build_dataloader(val_charts, **val_loader_kwargs)
+    )
     preload_val = should_preload_val_batches(
         experiment.dataset.lazy_mert_cache_size,
         validation_steps,

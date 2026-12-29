@@ -731,9 +731,24 @@ def test_resolve_grad_accum_and_vram_autocap(capsys: object) -> None:
         assert kind_planner_train_cli._resolve_grad_accum(
             10, 1, torch.device("cuda", 0)
         ) == (3, 4)
+        # R-Drop doubles forward batch inside model.py; <=10 GiB cap halves micro_bs 4 -> 2.
+        assert kind_planner_train_cli._resolve_grad_accum(
+            16, 1, torch.device("cuda", 0), rdrop_weight=0.3
+        ) == (8, 2)
+        assert kind_planner_train_cli._resolve_grad_accum(
+            16, 4, torch.device("cuda", 0), rdrop_weight=0.3
+        ) == (8, 2)
+        assert kind_planner_train_cli._resolve_grad_accum(
+            4, 1, torch.device("cuda", 0), rdrop_weight=0.3
+        ) == (2, 2)
+        assert kind_planner_train_cli._resolve_grad_accum(
+            2, 1, torch.device("cuda", 0), rdrop_weight=0.3
+        ) == (1, 2)
     out = capsys.readouterr().out  # type: ignore[attr-defined]
     assert "VRAM auto-cap" in out
     assert "grad_accum 1 -> 4" in out
+    assert "grad_accum 1 -> 8" in out
+    assert "rdrop_weight=0.3" in out
     assert "effective_bs=16" in out
 
     with mock.patch.object(
@@ -741,6 +756,9 @@ def test_resolve_grad_accum_and_vram_autocap(capsys: object) -> None:
     ):
         assert kind_planner_train_cli._resolve_grad_accum(
             16, 1, torch.device("cuda", 0)
+        ) == (1, 16)
+        assert kind_planner_train_cli._resolve_grad_accum(
+            16, 1, torch.device("cuda", 0), rdrop_weight=0.3
         ) == (1, 16)
 
 
@@ -1029,7 +1047,7 @@ def test_grad_accum_exact_math_parity_and_cli(tmp_path: pathlib.Path) -> None:
                     "--grad_accum",
                     "1",
                     "--rdrop_weight",
-                    "0.0",
+                    "0.3",
                     "--device",
                     "cuda",
                 ]
@@ -1039,4 +1057,4 @@ def test_grad_accum_exact_math_parity_and_cli(tmp_path: pathlib.Path) -> None:
         torch.backends.cudnn.allow_tf32 = orig_cudnn_tf32
     assert rc_cap == 0
     cap_cfg = json.loads((out_cap / "config.json").read_text(encoding="utf-8"))
-    assert cap_cfg["args"]["grad_accum"] == 4
+    assert cap_cfg["args"]["grad_accum"] == 8

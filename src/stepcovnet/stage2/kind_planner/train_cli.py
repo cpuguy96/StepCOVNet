@@ -28,6 +28,7 @@ from stepcovnet.stage2.kind_planner import features as kpf
 DEFAULT_BASE_CONFIG = "configs/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleatoric_kd_jumpdrop_multigenre_l4.json"
 _LOW_VRAM_THRESHOLD_GIB = 10.0
 _LOW_VRAM_MAX_MICRO_BATCH_SIZE = 4
+_LOW_VRAM_MAX_RDROP_MICRO_BATCH_SIZE = 2
 
 
 @dataclasses.dataclass(frozen=True)
@@ -45,6 +46,8 @@ def _resolve_grad_accum(
     batch_size: int,
     grad_accum: int,
     device: torch.device,
+    *,
+    rdrop_weight: float = 0.0,
 ) -> tuple[int, int]:
     """Return ``(resolved_grad_accum, micro_batch_size)`` with <=10 GiB VRAM cap."""
     eff_bs = int(batch_size)
@@ -54,18 +57,23 @@ def _resolve_grad_accum(
     if accum < 1:
         raise ValueError(f"grad_accum must be >= 1, got {grad_accum!r}")
     micro_bs = math.ceil(eff_bs / accum)
-    if device.type == "cuda" and micro_bs > _LOW_VRAM_MAX_MICRO_BATCH_SIZE:
+    max_micro = (
+        _LOW_VRAM_MAX_RDROP_MICRO_BATCH_SIZE
+        if float(rdrop_weight) > 0.0
+        else _LOW_VRAM_MAX_MICRO_BATCH_SIZE
+    )
+    if device.type == "cuda" and micro_bs > max_micro:
         vram_gib = float(torch.cuda.get_device_properties(device).total_memory) / float(
             1024**3
         )
         if vram_gib <= _LOW_VRAM_THRESHOLD_GIB:
-            new_accum = math.ceil(eff_bs / _LOW_VRAM_MAX_MICRO_BATCH_SIZE)
+            new_accum = math.ceil(eff_bs / max_micro)
             new_micro_bs = math.ceil(eff_bs / new_accum)
             print(
                 f"[stage2a] VRAM auto-cap: gpu_vram={vram_gib:.1f}GiB<="
-                f"{_LOW_VRAM_THRESHOLD_GIB:.1f}GiB, raising grad_accum "
-                f"{accum} -> {new_accum} (micro_bs={micro_bs} -> {new_micro_bs}, "
-                f"effective_bs={eff_bs})",
+                f"{_LOW_VRAM_THRESHOLD_GIB:.1f}GiB rdrop_weight={float(rdrop_weight):g}, "
+                f"raising grad_accum {accum} -> {new_accum} "
+                f"(micro_bs={micro_bs} -> {new_micro_bs}, effective_bs={eff_bs})",
                 flush=True,
             )
             return new_accum, new_micro_bs
@@ -859,7 +867,12 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         torch.backends.cudnn.allow_tf32 = True
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
-    grad_accum, micro_bs = _resolve_grad_accum(args.batch_size, args.grad_accum, device)
+    grad_accum, micro_bs = _resolve_grad_accum(
+        args.batch_size,
+        args.grad_accum,
+        device,
+        rdrop_weight=float(args.rdrop_weight),
+    )
     args.grad_accum = grad_accum
     cc_major = torch.cuda.get_device_capability(0)[0] if device.type == "cuda" else 0
     amp_dtype = (

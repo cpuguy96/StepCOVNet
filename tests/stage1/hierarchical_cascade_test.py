@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import random
@@ -1281,3 +1282,153 @@ def test_top_down_cascade_pack_inference_and_shared_prefix(
         out_aux=None,
     )
     assert len(min_probs2) == 5
+
+
+def test_train_placement_uses_deterministic_uncorrupted_cascade_val_loader(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = np.random.default_rng(11).normal(size=(32, 24, 8)).astype(np.float32)
+    # Train contains an extra denser challenge chart on the SAME song key so we
+    # also prove zero train/val leakage in val_loader parent pairing.
+    c_tr_med = _make_dummy_chart(
+        "pack/val_song",
+        "medium",
+        5,
+        n_beats=32,
+        active_slots=(0,),
+        beat_stride=2,
+        shared_audio=shared,
+    )
+    c_tr_chal = _make_dummy_chart(
+        "pack/val_song",
+        "challenge",
+        12,
+        n_beats=32,
+        active_slots=(0, 12, 24, 36),
+        beat_stride=1,
+        shared_audio=shared,
+    )
+    c_va_easy = _make_dummy_chart(
+        "pack/val_song",
+        "easy",
+        3,
+        n_beats=32,
+        active_slots=(0,),
+        beat_stride=4,
+        shared_audio=shared,
+    )
+    c_va_hard = _make_dummy_chart(
+        "pack/val_song",
+        "hard",
+        8,
+        n_beats=32,
+        active_slots=(0, 24),
+        beat_stride=1,
+        shared_audio=shared,
+    )
+
+    real_build_cascade = cascade_training.build_cascade_dataloader
+    loader_calls: list[tuple[list[Any], dict[str, Any]]] = []
+    seen_val_batches: list[dict[str, torch.Tensor]] = []
+
+    def _spy_build_cascade(charts_arg: list[Any], **kw: Any) -> Any:
+        loader_calls.append((list(charts_arg), dict(kw)))
+        return real_build_cascade(charts_arg, **kw)
+
+    real_run_val_loss = loop.eval_hooks.run_val_loss_pass
+
+    def _spy_run_val_loss(**kw: Any) -> float:
+        callables_arg = kw["callables"]
+        orig_fwd = callables_arg.forward_logits_fn
+
+        def _spy_fwd(val_inp: dict[str, torch.Tensor], *a: Any, **fkw: Any) -> Any:
+            seen_val_batches.append({k: v.clone() for k, v in val_inp.items()})
+            return orig_fwd(val_inp, *a, **fkw)
+
+        wrapped_callables = dataclasses.replace(
+            callables_arg, forward_logits_fn=_spy_fwd
+        )
+        return real_run_val_loss(**{**kw, "callables": wrapped_callables})
+
+    monkeypatch.setattr(
+        cascade_training, "build_cascade_dataloader", _spy_build_cascade
+    )
+    monkeypatch.setattr(loop.eval_hooks, "run_val_loss_pass", _spy_run_val_loss)
+    monkeypatch.setattr(
+        loop.pc,
+        "load_train_val_splits",
+        lambda _ds_mod, _cfg: ([c_tr_med, c_tr_chal], [c_va_easy, c_va_hard]),
+    )
+
+    exp = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path="unused.json",
+            batch_size=2,
+            max_beats=64,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            difficulty_source="density",
+        ),
+        model=config.ItgptModelConfig(
+            model_arch=constants.MODEL_ARCH_UNET_DELTANET,
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            conformer_interval=0,
+            gla_chunk_size=4,
+            dropout_rate=0.0,
+            use_hierarchical_cascade=True,
+        ),
+        run=config.ItgptRunConfig(
+            epoch=1,
+            steps_per_epoch=1,
+            validation_steps=4,
+            seed=19,
+            model_output_dir=str(tmp_path / "out_val_cas"),
+            callback_root_dir="",
+            model_name="val_cas",
+            resume=False,
+            cascade_parent_mask_dropout_prob=0.5,
+            cascade_parent_none_prob=0.5,
+            cascade_parent_fp_noise_prob=0.25,
+            cascade_parent_soft_jitter_prob=0.5,
+        ),
+    )
+    loop.train_placement(exp, device="cpu", precision="fp32")
+
+    # Called for BOTH train and val splits.
+    assert len(loader_calls) == 2
+    val_charts_passed, val_kw = loader_calls[1]
+    assert len(val_charts_passed) == 2
+    assert val_kw["batch_size"] == 1
+    assert val_kw["seed"] == exp.run.seed + 1
+    # Ensure val_loader ran all validation_steps and passed cascade tensors intact.
+    assert len(seen_val_batches) == 4
+    saw_parented = False
+    saw_top = False
+    hard_slots = torch.from_numpy(c_va_hard.slots)
+    for inp in seen_val_batches:
+        assert "parent_probs" in inp
+        assert "parent_density" in inp
+        assert "has_parent" in inp
+        hp = float(inp["has_parent"][0, 0].item())
+        if hp == 1.0:
+            saw_parented = True
+            # Exact uncorrupted same-song val GT parent (c_va_hard, NOT c_tr_chal!).
+            torch.testing.assert_close(inp["parent_probs"][0, :32], hard_slots)
+        else:
+            assert hp == 0.0
+            saw_top = True
+            # Zero train/val leakage: top val chart has zero parent even though train has c_tr_chal!
+            assert float(inp["parent_probs"].abs().sum().item()) == 0.0
+    assert saw_parented and saw_top
+
+    # Verify determinism: two independent val loaders yield bit-exact batches.
+    vl1 = real_build_cascade([c_va_easy, c_va_hard], **val_kw)
+    vl2 = real_build_cascade([c_va_easy, c_va_hard], **val_kw)
+    it1, it2 = iter(vl1), iter(vl2)
+    for _ in range(4):
+        b1, b2 = next(it1), next(it2)
+        for key in ("parent_probs", "parent_density", "has_parent"):
+            torch.testing.assert_close(b1[0][key], b2[0][key])
