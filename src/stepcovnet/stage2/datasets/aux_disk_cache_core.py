@@ -16,9 +16,14 @@ import numpy as np
 
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage2 import config, constants, motif
+from stepcovnet.stage2.datasets import aux_shard_keys
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 _CACHE_SCHEMA_VERSION = 1
+_AUX_INDEX_VERSION = aux_shard_keys._AUX_INDEX_VERSION
+_sample_file_digest = aux_shard_keys._sample_file_digest
+build_chart_reuse_keys = aux_shard_keys.build_chart_reuse_keys
+build_feature_spec_payload = aux_shard_keys.build_feature_spec_payload
 
 
 def _is_poisoned_zero_sidecar(
@@ -602,7 +607,27 @@ def _save_core_bundle(
         "cache_key": np.asarray(cache_key),
         "radius": np.asarray(r_key, dtype=np.int64),
         "step_counts": step_counts,
+        "aux_index_version": np.asarray(_AUX_INDEX_VERSION, dtype=np.int64),
+        "feature_spec_json": np.asarray(
+            json.dumps(
+                build_feature_spec_payload(dataset_config, motif_k=motif_k),
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        ),
     }
+    if need_accent or need_s2n or need_local_sim or need_motif:
+        arrays["chart_keys_mert"] = build_chart_reuse_keys(
+            charts, dataset_config, family="mert"
+        )
+    if need_drum_sim:
+        arrays["chart_keys_drum"] = build_chart_reuse_keys(
+            charts, dataset_config, family="drum"
+        )
+    if need_chroma_sim:
+        arrays["chart_keys_chroma"] = build_chart_reuse_keys(
+            charts, dataset_config, family="chroma"
+        )
     if need_accent:
         acc_parts = [
             c._mert_accent_cache[1]
@@ -703,9 +728,11 @@ def _save_core_bundle(
 
 
 __all__ = [
+    "_AUX_INDEX_VERSION",
     "_CACHE_SCHEMA_VERSION",
     "_atomic_write",
     "_candidate_source_roots",
+    "_is_poisoned_zero_sidecar",
     "_load_core_bundle",
     "_motif_cache_key",
     "_resolve_chart_data_root",
@@ -713,4 +740,7 @@ __all__ = [
     "_save_core_bundle",
     "_stat_file",
     "build_cache_key",
+    "build_chart_reuse_keys",
+    "build_feature_spec_payload",
+    "peek_song_audio_n_frames",
 ]

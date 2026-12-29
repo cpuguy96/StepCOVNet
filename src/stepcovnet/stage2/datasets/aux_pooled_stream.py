@@ -86,12 +86,14 @@ class StreamingPooledWriter:
         *,
         force_mmap_pooled: bool = False,
         flush_interval_bytes: int | None = None,
+        protected_filenames: Sequence[pathlib.Path] = (),
     ) -> None:
         self.cache_dir = cache_dir
         self.cache_key = cache_key
         self.charts = charts
         self.dataset_config = dataset_config
         self.force_mmap_pooled = bool(force_mmap_pooled)
+        self._protected_filenames = tuple(protected_filenames)
         self._flush_interval_bytes = (
             STREAM_FLUSH_INTERVAL_BYTES
             if flush_interval_bytes is None
@@ -139,6 +141,11 @@ class StreamingPooledWriter:
     def committed(self) -> bool:
         """Return True once ``.pooled.npy`` was atomically committed on disk."""
         return self._committed
+
+    def has_chart(self, chart_idx: int) -> bool:
+        """Return True if ``charts[chart_idx]`` was already written to this stream."""
+        with self._lock:
+            return chart_idx in self._written_indices
 
     def _close_memmap(self) -> None:
         if self._mm is not None:
@@ -196,7 +203,11 @@ class StreamingPooledWriter:
             self.cache_dir,
             max_bytes=max(0, effective_max_bytes - pooled_nbytes),
             suffixes=aux_disk_cache._AUX_CACHE_SUFFIXES,
-            protected_filenames=(self._core_path, self._pooled_path),
+            protected_filenames=(
+                self._core_path,
+                self._pooled_path,
+                *self._protected_filenames,
+            ),
         )
         try:
             free_bytes = int(shutil.disk_usage(self.cache_dir).free)
@@ -258,8 +269,11 @@ class StreamingPooledWriter:
         chart = self.charts[chart_idx]
         n_rows = int(pooled.shape[0])
         if n_rows == 0 and self._mode is None:
-            pooled.setflags(write=False)
-            chart._ddcl_mert_pooled_cache = (self._r_key, pooled)
+            ram_arr = (
+                np.array(pooled, copy=True) if isinstance(pooled, np.memmap) else pooled
+            )
+            ram_arr.setflags(write=False)
+            chart._ddcl_mert_pooled_cache = (self._r_key, ram_arr)
             return
         if self._mode is None:
             with self._lock:
@@ -267,8 +281,13 @@ class StreamingPooledWriter:
                     self._init_mode_locked(tuple(int(d) for d in pooled.shape[1:]))
 
         if self._mode != "stream" or self._mm is None:
-            pooled.setflags(write=False)
-            chart._ddcl_mert_pooled_cache = (self._r_key, pooled)
+            # Never retain a caller's transient memmap view in RAM cache (closing
+            # the source mmap would SIGSEGV on subsequent reads).
+            ram_arr = (
+                np.array(pooled, copy=True) if isinstance(pooled, np.memmap) else pooled
+            )
+            ram_arr.setflags(write=False)
+            chart._ddcl_mert_pooled_cache = (self._r_key, ram_arr)
             return
 
         start = int(self._offsets[chart_idx])
