@@ -1,4 +1,5 @@
 import type {
+  AccelerationBackend,
   AccelerationEvent,
   AppUpdateInfo,
   BootstrapPayload,
@@ -139,6 +140,7 @@ export interface StartJobPayload {
   subtitle?: string;
   pack_name?: string;
   settings?: Partial<DesktopSettings>;
+  turnstile_token?: string;
 }
 
 export function startGenerationJob(
@@ -283,11 +285,17 @@ export function startModelDownload(
 }
 
 export function startAccelerationSwitch(
-  backend: "cuda" | "cpu",
+  backend: AccelerationBackend,
+  options?: { download_preset?: "fast" | "champion" },
 ): Promise<AccelerationEvent> {
   return apiRequest<AccelerationEvent>("/api/models/acceleration", {
     method: "POST",
-    body: { backend },
+    body: {
+      backend,
+      ...(options?.download_preset
+        ? { download_preset: options.download_preset }
+        : {}),
+    },
   });
 }
 
@@ -683,6 +691,9 @@ export function formatHardwareLabel(
   if (!hardware) return "CPU";
   const typeUpper = (hardware.device_type || "cpu").trim().toUpperCase();
   const rawName = (hardware.device_name || "").trim();
+  if (typeUpper === "ONLINE") {
+    return options.compact ? "Online" : "Online · Cloud GPU";
+  }
   if (typeUpper === "CPU") {
     if (!rawName || rawName.toUpperCase() === "CPU") return "CPU";
     if (/^cpu\s*\(forced\)$/i.test(rawName)) return "CPU · Forced";

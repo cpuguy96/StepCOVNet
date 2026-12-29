@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import collections.abc
+import importlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -19,7 +21,17 @@ from stepcovnet.core import subprocess_utils
 
 _NVIDIA_PROBE_TIMEOUT_SEC: float = 3.0
 _UV_REINSTALL_TIMEOUT_SEC: float = 1800.0
-_VALID_BACKENDS: frozenset[str] = frozenset({"cuda", "cpu"})
+_VALID_BACKENDS: frozenset[str] = frozenset(
+    {"cuda", "cpu", "offline_cuda", "offline_cpu"}
+)
+_OFFLINE_ENGINE_MODULES: tuple[str, ...] = (
+    "torch",
+    "torchaudio",
+    "transformers",
+    "librosa",
+    "scipy",
+    "soundfile",
+)
 _SAFE_STAMP_BACKEND_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
 _nvidia_gpu_cache_lock = threading.Lock()
@@ -116,6 +128,25 @@ def resolve_bundled_python_bin() -> pathlib.Path | None:
     return cand.resolve() if cand.is_file() else None
 
 
+def is_offline_engine_installed() -> bool:
+    """Return ``True`` when the local offline ML engine packages are installed.
+
+    Uses ``importlib.util.find_spec`` so checking takes <1 ms and never imports
+    heavy ML dependencies during Desktop Studio startup.
+
+    Returns:
+        ``True`` if PyTorch and all required audio/SSL inference dependencies
+        are importable in the active Python environment.
+    """
+    for mod_name in _OFFLINE_ENGINE_MODULES:
+        try:
+            if importlib.util.find_spec(mod_name) is None:
+                return False
+        except (ImportError, ValueError):
+            return False
+    return True
+
+
 def is_portable_runtime(app_root: pathlib.Path) -> bool:
     """Return ``True`` when running inside a portable bundle or self-contained AppImage.
 
@@ -139,27 +170,38 @@ def get_acceleration_capabilities(
     app_root: pathlib.Path,
     *,
     cuda_available: bool,
+    offline_engine_installed: bool | None = None,
 ) -> dict[str, typing.Any]:
-    """Return hardware GPU detection and opt-in PyTorch switching flags.
+    """Return hardware GPU detection, offline engine state, and opt-in switching flags.
 
     Args:
         app_root: Active StepCOVNet root directory.
         cuda_available: Whether the running PyTorch build already has CUDA.
+        offline_engine_installed: Optional override for whether the local ML
+            engine packages are installed (auto-detected if omitted).
 
     Returns:
-        Dictionary with ``nvidia_gpu_name``, ``can_install_cuda``, and
+        Dictionary with ``nvidia_gpu_name``, ``offline_engine_installed``,
+        ``can_install_offline_engine``, ``can_install_cuda``, and
         ``can_switch_to_cpu`` keys.
     """
     nvidia_gpu = detect_nvidia_gpu()
+    offline_ok = (
+        is_offline_engine_installed()
+        if offline_engine_installed is None
+        else bool(offline_engine_installed)
+    )
     portable_ok = (
         is_portable_runtime(app_root) and resolve_portable_uv_bin(app_root) is not None
     )
     return {
         "nvidia_gpu_name": nvidia_gpu,
+        "offline_engine_installed": offline_ok,
+        "can_install_offline_engine": bool(not offline_ok and portable_ok),
         "can_install_cuda": bool(
-            not cuda_available and nvidia_gpu is not None and portable_ok
+            offline_ok and not cuda_available and nvidia_gpu is not None and portable_ok
         ),
-        "can_switch_to_cpu": bool(cuda_available and portable_ok),
+        "can_switch_to_cpu": bool(offline_ok and cuda_available and portable_ok),
     }
 
 
@@ -287,18 +329,24 @@ class TorchBackendManager:
         clean = str(backend or "").strip().lower()
         if clean not in _VALID_BACKENDS:
             raise ValueError(
-                f"Unsupported acceleration backend: {backend!r} (expected 'cuda' or 'cpu')."
+                f"Unsupported acceleration backend: {backend!r} "
+                "(expected 'cuda', 'cpu', 'offline_cuda', or 'offline_cpu')."
             )
+        install_offline_engine = clean.startswith("offline_")
+        target_compute = "cuda" if clean in {"cuda", "offline_cuda"} else "cpu"
         root = self._app_root.resolve()
         if not is_portable_runtime(root):
             raise ValueError(
-                "Opt-in GPU acceleration switching is only available in portable desktop installs."
+                "Opt-in offline engine and GPU switching is only available in portable desktop installs."
             )
         uv_bin = resolve_portable_uv_bin(root)
         if uv_bin is None:
             raise ValueError("Bundled uv executable not found; reinstall StepCOVNet.")
 
-        uv_backend = "auto" if clean == "cuda" else "cpu"
+        uv_backend = "auto" if target_compute == "cuda" else "cpu"
+        if install_offline_engine and sys.platform == "darwin":
+            # Apple Silicon macOS installs unified MPS+CPU wheel via auto.
+            uv_backend = "auto"
         op_id = uuid.uuid4().hex[:12]
 
         ps1_path = root / "app" / "first_run_setup.ps1"
@@ -309,9 +357,16 @@ class TorchBackendManager:
             else None
         )
         if use_windows_relaunch and close_cb is None:
+            cli_flag = (
+                "--gpu"
+                if target_compute == "cuda"
+                else "--offline"
+                if install_offline_engine
+                else "--cpu"
+            )
             raise ValueError(
-                "Close StepCOVNet and run Launch StepCOVNet.bat --gpu to switch "
-                "PyTorch acceleration in browser mode."
+                f"Close StepCOVNet and run Launch StepCOVNet.bat {cli_flag} to "
+                "update the local AI engine in browser mode."
             )
 
         with self._lock:
@@ -321,6 +376,15 @@ class TorchBackendManager:
             ):
                 raise ValueError("Acceleration update is already in progress.")
             if use_windows_relaunch:
+                relaunch_msg = (
+                    "Installing Offline AI engine with NVIDIA GPU support…"
+                    if clean == "offline_cuda"
+                    else "Installing Offline AI engine…"
+                    if clean == "offline_cpu"
+                    else "Switching to NVIDIA GPU acceleration…"
+                    if clean == "cuda"
+                    else "Switching to lightweight CPU runtime…"
+                )
                 snapshot: dict[str, typing.Any] = {
                     "op_id": op_id,
                     "backend": clean,
@@ -328,14 +392,19 @@ class TorchBackendManager:
                     "relaunching": True,
                     "restart_required": False,
                     "progress": 0.15,
-                    "message": (
-                        "Switching to NVIDIA GPU acceleration…"
-                        if clean == "cuda"
-                        else "Switching to lightweight CPU runtime…"
-                    ),
+                    "message": relaunch_msg,
                     "error": None,
                 }
             else:
+                running_msg = (
+                    "Installing Offline AI engine with GPU support…"
+                    if clean == "offline_cuda"
+                    else "Installing Offline AI engine (PyTorch & audio libraries)…"
+                    if clean == "offline_cpu"
+                    else "Installing NVIDIA GPU PyTorch…"
+                    if clean == "cuda"
+                    else "Installing CPU PyTorch…"
+                )
                 snapshot = {
                     "op_id": op_id,
                     "backend": clean,
@@ -343,11 +412,7 @@ class TorchBackendManager:
                     "relaunching": False,
                     "restart_required": False,
                     "progress": 0.1,
-                    "message": (
-                        "Installing NVIDIA GPU PyTorch…"
-                        if clean == "cuda"
-                        else "Installing CPU PyTorch…"
-                    ),
+                    "message": running_msg,
                     "error": None,
                 }
             self._ops[op_id] = snapshot
@@ -356,7 +421,10 @@ class TorchBackendManager:
         if use_windows_relaunch:
             try:
                 self._launch_windows_updater(
-                    root=root, ps1_path=ps1_path, backend=clean
+                    root=root,
+                    ps1_path=ps1_path,
+                    backend=target_compute,
+                    torch_only=not install_offline_engine,
                 )
             except Exception as exc:
                 self._finish_op(
@@ -431,6 +499,7 @@ class TorchBackendManager:
         root: pathlib.Path,
         ps1_path: pathlib.Path,
         backend: str,
+        torch_only: bool = True,
     ) -> None:
         sys_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
         ps_exe = str(
@@ -456,7 +525,10 @@ class TorchBackendManager:
         bundle_root = os.environ.get("STEPCOVNET_BUNDLE_ROOT", "").strip()
         if bundle_root and pathlib.Path(bundle_root).is_dir():
             cmd.extend(["-BundleRoot", bundle_root])
-        cmd.extend([mode_flag, "-TorchOnly", "-WaitPid", str(os.getpid())])
+        cmd.append(mode_flag)
+        if torch_only:
+            cmd.append("-TorchOnly")
+        cmd.extend(["-WaitPid", str(os.getpid())])
         popen_kwargs: dict[str, typing.Any] = {
             "cwd": str(root),
             "stdin": subprocess.DEVNULL,
@@ -580,33 +652,32 @@ class TorchBackendManager:
                     _write_portable_stamp(root, f"overlay_py{py_ver}", uv_backend)
             else:
                 target_py = str(venv_py) if venv_py.is_file() else sys.executable
-                self._run_uv_step(
-                    [
-                        str(uv_bin),
-                        "pip",
-                        "install",
-                        "--python",
-                        target_py,
-                        "--reinstall-package",
-                        "torch",
-                        "--reinstall-package",
-                        "torchaudio",
-                        "--torch-backend",
-                        uv_backend,
-                        "-r",
-                        str(req_path),
-                    ],
-                    cwd=root,
-                )
+                install_offline = backend_label.startswith("offline_")
+                cmd = [str(uv_bin), "pip", "install", "--python", target_py]
+                if not install_offline:
+                    cmd.extend(
+                        [
+                            "--reinstall-package",
+                            "torch",
+                            "--reinstall-package",
+                            "torchaudio",
+                        ]
+                    )
+                cmd.extend(["--torch-backend", uv_backend, "-r", str(req_path)])
+                self._run_uv_step(cmd, cwd=root)
                 update_portable_stamp_backend(root, uv_backend)
+                importlib.invalidate_caches()
             shutil.rmtree(root / "cache" / "uv_cache", ignore_errors=True)
+            is_fresh_offline = backend_label.startswith("offline_")
             self._finish_op(
                 op_id,
                 status="done",
                 progress=1.0,
-                restart_required=True,
+                restart_required=not is_fresh_offline,
                 message=(
-                    "GPU acceleration installed; restart StepCOVNet to apply."
+                    "Offline AI engine installed and ready."
+                    if is_fresh_offline
+                    else "GPU acceleration installed; restart StepCOVNet to apply."
                     if backend_label == "cuda"
                     else "CPU runtime installed; restart StepCOVNet to apply."
                 ),
@@ -624,6 +695,7 @@ __all__ = [
     "TorchBackendManager",
     "detect_nvidia_gpu",
     "get_acceleration_capabilities",
+    "is_offline_engine_installed",
     "is_portable_runtime",
     "reset_nvidia_gpu_cache",
     "resolve_bundled_python_bin",

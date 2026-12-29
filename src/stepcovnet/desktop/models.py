@@ -586,6 +586,7 @@ def _hardware_probe_cache_key(root: pathlib.Path) -> dict[str, typing.Any]:
         "app_root": str(root),
         "stamp_mtime_ns": stamp_mtime_ns,
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "offline_engine_installed": desktop_accel.is_offline_engine_installed(),
     }
 
 
@@ -782,6 +783,7 @@ def get_models_overview(
         }
     )
 
+    offline_installed = desktop_accel.is_offline_engine_installed()
     if fast:
         cached = _read_hardware_probe_cache(resolved_cache_dir, root)
         presets_bytes = 0
@@ -806,11 +808,18 @@ def get_models_overview(
             cached_hw = cached["hardware"]
             encoders_bytes = int(cached.get("encoders_bytes") or 0)
             cache_bytes = int(cached.get("cache_bytes") or 0)
+            cached_offline = bool(
+                cached_hw.get("offline_engine_installed", offline_installed)
+            )
             hardware_payload = {
-                "device_type": "cpu"
+                "device_type": "online"
+                if not cached_offline
+                else "cpu"
                 if force_cpu
                 else str(cached_hw.get("device_type") or "cpu"),
-                "device_name": "CPU (forced)"
+                "device_name": "Online only"
+                if not cached_offline
+                else "CPU (forced)"
                 if force_cpu
                 else str(cached_hw.get("device_name") or "CPU"),
                 "cuda_available": bool(cached_hw.get("cuda_available", False)),
@@ -818,6 +827,10 @@ def get_models_overview(
                 "torch_version": str(cached_hw.get("torch_version") or ""),
                 "force_cpu": force_cpu,
                 "nvidia_gpu_name": cached_hw.get("nvidia_gpu_name"),
+                "offline_engine_installed": cached_offline,
+                "can_install_offline_engine": bool(
+                    cached_hw.get("can_install_offline_engine", False)
+                ),
                 "can_install_cuda": bool(cached_hw.get("can_install_cuda", False)),
                 "can_switch_to_cpu": bool(cached_hw.get("can_switch_to_cpu", False)),
                 "probing": False,
@@ -826,13 +839,19 @@ def get_models_overview(
             encoders_bytes = 0
             cache_bytes = 0
             hardware_payload = {
-                "device_type": "cpu",
-                "device_name": "CPU (forced)" if force_cpu else "Detecting…",
+                "device_type": "online" if not offline_installed else "cpu",
+                "device_name": "Online only"
+                if not offline_installed
+                else "CPU (forced)"
+                if force_cpu
+                else "Detecting…",
                 "cuda_available": False,
                 "mps_available": False,
                 "torch_version": "",
                 "force_cpu": force_cpu,
                 "nvidia_gpu_name": None,
+                "offline_engine_installed": offline_installed,
+                "can_install_offline_engine": False,
                 "can_install_cuda": False,
                 "can_switch_to_cpu": False,
                 "probing": True,
@@ -866,7 +885,15 @@ def get_models_overview(
     models_bytes = presets_bytes + encoders_bytes
     cache_bytes = _feature_cache_bytes(resolved_cache_dir)
     accel_caps = desktop_accel.get_acceleration_capabilities(
-        root, cuda_available=accel.cuda_available
+        root,
+        cuda_available=accel.cuda_available,
+        offline_engine_installed=offline_installed,
+    )
+    resolved_offline_installed = bool(
+        accel_caps.get("offline_engine_installed", offline_installed)
+    )
+    resolved_can_install_offline = bool(
+        accel_caps.get("can_install_offline_engine", False)
     )
     raw_hardware = {
         "device_type": accel.device_type,
@@ -875,6 +902,8 @@ def get_models_overview(
         "mps_available": accel.mps_available,
         "torch_version": accel.torch_version,
         "nvidia_gpu_name": accel_caps["nvidia_gpu_name"],
+        "offline_engine_installed": resolved_offline_installed,
+        "can_install_offline_engine": resolved_can_install_offline,
         "can_install_cuda": accel_caps["can_install_cuda"],
         "can_switch_to_cpu": accel_caps["can_switch_to_cpu"],
     }
@@ -888,13 +917,23 @@ def get_models_overview(
 
     return {
         "hardware": {
-            "device_type": "cpu" if force_cpu else accel.device_type,
-            "device_name": "CPU (forced)" if force_cpu else accel.device_name,
+            "device_type": "online"
+            if not resolved_offline_installed
+            else "cpu"
+            if force_cpu
+            else accel.device_type,
+            "device_name": "Online only"
+            if not resolved_offline_installed
+            else "CPU (forced)"
+            if force_cpu
+            else accel.device_name,
             "cuda_available": accel.cuda_available,
             "mps_available": accel.mps_available,
             "torch_version": accel.torch_version,
             "force_cpu": force_cpu,
             "nvidia_gpu_name": accel_caps["nvidia_gpu_name"],
+            "offline_engine_installed": resolved_offline_installed,
+            "can_install_offline_engine": resolved_can_install_offline,
             "can_install_cuda": accel_caps["can_install_cuda"],
             "can_switch_to_cpu": accel_caps["can_switch_to_cpu"],
             "probing": False,

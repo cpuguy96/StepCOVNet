@@ -869,10 +869,12 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                         artist=body.get("artist"),
                         subtitle=body.get("subtitle"),
                         pack_name=body.get("pack_name"),
+                        turnstile_token=str(body.get("turnstile_token") or "").strip(),
                     )
+                mode_label = str(settings.get("run_mode") or "offline")
                 state.logs.append(
                     f"Started generation: {pathlib.Path(audio_path).name} "
-                    f"(preset={settings.get('preset', 'fast')})",
+                    f"(mode={mode_label}, preset={settings.get('preset', 'fast')})",
                     stream="system",
                     level="info",
                 )
@@ -1209,7 +1211,39 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return True
             if path == "/api/models/acceleration":
                 raw_backend = str(body.get("backend") or "").strip().lower()
-                snap = state.accel.start(raw_backend)
+                raw_dl_preset = str(body.get("download_preset") or "").strip().lower()
+                prev_pending = state.prefs.pending_offline_preset
+                prev_mode = state.prefs.settings.run_mode
+                prev_preset = state.prefs.settings.preset
+                if raw_backend.startswith("offline_") and raw_dl_preset in {
+                    "fast",
+                    "champion",
+                }:
+                    state.update_prefs(
+                        {
+                            "pending_offline_preset": raw_dl_preset,
+                            "settings": {
+                                "run_mode": "offline",
+                                "preset": raw_dl_preset,
+                            },
+                        }
+                    )
+                elif raw_backend.startswith("offline_"):
+                    state.update_prefs({"settings": {"run_mode": "offline"}})
+                try:
+                    snap = state.accel.start(raw_backend)
+                except Exception:
+                    if raw_backend.startswith("offline_"):
+                        state.update_prefs(
+                            {
+                                "pending_offline_preset": prev_pending,
+                                "settings": {
+                                    "run_mode": prev_mode,
+                                    "preset": prev_preset,
+                                },
+                            }
+                        )
+                    raise
                 self._send_json(202, snap)
                 return True
             if path == "/api/models/import":

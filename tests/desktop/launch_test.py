@@ -994,3 +994,27 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
         self.assertIsNotNone(desktop_launch.__getattr__("runtime"))
         with self.assertRaises(AttributeError):
             _ = desktop_launch.__getattr__("does_not_exist")
+
+        # Thin Online-only install without torch falls back to Online accelerator info cleanly.
+        orig_import = desktop_launch.importlib.import_module
+        saved_torch = desktop_launch.__dict__.pop("torch", None)
+        try:
+            with mock.patch.object(
+                desktop_launch.importlib,
+                "import_module",
+                side_effect=lambda name, *a, **kw: (
+                    (_ for _ in ()).throw(
+                        ModuleNotFoundError("No module named 'torch'")
+                    )
+                    if name == "torch"
+                    else orig_import(name, *a, **kw)
+                ),
+                autospec=True,
+            ):
+                online_info = desktop_launch.detect_accelerator()
+            self.assertEqual(online_info.device_type, "online")
+            self.assertEqual(online_info.device_name, "Online only")
+            self.assertEqual(online_info.torch_version, "")
+        finally:
+            if saved_torch is not None:
+                desktop_launch.__dict__["torch"] = saved_torch

@@ -84,11 +84,23 @@ class AcceleratorInfo:
 def detect_accelerator() -> AcceleratorInfo:
     """Inspect PyTorch to determine the active desktop compute accelerator.
 
+    Returns an ``"online"`` placeholder cleanly when running inside a thin
+    Online-only desktop shell without PyTorch installed.
+
     Returns:
-        Populated :class:`AcceleratorInfo` describing CUDA, MPS, or CPU support.
+        Populated :class:`AcceleratorInfo` describing CUDA, MPS, CPU, or Online-only state.
     """
-    torch_mod = _require_module("torch")
-    runtime_mod = _require_module("runtime")
+    try:
+        torch_mod = _require_module("torch")
+        runtime_mod = _require_module("runtime")
+    except ImportError:
+        return AcceleratorInfo(
+            device_type="online",
+            device_name="Online only",
+            cuda_available=False,
+            mps_available=False,
+            torch_version="",
+        )
     cuda_ok = bool(torch_mod.cuda.is_available())
     mps_backend = getattr(torch_mod.backends, "mps", None)
     mps_ok = bool(mps_backend is not None and mps_backend.is_available())

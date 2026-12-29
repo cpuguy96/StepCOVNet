@@ -165,17 +165,49 @@ class DesktopAccelHelpersTest(unittest.TestCase):
                 autospec=True,
             ):
                 caps_cpu = desktop_accel.get_acceleration_capabilities(
-                    root, cuda_available=False
+                    root, cuda_available=False, offline_engine_installed=True
                 )
+                self.assertTrue(caps_cpu["offline_engine_installed"])
+                self.assertFalse(caps_cpu["can_install_offline_engine"])
                 self.assertTrue(caps_cpu["can_install_cuda"])
                 self.assertFalse(caps_cpu["can_switch_to_cpu"])
                 self.assertEqual(caps_cpu["nvidia_gpu_name"], "NVIDIA GeForce RTX 2080")
 
                 caps_cuda = desktop_accel.get_acceleration_capabilities(
-                    root, cuda_available=True
+                    root, cuda_available=True, offline_engine_installed=True
                 )
                 self.assertFalse(caps_cuda["can_install_cuda"])
                 self.assertTrue(caps_cuda["can_switch_to_cpu"])
+
+                caps_online = desktop_accel.get_acceleration_capabilities(
+                    root, cuda_available=False, offline_engine_installed=False
+                )
+                self.assertFalse(caps_online["offline_engine_installed"])
+                self.assertTrue(caps_online["can_install_offline_engine"])
+                self.assertFalse(caps_online["can_install_cuda"])
+                self.assertFalse(caps_online["can_switch_to_cpu"])
+
+            with mock.patch.object(
+                desktop_accel.importlib.util,
+                "find_spec",
+                return_value=object(),
+                autospec=True,
+            ):
+                self.assertTrue(desktop_accel.is_offline_engine_installed())
+            with mock.patch.object(
+                desktop_accel.importlib.util,
+                "find_spec",
+                return_value=None,
+                autospec=True,
+            ):
+                self.assertFalse(desktop_accel.is_offline_engine_installed())
+            with mock.patch.object(
+                desktop_accel.importlib.util,
+                "find_spec",
+                side_effect=ValueError("spec missing"),
+                autospec=True,
+            ):
+                self.assertFalse(desktop_accel.is_offline_engine_installed())
 
             stamp = root / ".venv" / ".stepcovnet-stamp"
             stamp.write_text("nounderscore\n", encoding="ascii")
@@ -388,9 +420,15 @@ class TorchBackendManagerTest(unittest.TestCase):
                     return_value=uv_bin,
                     autospec=True,
                 ),
-                self.assertRaisesRegex(ValueError, "Launch StepCOVNet.bat --gpu"),
             ):
-                win_mgr_nocb.start("cpu")
+                with self.assertRaisesRegex(ValueError, "Launch StepCOVNet.bat --cpu"):
+                    win_mgr_nocb.start("cpu")
+                with self.assertRaisesRegex(
+                    ValueError, "Launch StepCOVNet.bat --offline"
+                ):
+                    win_mgr_nocb.start("offline_cpu")
+                with self.assertRaisesRegex(ValueError, "Launch StepCOVNet.bat --gpu"):
+                    win_mgr_nocb.start("offline_cuda")
 
             # Windows updater spawn failure marks op as error so future attempts aren't blocked.
             win_mgr_fail = desktop_accel.TorchBackendManager(
@@ -422,10 +460,75 @@ class TorchBackendManagerTest(unittest.TestCase):
                     return_value=uv_bin,
                     autospec=True,
                 ),
-                mock.patch.object(desktop_accel.subprocess, "Popen", autospec=True),
+                mock.patch.object(
+                    desktop_accel.subprocess, "Popen", autospec=True
+                ) as m_popen_retry,
             ):
                 retry_snap = win_mgr_fail.start("cpu")
                 self.assertEqual(retry_snap["status"], "relaunching")
+                self.assertIn("-TorchOnly", m_popen_retry.call_args.args[0])
+
+            # Windows offline_cpu installs full requirements (omits -TorchOnly).
+            win_mgr_off = desktop_accel.TorchBackendManager(
+                app_root=root, close_window_getter=lambda: closed.set
+            )
+            with (
+                mock.patch.object(desktop_accel.sys, "platform", "win32"),
+                mock.patch.object(
+                    desktop_accel,
+                    "resolve_portable_uv_bin",
+                    return_value=uv_bin,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_accel.subprocess, "Popen", autospec=True
+                ) as m_popen_off,
+            ):
+                off_snap = win_mgr_off.start("offline_cpu")
+                self.assertEqual(off_snap["status"], "relaunching")
+                off_cmd = m_popen_off.call_args.args[0]
+                self.assertIn("-Cpu", off_cmd)
+                self.assertNotIn("-TorchOnly", off_cmd)
+
+            # macOS offline_cpu uses --torch-backend auto, skips --reinstall-package,
+            # and completes with restart_required=False so offline mode works immediately.
+            darwin_cmds: list[list[str]] = []
+
+            def _fake_darwin_uv(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                darwin_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            darwin_mgr = desktop_accel.TorchBackendManager(app_root=root)
+            with (
+                mock.patch.object(desktop_accel.sys, "platform", "darwin"),
+                mock.patch.object(
+                    desktop_accel,
+                    "resolve_portable_uv_bin",
+                    return_value=uv_bin,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_accel.subprocess_utils,
+                    "run_hidden",
+                    side_effect=_fake_darwin_uv,
+                    autospec=True,
+                ),
+            ):
+                d_snap = darwin_mgr.start("offline_cpu")
+                q_d = darwin_mgr.subscribe(d_snap["op_id"])
+                assert q_d is not None
+                d_evs = []
+                while (ev := q_d.get(timeout=5.0)) is not None:
+                    d_evs.append(ev)
+                self.assertEqual(d_evs[-1]["status"], "done")
+                self.assertFalse(d_evs[-1]["restart_required"])
+                self.assertEqual(len(darwin_cmds), 1)
+                self.assertIn("auto", darwin_cmds[0])
+                self.assertNotIn("--reinstall-package", darwin_cmds[0])
 
     def test_bundled_appimage_cuda_overlay_and_cpu_revert(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

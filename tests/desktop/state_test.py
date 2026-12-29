@@ -1,3 +1,4 @@
+import os
 import pathlib
 import tempfile
 import unittest
@@ -657,6 +658,22 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
         self.assertIsNotNone(desktop_state.__getattr__("sm_media"))
         with self.assertRaises(AttributeError):
             _ = desktop_state.__getattr__("not_a_symbol")
+        self.assertEqual(
+            desktop_state.normalize_run_mode("", offline_installed=False), "online"
+        )
+        self.assertEqual(
+            desktop_state.normalize_run_mode("", offline_installed=True), "offline"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            st = desktop_state.DesktopState(
+                app_root=tmp_p, cache_dir=tmp_p / "cache", token="tok"
+            )
+            with mock.patch.dict(
+                os.environ, {"STEPCOVNET_CLOUD_API_URL": "http://not-allowed.example"}
+            ):
+                bp = st.bootstrap_payload(token="tok")
+            self.assertEqual(bp["cloud_api_url"], "https://stepcov.net")
 
 
 if __name__ == "__main__":

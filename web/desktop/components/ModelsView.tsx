@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { formatBytes } from "../api";
 import type {
+  AccelerationBackend,
+  AccelerationEvent,
   DesktopSettings,
   ModelDownloadEvent,
   ModelsOverview,
@@ -21,9 +23,14 @@ export interface ModelsViewProps {
   models: ModelsOverview | null;
   settings: DesktopSettings;
   download: ModelDownloadEvent | null;
+  acceleration?: AccelerationEvent | null;
   busy: boolean;
   onImportFolder: () => void;
   onDownloadPreset: (preset: QualityPreset) => void;
+  onInstallOfflineEngine?: (
+    backend: AccelerationBackend,
+    downloadPreset?: "fast" | "champion",
+  ) => void;
   onRemovePreset: (preset: "fast" | "champion" | "encoders" | "all") => void;
   onPickCustomOnset: () => void;
   onClearCustomOnset: () => void;
@@ -36,9 +43,11 @@ export function ModelsView({
   models,
   settings,
   download,
+  acceleration = null,
   busy,
   onImportFolder,
   onDownloadPreset,
+  onInstallOfflineEngine,
   onRemovePreset,
   onPickCustomOnset,
   onClearCustomOnset,
@@ -51,6 +60,12 @@ export function ModelsView({
   const [confirmRemovePreset, setConfirmRemovePreset] = useState<string | null>(null);
 
   const disk = models?.disk;
+  const hw = models?.hardware ?? null;
+  const offlineEngineInstalled = hw?.offline_engine_installed !== false;
+  const canInstallOffline = Boolean(hw?.can_install_offline_engine);
+  const accelRunning =
+    acceleration !== null &&
+    (acceleration.status === "running" || acceleration.status === "relaunching");
   const presets = (models?.presets ?? []).filter(
     (p) => p.key !== "custom" && p.key !== "default",
   );
@@ -60,6 +75,80 @@ export function ModelsView({
   return (
     <div className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
       <div className="max-w-4xl mx-auto space-y-5">
+        {/* Offline AI Engine Dependencies Card */}
+        <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <div className="text-sm font-semibold text-[#F8FAFC]">
+                Offline AI Engine
+              </div>
+              <p className="text-xs text-[#94A3B8]">
+                {offlineEngineInstalled
+                  ? "Local PyTorch and audio dependencies are installed for unlimited offline generation and batch packs."
+                  : "Online mode works immediately with no local engine. Install the local AI engine (PyTorch & audio libraries) to run charts offline with zero upload limits."}
+              </p>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-md border text-xs sc-mono shrink-0 ${
+                offlineEngineInstalled
+                  ? "border-[#10B981]/40 bg-[#10B981]/10 text-[#34D399]"
+                  : "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
+              }`}
+            >
+              {offlineEngineInstalled ? "Installed" : "Online Only"}
+            </span>
+          </div>
+
+          {accelRunning && acceleration && (
+            <div className="space-y-1.5">
+              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full bg-[#38BDF8] rounded-full animate-pulse transition-all duration-150"
+                  style={{
+                    width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
+                  }}
+                />
+              </div>
+              <div className="text-xs sc-mono text-[#94A3B8]">
+                {acceleration.message}
+              </div>
+            </div>
+          )}
+
+          {!offlineEngineInstalled && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {canInstallOffline && onInstallOfflineEngine ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy || accelRunning}
+                    onClick={() => onInstallOfflineEngine("offline_cpu")}
+                    className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 inline-flex items-center justify-center"
+                  >
+                    {accelRunning
+                      ? "Installing Offline Engine…"
+                      : "Install Offline Engine (CPU)"}
+                  </button>
+                  {hw?.nvidia_gpu_name && (
+                    <button
+                      type="button"
+                      disabled={busy || accelRunning}
+                      onClick={() => onInstallOfflineEngine("offline_cuda")}
+                      className="h-8 px-3.5 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] cursor-pointer disabled:opacity-45 inline-flex items-center justify-center transition"
+                    >
+                      Install with NVIDIA GPU ({hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})
+                    </button>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-[#94A3B8]">
+                  Install the <code className="sc-mono text-[#CBD5E1]">stepcovnet[desktop]</code> extra in this Python environment to enable offline mode.
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+
         {/* Presets Grid */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -236,18 +325,37 @@ export function ModelsView({
                         );
                       }
 
+                      const installWithModel =
+                        !offlineEngineInstalled &&
+                        canInstallOffline &&
+                        Boolean(onInstallOfflineEngine) &&
+                        (preset.key === "fast" || preset.key === "champion");
                       const label = isDownloading
                         ? "Downloading…"
-                        : canDownload
-                          ? "Download"
-                          : "Import Folder";
+                        : installWithModel
+                          ? accelRunning
+                            ? "Installing Engine…"
+                            : `Install Engine + ${preset.label}`
+                          : canDownload
+                            ? "Download"
+                            : "Import Folder";
                       return (
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            disabled={busy || isDownloading}
+                            disabled={busy || isDownloading || accelRunning}
                             onClick={() => {
-                              if (canDownload) {
+                              if (
+                                installWithModel &&
+                                onInstallOfflineEngine &&
+                                (preset.key === "fast" ||
+                                  preset.key === "champion")
+                              ) {
+                                onInstallOfflineEngine(
+                                  "offline_cpu",
+                                  preset.key,
+                                );
+                              } else if (canDownload) {
                                 onDownloadPreset(preset.key);
                               } else {
                                 onImportFolder();

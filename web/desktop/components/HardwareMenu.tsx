@@ -28,6 +28,7 @@ export interface HardwareMenuProps {
   onUnload: () => void;
   onToggleForceCpu: (next: boolean) => void;
   onEnableGpu: () => void;
+  onOpenModels?: () => void;
 }
 
 export function HardwareMenu({
@@ -41,6 +42,7 @@ export function HardwareMenu({
   onUnload,
   onToggleForceCpu,
   onEnableGpu,
+  onOpenModels,
 }: HardwareMenuProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [confirmGpu, setConfirmGpu] = useState(false);
@@ -76,21 +78,33 @@ export function HardwareMenu({
   const hw = models?.hardware ?? null;
   const session = models?.session ?? null;
   const hwProbing = Boolean(hw?.probing);
+  const offlineInstalled = hw?.offline_engine_installed !== false;
+  const isOnlineMode = (settings.run_mode ?? (offlineInstalled ? "offline" : "online")) === "online";
   const accelRunning =
     acceleration !== null &&
     (acceleration.status === "running" || acceleration.status === "relaunching");
-  const shortDevice = hwProbing
-    ? "Detecting…"
-    : formatHardwareLabel(hw, { compact: true });
-  const fullDevice = hwProbing
-    ? "Detecting hardware…"
-    : hw
-      ? formatHardwareLabel(hw, { compact: false })
-      : "Hardware";
+  const shortDevice = isOnlineMode
+    ? "Online"
+    : hwProbing
+      ? "Detecting…"
+      : !offlineInstalled
+        ? "Offline Setup"
+        : formatHardwareLabel(hw, { compact: true });
+  const fullDevice = isOnlineMode
+    ? "Online · Cloud GPU"
+    : hwProbing
+      ? "Detecting hardware…"
+      : !offlineInstalled
+        ? "Offline Engine Not Installed"
+        : hw
+          ? formatHardwareLabel(hw, { compact: false })
+          : "Hardware";
   const detectedGpuShort = hw?.nvidia_gpu_name
     ? hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")
     : null;
   const showVram =
+    !isOnlineMode &&
+    offlineInstalled &&
     hw?.device_type === "cuda" &&
     session?.vram_mb !== null &&
     session?.vram_mb !== undefined;
@@ -99,22 +113,30 @@ export function HardwareMenu({
       ? Math.min(100, Math.max(0, (session.vram_mb! / session.vram_total_mb) * 100))
       : null;
   const showForceCpu = Boolean(
-    hw?.cuda_available || hw?.mps_available || settings.force_cpu,
+    !isOnlineMode &&
+      offlineInstalled &&
+      (hw?.cuda_available || hw?.mps_available || settings.force_cpu),
   );
-  const dotColor = accelRunning || hwProbing
+  const dotColor = accelRunning || hwProbing || isOnlineMode
     ? "#38BDF8"
-    : session?.warm_preset
-      ? "#10B981"
-      : "#64748B";
+    : !offlineInstalled
+      ? "#F59E0B"
+      : session?.warm_preset
+        ? "#10B981"
+        : "#64748B";
   const compactBadge = accelRunning
-    ? "GPU…"
-    : hwProbing
-      ? "…"
-      : hw?.device_type === "cuda"
-        ? "CUDA"
-        : hw?.device_type === "mps"
-          ? "MPS"
-          : "CPU";
+    ? "Setup…"
+    : isOnlineMode
+      ? "Online"
+      : hwProbing
+        ? "…"
+        : !offlineInstalled
+          ? "Setup"
+          : hw?.device_type === "cuda"
+            ? "CUDA"
+            : hw?.device_type === "mps"
+              ? "MPS"
+              : "CPU";
 
   return (
     <div ref={containerRef} className="relative shrink-0 min-w-0">
@@ -146,7 +168,7 @@ export function HardwareMenu({
             aria-hidden="true"
           />
           <span className="hidden md:inline truncate">
-            {accelRunning ? "Installing GPU…" : shortDevice}
+            {accelRunning ? "Installing…" : shortDevice}
           </span>
           <span className="hidden min-[420px]:inline md:hidden truncate">
             {compactBadge}
@@ -187,14 +209,27 @@ export function HardwareMenu({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] sc-mono text-[#94A3B8] tabular-nums pl-4">
-              <span>
-                PyTorch {hw?.torch_version || (hwProbing ? "Detecting…" : "...")}
-              </span>
-              <span>
-                {session?.warm_preset
-                  ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
-                  : "Idle"}
-              </span>
+              {isOnlineMode ? (
+                <>
+                  <span>Cloud GPU · Fast</span>
+                  <span>
+                    {offlineInstalled ? "Offline ready" : "Offline not installed"}
+                  </span>
+                </>
+              ) : !offlineInstalled ? (
+                <span>Install local PyTorch &amp; models in Models tab</span>
+              ) : (
+                <>
+                  <span>
+                    PyTorch {hw?.torch_version || (hwProbing ? "Detecting…" : "...")}
+                  </span>
+                  <span>
+                    {session?.warm_preset
+                      ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
+                      : "Idle"}
+                  </span>
+                </>
+              )}
             </div>
             {detectedGpuShort && !hw?.cuda_available && (
               <div className="text-[11px] sc-mono text-[#7DD3FC] pl-4">
@@ -255,6 +290,20 @@ export function HardwareMenu({
 
           {/* Controls */}
           <div className="border-t border-white/[0.08] pt-3 space-y-2.5">
+            {!offlineInstalled && onOpenModels && (
+              <button
+                type="button"
+                disabled={busy || accelRunning}
+                onClick={() => {
+                  onClose();
+                  onOpenModels();
+                }}
+                className="w-full h-8 px-3 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
+              >
+                Download for Offline Use
+              </button>
+            )}
+
             {hw?.can_install_cuda &&
               (confirmGpu ? (
                 <div className="flex items-center justify-end gap-2">
@@ -310,26 +359,27 @@ export function HardwareMenu({
               </label>
             )}
 
-            {session?.warm_preset ? (
-              <Tooltip
-                side="top"
-                className="block"
-                content="Frees GPU and RAM memory without deleting any downloaded models."
-              >
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={onUnload}
-                  className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
+            {offlineInstalled &&
+              (session?.warm_preset ? (
+                <Tooltip
+                  side="top"
+                  className="block"
+                  content="Frees GPU and RAM memory without deleting any downloaded models."
                 >
-                  Unload Models
-                </button>
-              </Tooltip>
-            ) : (
-              <div className="text-[11px] text-[#64748B] text-center py-0.5">
-                No models loaded in memory
-              </div>
-            )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onUnload}
+                    className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
+                  >
+                    Unload Models
+                  </button>
+                </Tooltip>
+              ) : (
+                <div className="text-[11px] text-[#64748B] text-center py-0.5">
+                  No models loaded in memory
+                </div>
+              ))}
           </div>
         </div>
       )}

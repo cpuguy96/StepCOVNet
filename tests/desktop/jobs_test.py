@@ -2320,6 +2320,95 @@ class JobAndQueueManagerTest(unittest.TestCase):
                 )
             self.assertTrue(rec["sm_path"].endswith(".sm"))
 
+    def test_online_mode_routing_and_offline_engine_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            audio = tmp_p / "song.wav"
+            _write_wav(audio)
+            out_dir = tmp_p / "out"
+            out_dir.mkdir()
+            cache = desktop_models.ModelSessionCache()
+            created: list[dict[str, object]] = []
+            jm = desktop_jobs.JobManager(
+                cache,
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                created.append,
+                preview_dir=tmp_p / "prev",
+            )
+            # Online mode without Turnstile token raises immediately.
+            with self.assertRaisesRegex(ValueError, "verification"):
+                jm.start_job(
+                    audio_path=str(audio),
+                    output_dir=str(out_dir),
+                    settings={"run_mode": "online"},
+                    turnstile_token="",
+                )
+            # Offline mode when engine is missing raises actionable error.
+            with (
+                mock.patch.object(
+                    desktop_jobs.desktop_accel,
+                    "is_offline_engine_installed",
+                    return_value=False,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "Offline AI engine"),
+            ):
+                jm.start_job(
+                    audio_path=str(audio),
+                    output_dir=str(out_dir),
+                    settings={"run_mode": "offline"},
+                )
+            # Online mode with Turnstile token dispatches to execute_online_generation.
+            fake_online_chart = {
+                "id": "on1",
+                "title": "OnlineSong",
+                "bpm": 128.0,
+                "sm_path": str(out_dir / "OnlineSong.sm"),
+                "preset": "online",
+            }
+            with mock.patch.object(
+                desktop_jobs.desktop_online_jobs,
+                "execute_online_generation",
+                return_value=fake_online_chart,
+                autospec=True,
+            ) as mock_online:
+                snap = jm.start_job(
+                    audio_path=str(audio),
+                    output_dir=str(out_dir),
+                    settings={"run_mode": "online"},
+                    turnstile_token="valid-ts",
+                )
+                q = jm.subscribe(snap["job_id"])
+                assert q is not None
+                evs = []
+                while True:
+                    ev = q.get(timeout=5.0)
+                    if ev is None:
+                        break
+                    evs.append(ev)
+                self.assertEqual(evs[-1][0], "done")
+                mock_online.assert_called_once()
+                self.assertEqual(created[0]["id"], "on1")
+
+            # QueueManager rejects both missing offline engine and online run_mode.
+            qm = desktop_jobs.QueueManager(
+                cache,
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+            )
+            with (
+                mock.patch.object(
+                    desktop_jobs.desktop_accel,
+                    "is_offline_engine_installed",
+                    return_value=False,
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(ValueError, "Offline AI engine"),
+            ):
+                qm.start(settings={"run_mode": "offline"}, output_dir=str(out_dir))
+            with self.assertRaisesRegex(ValueError, "Offline mode"):
+                qm.start(settings={"run_mode": "online"}, output_dir=str(out_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

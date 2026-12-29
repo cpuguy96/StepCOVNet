@@ -15,8 +15,10 @@ import uuid
 from typing import TYPE_CHECKING
 
 from stepcovnet.core import audio_metadata, download_cancel, pretrained, sm_media_utils
+from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import models as desktop_models
+from stepcovnet.desktop import online_jobs as desktop_online_jobs
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, presets
@@ -784,6 +786,7 @@ class JobManager:
         artist: str | None = None,
         subtitle: str | None = None,
         pack_name: str | None = None,
+        turnstile_token: str = "",
     ) -> dict[str, typing.Any]:
         """Validate and launch a background single-song generation job.
 
@@ -796,13 +799,15 @@ class JobManager:
             artist: Optional artist override.
             subtitle: Optional subtitle override.
             pack_name: Optional pack folder inside ``output_dir``.
+            turnstile_token: Optional Cloudflare Turnstile token required when
+                ``settings["run_mode"] == "online"``.
 
         Returns:
             Initial job snapshot dictionary.
 
         Raises:
-            ValueError: If ``audio_path`` is empty, or ``output_dir`` is blank
-                with no ``preview_dir``.
+            ValueError: If ``audio_path`` is empty, ``output_dir`` is blank
+                with no ``preview_dir``, or mode prerequisites are unmet.
         """
         if not str(output_dir or "").strip() and self._preview_dir is None:
             raise ValueError("Please choose an output folder.")
@@ -810,6 +815,20 @@ class JobManager:
             raise ValueError("Please select an audio file.")
         if self._is_other_busy is not None and self._is_other_busy():
             raise ValueError("Batch queue is currently running.")
+        run_mode = str(settings.get("run_mode") or "").strip().lower()
+        if run_mode == "online":
+            if not str(turnstile_token or "").strip():
+                raise ValueError(
+                    "Online verification is required before uploading. Please retry."
+                )
+        elif (
+            self._generator_mod is None
+            and not desktop_accel.is_offline_engine_installed()
+        ):
+            raise ValueError(
+                "Offline AI engine is not installed yet. Install it in Models or "
+                "switch to Online mode."
+            )
         job_id = uuid.uuid4().hex[:12]
         cancel_event = threading.Event()
         snapshot: dict[str, typing.Any] = {
@@ -843,6 +862,7 @@ class JobManager:
                 "artist": artist,
                 "subtitle": subtitle,
                 "pack_name": pack_name,
+                "turnstile_token": str(turnstile_token or "").strip(),
                 "cancel_event": cancel_event,
             },
             daemon=True,
@@ -931,6 +951,7 @@ class JobManager:
         artist: str | None,
         subtitle: str | None,
         pack_name: str | None,
+        turnstile_token: str = "",
         cancel_event: threading.Event,
     ) -> None:
         """Run generation work with periodic elapsed timer heartbeats."""
@@ -983,24 +1004,40 @@ class JobManager:
                         raise JobCancelledError("Cancelled by user.")
                     acquired = self._exec_lock.acquire(timeout=_LOCK_WAIT_POLL_SEC)
             try:
-                chart = execute_single_generation(
-                    audio_path=audio_path,
-                    output_dir=output_dir,
-                    settings=settings,
-                    session_cache=self._session_cache,
-                    cancel_event=cancel_event,
-                    on_stage=_on_stage,
-                    register_media=self._register_media,
-                    title=title,
-                    artist=artist,
-                    subtitle=subtitle,
-                    pack_name=pack_name,
-                    preview_dir=self._preview_dir,
-                    app_root=self._app_root,
-                    pretrained_mod=self._pretrained_mod,
-                    beat_tracking_mod=self._beat_tracking_mod,
-                    generator_mod=self._generator_mod,
-                )
+                if str(settings.get("run_mode") or "").strip().lower() == "online":
+                    chart = desktop_online_jobs.execute_online_generation(
+                        audio_path=audio_path,
+                        output_dir=output_dir,
+                        settings=settings,
+                        cancel_event=cancel_event,
+                        on_stage=_on_stage,
+                        register_media=self._register_media,
+                        turnstile_token=turnstile_token,
+                        title=title,
+                        artist=artist,
+                        subtitle=subtitle,
+                        pack_name=pack_name,
+                        preview_dir=self._preview_dir,
+                    )
+                else:
+                    chart = execute_single_generation(
+                        audio_path=audio_path,
+                        output_dir=output_dir,
+                        settings=settings,
+                        session_cache=self._session_cache,
+                        cancel_event=cancel_event,
+                        on_stage=_on_stage,
+                        register_media=self._register_media,
+                        title=title,
+                        artist=artist,
+                        subtitle=subtitle,
+                        pack_name=pack_name,
+                        preview_dir=self._preview_dir,
+                        app_root=self._app_root,
+                        pretrained_mod=self._pretrained_mod,
+                        beat_tracking_mod=self._beat_tracking_mod,
+                        generator_mod=self._generator_mod,
+                    )
             finally:
                 self._exec_lock.release()
             if cancel_event.is_set():
@@ -1024,7 +1061,7 @@ class JobManager:
                 message="Chart ready",
                 chart=chart,
             )
-        except JobCancelledError:
+        except (JobCancelledError, desktop_online_jobs.OnlineJobCancelledError):
             self._emit(
                 job_id,
                 "cancelled",
@@ -1193,6 +1230,17 @@ class QueueManager:
         """
         if self._is_other_busy is not None and self._is_other_busy():
             raise ValueError("A Studio generation job is currently running.")
+        if (
+            self._generator_mod is None
+            and not desktop_accel.is_offline_engine_installed()
+        ):
+            raise ValueError(
+                "Batch Queue runs locally offline. Install the Offline AI engine in Models first."
+            )
+        if str(settings.get("run_mode") or "").strip().lower() == "online":
+            raise ValueError(
+                "Batch Queue requires Offline mode. Switch to Offline mode to run batch packs."
+            )
         with self._lock:
             if pack_name is not None:
                 self._pack_name = pack_name.strip()

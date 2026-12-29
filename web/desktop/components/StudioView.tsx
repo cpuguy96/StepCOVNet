@@ -8,6 +8,8 @@ import {
   withTokenQuery,
 } from "../api";
 import type {
+  AccelerationBackend,
+  AccelerationEvent,
   ActiveView,
   ChartPayload,
   DesktopPrefs,
@@ -18,6 +20,7 @@ import type {
   ModelsOverview,
   PolishPayload,
   QualityPreset,
+  RunMode,
   TrackMetadata,
 } from "../types";
 import { ALL_DIFFICULTIES } from "../types";
@@ -46,6 +49,8 @@ export interface StudioViewProps {
   recent: ChartPayload[];
   activeChart: ChartPayload | null;
   activeJob: JobSnapshot | null;
+  acceleration?: AccelerationEvent | null;
+  verifyingOnline?: boolean;
   polishBusy: boolean;
   walkthroughStagePreview?: boolean;
   onPickTrack: () => void;
@@ -57,6 +62,10 @@ export interface StudioViewProps {
   onUpdateSettings: (patch: Partial<DesktopSettings>) => void;
   onStartGenerate: () => void;
   onCancelJob: () => void;
+  onInstallOfflineEngine?: (
+    backend: AccelerationBackend,
+    downloadPreset?: "fast" | "champion",
+  ) => void;
   onOpenRecent: (chart: ChartPayload) => void;
   onRemoveRecent?: (chartId: string) => void;
   onClearRecent?: () => void;
@@ -115,6 +124,8 @@ export function StudioView({
   recent,
   activeChart,
   activeJob,
+  acceleration = null,
+  verifyingOnline = false,
   polishBusy,
   walkthroughStagePreview = false,
   onPickTrack,
@@ -126,6 +137,7 @@ export function StudioView({
   onUpdateSettings,
   onStartGenerate,
   onCancelJob,
+  onInstallOfflineEngine,
   onOpenRecent,
   onRemoveRecent,
   onClearRecent,
@@ -143,10 +155,22 @@ export function StudioView({
   const [showAllRecent, setShowAllRecent] = useState(false);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Hard");
+  const [offlineInstallGpu, setOfflineInstallGpu] = useState(false);
   const downloadZipRef = useRef<(() => void) | null>(null);
 
   const isGenerating =
     activeJob !== null && activeJob.status === "running";
+  const hw = models?.hardware ?? null;
+  const offlineEngineInstalled = hw?.offline_engine_installed !== false;
+  const runMode: RunMode =
+    prefs.settings.run_mode ?? (offlineEngineInstalled ? "offline" : "online");
+  const isOnlineMode = runMode === "online";
+  const needsOfflineInstall = !isOnlineMode && !offlineEngineInstalled;
+  const accelRunning =
+    acceleration !== null &&
+    (acceleration.status === "running" || acceleration.status === "relaunching");
+  const onlineDurationTooLong =
+    isOnlineMode && track !== null && track.duration_sec > 360;
 
   const stageState: "empty" | "loaded" | "generating" | "ready" = isGenerating
     ? "generating"
@@ -169,7 +193,12 @@ export function StudioView({
 
   const activePresetReady = readyByPreset[prefs.settings.preset] ?? true;
   const outputMissing = outputDir.trim().length === 0;
-  const canGenerate = canStartGeneration(track?.audio_path ?? "") && !isGenerating;
+  const canGenerate =
+    canStartGeneration(track?.audio_path ?? "") &&
+    !isGenerating &&
+    !verifyingOnline &&
+    !needsOfflineInstall &&
+    !onlineDurationTooLong;
 
   const selectedDiffs: DifficultyName[] =
     Array.isArray(prefs.settings.difficulties) && prefs.settings.difficulties.length > 0
@@ -334,8 +363,48 @@ export function StudioView({
           )}
         </section>
 
-        {/* 2 & 3. Difficulties + Quality */}
+        {/* 2 & 3. Mode + Difficulties + Quality */}
         <div data-walkthrough-target="options" className="space-y-4">
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#94A3B8]">Run Mode</span>
+            <span className="text-[11px] sc-mono text-[#64748B]">
+              {isOnlineMode ? "Cloud GPU" : offlineEngineInstalled ? "Local" : "Setup needed"}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Run mode"
+            className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.1] bg-[#06080C] p-1"
+          >
+            <button
+              type="button"
+              aria-pressed={isOnlineMode}
+              onClick={() => onUpdateSettings({ run_mode: "online" })}
+              className={
+                isOnlineMode
+                  ? "h-8 rounded-lg bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition inline-flex items-center justify-center"
+                  : "h-8 rounded-lg text-[#CBD5E1] hover:text-white hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+              }
+            >
+              Online
+            </button>
+            <button
+              type="button"
+              aria-pressed={!isOnlineMode}
+              onClick={() => onUpdateSettings({ run_mode: "offline" })}
+              className={
+                !isOnlineMode
+                  ? "h-8 rounded-lg bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition inline-flex items-center justify-center"
+                  : "h-8 rounded-lg text-[#CBD5E1] hover:text-white hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+              }
+            >
+              Offline
+            </button>
+          </div>
+        </section>
+
+        {!isOnlineMode && (
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
@@ -376,12 +445,40 @@ export function StudioView({
             })}
           </div>
         </section>
+        )}
 
-        {/* 3. Quality */}
+        {/* 3. Quality / Cloud info */}
+        {isOnlineMode ? (
+          <section className="rounded-xl border border-white/[0.08] bg-[#06080C]/80 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F8FAFC]">
+                Cloud GPU · Fast
+              </span>
+              <span className="text-[11px] sc-mono text-[#7DD3FC]">
+                All 5 difficulties
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+              Generates online via stepcov.net with zero local downloads (up to 25 MB / 6 min). Audio is deleted immediately.
+            </p>
+            {onlineDurationTooLong && (
+              <div className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-2 text-[11px] text-[#FBBF24] space-y-1.5">
+                <div>Tracks over 6 minutes require Offline mode.</div>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ run_mode: "offline" })}
+                  className="text-xs font-semibold text-[#FDE68A] underline underline-offset-2 cursor-pointer"
+                >
+                  Switch to Offline
+                </button>
+              </div>
+            )}
+          </section>
+        ) : (
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Quality</span>
-            {!activePresetReady && (
+            {offlineEngineInstalled && !activePresetReady && (
               <button
                 type="button"
                 onClick={() => onNavigate("models")}
@@ -477,18 +574,92 @@ export function StudioView({
             })}
           </div>
         </section>
+        )}
         </div>
 
-        {/* 4. Generate CTA — placed directly beneath primary controls */}
+        {/* 4. Generate CTA or Offline Engine Setup Card */}
         <div data-walkthrough-target="generate" className="pt-1">
+          {needsOfflineInstall ? (
+            <div className="rounded-xl border border-[#38BDF8]/35 bg-[#0A1120] p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-[#F8FAFC]">
+                Download for Offline Run
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+                Installs the local AI engine (PyTorch &amp; audio dependencies) plus the{" "}
+                {prefs.settings.preset === "champion" ? "Best" : "Fast"} model for unlimited offline charts and batch packs.
+              </p>
+              {hw?.nvidia_gpu_name && (
+                <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#06080C] text-[11px] text-[#CBD5E1] cursor-pointer select-none">
+                  <span className="truncate">
+                    Include NVIDIA GPU ({hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={offlineInstallGpu}
+                    onChange={(e) => setOfflineInstallGpu(e.target.checked)}
+                    className="w-3.5 h-3.5 shrink-0 accent-[#2563EB]"
+                  />
+                </label>
+              )}
+              {accelRunning && acceleration && (
+                <div className="space-y-1">
+                  <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                    <div
+                      className="h-full bg-[#38BDF8] rounded-full animate-pulse transition-all"
+                      style={{
+                        width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] sc-mono text-[#94A3B8]">
+                    {acceleration.message}
+                  </div>
+                </div>
+              )}
+              {hw?.can_install_offline_engine && onInstallOfflineEngine ? (
+                <button
+                  type="button"
+                  disabled={accelRunning}
+                  onClick={() =>
+                    onInstallOfflineEngine(
+                      offlineInstallGpu ? "offline_cuda" : "offline_cpu",
+                      prefs.settings.preset === "champion" ? "champion" : "fast",
+                    )
+                  }
+                  className="w-full h-9 px-3 rounded-lg btn-accent text-xs font-semibold flex items-center justify-center cursor-pointer disabled:opacity-45"
+                >
+                  {accelRunning
+                    ? "Installing Offline Engine…"
+                    : `Install Offline Engine + ${prefs.settings.preset === "champion" ? "Best" : "Fast"}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("models")}
+                  className="w-full h-9 px-3 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] flex items-center justify-center cursor-pointer transition"
+                >
+                  Open Offline Setup in Models
+                </button>
+              )}
+            </div>
+          ) : (
           <button
             type="button"
             disabled={!canGenerate}
             onClick={onStartGenerate}
             className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none"
           >
-            <span>{isGenerating ? "Generating…" : "Generate"}</span>
+            <span>
+              {verifyingOnline
+                ? "Verifying…"
+                : isGenerating
+                  ? "Generating…"
+                  : isOnlineMode
+                    ? "Generate Online"
+                    : "Generate"}
+            </span>
           </button>
+          )}
           {isGenerating && (
             <div
               role="note"

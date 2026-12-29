@@ -18,6 +18,7 @@ from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import jobs as desktop_jobs
 from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
+from stepcovnet.desktop import online_jobs as desktop_online_jobs
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.generator import preset_loading, presets
 
@@ -74,6 +75,25 @@ _EXTRA_MIME_TYPES: dict[str, str] = {
 }
 
 
+def normalize_run_mode(
+    raw: typing.Any, *, offline_installed: bool | None = None
+) -> str:
+    """Normalize ``run_mode`` to ``"online"`` or ``"offline"``.
+
+    When unset or invalid, defaults to ``"offline"`` if the local ML engine is
+    installed and ``"online"`` in thin Online-only desktop installs.
+    """
+    cleaned = str(raw or "").strip().lower()
+    if cleaned in {"online", "offline"}:
+        return cleaned
+    installed = (
+        desktop_accel.is_offline_engine_installed()
+        if offline_installed is None
+        else bool(offline_installed)
+    )
+    return "offline" if installed else "online"
+
+
 def select_default_preset() -> str:
     """Choose the best initial preset preferring locally ready checkpoints.
 
@@ -98,6 +118,7 @@ class DesktopSettings:
 
     Attributes:
         preset: Active preset key (``"fast"``, ``"champion"``, or ``"custom"``).
+        run_mode: Generation execution mode (``"online"`` or ``"offline"``).
         difficulties: Selected StepMania difficulties in canonical order.
         export_song_folder: Whether to export a playable StepMania song folder.
         force_cpu: Force CPU inference even when CUDA/MPS is present.
@@ -107,6 +128,7 @@ class DesktopSettings:
     """
 
     preset: str = "fast"
+    run_mode: str = dataclasses.field(default_factory=lambda: normalize_run_mode(""))
     difficulties: list[str] = dataclasses.field(
         default_factory=lambda: list(ALL_DIFFICULTIES)
     )
@@ -141,6 +163,8 @@ class DesktopSettings:
                         kwargs[key] = None
             elif key == "difficulties":
                 kwargs[key] = normalize_difficulties(val)
+            elif key == "run_mode":
+                kwargs[key] = normalize_run_mode(val)
             elif key in {"export_song_folder", "force_cpu"}:
                 kwargs[key] = bool(val)
             else:
@@ -169,6 +193,7 @@ class DesktopPrefs:
     remember_output_folder: bool = False
     saved_output_dir: str = ""
     walkthrough_completed: bool = False
+    pending_offline_preset: str = ""
     window_width: int = 1240
     window_height: int = 800
     window_x: int | None = None
@@ -183,6 +208,7 @@ class DesktopPrefs:
                 self.saved_output_dir if self.remember_output_folder else ""
             ),
             "walkthrough_completed": self.walkthrough_completed,
+            "pending_offline_preset": self.pending_offline_preset,
             "window_width": int(self.window_width),
             "window_height": int(self.window_height),
             "window_x": self.window_x,
@@ -197,6 +223,8 @@ class DesktopPrefs:
         remember = bool(data.get("remember_output_folder", False))
         saved_dir = str(data.get("saved_output_dir") or "").strip() if remember else ""
         walkthrough = bool(data.get("walkthrough_completed", False))
+        raw_pending = str(data.get("pending_offline_preset") or "").strip().lower()
+        pending_preset = raw_pending if raw_pending in {"fast", "champion"} else ""
         try:
             width = max(940, int(data.get("window_width", 1240)))
         except (TypeError, ValueError):
@@ -224,6 +252,7 @@ class DesktopPrefs:
             remember_output_folder=remember,
             saved_output_dir=saved_dir,
             walkthrough_completed=walkthrough,
+            pending_offline_preset=pending_preset,
             window_width=width,
             window_height=height,
             window_x=win_x,
@@ -838,6 +867,7 @@ class DesktopState:
             for key in (
                 "remember_output_folder",
                 "walkthrough_completed",
+                "pending_offline_preset",
                 "window_width",
                 "window_height",
                 "window_x",
@@ -930,6 +960,10 @@ class DesktopState:
             fast=fast,
             cache_dir=self.cache_dir,
         )
+        try:
+            cloud_api_url = desktop_online_jobs.resolve_cloud_api_url()
+        except ValueError:
+            cloud_api_url = desktop_online_jobs.DEFAULT_CLOUD_API_URL
         return {
             "prefs": prefs_dict,
             "recent_charts": recent,
@@ -937,6 +971,7 @@ class DesktopState:
             "queue": self.queue.snapshot(),
             "active_job": self.jobs.get_active_job(),
             "server_token": token,
+            "cloud_api_url": cloud_api_url,
         }
 
 

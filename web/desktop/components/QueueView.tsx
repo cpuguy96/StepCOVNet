@@ -1,10 +1,13 @@
 import { useState } from "react";
-import type { ChartPayload, QueueItem, QueueSnapshot } from "../types";
+import type { ChartPayload, QueueItem, QueueSnapshot, RunMode } from "../types";
 
 export interface QueueViewProps {
   queue: QueueSnapshot;
   packName: string;
   outputDir: string;
+  runMode?: RunMode;
+  offlineEngineInstalled?: boolean;
+  onEnableOfflineMode?: () => void;
   onPackNameChange: (name: string) => void;
   onPickOutputDir: () => void;
   onOutputDirChange: (dir: string) => void;
@@ -33,6 +36,9 @@ export function QueueView({
   queue,
   packName,
   outputDir,
+  runMode = "offline",
+  offlineEngineInstalled = true,
+  onEnableOfflineMode,
   onPackNameChange,
   onPickOutputDir,
   onOutputDirChange,
@@ -50,9 +56,10 @@ export function QueueView({
 }: QueueViewProps) {
   const [dragOver, setDragOver] = useState(false);
   const outputMissing = outputDir.trim().length === 0;
+  const offlineBlocked = !offlineEngineInstalled || runMode === "online";
   const isRunning = queue.status === "running" || queue.status === "paused";
   const hasQueued = queue.items.some((it) => it.status === "queued");
-  const canStart = hasQueued && !outputMissing && !isRunning;
+  const canStart = hasQueued && !outputMissing && !isRunning && !offlineBlocked;
 
   return (
     <div
@@ -72,6 +79,34 @@ export function QueueView({
         dragOver ? "ring-2 ring-inset ring-[#38BDF8]/60 bg-[#38BDF8]/[0.03]" : ""
       }`}
     >
+      {offlineBlocked && (
+        <div className="rounded-2xl border border-[#38BDF8]/35 bg-[#0A1120] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-semibold text-[#F8FAFC]">
+              {!offlineEngineInstalled
+                ? "Batch packs require the Offline AI engine"
+                : "Batch Queue runs in Offline mode"}
+            </div>
+            <div className="text-xs text-[#94A3B8]">
+              {!offlineEngineInstalled
+                ? "Install the local PyTorch engine and a model preset in Models to generate unlimited multi-song packs locally."
+                : "Switch from Online mode to Offline mode to process queued songs locally with zero upload limits."}
+            </div>
+          </div>
+          {onEnableOfflineMode && (
+            <button
+              type="button"
+              onClick={onEnableOfflineMode}
+              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer inline-flex items-center justify-center"
+            >
+              {!offlineEngineInstalled
+                ? "Install Offline Engine"
+                : "Switch to Offline"}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top Controls Bar */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-3 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 min-w-0 basis-full sm:basis-0 sm:min-w-[160px] sm:flex-1">

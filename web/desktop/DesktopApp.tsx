@@ -48,10 +48,12 @@ import {
 import { BrandMark } from "./components/BrandMark";
 import { HardwareMenu } from "./components/HardwareMenu";
 import { HelpMenu } from "./components/HelpMenu";
+import { OnlineVerifyModal } from "./components/OnlineVerifyModal";
 import { StudioView } from "./components/StudioView";
 import { Tooltip } from "./components/Tooltip";
 import type { WalkthroughStep } from "./components/WalkthroughOverlay";
 import type {
+  AccelerationBackend,
   AccelerationEvent,
   ActiveView,
   AppUpdateInfo,
@@ -201,6 +203,19 @@ export default function DesktopApp() {
   );
   const [download, setDownload] = useState<ModelDownloadEvent | null>(null);
   const [acceleration, setAcceleration] = useState<AccelerationEvent | null>(null);
+  const [cloudApiUrl, setCloudApiUrl] = useState<string>(
+    initialBoot?.cloud_api_url || "https://stepcov.net",
+  );
+  const [onlineVerifyReqId, setOnlineVerifyReqId] = useState<string | null>(null);
+  const pendingOnlineJobRef = useRef<{
+    audio_path: string;
+    output_dir: string;
+    title?: string;
+    artist?: string;
+    subtitle?: string;
+    settings: Partial<DesktopSettings>;
+  } | null>(null);
+  const pendingAutoDownloadStartedRef = useRef(false);
   const [polishBusy, setPolishBusy] = useState(false);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -356,6 +371,9 @@ export default function DesktopApp() {
         if (!mounted) return;
         if (data.server_token && !window.__STEPCOVNET_TOKEN__) {
           setApiToken(data.server_token);
+        }
+        if (data.cloud_api_url) {
+          setCloudApiUrl(data.cloud_api_url);
         }
         setPrefs(data.prefs);
         setRecent(data.recent_charts ?? []);
@@ -750,55 +768,28 @@ export default function DesktopApp() {
     }
   }, [pushToast]);
 
-  const handleStartGenerate = useCallback(async () => {
-    if (activeJob?.status === "running") {
-      return;
-    }
-    if (!track) {
-      pushToast("Pick a song first", "warning");
-      return;
-    }
-    openChartReqRef.current += 1;
-    try {
-      const res = await startGenerationJob({
-        audio_path: track.audio_path,
-        output_dir: outputDir.trim(),
-        title: track.title || undefined,
-        artist: track.artist || undefined,
-        subtitle: track.subtitle || undefined,
-        settings: { ...prefs.settings, bpm: bpmOverride },
-      });
-      setActiveJob(res.job);
-      setActiveChart(null);
-      attachJobStream(res.job_id);
-    } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : "Could not start",
-        "error",
-      );
-    }
-  }, [activeJob?.status, attachJobStream, bpmOverride, outputDir, prefs.settings, pushToast, track]);
+  const offlineEngineInstalled =
+    models?.hardware?.offline_engine_installed !== false;
+  const effectiveRunMode =
+    prefs.settings.run_mode ?? (offlineEngineInstalled ? "offline" : "online");
 
-  const handleRegenerateChart = useCallback(
-    async (chart: ChartPayload) => {
-      if (activeJob?.status === "running") {
-        return;
-      }
-      const targetOut =
-        outputDir.trim() || (chart.saved !== false ? chart.output_dir.trim() : "");
-      if (!chart.audio_path.trim()) {
-        pushToast("Pick a song first", "warning");
-        return;
-      }
+  const launchGenerationRequest = useCallback(
+    async (
+      payload: {
+        audio_path: string;
+        output_dir: string;
+        title?: string;
+        artist?: string;
+        subtitle?: string;
+        settings: Partial<DesktopSettings>;
+      },
+      turnstileToken?: string,
+    ) => {
       openChartReqRef.current += 1;
       try {
         const res = await startGenerationJob({
-          audio_path: chart.audio_path,
-          output_dir: targetOut,
-          title: chart.title || undefined,
-          artist: chart.artist || undefined,
-          subtitle: chart.subtitle || undefined,
-          settings: { ...prefs.settings, bpm: bpmOverride },
+          ...payload,
+          ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
         });
         setActiveJob(res.job);
         setActiveChart(null);
@@ -810,7 +801,79 @@ export default function DesktopApp() {
         );
       }
     },
-    [activeJob?.status, attachJobStream, bpmOverride, outputDir, prefs.settings, pushToast],
+    [attachJobStream, pushToast],
+  );
+
+  const handleStartGenerate = useCallback(async () => {
+    if (activeJob?.status === "running" || onlineVerifyReqId !== null) {
+      return;
+    }
+    if (!track) {
+      pushToast("Pick a song first", "warning");
+      return;
+    }
+    const payload = {
+      audio_path: track.audio_path,
+      output_dir: outputDir.trim(),
+      title: track.title || undefined,
+      artist: track.artist || undefined,
+      subtitle: track.subtitle || undefined,
+      settings: { ...prefs.settings, run_mode: effectiveRunMode, bpm: bpmOverride },
+    };
+    if (effectiveRunMode === "online") {
+      pendingOnlineJobRef.current = payload;
+      setOnlineVerifyReqId(`v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      return;
+    }
+    await launchGenerationRequest(payload);
+  }, [
+    activeJob?.status,
+    bpmOverride,
+    effectiveRunMode,
+    launchGenerationRequest,
+    onlineVerifyReqId,
+    outputDir,
+    prefs.settings,
+    pushToast,
+    track,
+  ]);
+
+  const handleRegenerateChart = useCallback(
+    async (chart: ChartPayload) => {
+      if (activeJob?.status === "running" || onlineVerifyReqId !== null) {
+        return;
+      }
+      const targetOut =
+        outputDir.trim() || (chart.saved !== false ? chart.output_dir.trim() : "");
+      if (!chart.audio_path.trim()) {
+        pushToast("Pick a song first", "warning");
+        return;
+      }
+      const payload = {
+        audio_path: chart.audio_path,
+        output_dir: targetOut,
+        title: chart.title || undefined,
+        artist: chart.artist || undefined,
+        subtitle: chart.subtitle || undefined,
+        settings: { ...prefs.settings, run_mode: effectiveRunMode, bpm: bpmOverride },
+      };
+      if (effectiveRunMode === "online") {
+        pendingOnlineJobRef.current = payload;
+        setOnlineVerifyReqId(`v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+        return;
+      }
+      await launchGenerationRequest(payload);
+    },
+    [
+      activeJob?.status,
+      bpmOverride,
+      effectiveRunMode,
+      launchGenerationRequest,
+      onlineVerifyReqId,
+      outputDir,
+      prefs.settings,
+      pushToast,
+    ],
   );
 
   const handleSaveChart = useCallback(
@@ -1047,6 +1110,159 @@ export default function DesktopApp() {
     [refreshModels],
   );
 
+  const handleDownloadPreset = useCallback(
+    async (preset: QualityPreset) => {
+      try {
+        dlUnsubRef.current?.();
+        const { download_id } = await startModelDownload(preset);
+        dlUnsubRef.current = subscribeDownloadEvents(download_id, (ev) => {
+          setDownload(ev);
+          if (ev.status === "done") {
+            dlUnsubRef.current?.();
+            dlUnsubRef.current = null;
+            void refreshModels().catch(() => {});
+            pushToast("Preset ready", "success");
+          } else if (ev.status === "error") {
+            dlUnsubRef.current?.();
+            dlUnsubRef.current = null;
+            pushToast(ev.error || "Download failed", "error");
+          }
+        });
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Download failed",
+          "error",
+        );
+      }
+    },
+    [pushToast, refreshModels],
+  );
+
+  // Resume pending preset download automatically after Windows Offline Engine relaunch
+  useEffect(() => {
+    const pendingPreset = prefs.pending_offline_preset;
+    if (
+      !pendingPreset ||
+      pendingAutoDownloadStartedRef.current ||
+      models === null ||
+      models.hardware.probing ||
+      !offlineEngineInstalled
+    ) {
+      return;
+    }
+    const presetObj = models.presets.find((p) => p.key === pendingPreset);
+    pendingAutoDownloadStartedRef.current = true;
+    void savePrefs({ pending_offline_preset: "" })
+      .then(setPrefs)
+      .catch(() => {});
+    if (presetObj && !presetObj.ready && presetObj.mirror_available) {
+      pushToast(
+        `Offline engine installed! Downloading ${presetObj.label} preset…`,
+        "info",
+      );
+      void handleDownloadPreset(pendingPreset);
+    }
+  }, [
+    handleDownloadPreset,
+    models,
+    offlineEngineInstalled,
+    prefs.pending_offline_preset,
+    pushToast,
+  ]);
+
+  const handleInstallOfflineEngine = useCallback(
+    async (
+      backend: AccelerationBackend,
+      downloadPreset?: "fast" | "champion",
+    ) => {
+      if (hardwareLocked) return;
+      setModelsBusy(true);
+      try {
+        accelUnsubRef.current?.();
+        const snap = await startAccelerationSwitch(
+          backend,
+          downloadPreset ? { download_preset: downloadPreset } : undefined,
+        );
+        setAcceleration(snap);
+        if (snap.relaunching) {
+          pushToast("Opening Offline Engine setup…", "info");
+          return;
+        }
+        let accelTerminal = false;
+        accelUnsubRef.current = subscribeAccelerationEvents(
+          snap.op_id,
+          (ev) => {
+            setAcceleration(ev);
+            if (ev.status === "done") {
+              accelTerminal = true;
+              accelUnsubRef.current?.();
+              accelUnsubRef.current = null;
+              void refreshModels().catch(() => {});
+              updateSettings({
+                run_mode: "offline",
+                ...(downloadPreset ? { preset: downloadPreset } : {}),
+              });
+              if (downloadPreset) {
+                void savePrefs({ pending_offline_preset: "" })
+                  .then(setPrefs)
+                  .catch(() => {});
+                pushToast(
+                  "Offline engine installed! Downloading model preset…",
+                  "success",
+                );
+                void handleDownloadPreset(downloadPreset);
+              } else {
+                pushToast(
+                  ev.restart_required
+                    ? "Offline engine installed; restart StepCOVNet to apply"
+                    : "Offline AI engine installed and ready",
+                  "success",
+                );
+              }
+            } else if (ev.status === "error") {
+              accelTerminal = true;
+              accelUnsubRef.current?.();
+              accelUnsubRef.current = null;
+              pushToast(ev.error || "Offline engine install failed", "error");
+            }
+          },
+          () => {
+            if (accelTerminal) return;
+            accelTerminal = true;
+            accelUnsubRef.current?.();
+            accelUnsubRef.current = null;
+            setAcceleration((cur) =>
+              cur && (cur.status === "running" || cur.status === "relaunching")
+                ? {
+                    ...cur,
+                    status: "error",
+                    relaunching: false,
+                    error: "Connection lost during Offline engine install",
+                    message: "Offline engine install interrupted",
+                  }
+                : cur,
+            );
+            pushToast("Connection lost during Offline engine install", "error");
+          },
+        );
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : "Offline engine install failed",
+          "error",
+        );
+      } finally {
+        setModelsBusy(false);
+      }
+    },
+    [
+      handleDownloadPreset,
+      hardwareLocked,
+      pushToast,
+      refreshModels,
+      updateSettings,
+    ],
+  );
+
   const handleEnableGpu = useCallback(async () => {
     if (hardwareLocked) return;
     setModelsBusy(true);
@@ -1208,6 +1424,7 @@ export default function DesktopApp() {
             onUnload={() => void handleUnloadModels()}
             onToggleForceCpu={handleToggleForceCpu}
             onEnableGpu={() => void handleEnableGpu()}
+            onOpenModels={() => setView("models")}
           />
 
           <HelpMenu
@@ -1246,6 +1463,8 @@ export default function DesktopApp() {
           recent={recent}
           activeChart={activeChart}
           activeJob={activeJob}
+          acceleration={acceleration}
+          verifyingOnline={onlineVerifyReqId !== null}
           polishBusy={polishBusy}
           walkthroughStagePreview={
             walkthroughOpen && view === "studio" && walkthroughStep === 3
@@ -1259,6 +1478,9 @@ export default function DesktopApp() {
           onUpdateSettings={updateSettings}
           onStartGenerate={() => void handleStartGenerate()}
           onCancelJob={() => void handleCancelJob()}
+          onInstallOfflineEngine={(backend, preset) =>
+            void handleInstallOfflineEngine(backend, preset)
+          }
           onOpenRecent={(chart) => void handleOpenRecent(chart)}
           onRemoveRecent={(chartId) => void handleRemoveRecent(chartId)}
           onClearRecent={() => void handleClearRecent()}
@@ -1278,6 +1500,16 @@ export default function DesktopApp() {
             queue={queue}
             packName={packName}
             outputDir={batchOutputDir}
+            runMode={effectiveRunMode}
+            offlineEngineInstalled={offlineEngineInstalled}
+            onEnableOfflineMode={() => {
+              if (offlineEngineInstalled) {
+                updateSettings({ run_mode: "offline" });
+                pushToast("Switched to Offline mode", "info");
+              } else {
+                setView("models");
+              }
+            }}
             onPackNameChange={setPackName}
             onPickOutputDir={() => void handlePickBatchOutputDir()}
             onOutputDirChange={setBatchOutputDir}
@@ -1361,6 +1593,7 @@ export default function DesktopApp() {
             models={models}
             settings={prefs.settings}
             download={download}
+            acceleration={acceleration}
             busy={hardwareLocked}
             onImportFolder={async () => {
               try {
@@ -1378,27 +1611,12 @@ export default function DesktopApp() {
                 pushToast(err instanceof Error ? err.message : "Import failed", "error");
               }
             }}
-            onDownloadPreset={async (preset: QualityPreset) => {
-              try {
-                dlUnsubRef.current?.();
-                const { download_id } = await startModelDownload(preset);
-                dlUnsubRef.current = subscribeDownloadEvents(download_id, (ev) => {
-                  setDownload(ev);
-                  if (ev.status === "done") {
-                    dlUnsubRef.current?.();
-                    dlUnsubRef.current = null;
-                    void refreshModels().catch(() => {});
-                    pushToast("Preset ready", "success");
-                  } else if (ev.status === "error") {
-                    dlUnsubRef.current?.();
-                    dlUnsubRef.current = null;
-                    pushToast(ev.error || "Download failed", "error");
-                  }
-                });
-              } catch (err) {
-                pushToast(err instanceof Error ? err.message : "Download failed", "error");
-              }
-            }}
+            onDownloadPreset={(preset: QualityPreset) =>
+              void handleDownloadPreset(preset)
+            }
+            onInstallOfflineEngine={(backend, preset) =>
+              void handleInstallOfflineEngine(backend, preset)
+            }
             onRemovePreset={async (preset) => {
               setModelsBusy(true);
               try {
@@ -1516,6 +1734,29 @@ export default function DesktopApp() {
           />
         </Suspense>
       )}
+
+      <OnlineVerifyModal
+        open={onlineVerifyReqId !== null}
+        cloudApiUrl={cloudApiUrl}
+        requestId={onlineVerifyReqId ?? ""}
+        onToken={(token) => {
+          const pending = pendingOnlineJobRef.current;
+          pendingOnlineJobRef.current = null;
+          setOnlineVerifyReqId(null);
+          if (pending) {
+            void launchGenerationRequest(pending, token);
+          }
+        }}
+        onError={(msg) => {
+          pendingOnlineJobRef.current = null;
+          setOnlineVerifyReqId(null);
+          pushToast(msg, "error");
+        }}
+        onCancel={() => {
+          pendingOnlineJobRef.current = null;
+          setOnlineVerifyReqId(null);
+        }}
+      />
 
       {/* Non-blocking Toasts */}
       {toasts.length > 0 && (

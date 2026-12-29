@@ -4,6 +4,10 @@ export type ActiveView = "studio" | "queue" | "models";
 
 export type QualityPreset = "fast" | "champion" | "default" | "custom";
 
+export type RunMode = "online" | "offline";
+
+export type AccelerationBackend = "cuda" | "cpu" | "offline_cuda" | "offline_cpu";
+
 export const ALL_DIFFICULTIES: readonly DifficultyName[] = [
   "Beginner",
   "Easy",
@@ -18,6 +22,7 @@ export type JobStageStatus = "pending" | "active" | "done" | "error";
 
 export interface DesktopSettings {
   preset: QualityPreset;
+  run_mode?: RunMode;
   difficulties: DifficultyName[];
   export_song_folder: boolean;
   force_cpu: boolean;
@@ -30,6 +35,7 @@ export interface DesktopPrefs {
   remember_output_folder: boolean;
   saved_output_dir: string;
   walkthrough_completed: boolean;
+  pending_offline_preset?: "" | "fast" | "champion";
   window_width?: number;
   window_height?: number;
   window_x?: number | null;
@@ -38,14 +44,17 @@ export interface DesktopPrefs {
 }
 
 export interface HardwareInfo {
-  device_type: "cuda" | "mps" | "cpu" | string;
+  device_type: "cuda" | "mps" | "cpu" | "online" | string;
   device_name: string;
   cuda_available: boolean;
   mps_available: boolean;
   torch_version: string;
   force_cpu: boolean;
   nvidia_gpu_name?: string | null;
+  offline_engine_installed?: boolean;
+  can_install_offline_engine?: boolean;
   can_install_cuda?: boolean;
+  can_switch_to_cpu?: boolean;
   probing?: boolean;
 }
 
@@ -210,7 +219,7 @@ export interface AppUpdateInfo {
 
 export interface AccelerationEvent {
   op_id: string;
-  backend: "cuda" | "cpu" | string;
+  backend: AccelerationBackend | string;
   status: "running" | "relaunching" | "done" | "error";
   relaunching: boolean;
   restart_required: boolean;
@@ -238,6 +247,7 @@ export interface BootstrapPayload {
   queue: QueueSnapshot;
   active_job: JobSnapshot | null;
   server_token?: string;
+  cloud_api_url?: string;
 }
 
 export interface PolishPayload {
@@ -305,6 +315,7 @@ declare global {
 
 export const DEFAULT_SETTINGS: DesktopSettings = {
   preset: "fast",
+  run_mode: "offline",
   difficulties: [...ALL_DIFFICULTIES],
   export_song_folder: true,
   force_cpu: false,
@@ -317,5 +328,6 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   remember_output_folder: false,
   saved_output_dir: "",
   walkthrough_completed: false,
+  pending_offline_preset: "",
   settings: DEFAULT_SETTINGS,
 };

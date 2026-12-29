@@ -1465,6 +1465,64 @@ class DesktopApiIntegrationTest(unittest.TestCase):
         self.assertEqual(st4, 200)
         self.assertIsNone(hdr4.get("Cache-Control"))
 
+        # POST /api/models/acceleration persists download_preset and rolls back on failure.
+        with mock.patch.object(
+            self.state.accel,
+            "start",
+            return_value={
+                "op_id": "op1",
+                "backend": "offline_cpu",
+                "status": "running",
+            },
+            autospec=True,
+        ):
+            st_ok, _, raw_ok = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu", "download_preset": "champion"},
+            )
+            self.assertEqual(st_ok, 202)
+            self.assertEqual(json.loads(raw_ok)["op_id"], "op1")
+            self.assertEqual(self.state.prefs.pending_offline_preset, "champion")
+            self.assertEqual(self.state.prefs.settings.run_mode, "offline")
+
+            st_ok2, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cuda"},
+            )
+            self.assertEqual(st_ok2, 202)
+
+        with mock.patch.object(
+            self.state.accel,
+            "start",
+            side_effect=ValueError("accel busy"),
+            autospec=True,
+        ):
+            st_err, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "offline_cpu", "download_preset": "fast"},
+            )
+            self.assertEqual(st_err, 400)
+            # Rolled back to previous pending_offline_preset ('champion').
+            self.assertEqual(self.state.prefs.pending_offline_preset, "champion")
+
+            st_err2, _, _ = _request(
+                self.port,
+                "POST",
+                "/api/models/acceleration",
+                headers=self.tok_hdr,
+                body={"backend": "cuda"},
+            )
+            self.assertEqual(st_err2, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
