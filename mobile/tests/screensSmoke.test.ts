@@ -263,6 +263,7 @@ describe("mobile screen smoke renders", () => {
     );
     expect(html).toContain('aria-label="Pause game"');
     expect(html).toContain("Hard Lv 8");
+    expect(html).toContain("#FF3B5C");
     expect(html).toContain("Cyberpunk Moonlight");
     expect(html).toContain("leading-snug");
     expect(html).toContain("Get ready");
@@ -277,21 +278,40 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("<select");
     expect(html).not.toContain("Start Play Along");
     expect(html).not.toContain("Mute");
+
+    const easyHtml = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Easy",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: false,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(easyHtml).toContain("Easy Lv 3");
+    expect(easyHtml).toContain("#22C55E");
+    expect(easyHtml).not.toContain("#FF3B5C");
   });
 
   it("computes crisp 3-2-1 countdown steps for start and resume countdowns", () => {
-    expect(START_COUNTDOWN_SEC).toBe(2.4);
-    expect(RESUME_COUNTDOWN_SEC).toBe(2.1);
-    expect(computeCountdownStep(2.4, 2.4)).toBe(3);
-    expect(computeCountdownStep(1.61, 2.4)).toBe(3);
-    expect(computeCountdownStep(1.6, 2.4)).toBe(2);
-    expect(computeCountdownStep(0.81, 2.4)).toBe(2);
-    expect(computeCountdownStep(0.8, 2.4)).toBe(1);
-    expect(computeCountdownStep(0.01, 2.4)).toBe(1);
-    expect(computeCountdownStep(0, 2.4)).toBe(1);
-    expect(computeCountdownStep(-0.5, 2.4)).toBe(1);
-    expect(computeCountdownStep(Number.NaN, 2.4)).toBe(1);
-    expect(computeCountdownStep(5.0, 2.4)).toBe(3);
+    expect(START_COUNTDOWN_SEC).toBe(1.8);
+    expect(RESUME_COUNTDOWN_SEC).toBe(1.8);
+    expect(computeCountdownStep(1.8, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.21, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.2, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.61, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.6, 1.8)).toBe(1);
+    expect(computeCountdownStep(0.01, 1.8)).toBe(1);
+    expect(computeCountdownStep(0, 1.8)).toBe(1);
+    expect(computeCountdownStep(-0.5, 1.8)).toBe(1);
+    expect(computeCountdownStep(Number.NaN, 1.8)).toBe(1);
+    expect(computeCountdownStep(5.0, 1.8)).toBe(3);
   });
 
   it("renders starter jacketUrl at 1:1 scale-100 without -bg.png zoom crop", () => {
@@ -315,7 +335,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain('src="./samples/cyberpunk-moonlight-bg.png"');
   });
 
-  it("renders PlayResultsView with grade, badges, breakdown, calibration CTA, and actions", () => {
+  it("renders PlayResultsView with grade, badges, breakdown, read-only timing, and NO global calibration-apply button", () => {
     const html = renderToStaticMarkup(
       createElement(PlayResultsView, {
         songTitle: "Cyberpunk Moonlight",
@@ -341,25 +361,28 @@ describe("mobile screen smoke renders", () => {
         audioOffsetMs: 10,
         autoplay: false,
         isNewBest: true,
-        onApplySuggestedOffset: () => {},
         onPlayAgain: () => {},
         onExportSm: () => {},
         onExitLibrary: () => {},
       }),
     );
     expect(html).toContain("97.9%");
-    expect(html).toContain("FULL COMBO");
-    expect(html).toContain("NEW BEST");
+    expect(html).toContain("Full Combo");
+    expect(html).toContain("New Best");
     expect(html).toContain("MARVELOUS");
     expect(html).toContain("OK 4");
     expect(html).toContain("NG 0");
-    expect(html).toContain("Apply +42 ms Calibration");
+    expect(html).toContain("+32 ms");
+    expect(html).toContain("Early 2");
+    expect(html).toContain("Late 10");
+    // Regression guard: ending screen must never expose a one-tap global calibration mutator
+    expect(html).not.toMatch(/calibrat|apply/i);
     expect(html).toContain("Play Again");
     expect(html).toContain("Export .sm");
     expect(html).toContain("Library");
   });
 
-  it("hides calibration button on PlayResultsView when meanOffsetMs is within 15ms", () => {
+  it("keeps PlayResultsView free of calibration buttons even on large negative meanOffsetMs", () => {
     const html = renderToStaticMarkup(
       createElement(PlayResultsView, {
         songTitle: "Cyberpunk Moonlight",
@@ -371,9 +394,9 @@ describe("mobile screen smoke renders", () => {
           ngCount: 0,
           holdOkCount: 0,
           holdNgCount: 0,
-          earlyCount: 2,
-          lateCount: 3,
-          meanOffsetMs: 8,
+          earlyCount: 12,
+          lateCount: 1,
+          meanOffsetMs: -48,
           fullCombo: true,
           combo: 25,
           maxCombo: 25,
@@ -385,13 +408,15 @@ describe("mobile screen smoke renders", () => {
         audioOffsetMs: 0,
         autoplay: false,
         isNewBest: false,
-        onApplySuggestedOffset: () => {},
         onPlayAgain: () => {},
         onExportSm: () => {},
         onExitLibrary: () => {},
       }),
     );
-    expect(html).not.toContain("Calibration");
+    expect(html).toContain("Hard Lv 8");
+    expect(html).toContain("#FF3B5C");
+    expect(html).toContain("-48 ms");
+    expect(html).not.toMatch(/calibrat|apply/i);
   });
 
   it("renders GenerateScreen pre-generate studio with audio preview, title/artist inputs, and cover picker", () => {

@@ -67,7 +67,6 @@ export interface ChartPreviewerProps {
   activeTrackId?: string;
   onSelectTrack?: (trackId: string) => void;
   audioOffsetMs?: number;
-  onApplySuggestedOffset?: (nextOffsetMs: number) => void;
   onTapHaptic?: () => void;
   onFinishResult?: (summary: GameResultsSummary, meta: FinishResultMeta) => void;
   onExportZip?: () => Promise<void> | void;

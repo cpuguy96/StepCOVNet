@@ -91,7 +91,11 @@ export {
   type StudioPlayMode,
 };
 
-export const WEB_PLAY_COUNTDOWN_SEC = 2.1;
+export const WEB_PLAY_COUNTDOWN_SEC = 1.8;
+
+export function computeWebPlayPrepSec(mode: StudioPlayMode): number {
+  return mode === "play" ? WEB_PLAY_COUNTDOWN_SEC : 0;
+}
 
 export function computeWebPlayLeadInSec(
   mode: StudioPlayMode,
@@ -100,7 +104,7 @@ export function computeWebPlayLeadInSec(
   if (mode !== "play") return 0;
   const safeLeadIn =
     Number.isFinite(chartLeadInSec) && chartLeadInSec > 0 ? chartLeadInSec : 0;
-  return Math.max(WEB_PLAY_COUNTDOWN_SEC, safeLeadIn);
+  return safeLeadIn;
 }
 
 export function computeCountdownStep(
@@ -110,6 +114,51 @@ export function computeCountdownStep(
   if (!Number.isFinite(remainingSec) || remainingSec <= 0) return 1;
   const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 1;
   return Math.max(1, Math.min(3, Math.ceil((remainingSec / safeTotal) * 3)));
+}
+
+/**
+ * Resolve web Play Along pre-roll playback time & countdown step.
+ * During the `prepSec` countdown (`elapsedSec < prepSec`), the chart stays
+ * calmly parked at `-chartLeadInSec` so `Get ready · 3-2-1` prepares the player
+ * without counting down to the first note; once prep completes, the countdown
+ * clears and arrows smoothly glide down any natural `chartLeadInSec` runway.
+ */
+export function resolveWebPreRollFrame(
+  elapsedSec: number,
+  prepSec: number,
+  chartLeadInSec: number,
+): {
+  done: boolean;
+  timeSec: number;
+  countdownStep: number | null;
+} {
+  const safePrep = Number.isFinite(prepSec) && prepSec > 0.02 ? prepSec : 0;
+  const safeRunway =
+    Number.isFinite(chartLeadInSec) && chartLeadInSec > 0.02
+      ? chartLeadInSec
+      : 0;
+  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+
+  if (safePrep > 0 && safeElapsed < safePrep) {
+    return {
+      done: false,
+      timeSec: -safeRunway,
+      countdownStep: computeCountdownStep(safePrep - safeElapsed, safePrep),
+    };
+  }
+  const runwayElapsed = safeElapsed - safePrep;
+  if (safeRunway > 0 && runwayElapsed < safeRunway) {
+    return {
+      done: false,
+      timeSec: -safeRunway + runwayElapsed,
+      countdownStep: null,
+    };
+  }
+  return {
+    done: true,
+    timeSec: 0,
+    countdownStep: null,
+  };
 }
 
 const useIsomorphicLayoutEffect =
@@ -144,7 +193,6 @@ export default function ChartPreviewer({
   activeTrackId,
   onSelectTrack,
   audioOffsetMs = 0,
-  onApplySuggestedOffset,
   onTapHaptic,
   onFinishResult,
   onExportZip,
@@ -227,6 +275,7 @@ export default function ChartPreviewer({
     active: boolean;
     atRest: boolean;
     startPerfMs: number;
+    prepSec: number;
     remainingSec: number;
     totalSec: number;
     intent: number;
@@ -236,6 +285,7 @@ export default function ChartPreviewer({
     active: false,
     atRest: false,
     startPerfMs: 0,
+    prepSec: 0,
     remainingSec: 0,
     totalSec: 0,
     intent: 0,
@@ -278,6 +328,7 @@ export default function ChartPreviewer({
     pr.active = false;
     pr.atRest = false;
     pr.startPerfMs = 0;
+    pr.prepSec = 0;
     pr.remainingSec = 0;
     pr.totalSec = 0;
     pr.fadeOnStart = false;
@@ -339,22 +390,24 @@ export default function ChartPreviewer({
     }
   }, []);
 
-  const parkAtStart = useCallback((leadInSec: number, totalLeadInSec?: number) => {
-    const pr = preRollRef.current;
-    const validLeadIn = leadInSec > 0.02 ? leadInSec : 0;
-    pr.active = false;
-    pr.atRest = validLeadIn > 0;
-    pr.startPerfMs = 0;
-    pr.remainingSec = validLeadIn;
-    pr.totalSec =
-      totalLeadInSec !== undefined && totalLeadInSec > validLeadIn
-        ? totalLeadInSec
-        : validLeadIn;
-    pr.intent = playIntentRef.current;
-    pr.fadeOnStart = false;
-    pr.autoplayFallback = false;
-    setCountdownStep((prev) => (prev === null ? prev : null));
-  }, []);
+  const parkAtStart = useCallback(
+    (leadInSec: number, prepSec = computeWebPlayPrepSec(modeRef.current)) => {
+      const pr = preRollRef.current;
+      const validLeadIn = leadInSec > 0.02 ? leadInSec : 0;
+      const validPrep = prepSec > 0.02 ? prepSec : 0;
+      pr.active = false;
+      pr.atRest = validLeadIn > 0 || validPrep > 0;
+      pr.startPerfMs = 0;
+      pr.prepSec = validPrep;
+      pr.remainingSec = validLeadIn;
+      pr.totalSec = validPrep + validLeadIn;
+      pr.intent = playIntentRef.current;
+      pr.fadeOnStart = false;
+      pr.autoplayFallback = false;
+      setCountdownStep((prev) => (prev === null ? prev : null));
+    },
+    [],
+  );
 
   const stopVolumeFade = useCallback((restoreFull = true) => {
     if (fadeRafRef.current) {
@@ -458,7 +511,7 @@ export default function ChartPreviewer({
   }, [activeChart?.difficulty]);
 
   const activeLeadInSec = useMemo(
-    () => computeWebPlayLeadInSec("play", computeLeadInSec(activeChart)),
+    () => computeLeadInSec(activeChart),
     [activeChart],
   );
   const activeLeadInRef = useRef<number>(activeLeadInSec);
@@ -859,10 +912,14 @@ export default function ChartPreviewer({
         fadeOnStart: boolean;
         autoplayFallback: boolean;
         primeAudio: boolean;
+        prepSec?: number;
       },
     ) => {
       applyMuted(opts.muted);
-      if (leadInSec <= 0.02) {
+      const validLeadIn = leadInSec > 0.02 ? leadInSec : 0;
+      const validPrep =
+        opts.prepSec !== undefined && opts.prepSec > 0.02 ? opts.prepSec : 0;
+      if (validLeadIn <= 0 && validPrep <= 0) {
         clearPreRoll();
         launchAudioAtZero(
           audio,
@@ -873,17 +930,17 @@ export default function ChartPreviewer({
         return;
       }
       const pr = preRollRef.current;
-      const existingTotal = pr.totalSec > leadInSec ? pr.totalSec : leadInSec;
       pr.active = true;
       pr.atRest = false;
       pr.startPerfMs = performance.now();
-      pr.remainingSec = leadInSec;
-      pr.totalSec = existingTotal;
+      pr.prepSec = validPrep;
+      pr.remainingSec = validLeadIn;
+      pr.totalSec = validPrep + validLeadIn;
       pr.intent = expectedIntent;
       pr.fadeOnStart = opts.fadeOnStart;
       pr.autoplayFallback = opts.autoplayFallback;
-      if (modeRef.current === "play") {
-        const step = computeCountdownStep(leadInSec, existingTotal);
+      if (modeRef.current === "play" && validPrep > 0) {
+        const step = computeCountdownStep(validPrep, validPrep);
         setCountdownStep((prev) => (prev === step ? prev : step));
       } else {
         setCountdownStep((prev) => (prev === null ? prev : null));
@@ -908,7 +965,8 @@ export default function ChartPreviewer({
       const pr = preRollRef.current;
       if (pr.active) {
         const elapsed = Math.max(0, (nowMs - pr.startPerfMs) / 1000);
-        return -pr.remainingSec + elapsed;
+        return resolveWebPreRollFrame(elapsed, pr.prepSec, pr.remainingSec)
+          .timeSec;
       }
       if (silentClockRef.current.active) {
         return readSilentClockSec(
@@ -942,13 +1000,18 @@ export default function ChartPreviewer({
       const pr = preRollRef.current;
       if (audio && pr.active) {
         const elapsed = Math.max(0, (nowMs - pr.startPerfMs) / 1000);
-        const t = -pr.remainingSec + elapsed;
-        if (t < 0) {
+        const state = resolveWebPreRollFrame(
+          elapsed,
+          pr.prepSec,
+          pr.remainingSec,
+        );
+        if (!state.done) {
           if (modeRef.current === "play") {
-            const step = computeCountdownStep(-t, pr.totalSec);
-            setCountdownStep((prev) => (prev === step ? prev : step));
+            setCountdownStep((prev) =>
+              prev === state.countdownStep ? prev : state.countdownStep,
+            );
           }
-          return t;
+          return state.timeSec;
         }
         const { intent, fadeOnStart, autoplayFallback } = pr;
         clearPreRoll();
@@ -1006,6 +1069,7 @@ export default function ChartPreviewer({
       if (parkedAtStart && modeRef.current === "play") {
         parkAtStart(
           computeWebPlayLeadInSec("play", computeLeadInSec(activeChart)),
+          computeWebPlayPrepSec("play"),
         );
       } else {
         const t = applyAudioOffsetSec(
@@ -1049,6 +1113,7 @@ export default function ChartPreviewer({
         const nextChart = simfile.charts.find((c) => c.difficulty === nextDiff);
         parkAtStart(
           computeWebPlayLeadInSec("play", computeLeadInSec(nextChart)),
+          computeWebPlayPrepSec("play"),
         );
         isPlayingRef.current = false;
         setIsPlaying(false);
@@ -1145,6 +1210,14 @@ export default function ChartPreviewer({
     setResultsSummary(null);
     if (mode === "play") {
       applyMuted(userMutePrefRef.current ?? false);
+      if (
+        !isPlayingRef.current &&
+        !preRollRef.current.active &&
+        !preRollRef.current.atRest &&
+        (audioRef.current?.currentTime ?? 0) <= 0.02
+      ) {
+        parkAtStart(activeLeadInRef.current, computeWebPlayPrepSec("play"));
+      }
       resetGameForSeek(
         gameStateRef.current,
         applyAudioOffsetSec(getEffectiveResetTime(), audioOffsetMsRef.current),
@@ -1153,7 +1226,7 @@ export default function ChartPreviewer({
       applyMuted(true);
     }
     renderFrameRef.current();
-  }, [mode, applyMuted, getEffectiveResetTime, releaseAllInputs]);
+  }, [mode, applyMuted, getEffectiveResetTime, parkAtStart, releaseAllInputs]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -1629,6 +1702,7 @@ export default function ChartPreviewer({
       fadeOnStart: false,
       autoplayFallback: modeRef.current === "watch" && startMuted,
       primeAudio: true,
+      prepSec: computeWebPlayPrepSec(modeRef.current),
     });
   };
 
@@ -1655,12 +1729,17 @@ export default function ChartPreviewer({
       const targetMuted =
         userMutePrefRef.current ??
         (modeRef.current === "watch" ? isMutedRef.current : false);
-      if (preRollRef.current.atRest && preRollRef.current.remainingSec > 0.02) {
+      if (
+        preRollRef.current.atRest &&
+        (preRollRef.current.remainingSec > 0.02 ||
+          preRollRef.current.prepSec > 0.02)
+      ) {
         beginPlaybackWithLeadIn(audio, preRollRef.current.remainingSec, intent, {
           muted: targetMuted,
           fadeOnStart: false,
           autoplayFallback: modeRef.current === "watch" && targetMuted,
           primeAudio: true,
+          prepSec: preRollRef.current.prepSec,
         });
         return;
       }
@@ -1718,8 +1797,15 @@ export default function ChartPreviewer({
       wantAudioPlayingRef.current = false;
       stopVolumeFade(true);
       if (preRollRef.current.active) {
-        const curT = peekPlaybackTimeSec(performance.now());
-        parkAtStart(Math.max(0, -curT), preRollRef.current.totalSec);
+        const elapsed = Math.max(
+          0,
+          (performance.now() - preRollRef.current.startPerfMs) / 1000,
+        );
+        const remainingRunway =
+          elapsed < preRollRef.current.prepSec
+            ? preRollRef.current.remainingSec
+            : Math.max(0, -peekPlaybackTimeSec(performance.now()));
+        parkAtStart(remainingRunway, computeWebPlayPrepSec(modeRef.current));
       } else if (silentClockRef.current.active) {
         const nowMs = performance.now();
         const curT = readSilentClockSec(
@@ -2014,7 +2100,7 @@ export default function ChartPreviewer({
         audio.currentTime = 0;
       }
       resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
-      parkAtStart(activeLeadInRef.current);
+      parkAtStart(activeLeadInRef.current, computeWebPlayPrepSec("play"));
       isPlayingRef.current = false;
       setIsPlaying(false);
       setCurrentTime(0);
@@ -2584,8 +2670,8 @@ export default function ChartPreviewer({
               aria-live="assertive"
               className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#06080C]/35"
             >
-              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-[0.22em] text-[#7DD3FC] sc-mono drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
-                GET READY
+              <span className="text-[13px] font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
+                Get ready
               </span>
               <span className="mt-1 text-[72px] sm:text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
                 {countdownStep}
@@ -2637,8 +2723,6 @@ export default function ChartPreviewer({
             downloading={downloading}
             nextDifficulty={nextHigherChart}
             nextTrackTitle={nextTrackOption?.title ?? null}
-            audioOffsetMs={clampAudioOffsetMs(audioOffsetMs)}
-            onApplySuggestedOffset={onApplySuggestedOffset}
             onPlayAgain={() => void startFromBeginning()}
             onDownloadZip={handleDownloadZip}
             onSelectNextDifficulty={handleSelectDifficulty}

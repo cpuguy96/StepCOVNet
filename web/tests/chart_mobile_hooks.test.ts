@@ -18,6 +18,8 @@ import ChartPreviewer, {
   computeCountdownStep,
   computeSuggestedAudioOffsetMs as reexportedSuggestedOffset,
   computeWebPlayLeadInSec,
+  computeWebPlayPrepSec,
+  resolveWebPreRollFrame,
   type ChartPreviewerProps,
   type FinishResultMeta,
   type GameResultsSummary,
@@ -275,7 +277,7 @@ describe("createFinishResultReporter", () => {
 });
 
 describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
-  it("renders calibration button only when onApplySuggestedOffset is set and suggestion differs from current offset", () => {
+  it("keeps ChartResultsOverlay timing strictly read-only with no global calibration-apply button even on large meanOffsetMs", () => {
     const baseProps = {
       title: "Offset Test",
       difficulty: "Hard" as const,
@@ -287,54 +289,20 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
       onDownloadZip: () => {},
     };
 
-    // Omitted callback -> existing web/desktop output unchanged
-    const withoutCb = renderToStaticMarkup(
+    const positiveHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, baseProps),
     );
-    expect(withoutCb).not.toContain("calibration");
+    expect(positiveHtml).toContain("+45 ms");
+    expect(positiveHtml).not.toMatch(/calibrat|apply/i);
 
-    // Callback provided with +45 ms mean offset from 0 -> shows button
-    const withPositive = renderToStaticMarkup(
+    const negativeHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         ...baseProps,
-        audioOffsetMs: 0,
-        onApplySuggestedOffset: () => {},
-      }),
-    );
-    expect(withPositive).toContain("Apply +45 ms calibration");
-
-    // Negative suggestion from existing offset (20 + (-55) = -35)
-    const withNegative = renderToStaticMarkup(
-      createElement(ChartResultsOverlay, {
-        ...baseProps,
-        audioOffsetMs: 20,
         resultsSummary: makeSummary({ meanOffsetMs: -55 }),
-        onApplySuggestedOffset: () => {},
       }),
     );
-    expect(withNegative).toContain("Apply -35 ms calibration");
-
-    // Sub-threshold meanOffsetMs -> hidden
-    const subThreshold = renderToStaticMarkup(
-      createElement(ChartResultsOverlay, {
-        ...baseProps,
-        audioOffsetMs: 0,
-        resultsSummary: makeSummary({ meanOffsetMs: 12 }),
-        onApplySuggestedOffset: () => {},
-      }),
-    );
-    expect(subThreshold).not.toContain("calibration");
-
-    // Already clamped at max offset -> suggested equals current -> hidden
-    const alreadyClamped = renderToStaticMarkup(
-      createElement(ChartResultsOverlay, {
-        ...baseProps,
-        audioOffsetMs: 250,
-        resultsSummary: makeSummary({ meanOffsetMs: 30 }),
-        onApplySuggestedOffset: () => {},
-      }),
-    );
-    expect(alreadyClamped).not.toContain("calibration");
+    expect(negativeHtml).toContain("-55 ms");
+    expect(negativeHtml).not.toMatch(/calibrat|apply/i);
   });
 
   it("renders ChartPreviewer with default watch mode and with initialPlayMode='play' + optional mobile hooks", () => {
@@ -356,7 +324,6 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         initialPlayMode: "play",
         onExitPlayAlong: () => {},
         audioOffsetMs: 45,
-        onApplySuggestedOffset: () => {},
         onTapHaptic: () => {},
         onFinishResult: () => {},
         onExportZip: () => {},
@@ -483,28 +450,54 @@ describe("onExportZip custom export routing", () => {
   });
 });
 
-describe("web Play Along 3-2-1 countdown helpers", () => {
-  it("enforces at least WEB_PLAY_COUNTDOWN_SEC in play mode and zero in watch mode", () => {
-    expect(WEB_PLAY_COUNTDOWN_SEC).toBe(2.1);
+describe("web Play Along 3-2-1 prep countdown helpers", () => {
+  it("separates prep countdown from natural chart runway in play mode and keeps watch mode instant", () => {
+    expect(WEB_PLAY_COUNTDOWN_SEC).toBe(1.8);
+    expect(computeWebPlayPrepSec("watch")).toBe(0);
+    expect(computeWebPlayPrepSec("play")).toBe(1.8);
     expect(computeWebPlayLeadInSec("watch", 0)).toBe(0);
     expect(computeWebPlayLeadInSec("watch", 1.5)).toBe(0);
-    expect(computeWebPlayLeadInSec("play", 0)).toBe(2.1);
-    expect(computeWebPlayLeadInSec("play", 0.9)).toBe(2.1);
-    expect(computeWebPlayLeadInSec("play", 3.0)).toBe(3.0);
-    expect(computeWebPlayLeadInSec("play", Number.NaN)).toBe(2.1);
-    expect(computeWebPlayLeadInSec("play", -1)).toBe(2.1);
+    expect(computeWebPlayLeadInSec("play", 0)).toBe(0);
+    expect(computeWebPlayLeadInSec("play", 0.9)).toBe(0.9);
+    expect(computeWebPlayLeadInSec("play", Number.NaN)).toBe(0);
+    expect(computeWebPlayLeadInSec("play", -1)).toBe(0);
+  });
+
+  it("holds playfield calmly parked during 3-2-1 prep, then clears countdown and rolls through natural runway", () => {
+    // During prep (0..1.8s), timeSec stays parked at -0.95 (arrows do not fly down at player)
+    const start = resolveWebPreRollFrame(0.0, 1.8, 0.95);
+    expect(start).toEqual({ done: false, timeSec: -0.95, countdownStep: 3 });
+
+    const mid = resolveWebPreRollFrame(0.9, 1.8, 0.95);
+    expect(mid).toEqual({ done: false, timeSec: -0.95, countdownStep: 2 });
+
+    const latePrep = resolveWebPreRollFrame(1.6, 1.8, 0.95);
+    expect(latePrep).toEqual({ done: false, timeSec: -0.95, countdownStep: 1 });
+
+    // Once prep completes, countdown hides and arrows smoothly glide down natural runway
+    const runwayMid = resolveWebPreRollFrame(2.2, 1.8, 0.95);
+    expect(runwayMid.done).toBe(false);
+    expect(runwayMid.countdownStep).toBeNull();
+    expect(runwayMid.timeSec).toBeCloseTo(-0.55, 5);
+
+    const done = resolveWebPreRollFrame(2.75, 1.8, 0.95);
+    expect(done).toEqual({ done: true, timeSec: 0, countdownStep: null });
+
+    // Song with 0s natural runway launches immediately once 3-2-1 prep ends
+    const noRunwayDone = resolveWebPreRollFrame(1.8, 1.8, 0);
+    expect(noRunwayDone).toEqual({ done: true, timeSec: 0, countdownStep: null });
   });
 
   it("maps remaining countdown seconds cleanly to 3, 2, 1", () => {
-    expect(computeCountdownStep(2.1, 2.1)).toBe(3);
-    expect(computeCountdownStep(1.41, 2.1)).toBe(3);
-    expect(computeCountdownStep(1.4, 2.1)).toBe(2);
-    expect(computeCountdownStep(0.71, 2.1)).toBe(2);
-    expect(computeCountdownStep(0.7, 2.1)).toBe(1);
-    expect(computeCountdownStep(0.05, 2.1)).toBe(1);
-    expect(computeCountdownStep(0, 2.1)).toBe(1);
-    expect(computeCountdownStep(-0.2, 2.1)).toBe(1);
-    expect(computeCountdownStep(5, 2.1)).toBe(3);
-    expect(computeCountdownStep(Number.NaN, 2.1)).toBe(1);
+    expect(computeCountdownStep(1.8, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.21, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.2, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.61, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.6, 1.8)).toBe(1);
+    expect(computeCountdownStep(0.05, 1.8)).toBe(1);
+    expect(computeCountdownStep(0, 1.8)).toBe(1);
+    expect(computeCountdownStep(-0.2, 1.8)).toBe(1);
+    expect(computeCountdownStep(5, 1.8)).toBe(3);
+    expect(computeCountdownStep(Number.NaN, 1.8)).toBe(1);
   });
 });

@@ -400,16 +400,6 @@ export default function App() {
     setSettings(saved);
   }, []);
 
-  const handleApplySuggestedOffset = useCallback(
-    (nextOffsetMs: number) => {
-      void handleChangeOffset(nextOffsetMs);
-      showToast(
-        `Audio offset updated to ${nextOffsetMs > 0 ? `+${nextOffsetMs}` : nextOffsetMs} ms.`,
-      );
-    },
-    [handleChangeOffset, showToast],
-  );
-
   const handleToggleHaptics = useCallback(async (enabled: boolean) => {
     const saved = await settingsStore.setHapticsEnabled(enabled);
     setSettings(saved);
@@ -457,7 +447,7 @@ export default function App() {
         }
         const token = String(++audioUnlockTokenRef.current);
         audio.dataset.scUnlockToken = token;
-        // PlayAlongScreen always starts with a 3-2-1 countdown (>= 2.4s), so grant
+        // PlayAlongScreen always starts with a Get ready 3-2-1 prep countdown, so grant
         // gesture activation silently here and start audible playback cleanly at t = 0.
         audio.dataset.scUnlockState = "priming";
         audio.muted = true;
@@ -641,7 +631,6 @@ export default function App() {
           preUnlockedAudio={sharedAudioRef.current}
           onChangeAudioOffset={(val) => void handleChangeOffset(val)}
           onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
-          onApplySuggestedOffset={handleApplySuggestedOffset}
           onRecordResult={handleRecordResult}
           onStatusToast={showToast}
           onOpenSongSetup={() => {

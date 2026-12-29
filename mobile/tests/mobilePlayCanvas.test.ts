@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createGameState } from "@chart/GameEngine";
 import type { ParsedNote } from "@chart/SmParser";
 import {
+  START_COUNTDOWN_SEC,
+  resolveStartCountdownFrame,
+} from "../src/screens/PlayAlongScreen";
+import {
   MOBILE_QUANT_COLORS,
   computeJudgmentY,
   computeMobilePxPerBeat,
@@ -231,5 +235,40 @@ describe("MobilePlayCanvas geometry", () => {
 
     // In upscroll, 4 subtle guide chevrons are drawn along the bottom thumb zone (y = H - 56).
     expect(countTranslatesAt("up", (y) => y === 760 - 56)).toBe(4);
+  });
+
+  it("parks playfield calmly during 3-2-1 start countdown before gliding into natural runway", () => {
+    expect(START_COUNTDOWN_SEC).toBe(1.8);
+    expect(resolveStartCountdownFrame(0.0, 0.97)).toEqual({
+      phase: "start-countdown",
+      songTimeSec: -0.97,
+      countdownStep: 3,
+    });
+    expect(resolveStartCountdownFrame(0.85, 0.97)).toEqual({
+      phase: "start-countdown",
+      songTimeSec: -0.97,
+      countdownStep: 2,
+    });
+    expect(resolveStartCountdownFrame(1.5, 0.97)).toEqual({
+      phase: "start-countdown",
+      songTimeSec: -0.97,
+      countdownStep: 1,
+    });
+    const inRunway = resolveStartCountdownFrame(2.2, 0.97);
+    expect(inRunway.phase).toBe("leadin");
+    expect(inRunway.countdownStep).toBeNull();
+    expect(inRunway.songTimeSec).toBeCloseTo(-0.57, 5);
+
+    expect(resolveStartCountdownFrame(2.8, 0.97)).toEqual({
+      phase: "playing",
+      songTimeSec: 0,
+      countdownStep: null,
+    });
+    // Track with 0s lead-in starts playing cleanly right after 3-2-1 finishes
+    expect(resolveStartCountdownFrame(1.8, 0)).toEqual({
+      phase: "playing",
+      songTimeSec: 0,
+      countdownStep: null,
+    });
   });
 });

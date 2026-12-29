@@ -1,12 +1,11 @@
-import { useState } from "react";
 import {
+  DIFFICULTY_STYLES,
   GRADE_COLORS,
-  computeSuggestedAudioOffsetMs,
   formatSignedOffsetMs,
 } from "@chart/chartConstants";
 import { JUDGMENT_META, type GameSummary, type Judgment } from "@chart/GameEngine";
 import type { DifficultyName } from "@chart/SmParser";
-import { CheckIcon, RestartIcon, ShareIcon } from "../components/Icons";
+import { RestartIcon, ShareIcon } from "../components/Icons";
 
 export interface PlayResultsViewProps {
   songTitle: string;
@@ -17,7 +16,6 @@ export interface PlayResultsViewProps {
   autoplay: boolean;
   isNewBest: boolean;
   exporting?: boolean;
-  onApplySuggestedOffset?: (nextOffsetMs: number) => void;
   onPlayAgain: () => void;
   onExportSm: () => void;
   onExitLibrary: () => void;
@@ -40,24 +38,10 @@ export function PlayResultsView({
   autoplay,
   isNewBest,
   exporting = false,
-  onApplySuggestedOffset,
   onPlayAgain,
   onExportSm,
   onExitLibrary,
 }: PlayResultsViewProps) {
-  // Freeze the run's starting offset so applying calibration does not double-add meanOffsetMs.
-  const [runOffsetMs] = useState<number>(audioOffsetMs);
-  const [appliedOffsetMs, setAppliedOffsetMs] = useState<number | null>(null);
-
-  const suggestedOffsetMs =
-    !autoplay && onApplySuggestedOffset
-      ? computeSuggestedAudioOffsetMs(runOffsetMs, summary.meanOffsetMs)
-      : null;
-  const showCalibrationButton =
-    suggestedOffsetMs !== null && suggestedOffsetMs !== runOffsetMs;
-  const calibrationApplied =
-    appliedOffsetMs !== null && appliedOffsetMs === suggestedOffsetMs;
-
   const maxBarCount = Math.max(
     1,
     summary.counts.marvelous,
@@ -75,7 +59,13 @@ export function PlayResultsView({
     >
       {/* Header */}
       <header className="px-4 pt-safe-top pb-2 text-center shrink-0">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[12px] font-medium text-[#CBD5E1] sc-mono tabular-nums">
+        <div
+          className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-[12px] font-semibold sc-mono tabular-nums ${
+            autoplay
+              ? "bg-white/[0.06] border-white/[0.12] text-[#CBD5E1]"
+              : DIFFICULTY_STYLES[difficulty].active
+          }`}
+        >
           <span>{autoplay ? "Autoplay" : `${difficulty} Lv ${meter}`}</span>
         </div>
         <h1 className="text-[19px] font-semibold text-[#F8FAFC] truncate mt-1.5">
@@ -105,13 +95,13 @@ export function PlayResultsView({
 
           <div className="flex flex-col items-end gap-1.5 shrink-0">
             {summary.fullCombo && !autoplay && (
-              <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/20 border border-[#10B981]/50 text-[#6EE7B7] text-[11px] font-extrabold tracking-wide">
-                FULL COMBO
+              <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/20 border border-[#10B981]/50 text-[#6EE7B7] text-[12px] font-semibold">
+                Full Combo
               </span>
             )}
             {isNewBest && !autoplay && (
-              <span className="px-2.5 py-1 rounded-lg bg-[#F59E0B]/20 border border-[#F59E0B]/55 text-[#FDE68A] text-[11px] font-extrabold tracking-wide">
-                NEW BEST
+              <span className="px-2.5 py-1 rounded-lg bg-[#F59E0B]/20 border border-[#F59E0B]/55 text-[#FDE68A] text-[12px] font-semibold">
+                New Best
               </span>
             )}
           </div>
@@ -163,50 +153,23 @@ export function PlayResultsView({
           </div>
         </section>
 
-        {/* Timing offset & one-tap calibration */}
+        {/* Read-only timing telemetry (global audio offset stays in Settings) */}
         {!autoplay && summary.meanOffsetMs !== null && (
           <section
             aria-label="Timing offset"
-            className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-3"
+            className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-2.5"
           >
             <div className="flex items-center justify-between text-[13px]">
-              <span className="font-semibold text-[#E2E8F0]">Timing Offset</span>
+              <span className="font-semibold text-[#E2E8F0]">Timing</span>
               <span className="sc-mono tabular-nums text-[#38BDF8] font-bold">
                 {formatSignedOffsetMs(summary.meanOffsetMs)}
               </span>
             </div>
             <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
               <span>Early {summary.earlyCount}</span>
-              <span>Current {formatSignedOffsetMs(runOffsetMs)}</span>
+              <span>Offset {formatSignedOffsetMs(audioOffsetMs)}</span>
               <span>Late {summary.lateCount}</span>
             </div>
-
-            {showCalibrationButton && suggestedOffsetMs !== null && (
-              <button
-                type="button"
-                disabled={calibrationApplied}
-                onClick={() => {
-                  onApplySuggestedOffset?.(suggestedOffsetMs);
-                  setAppliedOffsetMs(suggestedOffsetMs);
-                }}
-                className={`w-full min-h-[48px] rounded-xl border text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition ${
-                  calibrationApplied
-                    ? "bg-[#10B981]/20 border-[#10B981]/50 text-[#6EE7B7]"
-                    : "bg-[#131927] border-[#38BDF8]/55 text-[#7DD3FC] active:scale-[0.985]"
-                }`}
-              >
-                {calibrationApplied ? (
-                  <>
-                    <CheckIcon />
-                    <span>Applied {formatSignedOffsetMs(suggestedOffsetMs)} Calibration</span>
-                  </>
-                ) : (
-                  <span>
-                    Apply {formatSignedOffsetMs(suggestedOffsetMs)} Calibration
-                  </span>
-                )}
-              </button>
-            )}
           </section>
         )}
       </div>
