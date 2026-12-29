@@ -18,6 +18,7 @@ import contextlib
 import functools
 import inspect
 import pathlib
+import warnings
 from typing import Any
 
 import librosa
@@ -280,6 +281,7 @@ def load_cached_bundle(
     return model, spect
 
 
+_ORIG_LOAD_CACHED_BUNDLE = load_cached_bundle
 _load_cached_bundle = load_cached_bundle
 
 
@@ -290,11 +292,11 @@ def clear_cached_bundles() -> None:
 
 def _resolve_bundle_loader() -> Any:
     """Honor monkeypatches on either ``load_cached_bundle`` or ``_load_cached_bundle``."""
-    return (
-        _load_cached_bundle
-        if _load_cached_bundle is not load_cached_bundle
-        else load_cached_bundle
-    )
+    if load_cached_bundle is not _ORIG_LOAD_CACHED_BUNDLE:
+        return load_cached_bundle
+    if _load_cached_bundle is not _ORIG_LOAD_CACHED_BUNDLE:
+        return _load_cached_bundle
+    return load_cached_bundle
 
 
 def load_beat_this_model(
@@ -341,13 +343,36 @@ def predict_logits_from_waveform(
             else contextlib.nullcontext()
         )
         with ctx:
-            return split_predict_aggregate(
+            beat_logits, downbeat_logits = split_predict_aggregate(
                 spect,
                 model,
                 chunk_size=DEFAULT_CHUNK_SIZE,
                 border_size=DEFAULT_BORDER_SIZE,
                 overlap_mode="keep_first",
             )
+        if use_autocast:
+            logits_finite = bool(
+                (
+                    torch.isfinite(beat_logits).all()
+                    & torch.isfinite(downbeat_logits).all()
+                ).item()
+            )
+            if not logits_finite and bool(torch.isfinite(spect).all().item()):
+                warnings.warn(
+                    "Beat This! autocast inference produced non-finite logits; "
+                    "retrying in float32.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                with torch.autocast(device_type=target.type, enabled=False):
+                    beat_logits, downbeat_logits = split_predict_aggregate(
+                        spect,
+                        model,
+                        chunk_size=DEFAULT_CHUNK_SIZE,
+                        border_size=DEFAULT_BORDER_SIZE,
+                        overlap_mode="keep_first",
+                    )
+        return beat_logits, downbeat_logits
 
 
 _predict_logits_from_waveform = predict_logits_from_waveform

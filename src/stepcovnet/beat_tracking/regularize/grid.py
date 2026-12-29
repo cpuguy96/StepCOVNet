@@ -591,6 +591,26 @@ def _regularize_beat_grid_impl(
     )
 
 
+def _estimate_beats_librosa_or_fallback(
+    audio_path: str,
+    *,
+    fallback_bpm: float | None = None,
+) -> beat_grid_mod.BeatGrid:
+    """Estimate beats via librosa, falling back to a steady tempo grid on failure."""
+    try:
+        return backends.estimate_beats_librosa(audio_path)
+    except (ValueError, librosa.util.exceptions.ParameterError) as exc:
+        warnings.warn(
+            f"Falling back to steady tempo beat grid because librosa "
+            f"could not detect enough beats: {exc}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return backends.estimate_beats_fallback_grid(
+            audio_path, fallback_bpm=fallback_bpm
+        )
+
+
 def estimate_beats(
     audio_path: str,
     *,
@@ -598,25 +618,27 @@ def estimate_beats(
     device: str | torch.device = "auto",
     snap_to_onsets: bool = False,
     regularize_tempo: bool = True,
+    fallback_bpm: float | None = None,
 ) -> beat_grid_mod.BeatGrid:
     """Estimate a :class:`BeatGrid` from raw audio using the selected backend.
 
     In ``"auto"`` mode, uses the built-in ``beat_this`` model and falls back
-    gracefully to ``librosa`` with a warning if the Beat This! checkpoint
-    cannot be loaded (for example, in an offline environment without cached
-    weights).
+    gracefully to ``librosa`` (and finally a steady tempo grid) with a warning
+    if the Beat This! checkpoint cannot be loaded or detects fewer than 2 beats.
 
     Args:
         audio_path: Path to the input audio file.
         tracker: Backend selector: ``"auto"`` (uses the built-in ``beat_this``
-            tracker with offline ``librosa`` fallback), ``"beat_this"``, or
-            ``"librosa"``.
+            tracker with automatic ``librosa`` and steady-tempo fallbacks),
+            ``"beat_this"``, or ``"librosa"``.
         device: Compute device forwarded to ``beat_this``.
         snap_to_onsets: If True, apply :func:`snap_beats_to_onsets` to correct
             constant beat-annotation phase bias.
         regularize_tempo: If True (default), apply :func:`regularize_beat_grid`
             to recover exact constant BPM and bridge dropped beats on steady
             songs while leaving variable-tempo songs untouched.
+        fallback_bpm: Optional manual BPM hint used only if both neural and
+            librosa trackers fail in ``"auto"`` mode.
 
     Returns:
         Estimated :class:`BeatGrid`.
@@ -644,11 +666,25 @@ def estimate_beats(
                 RuntimeWarning,
                 stacklevel=2,
             )
-            grid = backends.estimate_beats_librosa(audio_path)
+            grid = _estimate_beats_librosa_or_fallback(
+                audio_path, fallback_bpm=fallback_bpm
+            )
+        except ValueError as exc:
+            warnings.warn(
+                f"Falling back to librosa beat tracker because Beat This! "
+                f"could not track enough beats: {exc}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            grid = _estimate_beats_librosa_or_fallback(
+                audio_path, fallback_bpm=fallback_bpm
+            )
     else:
-        grid = backends.estimate_beats_librosa(audio_path)
+        grid = _estimate_beats_librosa_or_fallback(
+            audio_path, fallback_bpm=fallback_bpm
+        )
 
-    if regularize_tempo:
+    if regularize_tempo and grid.tracker != beat_grid_mod.TRACKER_FALLBACK:
         duration_sec: float | None = None
         if pathlib.Path(audio_path).is_file():
             try:
@@ -657,7 +693,7 @@ def estimate_beats(
                 duration_sec = None
         grid = regularize_beat_grid(grid, audio_duration_sec=duration_sec)
 
-    if snap_to_onsets:
+    if snap_to_onsets and grid.tracker != beat_grid_mod.TRACKER_FALLBACK:
         grid = beat_grid_mod.resolve_facade_hook(
             "snap_beats_to_onsets", lattice.snap_beats_to_onsets
         )(grid, audio_path)

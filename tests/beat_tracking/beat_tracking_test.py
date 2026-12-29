@@ -371,6 +371,86 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         self.assertEqual(out.bpm, 120)
         self.assertIn("Challenge", out.notes)
 
+        # Manual BPM forwards fallback_bpm into estimate_beats in single & pack paths.
+        with (
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ) as mock_est_bpm,
+            mock.patch.object(
+                stage1_inference,
+                "load_or_extract_mert_for_audio",
+                return_value=fake_mert,
+                autospec=True,
+            ),
+            mock.patch(
+                "stepcovnet.stage1.evaluation.predict_chart_slots",
+                return_value=fake_probs,
+                autospec=True,
+            ),
+        ):
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Manual BPM Song",
+                bpm=135,
+                onset_model=itgpt_model,
+                arrow_model=arrow_model,
+                beat_tracker=beat_tracking.TRACKER_AUTO,
+                target_density=1.5,
+            )
+            self.assertEqual(mock_est_bpm.call_args.kwargs.get("fallback_bpm"), 135.0)
+            mock_est_bpm.reset_mock()
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Manual BPM Pack",
+                bpm=140,
+                onset_model=itgpt_model,
+                arrow_model=arrow_model,
+                beat_tracker=beat_tracking.TRACKER_AUTO,
+                all_difficulties=True,
+            )
+            self.assertEqual(mock_est_bpm.call_args.kwargs.get("fallback_bpm"), 140.0)
+
+        # Narrow single-difficulty stub without fallback_bpm skips forwarding cleanly.
+        def _narrow_onsets(
+            _audio_path: str,
+            _model: object,
+            *,
+            beat_tracker: str,
+            snap_beats: bool,
+            target_density: float,
+            meter: int,
+            threshold: float,
+            use_mert_cache: bool,
+            device: object,
+        ) -> tuple[np.ndarray, beat_tracking.BeatGrid]:
+            del (
+                beat_tracker,
+                snap_beats,
+                target_density,
+                meter,
+                threshold,
+                use_mert_cache,
+                device,
+            )
+            return np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64), fake_grid
+
+        with mock.patch.object(
+            stage1_inference,
+            "predict_itgpt_onsets_from_audio",
+            new=_narrow_onsets,
+        ):
+            out_narrow = generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Narrow Stub",
+                bpm=135,
+                onset_model=itgpt_model,
+                arrow_model=arrow_model,
+            )
+        self.assertEqual(out_narrow.bpm, 135)
+
     def test_generate_script_cli_and_itgpt_checkpoint_detection(self) -> None:
         args = generate_script.PARSER.parse_args(
             [

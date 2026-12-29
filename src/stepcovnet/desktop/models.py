@@ -21,6 +21,7 @@ import uuid
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, preset_sync, presets
@@ -1292,9 +1293,11 @@ class ModelDownloadManager:
         custom_paths_getter: (
             collections.abc.Callable[[], collections.abc.Iterable[str]] | None
         ) = None,
+        logs: desktop_logs.DesktopLogBuffer | None = None,
     ) -> None:
         self._app_root = app_root
         self._custom_paths_getter = custom_paths_getter
+        self._logs = logs
         self._lock = threading.Lock()
         self._downloads: dict[str, dict[str, typing.Any]] = {}
         self._subscribers: dict[
@@ -1336,6 +1339,9 @@ class ModelDownloadManager:
             target=self._run_download,
             args=(dl_id, preset_name, on_finish),
             daemon=True,
+        )
+        desktop_logs.log_event(
+            self._logs, f"Model download [{dl_id}] started: preset={preset_name}"
         )
         try:
             thread.start()
@@ -1452,6 +1458,10 @@ class ModelDownloadManager:
                 )
                 pretrained.resolve_arrow_model_path(None)
                 _invoke_finish_once()
+                desktop_logs.log_event(
+                    self._logs,
+                    f"Model download [{dl_id}] complete: default models ready",
+                )
                 self._emit(
                     dl_id,
                     finish=True,
@@ -1480,6 +1490,7 @@ class ModelDownloadManager:
             except (FileNotFoundError, ValueError, OSError):
                 file_order = []
             seen_order: list[str] = []
+            logged_files: set[str] = set()
 
             def _progress(rel_path: str, done: int, total: int | None) -> None:
                 if file_order:
@@ -1499,6 +1510,18 @@ class ModelDownloadManager:
                 )
                 overall = (float(file_idx) + file_frac) / float(total_files)
                 short_name = pathlib.PurePosixPath(rel_path).name
+                if rel_path not in logged_files:
+                    logged_files.add(rel_path)
+                    size_note = (
+                        f" ({float(total) / (1024 * 1024):.1f} MB)"
+                        if total is not None and total > 0
+                        else ""
+                    )
+                    desktop_logs.log_event(
+                        self._logs,
+                        f"Model download [{dl_id}] {file_idx + 1}/{total_files}: "
+                        f"{short_name}{size_note}",
+                    )
                 self._emit(
                     dl_id,
                     progress=min(0.99, round(overall, 4)),
@@ -1526,6 +1549,10 @@ class ModelDownloadManager:
                     only_if_portable=True,
                 )
             _invoke_finish_once()
+            desktop_logs.log_event(
+                self._logs,
+                f"Model download [{dl_id}] complete: {preset_name} models ready",
+            )
             self._emit(
                 dl_id,
                 finish=True,
@@ -1536,6 +1563,9 @@ class ModelDownloadManager:
             )
         except Exception as exc:  # noqa: BLE001
             _invoke_finish_once()
+            desktop_logs.log_exception(
+                self._logs, f"Model download [{dl_id}] failed ({preset_name})", exc
+            )
             self._emit(
                 dl_id,
                 finish=True,

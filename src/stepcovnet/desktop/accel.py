@@ -19,6 +19,7 @@ import typing
 import uuid
 
 from stepcovnet.core import subprocess_utils
+from stepcovnet.desktop import logs as desktop_logs
 
 _NVIDIA_PROBE_TIMEOUT_SEC: float = 3.0
 _UV_REINSTALL_TIMEOUT_SEC: float = 1800.0
@@ -298,9 +299,11 @@ class TorchBackendManager:
             [], collections.abc.Callable[[], None] | None
         ]
         | None = None,
+        logs: desktop_logs.DesktopLogBuffer | None = None,
     ) -> None:
         self._app_root = app_root
         self._close_window_getter = close_window_getter
+        self._logs = logs
         self._lock = threading.Lock()
         self._ops: dict[str, dict[str, typing.Any]] = {}
         self._finish_cbs: dict[
@@ -430,6 +433,10 @@ class TorchBackendManager:
                 self._finish_cbs[op_id] = on_finish
 
         if use_windows_relaunch:
+            desktop_logs.log_event(
+                self._logs,
+                f"Engine update [{op_id}]: launching Windows updater (target={clean})",
+            )
             try:
                 self._launch_windows_updater(
                     root=root,
@@ -438,6 +445,9 @@ class TorchBackendManager:
                     torch_only=not install_offline_engine,
                 )
             except Exception as exc:
+                desktop_logs.log_exception(
+                    self._logs, f"Engine update [{op_id}] failed to launch", exc
+                )
                 self._finish_op(
                     op_id,
                     status="error",
@@ -450,6 +460,10 @@ class TorchBackendManager:
             self._schedule_window_close(close_cb)
             return dict(snapshot)
 
+        desktop_logs.log_event(
+            self._logs,
+            f"Engine update [{op_id}] started: target={clean} (torch_backend={uv_backend})",
+        )
         worker = threading.Thread(
             target=self._run_posix_switch,
             args=(op_id, root, uv_bin, uv_backend, clean),
@@ -562,6 +576,7 @@ class TorchBackendManager:
         timer.start()
 
     def _run_uv_step(self, cmd: list[str], *, cwd: pathlib.Path) -> None:
+        desktop_logs.log_event(self._logs, f"Running uv: {' '.join(cmd)}")
         proc = subprocess_utils.run_hidden(
             cmd,
             cwd=str(cwd),
@@ -572,6 +587,11 @@ class TorchBackendManager:
             timeout=_UV_REINSTALL_TIMEOUT_SEC,
             check=False,
         )
+        if self._logs is not None:
+            if proc.stdout:
+                self._logs.append(proc.stdout, stream="stdout")
+            if proc.stderr:
+                self._logs.append(proc.stderr, stream="stderr")
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip().splitlines()
             tail = detail[-1] if detail else f"exit code {proc.returncode}"
@@ -689,22 +709,29 @@ class TorchBackendManager:
             shutil.rmtree(root / "cache" / "uv_cache", ignore_errors=True)
             is_fresh_offline = backend_label.startswith("offline_")
             needs_restart = (not is_fresh_offline) or used_overlay_venv
+            done_msg = (
+                "Offline AI engine installed; restart StepCOVNet to apply."
+                if is_fresh_offline and used_overlay_venv
+                else "Offline AI engine installed and ready."
+                if is_fresh_offline
+                else "GPU acceleration installed; restart StepCOVNet to apply."
+                if backend_label == "cuda"
+                else "CPU runtime installed; restart StepCOVNet to apply."
+            )
+            desktop_logs.log_event(
+                self._logs, f"Engine update [{op_id}] complete: {done_msg}"
+            )
             self._finish_op(
                 op_id,
                 status="done",
                 progress=1.0,
                 restart_required=needs_restart,
-                message=(
-                    "Offline AI engine installed; restart StepCOVNet to apply."
-                    if is_fresh_offline and used_overlay_venv
-                    else "Offline AI engine installed and ready."
-                    if is_fresh_offline
-                    else "GPU acceleration installed; restart StepCOVNet to apply."
-                    if backend_label == "cuda"
-                    else "CPU runtime installed; restart StepCOVNet to apply."
-                ),
+                message=done_msg,
             )
         except Exception as exc:  # noqa: BLE001
+            desktop_logs.log_exception(
+                self._logs, f"Engine update [{op_id}] failed", exc
+            )
             self._finish_op(
                 op_id,
                 status="error",

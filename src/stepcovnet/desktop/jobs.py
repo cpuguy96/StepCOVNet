@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from stepcovnet.core import audio_metadata, download_cancel, pretrained, sm_media_utils
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import online_jobs as desktop_online_jobs
 from stepcovnet.desktop import sm as desktop_sm
@@ -193,6 +194,7 @@ def resolve_warm_models(
     presets_mod: typing.Any = presets,
     preset_loading_mod: typing.Any = preset_loading,
     desktop_launch_mod: typing.Any = desktop_launch,
+    logs: desktop_logs.DesktopLogBuffer | None = None,
 ) -> tuple[typing.Any, typing.Any, dict[str, typing.Any], str]:
     """Load or reuse warm Stage-1 and Stage-2 models matching ``settings``.
 
@@ -244,6 +246,9 @@ def resolve_warm_models(
 
     cached = session_cache.get(cache_key, device_str)
     if cached is not None:
+        desktop_logs.log_event(
+            logs, f"Reusing warm models: preset={raw_preset}, device={device_str}"
+        )
         return (cached[0], cached[1], cached[2], raw_preset)
 
     preset_kwargs: dict[str, typing.Any] = {}
@@ -268,6 +273,9 @@ def resolve_warm_models(
             desktop_launch_mod=desktop_launch_mod,
         ):
             _check_cancel()
+            desktop_logs.log_event(
+                logs, f"Downloading missing weights for preset={raw_preset}"
+            )
             try:
                 desktop_launch_mod.ensure_preset_weights(
                     raw_preset,
@@ -304,6 +312,10 @@ def resolve_warm_models(
     if effective_cache_key != cache_key:
         cached_fallback = session_cache.get(effective_cache_key, device_str)
         if cached_fallback is not None:
+            desktop_logs.log_event(
+                logs,
+                f"Reusing warm models: preset={effective_preset}, device={device_str}",
+            )
             return (
                 cached_fallback[0],
                 cached_fallback[1],
@@ -312,6 +324,10 @@ def resolve_warm_models(
             )
 
     _check_cancel()
+    load_t0 = time.monotonic()
+    desktop_logs.log_event(
+        logs, f"Loading models: preset={effective_preset}, device={device_str}"
+    )
     if use_preset:
         loaded = presets_mod.load_preset(raw_preset, app_root=app_root)
         preset_kwargs = preset_loading_mod.preset_generate_kwargs(loaded)
@@ -353,6 +369,11 @@ def resolve_warm_models(
     session_cache.put(
         effective_cache_key, device_str, onset_model, arrow_model, preset_kwargs
     )
+    desktop_logs.log_event(
+        logs,
+        f"Models loaded: preset={effective_preset}, device={device_str} "
+        f"({time.monotonic() - load_t0:.1f}s)",
+    )
     return (onset_model, arrow_model, preset_kwargs, effective_preset)
 
 
@@ -375,6 +396,7 @@ def execute_single_generation(
     pretrained_mod: typing.Any = pretrained,
     beat_tracking_mod: typing.Any = None,
     generator_mod: typing.Any = None,
+    logs: desktop_logs.DesktopLogBuffer | None = None,
 ) -> dict[str, typing.Any]:
     """Run one end-to-end generation task and return a ``ChartPayload`` dict.
 
@@ -503,6 +525,7 @@ def execute_single_generation(
                 pretrained_mod=pretrained_mod,
                 beat_tracking_mod=beat_tracking_mod,
                 generator_mod=generator_mod,
+                logs=logs,
             )
         except download_cancel.DownloadCancelledError as exc:
             raise JobCancelledError("Cancelled by user.") from exc
@@ -596,11 +619,17 @@ def execute_single_generation(
     if not stage2_entered[0]:
         on_stage("stage2", 0.80, "Finalizing footwork", None)
 
-    detected_bpm = float(
-        output_data.beat_grid.bpm
-        if getattr(output_data, "beat_grid", None) is not None
-        else output_data.bpm
-    )
+    beat_grid = getattr(output_data, "beat_grid", None)
+    detected_bpm = float(beat_grid.bpm if beat_grid is not None else output_data.bpm)
+    tracker_name = getattr(beat_grid, "tracker", None)
+    n_beats = getattr(beat_grid, "n_beats", None)
+    if tracker_name is not None and n_beats is not None:
+        desktop_logs.log_event(
+            logs,
+            f"Beat grid: {detected_bpm:.2f} BPM ({n_beats} beats, tracker={tracker_name})",
+        )
+    else:
+        desktop_logs.log_event(logs, f"Beat grid: {detected_bpm:.2f} BPM")
     on_stage("export", 0.88, "Exporting chart", round(detected_bpm, 2))
 
     if is_saved:
@@ -668,12 +697,27 @@ def execute_single_generation(
             cover_url = cover_url or folder_art.get("cover_url", "")
             banner_url = banner_url or folder_art.get("banner_url", "")
             bg_url = bg_url or folder_art.get("bg_url", "")
+        art_parts = [
+            name
+            for name, url in (
+                ("banner", banner_url),
+                ("bg", bg_url),
+                ("jacket", cover_url),
+            )
+            if url
+        ]
+        desktop_logs.log_event(
+            logs,
+            f"Exported song folder: {song_dir_str} "
+            f"(art: {', '.join(art_parts) if art_parts else 'none'})",
+        )
     else:
         song_dir_str = ""
         safe_stem = sm_media_utils.sanitize_song_folder_name(resolved_title)
         sm_path = base_dir / f"{safe_stem}.sm"
         sm_text = output_data.generate_sm_output(music_filename=src_audio.name)
         desktop_sm.atomic_write_text(sm_path, sm_text)
+        desktop_logs.log_event(logs, f"Exported chart file: {sm_path}")
 
     raw_offset = desktop_sm.read_sm_tag(sm_text, "OFFSET")
     offset_sec = (
@@ -719,6 +763,30 @@ def execute_single_generation(
     }
 
 
+def _dedup_stage_log_line(
+    prefix: str,
+    stage_id: str,
+    message: str,
+    bpm: float | None,
+    state: list[typing.Any],
+) -> str | None:
+    """Format a deduplicated stage log line, collapsing per-percent download ticks."""
+    if message.startswith("Downloading "):
+        dl_prefix = message.split(" (", 1)[0]
+        if dl_prefix != state[1]:
+            state[1] = dl_prefix
+            state[0] = (stage_id, dl_prefix)
+            return f"[{prefix}] [{stage_id}] {dl_prefix}"
+        return None
+    state[1] = ""
+    stage_key = (stage_id, message)
+    if stage_key != state[0]:
+        state[0] = stage_key
+        bpm_suffix = f" ({bpm:.2f} BPM)" if bpm is not None else ""
+        return f"[{prefix}] [{stage_id}] {message}{bpm_suffix}"
+    return None
+
+
 class JobManager:
     """Single-song generation job manager with SSE event streaming."""
 
@@ -735,6 +803,7 @@ class JobManager:
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
         exec_lock: threading.Lock | None = None,
+        logs: desktop_logs.DesktopLogBuffer | None = None,
     ) -> None:
         self._session_cache = session_cache
         self._register_media = register_media
@@ -745,6 +814,7 @@ class JobManager:
         self._beat_tracking_mod = beat_tracking_mod
         self._pretrained_mod = pretrained_mod
         self._is_other_busy = is_other_busy
+        self._logs = logs
         self._lock = threading.Lock()
         self._exec_lock = exec_lock if exec_lock is not None else threading.Lock()
         self._jobs: dict[str, dict[str, typing.Any]] = {}
@@ -867,6 +937,23 @@ class JobManager:
             },
             daemon=True,
         )
+        mode_label = run_mode or "offline"
+        preset_val = str(settings.get("preset") or "fast")
+        diffs = settings.get("difficulties")
+        diffs_label = (
+            ",".join(str(d) for d in diffs)
+            if isinstance(diffs, (list, tuple)) and diffs
+            else "all"
+        )
+        bpm_val = settings.get("bpm")
+        bpm_label = str(bpm_val) if bpm_val not in (None, "") else "auto"
+        out_label = str(output_dir or "").strip() or "preview"
+        desktop_logs.log_event(
+            self._logs,
+            f"Started generation [{job_id}]: {pathlib.Path(audio_path).name} "
+            f"(mode={mode_label}, preset={preset_val}, diffs={diffs_label}, "
+            f"bpm={bpm_label}, output={out_label})",
+        )
         worker.start()
         return dict(snapshot)
 
@@ -957,6 +1044,7 @@ class JobManager:
         """Run generation work with periodic elapsed timer heartbeats."""
         start_ts = time.monotonic()
         done_flag = threading.Event()
+        stage_log_state: list[typing.Any] = [None, ""]
 
         def _heartbeat() -> None:
             while not done_flag.wait(0.5):
@@ -975,6 +1063,11 @@ class JobManager:
             with self._lock:
                 cur_stages = list(self._jobs[job_id]["stages"])
                 cur_bpm = self._jobs[job_id]["bpm"]
+                log_line = _dedup_stage_log_line(
+                    job_id, stage_id, message, bpm, stage_log_state
+                )
+            if log_line is not None:
+                desktop_logs.log_event(self._logs, log_line)
             updates: dict[str, typing.Any] = {
                 "stage": stage_id,
                 "stages": _set_stage_state(cur_stages, stage_id, stage_progress=0.5),
@@ -1018,6 +1111,7 @@ class JobManager:
                         subtitle=subtitle,
                         pack_name=pack_name,
                         preview_dir=self._preview_dir,
+                        logs=self._logs,
                     )
                 else:
                     chart = execute_single_generation(
@@ -1037,6 +1131,7 @@ class JobManager:
                         pretrained_mod=self._pretrained_mod,
                         beat_tracking_mod=self._beat_tracking_mod,
                         generator_mod=self._generator_mod,
+                        logs=self._logs,
                     )
             finally:
                 self._exec_lock.release()
@@ -1048,6 +1143,15 @@ class JobManager:
             final_stages = _set_stage_state(
                 _make_initial_stages(), "export", stage_status="done"
             )
+            elapsed_done = round(time.monotonic() - start_ts, 2)
+            n_charts = len(chart.get("difficulties") or ())
+            play_errs = int(chart.get("playability_errors") or 0)
+            desktop_logs.log_event(
+                self._logs,
+                f"Generation complete [{job_id}] in {elapsed_done:.1f}s: "
+                f"{chart.get('title', '')} ({chart.get('bpm', '')} BPM, {n_charts} chart(s), "
+                f"{play_errs} playability issue(s)) -> {chart.get('sm_path', '')}",
+            )
             self._emit(
                 job_id,
                 "done",
@@ -1056,34 +1160,51 @@ class JobManager:
                 stage="export",
                 stages=final_stages,
                 progress=1.0,
-                elapsed_sec=round(time.monotonic() - start_ts, 2),
+                elapsed_sec=elapsed_done,
                 bpm=chart["bpm"],
                 message="Chart ready",
                 chart=chart,
             )
         except (JobCancelledError, desktop_online_jobs.OnlineJobCancelledError):
+            elapsed_cancel = round(time.monotonic() - start_ts, 2)
+            desktop_logs.log_event(
+                self._logs,
+                f"Generation cancelled [{job_id}] after {elapsed_cancel:.1f}s",
+                level="warning",
+            )
             self._emit(
                 job_id,
                 "cancelled",
                 finish=True,
                 status="cancelled",
-                elapsed_sec=round(time.monotonic() - start_ts, 2),
+                elapsed_sec=elapsed_cancel,
                 message="Cancelled",
             )
         except Exception as exc:  # noqa: BLE001
+            elapsed_err = round(time.monotonic() - start_ts, 2)
             if cancel_event.is_set():
+                desktop_logs.log_event(
+                    self._logs,
+                    f"Generation cancelled [{job_id}] after {elapsed_err:.1f}s",
+                    level="warning",
+                )
                 self._emit(
                     job_id,
                     "cancelled",
                     finish=True,
                     status="cancelled",
-                    elapsed_sec=round(time.monotonic() - start_ts, 2),
+                    elapsed_sec=elapsed_err,
                     message="Cancelled",
                 )
                 return
             with self._lock:
                 cur_stage = str(self._jobs[job_id]["stage"])
                 cur_stages = list(self._jobs[job_id]["stages"])
+            desktop_logs.log_exception(
+                self._logs,
+                f"Generation failed [{job_id}] at stage '{cur_stage}' after {elapsed_err:.1f}s",
+                exc,
+            )
             self._emit(
                 job_id,
                 "error",
@@ -1092,7 +1213,7 @@ class JobManager:
                 stages=_set_stage_state(
                     cur_stages, cur_stage, stage_status="error", stage_progress=0.0
                 ),
-                elapsed_sec=round(time.monotonic() - start_ts, 2),
+                elapsed_sec=elapsed_err,
                 error=str(exc),
                 message="Generation failed",
             )
@@ -1116,6 +1237,7 @@ class QueueManager:
         pretrained_mod: typing.Any = pretrained,
         is_other_busy: collections.abc.Callable[[], bool] | None = None,
         exec_lock: threading.Lock | None = None,
+        logs: desktop_logs.DesktopLogBuffer | None = None,
     ) -> None:
         self._session_cache = session_cache
         self._register_media = register_media
@@ -1126,6 +1248,7 @@ class QueueManager:
         self._beat_tracking_mod = beat_tracking_mod
         self._pretrained_mod = pretrained_mod
         self._is_other_busy = is_other_busy
+        self._logs = logs
         self._lock = threading.Lock()
         self._exec_lock = exec_lock if exec_lock is not None else threading.Lock()
         self._status = "idle"
@@ -1250,6 +1373,7 @@ class QueueManager:
                 raise ValueError("Please choose an output folder.")
             self._pause_event.clear()
             self._settings = dict(settings)
+            new_worker: threading.Thread | None = None
             if (
                 self._worker is not None
                 and self._worker.is_alive()
@@ -1260,13 +1384,21 @@ class QueueManager:
                 run_cancel_event = threading.Event()
                 self._cancel_event = run_cancel_event
                 self._status = "running"
-                worker = threading.Thread(
+                new_worker = threading.Thread(
                     target=self._run_loop,
                     args=(run_cancel_event,),
                     daemon=True,
                 )
-                self._worker = worker
-                worker.start()
+                self._worker = new_worker
+            queued_count = sum(1 for item in self._items if item["status"] == "queued")
+            out_snapshot = self._output_dir
+        desktop_logs.log_event(
+            self._logs,
+            f"Batch queue started: {queued_count} queued track(s), "
+            f"preset={settings.get('preset', 'fast')}, output={out_snapshot}",
+        )
+        if new_worker is not None:
+            new_worker.start()
         self._broadcast()
         return self.snapshot()
 
@@ -1276,6 +1408,7 @@ class QueueManager:
             self._pause_event.set()
             if self._status == "running":
                 self._status = "paused"
+        desktop_logs.log_event(self._logs, "Batch queue paused", level="warning")
         self._broadcast()
         return self.snapshot()
 
@@ -1290,6 +1423,7 @@ class QueueManager:
                     item["status"] = "cancelled"
                     item["message"] = "Cancelled"
                     self._item_attempts.pop(str(item["id"]), None)
+        desktop_logs.log_event(self._logs, "Batch queue cancelled", level="warning")
         self._broadcast()
         return self.snapshot()
 
@@ -1427,6 +1561,10 @@ class QueueManager:
                 self._broadcast()
                 item_ref = next_item
                 item_id = str(item_ref["id"])
+                desktop_logs.log_event(
+                    self._logs,
+                    f"Batch item [{item_id}] started: {item_ref['filename']}",
+                )
 
                 def _owns_item_locked(
                     _id: str = item_id,
@@ -1438,21 +1576,31 @@ class QueueManager:
                         and _item["status"] == "running"
                     )
 
+                q_stage_log_state: list[typing.Any] = [None, ""]
+
                 def _on_stage(
                     stage_id: str,
                     progress: float,
                     message: str,
-                    _bpm: float | None,
+                    bpm: float | None,
                     *,
                     _item: dict[str, typing.Any] = item_ref,
                     _owns: collections.abc.Callable[[], bool] = _owns_item_locked,
+                    _id: str = item_id,
+                    _state: list[typing.Any] = q_stage_log_state,
                 ) -> None:
+                    log_line: str | None = None
                     with self._lock:
                         if not _owns():
                             return
                         _item["stage"] = stage_id
                         _item["progress"] = round(progress, 3)
                         _item["message"] = message
+                        log_line = _dedup_stage_log_line(
+                            f"batch:{_id}", stage_id, message, bpm, _state
+                        )
+                    if log_line is not None:
+                        desktop_logs.log_event(self._logs, log_line)
                     self._broadcast()
 
                 try:
@@ -1486,6 +1634,7 @@ class QueueManager:
                             pretrained_mod=self._pretrained_mod,
                             beat_tracking_mod=self._beat_tracking_mod,
                             generator_mod=self._generator_mod,
+                            logs=self._logs,
                         )
                     finally:
                         self._exec_lock.release()
@@ -1503,13 +1652,28 @@ class QueueManager:
                         item_ref["message"] = "Done"
                         item_ref["chart_id"] = chart["id"]
                         item_ref["chart"] = chart
+                    desktop_logs.log_event(
+                        self._logs,
+                        f"Batch item [{item_id}] done: {chart.get('title', '')} "
+                        f"({chart.get('bpm', '')} BPM) -> {chart.get('sm_path', '')}",
+                    )
                 except JobCancelledError:
+                    desktop_logs.log_event(
+                        self._logs,
+                        f"Batch item [{item_id}] cancelled: {item_ref['filename']}",
+                        level="warning",
+                    )
                     with self._lock:
                         if _owns_item_locked():
                             self._item_attempts.pop(item_id, None)
                             item_ref["status"] = "cancelled"
                             item_ref["message"] = "Cancelled"
                 except Exception as exc:  # noqa: BLE001
+                    desktop_logs.log_exception(
+                        self._logs,
+                        f"Batch item [{item_id}] failed ({item_ref['filename']})",
+                        exc,
+                    )
                     with self._lock:
                         if _owns_item_locked():
                             self._item_attempts.pop(item_id, None)

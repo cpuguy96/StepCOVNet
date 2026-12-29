@@ -648,10 +648,12 @@ class DesktopState:
         self.downloads = desktop_models.ModelDownloadManager(
             app_root=self.app_root,
             custom_paths_getter=self.custom_model_paths,
+            logs=self.logs,
         )
         self.accel = desktop_accel.TorchBackendManager(
             app_root=self.app_root,
             close_window_getter=lambda: self._close_window_cb,
+            logs=self.logs,
         )
         self.jobs = desktop_jobs.JobManager(
             self.session_cache,
@@ -668,6 +670,7 @@ class DesktopState:
                 or self.is_model_op_active()
             ),
             exec_lock=self._exec_lock,
+            logs=self.logs,
         )
         self.queue = desktop_jobs.QueueManager(
             self.session_cache,
@@ -683,6 +686,7 @@ class DesktopState:
                 or self.is_model_op_active()
             ),
             exec_lock=self._exec_lock,
+            logs=self.logs,
         )
 
     def custom_model_paths(self) -> tuple[str, str]:

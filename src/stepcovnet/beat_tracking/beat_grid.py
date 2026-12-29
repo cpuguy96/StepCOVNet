@@ -27,6 +27,9 @@ TRACKER_BEAT_THIS = "beat_this"
 TRACKER_LIBROSA = "librosa"
 
 
+TRACKER_FALLBACK = "fallback"
+
+
 VALID_TRACKERS = (TRACKER_AUTO, TRACKER_BEAT_THIS, TRACKER_LIBROSA)
 
 
@@ -522,7 +525,8 @@ class BeatGrid:
         beat_times: Strictly increasing 1D float64 beat timestamps in seconds.
         downbeat_times: 1D float64 downbeat timestamps in seconds (may be empty).
         bpm: Tempo in beats per minute derived from ``beat_times``.
-        tracker: Backend name that produced this grid (``beat_this`` or ``librosa``).
+        tracker: Backend name that produced this grid (``beat_this``,
+            ``librosa``, ``fallback``, or ``oracle``).
     """
 
     beat_times: np.ndarray
@@ -795,6 +799,7 @@ __all__ = [
     "TRACKER_AUTO",
     "TRACKER_BEAT_THIS",
     "TRACKER_LIBROSA",
+    "TRACKER_FALLBACK",
     "VALID_TRACKERS",
     "DEFAULT_MERT_LAYERS",
     "DEFAULT_MERT_CACHE_SUFFIX",

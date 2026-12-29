@@ -6,6 +6,7 @@ from stepcovnet.beat_tracking.regularize import backends, grid, lattice_fit
 
 beat_this_available = backends.beat_this_available
 estimate_beats_beat_this = backends.estimate_beats_beat_this
+estimate_beats_fallback_grid = backends.estimate_beats_fallback_grid
 estimate_beats_librosa = backends.estimate_beats_librosa
 harmonic_ibi_fraction = lattice_fit.harmonic_ibi_fraction
 choose_musical_octave_and_phase = lattice_fit.choose_musical_octave_and_phase
@@ -19,6 +20,7 @@ __all__ = [
     "choose_musical_octave_and_phase",
     "estimate_beats",
     "estimate_beats_beat_this",
+    "estimate_beats_fallback_grid",
     "estimate_beats_librosa",
     "fit_octave_aware_global_lattice",
     "fit_outlier_trimmed_global_lattice",

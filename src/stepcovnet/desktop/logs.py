@@ -6,11 +6,13 @@ import collections
 import collections.abc
 import contextlib
 import io
+import logging
 import queue
 import re
 import sys
 import threading
 import time
+import traceback
 import typing
 
 MAX_LOG_ENTRIES = 2000
@@ -18,9 +20,10 @@ _SUBSCRIBER_QUEUE_MAX = 512
 _MAX_PENDING_CHARS = 16384
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?=]*[A-Za-z]")
 _ERROR_RE = re.compile(
-    r"(?:traceback \(most recent call last\)|^error[:\s]|\berror:|exception:|critical:|failed:)",
+    r"(?:traceback \(most recent call last\)|^error[:\s]|\berror:|exception:|critical:|failed:|(?-i:\b[A-Za-z_][A-Za-z0-9_]*Error:))",
     re.IGNORECASE,
 )
+_TRACEBACK_RE = re.compile(r"traceback \(most recent call last\)", re.IGNORECASE)
 _WARNING_RE = re.compile(
     r"(?:userwarning|futurewarning|deprecationwarning|runtimewarning|\bwarning[:\s]|\bwarn[:\s])",
     re.IGNORECASE,
@@ -34,10 +37,12 @@ def strip_ansi(text: str) -> str:
 
 def infer_log_level(text: str, *, stream: str = "stdout") -> str:
     """Classify a console line as ``"error"``, ``"warning"``, or ``"info"``."""
-    if _ERROR_RE.search(text):
+    if _TRACEBACK_RE.search(text):
         return "error"
     if _WARNING_RE.search(text):
         return "warning"
+    if _ERROR_RE.search(text):
+        return "error"
     if stream == "stderr" and text.lstrip().startswith(("File ", "  ")):
         return "error"
     return "info"
@@ -122,17 +127,18 @@ class DesktopLogBuffer:
                     if level in {"info", "warning", "error"}
                     else infer_log_level(line, stream=stream)
                 )
+                effective_replace = bool(replace_progress) and resolved_level == "info"
                 entry = {
                     "seq": self._next_seq,
                     "ts": round(now, 3),
                     "stream": stream,
                     "level": resolved_level,
                     "text": line,
-                    "progress": bool(replace_progress),
+                    "progress": effective_replace,
                 }
                 self._next_seq += 1
                 if (
-                    replace_progress
+                    effective_replace
                     and self._entries
                     and self._entries[-1].get("progress")
                     and self._entries[-1].get("stream") == stream
@@ -216,6 +222,7 @@ class _TeeStream(io.TextIOBase):
         self._buffer = buffer
         self._stream_name = stream_name
         self._pending = ""
+        self._pending_is_progress = False
         self._write_lock = threading.Lock()
         self._local = threading.local()
 
@@ -258,6 +265,14 @@ class _TeeStream(io.TextIOBase):
             self._local.busy = False
         return len(text)
 
+    def _emit_segment_locked(self, segment: str, *, as_progress: bool) -> None:
+        """Append ``segment`` if non-empty; buffer keeps warnings/errors non-progress."""
+        if not segment.strip():
+            return
+        self._buffer.append(
+            segment, stream=self._stream_name, replace_progress=as_progress
+        )
+
     def _ingest_locked(self, text: str) -> None:
         """Split ``text`` on newlines/carriage returns and emit complete lines."""
         normalized = text.replace("\r\n", "\n")
@@ -270,17 +285,17 @@ class _TeeStream(io.TextIOBase):
             if nl_idx != -1 and (cr_idx == -1 or nl_idx < cr_idx):
                 segment = buf[:nl_idx]
                 buf = buf[nl_idx + 1 :]
-                if segment.strip():
-                    self._buffer.append(segment, stream=self._stream_name)
+                is_progress = self._pending_is_progress
+                self._pending_is_progress = False
+                self._emit_segment_locked(segment, as_progress=is_progress)
             else:
                 segment = buf[:cr_idx]
                 buf = buf[cr_idx + 1 :]
-                if segment.strip():
-                    self._buffer.append(
-                        segment, stream=self._stream_name, replace_progress=True
-                    )
+                self._emit_segment_locked(segment, as_progress=True)
+                self._pending_is_progress = True
         if len(buf) > _MAX_PENDING_CHARS:
-            self._buffer.append(buf, stream=self._stream_name)
+            self._emit_segment_locked(buf, as_progress=self._pending_is_progress)
+            self._pending_is_progress = False
             buf = ""
         self._pending = buf
 
@@ -294,14 +309,109 @@ class _TeeStream(io.TextIOBase):
         try:
             with self._write_lock:
                 if self._pending.strip():
-                    self._buffer.append(self._pending, stream=self._stream_name)
+                    self._emit_segment_locked(
+                        self._pending, as_progress=self._pending_is_progress
+                    )
                     self._pending = ""
+                    self._pending_is_progress = False
         finally:
             self._local.busy = False
 
 
+class _DesktopLoggingHandler(logging.Handler):
+    """Forward ``stepcovnet.*`` INFO+ and third-party WARNING+ logs to buffer."""
+
+    def __init__(
+        self,
+        buffer: DesktopLogBuffer,
+        *,
+        tee_streams: tuple[_TeeStream, ...],
+    ) -> None:
+        super().__init__(level=logging.INFO)
+        self._buffer = buffer
+        self._tee_streams = tee_streams
+        self._local = threading.local()
+        self.setFormatter(logging.Formatter("[%(name)s] %(message)s"))
+
+    def _handled_by_tee_stream_handler(self, record: logging.LogRecord) -> bool:
+        """Return ``True`` if another StreamHandler already writes to our tee."""
+        cur: logging.Logger | None = logging.getLogger(record.name)
+        while cur is not None:
+            for h in cur.handlers:
+                if (
+                    h is not self
+                    and isinstance(h, logging.StreamHandler)
+                    and getattr(h, "stream", None) in self._tee_streams
+                    and record.levelno >= h.level
+                ):
+                    return True
+            cur = cur.parent
+        return False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        is_stepcovnet = record.name == "stepcovnet" or record.name.startswith(
+            "stepcovnet."
+        )
+        if record.levelno < logging.WARNING and not is_stepcovnet:
+            return
+        if self._handled_by_tee_stream_handler(record):
+            return
+        if getattr(self._local, "busy", False):
+            return
+        self._local.busy = True
+        try:
+            rendered = self.format(record)
+            if record.levelno >= logging.ERROR:
+                level, stream = "error", "stderr"
+            elif record.levelno >= logging.WARNING:
+                level, stream = "warning", "stderr"
+            else:
+                level, stream = "info", "stdout"
+            self._buffer.append(rendered, stream=stream, level=level)
+        except Exception:  # noqa: BLE001
+            self.handleError(record)
+        finally:
+            self._local.busy = False
+
+
+def log_event(
+    buffer: DesktopLogBuffer | None,
+    message: str,
+    *,
+    level: str = "info",
+    stream: str = "system",
+) -> None:
+    """Safely append a structured Desktop Studio event line if ``buffer`` is set."""
+    if buffer is None:
+        return
+    buffer.append(message, stream=stream, level=level)
+
+
+def log_exception(
+    buffer: DesktopLogBuffer | None,
+    summary: str,
+    exc: BaseException,
+) -> None:
+    """Record an error summary and full formatted traceback into ``buffer``."""
+    if buffer is None:
+        return
+    buffer.append(
+        f"{summary}: {type(exc).__name__}: {exc}",
+        stream="system",
+        level="error",
+    )
+    if exc.__traceback__ is not None:
+        tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        buffer.append(tb_text, stream="stderr", level="error")
+
+
+_pkg_log_lock = threading.Lock()
+_pkg_log_refcount = 0
+_pkg_log_saved_level = logging.NOTSET
+
+
 class ConsoleCaptureHandle:
-    """Handle for cleanly restoring ``sys.stdout`` and ``sys.stderr``."""
+    """Handle for cleanly restoring ``sys.stdout``, ``sys.stderr``, and logging."""
 
     def __init__(
         self,
@@ -310,18 +420,32 @@ class ConsoleCaptureHandle:
         orig_stderr: typing.TextIO | None,
         tee_stdout: _TeeStream,
         tee_stderr: _TeeStream,
+        log_handler: _DesktopLoggingHandler,
+        owns_pkg_level: bool = False,
     ) -> None:
         self._orig_stdout = orig_stdout
         self._orig_stderr = orig_stderr
         self._tee_stdout = tee_stdout
         self._tee_stderr = tee_stderr
+        self._log_handler = log_handler
+        self._owns_pkg_level = owns_pkg_level
         self._closed = False
 
     def uninstall(self) -> None:
-        """Flush pending text and restore original stdio streams if still active."""
-        if self._closed:
-            return
-        self._closed = True
+        """Flush pending text and restore original stdio streams and logging."""
+        global _pkg_log_refcount
+        with _pkg_log_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._owns_pkg_level:
+                _pkg_log_refcount = max(0, _pkg_log_refcount - 1)
+                if (
+                    _pkg_log_refcount == 0
+                    and logging.getLogger("stepcovnet").level == logging.INFO
+                ):
+                    logging.getLogger("stepcovnet").setLevel(_pkg_log_saved_level)
+        logging.getLogger().removeHandler(self._log_handler)
         with contextlib.suppress(Exception):
             self._tee_stdout.flush()
         with contextlib.suppress(Exception):
@@ -333,18 +457,34 @@ class ConsoleCaptureHandle:
 
 
 def install_console_capture(buffer: DesktopLogBuffer) -> ConsoleCaptureHandle:
-    """Tee ``sys.stdout`` and ``sys.stderr`` into ``buffer`` safely."""
+    """Tee ``sys.stdout``, ``sys.stderr``, and Python logging into ``buffer``."""
+    global _pkg_log_refcount, _pkg_log_saved_level
     orig_out = sys.stdout
     orig_err = sys.stderr
     tee_out = _TeeStream(orig_out, buffer, stream_name="stdout")
     tee_err = _TeeStream(orig_err, buffer, stream_name="stderr")
     sys.stdout = tee_out  # type: ignore[assignment]
     sys.stderr = tee_err  # type: ignore[assignment]
+    log_handler = _DesktopLoggingHandler(buffer, tee_streams=(tee_out, tee_err))
+    logging.getLogger().addHandler(log_handler)
+    pkg_logger = logging.getLogger("stepcovnet")
+    owns_pkg_level = False
+    with _pkg_log_lock:
+        if _pkg_log_refcount > 0:
+            _pkg_log_refcount += 1
+            owns_pkg_level = True
+        elif pkg_logger.level == logging.NOTSET:
+            _pkg_log_saved_level = pkg_logger.level
+            pkg_logger.setLevel(logging.INFO)
+            _pkg_log_refcount = 1
+            owns_pkg_level = True
     return ConsoleCaptureHandle(
         orig_stdout=orig_out,
         orig_stderr=orig_err,
         tee_stdout=tee_out,
         tee_stderr=tee_err,
+        log_handler=log_handler,
+        owns_pkg_level=owns_pkg_level,
     )
 
 
@@ -354,5 +494,7 @@ __all__ = [
     "MAX_LOG_ENTRIES",
     "infer_log_level",
     "install_console_capture",
+    "log_event",
+    "log_exception",
     "strip_ansi",
 ]

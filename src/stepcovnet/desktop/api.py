@@ -20,6 +20,7 @@ import typing
 import urllib.parse
 
 from stepcovnet.core import wsl_gpu
+from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import dialogs as desktop_dialogs
 from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
@@ -783,15 +784,25 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 if self._handle_post_models(path, body, state):
                     return
             except ValueError as exc:
+                desktop_logs.log_event(
+                    state.logs, f"Request rejected ({path}): {exc}", level="warning"
+                )
                 self._send_json(400, {"error": str(exc)})
                 return
             except FileNotFoundError as exc:
+                desktop_logs.log_event(
+                    state.logs, f"Not found ({path}): {exc}", level="warning"
+                )
                 self._send_json(404, {"error": str(exc)})
                 return
             except desktop_dialogs.DialogBusyError as exc:
+                desktop_logs.log_event(
+                    state.logs, f"Dialog busy ({path}): {exc}", level="warning"
+                )
                 self._send_json(409, {"error": str(exc)})
                 return
             except RuntimeError as exc:
+                desktop_logs.log_exception(state.logs, f"Request failed ({path})", exc)
                 self._send_json(503, {"error": str(exc)})
                 return
             self._send_json(404, {"error": f"Unknown endpoint: {path}"})
@@ -871,13 +882,6 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                         pack_name=body.get("pack_name"),
                         turnstile_token=str(body.get("turnstile_token") or "").strip(),
                     )
-                mode_label = str(settings.get("run_mode") or "offline")
-                state.logs.append(
-                    f"Started generation: {pathlib.Path(audio_path).name} "
-                    f"(mode={mode_label}, preset={settings.get('preset', 'fast')})",
-                    stream="system",
-                    level="info",
-                )
                 self._send_json(202, {"job_id": snap["job_id"], "job": snap})
                 return True
             if m := re.fullmatch(r"/api/jobs/([^/]+)/cancel", path):
@@ -921,6 +925,9 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 )
                 hydrated = state.hydrate_chart(updated)
                 state.update_chart_record(hydrated)
+                desktop_logs.log_event(
+                    state.logs, f"Updated chart polish: {hydrated.get('title', '')}"
+                )
                 self._send_json(200, hydrated)
                 return True
             if path == "/api/logs/clear":
@@ -948,6 +955,11 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 if saved is None:
                     self._send_json(404, {"error": "Chart not found."})
                     return True
+                desktop_logs.log_event(
+                    state.logs,
+                    f"Saved chart: {saved.get('title', '')} -> "
+                    f"{saved.get('sm_path', output_dir)}",
+                )
                 self._send_json(200, saved)
                 return True
             if m := re.fullmatch(r"/api/charts/([^/]+)/open", path):
@@ -989,6 +1001,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     raw_dest, allowed_roots=allowed_roots, field_name="dest_path"
                 )
                 zipped = desktop_sm.export_chart_zip(chart, dest_path)
+                desktop_logs.log_event(state.logs, f"Exported chart ZIP: {zipped}")
                 self._send_json(200, {"ok": True, "zip_path": str(zipped)})
                 return True
             if path == "/api/media/preview":
@@ -1346,6 +1359,9 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     app_root=state.app_root,
                     force_cpu=bool(state.prefs.settings.force_cpu),
                 )
+                desktop_logs.log_event(
+                    state.logs, f"Imported {len(imported)} model file(s) from {folder}"
+                )
                 self._send_json(
                     200,
                     {
@@ -1358,6 +1374,7 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                 return True
             if path == "/api/models/unload":
                 state.session_cache.unload()
+                desktop_logs.log_event(state.logs, "Unloaded warm models from memory")
                 overview = desktop_models.get_models_overview(
                     state.session_cache,
                     app_root=state.app_root,
@@ -1375,6 +1392,9 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
             if path == "/api/models/cache/clear":
                 removed = desktop_models.clear_desktop_cache(cache_dir=state.cache_dir)
                 recent_charts, pruned_ids = state.prune_missing_charts()
+                desktop_logs.log_event(
+                    state.logs, f"Cleared desktop cache ({removed} file(s) removed)"
+                )
                 overview = desktop_models.get_models_overview(
                     state.session_cache,
                     app_root=state.app_root,
@@ -1446,6 +1466,11 @@ def _make_handler() -> type[http.server.BaseHTTPRequestHandler]:
                     app_root=state.app_root,
                     force_cpu=bool(state.prefs.settings.force_cpu),
                 )
+                desktop_logs.log_event(
+                    state.logs,
+                    f"Removed installed models ({raw_preset}): {removed_files} file(s), "
+                    f"{freed_bytes / (1024 * 1024):.1f} MB freed",
+                )
                 self._send_json(
                     200,
                     {
@@ -1514,8 +1539,15 @@ class DesktopApiServer:
             return self
         self.stop_event.clear()
         self._log_capture = desktop_logs.install_console_capture(self.state.logs)
+        run_mode = str(self.state.prefs.settings.run_mode or "offline")
+        engine_label = (
+            "installed"
+            if desktop_accel.is_offline_engine_installed()
+            else "online-only"
+        )
         self.state.logs.append(
-            f"StepCOVNet Studio ready at {self.url}",
+            f"StepCOVNet Studio ready at {self.url} "
+            f"(mode={run_mode}, engine={engine_label}, app_root={self.state.app_root})",
             stream="system",
             level="info",
         )

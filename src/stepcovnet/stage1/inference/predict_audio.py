@@ -65,6 +65,7 @@ def predict_itgpt_onsets_from_audio(
     beat_grid: beat_grid_mod.BeatGrid | None = None,
     beat_tracker: str = beat_grid_mod.TRACKER_AUTO,
     snap_beats: bool = False,
+    fallback_bpm: float | None = None,
     target_density: float = 2.0,
     meter: int = 10,
     threshold: float = 0.5,
@@ -162,17 +163,19 @@ def predict_itgpt_onsets_from_audio(
     )
 
     target_device = runtime.resolve_device(device)
+    est_kw: dict[str, Any] = {
+        "tracker": beat_tracker,
+        "device": target_device,
+        "snap_to_onsets": snap_beats,
+    }
+    if fallback_bpm is not None:
+        est_kw["fallback_bpm"] = float(fallback_bpm)
     grid = (
         beat_grid
         if beat_grid is not None
         else beat_grid_mod.resolve_facade_hook(
             "estimate_beats", regularize.estimate_beats
-        )(
-            audio_path,
-            tracker=beat_tracker,
-            device=target_device,
-            snap_to_onsets=snap_beats,
-        )
+        )(audio_path, **est_kw)
     )
     rms_env = (
         onset_envelope.load_audio_rms_envelope(audio_path)
@@ -768,6 +771,7 @@ def predict_itgpt_pack_from_audio(
     beat_grid: beat_grid_mod.BeatGrid | None = None,
     beat_tracker: str = beat_grid_mod.TRACKER_AUTO,
     snap_beats: bool = False,
+    fallback_bpm: float | None = None,
     threshold: float = 0.5,
     max_beats: int | None = None,
     mert_layers: tuple[int, ...] = beat_grid_mod.DEFAULT_MERT_LAYERS,
@@ -870,17 +874,19 @@ def predict_itgpt_pack_from_audio(
         else None
     )
     ssl_out_dtype = np.float16 if s1_amp_dtype == torch.float16 else np.float32
+    est_kw: dict[str, Any] = {
+        "tracker": beat_tracker,
+        "device": target_device,
+        "snap_to_onsets": snap_beats,
+    }
+    if fallback_bpm is not None:
+        est_kw["fallback_bpm"] = float(fallback_bpm)
     grid = (
         beat_grid
         if beat_grid is not None
         else beat_grid_mod.resolve_facade_hook(
             "estimate_beats", regularize.estimate_beats
-        )(
-            audio_path,
-            tracker=beat_tracker,
-            device=target_device,
-            snap_to_onsets=snap_beats,
-        )
+        )(audio_path, **est_kw)
     )
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None
     if (

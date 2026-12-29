@@ -25,6 +25,7 @@ import urllib.request
 import uuid
 
 from stepcovnet.core import sm_media_utils
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import online_art as desktop_online_art
 from stepcovnet.desktop import sm as desktop_sm
 
@@ -195,6 +196,7 @@ def execute_online_generation(
     cloud_api_url: str | None = None,
     poll_interval_sec: float = ONLINE_POLL_INTERVAL_SEC,
     max_poll_attempts: int = ONLINE_MAX_POLL_ATTEMPTS,
+    logs: desktop_logs.DesktopLogBuffer | None = None,
 ) -> dict[str, typing.Any]:
     """Generate a chart online via ``stepcov.net/api/desktop/jobs`` and stage locally.
 
@@ -266,6 +268,11 @@ def execute_online_generation(
             "Switch to Offline mode to generate longer tracks locally."
         )
     _check_cancel()
+    desktop_logs.log_event(
+        logs,
+        f"Uploading {src_audio.name} ({len(audio_bytes) / (1024 * 1024):.2f} MB, "
+        f"{probed_duration:.1f}s) to {base_url}",
+    )
     on_stage("audio", 0.08, "Uploading audio to cloud GPU", None)
 
     create_req = urllib.request.Request(
@@ -300,6 +307,7 @@ def execute_online_generation(
     if not _SAFE_JOB_ID_RE.fullmatch(remote_job_id):
         raise RuntimeError("Online generation service did not return a valid job ID.")
 
+    desktop_logs.log_event(logs, f"Cloud job queued: {remote_job_id}")
     on_stage("audio", 0.16, "Queued on cloud GPU", None)
     completed: dict[str, typing.Any] | None = None
     transient_errors = 0
@@ -324,6 +332,12 @@ def execute_online_generation(
         except urllib.error.HTTPError as exc:
             if exc.code >= 500 or exc.code == 429:
                 transient_errors += 1
+                desktop_logs.log_event(
+                    logs,
+                    f"Cloud poll retry {transient_errors}/{ONLINE_MAX_TRANSIENT_POLL_ERRORS} "
+                    f"(HTTP {exc.code})",
+                    level="warning",
+                )
                 if transient_errors >= ONLINE_MAX_TRANSIENT_POLL_ERRORS:
                     raise RuntimeError(_read_http_error_message(exc)) from exc
                 continue
@@ -335,6 +349,11 @@ def execute_online_generation(
             OSError,
         ) as exc:
             transient_errors += 1
+            desktop_logs.log_event(
+                logs,
+                f"Cloud poll retry {transient_errors}/{ONLINE_MAX_TRANSIENT_POLL_ERRORS}: {exc}",
+                level="warning",
+            )
             if transient_errors >= ONLINE_MAX_TRANSIENT_POLL_ERRORS:
                 raise RuntimeError(
                     "Lost connection to stepcov.net while generating. Please retry."
@@ -451,6 +470,20 @@ def execute_online_generation(
         sm_path = song_dir / f"{safe_stem}.sm"
         desktop_sm.atomic_write_text(sm_path, sm_text)
         song_dir_str = str(song_dir.resolve())
+        art_parts = [
+            name
+            for name, url in (
+                ("banner", banner_url),
+                ("bg", bg_url),
+                ("jacket", cover_url),
+            )
+            if url
+        ]
+        desktop_logs.log_event(
+            logs,
+            f"Staged cloud song folder: {song_dir_str} "
+            f"(art: {', '.join(art_parts) if art_parts else 'none'})",
+        )
     else:
         song_dir_str = ""
         sm_text = desktop_online_art.rewrite_sm_header_tags(
@@ -462,6 +495,7 @@ def execute_online_generation(
         )
         sm_path = base_dir / f"{safe_stem}.sm"
         desktop_sm.atomic_write_text(sm_path, sm_text)
+        desktop_logs.log_event(logs, f"Saved cloud chart: {sm_path}")
 
     offset_sec = desktop_sm.read_sm_float_tag(sm_text, "OFFSET", 0.0)
     sample_start_sec = desktop_sm.read_sm_float_tag(sm_text, "SAMPLESTART", 0.0)

@@ -699,7 +699,10 @@ def generate_output_data(
     if vocal_boost_strength > 0.0:
         single_kw["s1_vocal_boost"] = vocal_boost_strength
     motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
-    onsets, beat_grid = s1_mod.predict_itgpt_onsets_from_audio(
+    onsets_fn = s1_mod.predict_itgpt_onsets_from_audio
+    if bpm is not None and pipeline_pack.accepts_kwarg(onsets_fn, "fallback_bpm"):
+        single_kw["fallback_bpm"] = float(bpm)
+    onsets, beat_grid = onsets_fn(
         audio_path,
         onset_model,
         beat_tracker=beat_tracker,

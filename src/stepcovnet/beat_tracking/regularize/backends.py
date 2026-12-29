@@ -1,4 +1,4 @@
-"""Beat tracker backends (Beat This! and Librosa)."""
+"""Beat tracker backends (Beat This!, Librosa, and steady-tempo fallback)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,14 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.core import audio_cache, constants
 
+DEFAULT_FALLBACK_BPM = 120.0
+_MIN_FALLBACK_AUDIO_SEC = 0.25
+
 __all__ = [
+    "DEFAULT_FALLBACK_BPM",
     "beat_this_available",
     "estimate_beats_beat_this",
+    "estimate_beats_fallback_grid",
     "estimate_beats_librosa",
 ]
 
@@ -135,4 +140,79 @@ def estimate_beats_librosa(audio_path: str) -> beat_grid_mod.BeatGrid:
         downbeat_times=np.zeros(0, dtype=np.float64),
         bpm=bpm,
         tracker=beat_grid_mod.TRACKER_LIBROSA,
+    )
+
+
+def estimate_beats_fallback_grid(
+    audio_path: str,
+    *,
+    fallback_bpm: float | None = None,
+) -> beat_grid_mod.BeatGrid:
+    """Build a steady tempo beat grid when neural and librosa trackers fail.
+
+    Used strictly as a last-resort fallback in ``tracker="auto"`` mode for
+    beatless, ambient, spoken, or very short clips so generation produces a
+    playable chart instead of aborting.
+
+    Args:
+        audio_path: Path to the input audio file.
+        fallback_bpm: Optional manual BPM override (used when finite and in
+            ``[20, 400]``).
+
+    Returns:
+        Steady-tempo :class:`BeatGrid` anchored to the first audible onset.
+
+    Raises:
+        ValueError: If the audio duration is below ``0.25`` seconds.
+    """
+    y, sr = beat_grid_mod.load_mono_audio_cached(audio_path, sr=constants.TARGET_SR)
+    duration_sec = float(y.size) / float(sr) if sr > 0 else 0.0
+    if duration_sec < _MIN_FALLBACK_AUDIO_SEC:
+        raise ValueError(
+            f"Audio is too short ({duration_sec:.2f}s) to build a beat grid for {audio_path!r}."
+        )
+
+    onset_env: np.ndarray | None = None
+    peak = 0.0
+    try:
+        onset_env = np.asarray(
+            librosa.onset.onset_strength(y=y, sr=sr), dtype=np.float64
+        ).reshape(-1)
+        if onset_env.size > 0:
+            peak = float(np.max(onset_env))
+    except Exception:  # noqa: BLE001
+        onset_env = None
+        peak = 0.0
+    peak_valid = bool(np.isfinite(peak) and peak > 1e-6)
+
+    bpm = DEFAULT_FALLBACK_BPM
+    if fallback_bpm is not None:
+        cand = float(fallback_bpm)
+        if np.isfinite(cand) and 20.0 <= cand <= 400.0:
+            bpm = cand
+    elif peak_valid:
+        try:
+            tempo_arr = librosa.feature.tempo(y=y, sr=sr)
+            est = float(np.atleast_1d(tempo_arr)[0])
+            if np.isfinite(est) and 40.0 <= est <= 240.0:
+                bpm = est
+        except Exception:  # noqa: BLE001
+            bpm = DEFAULT_FALLBACK_BPM
+
+    ibi = 60.0 / bpm
+    anchor_sec = 0.0
+    if peak_valid and onset_env is not None:
+        first_idx = int(np.argmax(onset_env >= 0.2 * peak))
+        cand_anchor = float(librosa.frames_to_time(first_idx, sr=sr))
+        if cand_anchor >= 0.0 and cand_anchor + ibi <= duration_sec:
+            anchor_sec = cand_anchor
+
+    n_beats = max(2, int(np.ceil((duration_sec - anchor_sec) / ibi)))
+    beats = anchor_sec + np.arange(n_beats, dtype=np.float64) * ibi
+    downbeats = beats[::4]
+    return beat_grid_mod.BeatGrid(
+        beat_times=beats,
+        downbeat_times=downbeats,
+        bpm=bpm,
+        tracker=beat_grid_mod.TRACKER_FALLBACK,
     )

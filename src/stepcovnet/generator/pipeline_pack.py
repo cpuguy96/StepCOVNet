@@ -29,6 +29,17 @@ from stepcovnet.stage2 import evaluation as selection_eval
 from stepcovnet.stage2.evaluation import hold_lookahead_biomech, sampling
 
 
+def accepts_kwarg(fn: Any, name: str) -> bool:
+    """Return True if ``fn`` accepts keyword argument ``name`` or ``**kwargs``."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def generate_pack_output_data(
     *,
     audio_path: str,
@@ -180,14 +191,10 @@ def generate_pack_output_data(
     motif_alpha = selection_eval.validate_motif_prior_alpha(selection_motif_alpha)
     target_densities_by_diff: dict[str, float] = {}
     pack_fn = s1_mod.predict_itgpt_pack_from_audio
-    try:
-        pack_params = inspect.signature(pack_fn).parameters
-        if "out_target_densities" in pack_params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in pack_params.values()
-        ):
-            pack_kw["out_target_densities"] = target_densities_by_diff
-    except (TypeError, ValueError):
-        pass
+    if accepts_kwarg(pack_fn, "out_target_densities"):
+        pack_kw["out_target_densities"] = target_densities_by_diff
+    if bpm is not None and accepts_kwarg(pack_fn, "fallback_bpm"):
+        pack_kw["fallback_bpm"] = float(bpm)
     onsets_by_diff, beat_grid = pack_fn(
         audio_path,
         onset_model,
