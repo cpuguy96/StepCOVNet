@@ -7,7 +7,27 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function setHtmlIfChanged(el, html) {
+    if (!el || el._lastHtml === html) return;
+    const prevTop = el.scrollTop;
+    el.innerHTML = html;
+    el._lastHtml = html;
+    if (prevTop > 0) el.scrollTop = prevTop;
+  }
+
+  function setSelectIfChanged(selectEl, optsHtml, selectedVal) {
+    if (!selectEl) return;
+    if (selectEl._lastOptsHtml !== optsHtml) {
+      selectEl.innerHTML = optsHtml;
+      selectEl._lastOptsHtml = optsHtml;
+    }
+    if (selectedVal != null && selectEl.value !== String(selectedVal)) {
+      selectEl.value = String(selectedVal);
+    }
   }
 
   function fmtNum(v, digits) {
@@ -109,7 +129,7 @@
     document.getElementById("colabAgeBadge").textContent = colabUtc ? `Colab ${colabUtc.slice(11, 19)}Z` : "Local only";
 
     const stack = document.getElementById("computeLanesStack");
-    stack.innerHTML = lanes.map(l => {
+    setHtmlIfChanged(stack, lanes.map(l => {
       const hasProg = typeof l.progress_done === "number" && typeof l.progress_total === "number" && l.progress_total > 0;
       const pct = hasProg ? Math.min(100, Math.round((100 * l.progress_done) / l.progress_total)) : 0;
       const ot = l.overtrain && l.overtrain.flag;
@@ -149,11 +169,11 @@
           </div>
         </div>
       </div>`;
-    }).join("");
+    }).join(""));
 
     // 3. Dynamic Pipeline Stage Strip
     const stages = state.pipeline_stages || [];
-    document.getElementById("pipelineStageStrip").innerHTML = stages.map(s => `
+    setHtmlIfChanged(document.getElementById("pipelineStageStrip"), stages.map(s => `
       <button type="button" class="stage-card" data-stage-id="${esc(s.id)}">
         <div class="stage-top">
           <span class="stage-title">${esc(s.title)}</span>
@@ -162,7 +182,7 @@
         <div class="stage-headline" title="${esc(s.headline)}">${esc(s.headline)}</div>
         <div class="stage-counts mono">${s.run_count} runs · ${s.win_count} wins · ${s.falsified_count} falsified</div>
       </button>
-    `).join("");
+    `).join(""));
 
     // 4. Live Workers & ML Milestones
     const swarm = state.swarm || {};
@@ -174,7 +194,7 @@
       : `Standalone autoresearch mode · ${activeCount} active compute lane(s)`;
 
     const liveMembers = Object.entries(swarm.members || {}).filter(([, m]) => !m.killed);
-    document.getElementById("workerStatusStrip").innerHTML = liveMembers.length
+    setHtmlIfChanged(document.getElementById("workerStatusStrip"), liveMembers.length
       ? liveMembers.map(([name, m]) => `
           <button type="button" class="worker-chip" data-member="${esc(name)}">
             <span class="state-ring ${esc(m.state)}"></span>
@@ -182,13 +202,13 @@
             <span class="badge badge-muted">${esc(m.state)}</span>
           </button>
         `).join("")
-      : `<div class="mono" style="color:var(--muted);font-size:11.5px">No active swarm roster (standalone mode)</div>`;
+      : `<div class="mono" style="color:var(--muted);font-size:11.5px">No active swarm roster (standalone mode)</div>`);
 
     const msgs = (swarm.messages || []).slice().reverse();
     const filteredMsgs = ui.msFilter === "ml"
       ? msgs.filter(m => m.is_ml_milestone || m.is_alert)
       : msgs;
-    document.getElementById("milestoneList").innerHTML = filteredMsgs.length
+    setHtmlIfChanged(document.getElementById("milestoneList"), filteredMsgs.length
       ? filteredMsgs.slice(0, 14).map(m => `
           <div class="ms-row">
             <span class="badge ${m.is_alert ? "badge-bad" : (m.category === "done" ? "badge-good" : "badge-accent")}">${esc(m.category)}</span>
@@ -196,7 +216,7 @@
             <span class="ms-text" title="${esc(m.summary)}">${esc(m.summary)}</span>
           </div>
         `).join("")
-      : `<div class="mono" style="color:var(--muted);font-size:11.5px;padding:6px">No ML milestones or alerts recorded yet</div>`;
+      : `<div class="mono" style="color:var(--muted);font-size:11.5px;padding:6px">No ML milestones or alerts recorded yet</div>`);
   }
 
   function renderTrainingCurves(state, ui) {
@@ -214,7 +234,7 @@
       return `<button type="button" class="pill-btn ${active}" data-pick-run="${esc(r.id)}" title="${esc(r.run_name)}">${esc(r.run_name.slice(0, 22))}${ot}</button>`;
     }).join("");
 
-    // Grouped select
+    // Grouped select (preserve open dropdown across background polls)
     const sel = document.getElementById("curveRunSelect");
     const bySource = new Map();
     runs.forEach(r => {
@@ -222,14 +242,15 @@
       if (!bySource.has(k)) bySource.set(k, []);
       bySource.get(k).push(r);
     });
-    sel.innerHTML = Array.from(bySource.entries()).map(([src, list]) =>
+    const runOptsHtml = Array.from(bySource.entries()).map(([src, list]) =>
       `<optgroup label="${esc(src)}">${list.map(r => {
         const eps = r.epochs || [];
         const epStr = eps.length ? `ep ${eps[eps.length - 1].ep}/${eps[eps.length - 1].total}` : "";
         const ot = r.overtrain && r.overtrain.flag ? " [OVERTRAIN]" : "";
-        return `<option value="${esc(r.id)}" ${r.id === ui.primaryRunId ? "selected" : ""}>${esc(r.run_name)} (${epStr})${ot}</option>`;
+        return `<option value="${esc(r.id)}">${esc(r.run_name)} (${esc(epStr)})${ot}</option>`;
       }).join("")}</optgroup>`
     ).join("");
+    setSelectIfChanged(sel, runOptsHtml, ui.primaryRunId);
 
     // Multi-run overlay chips (primary + up to 3 comparison runs)
     const activeIds = [ui.primaryRunId, ...ui.overlayRunIds.filter(id => id !== ui.primaryRunId)].filter(Boolean).slice(0, 4);
@@ -321,7 +342,7 @@
       if (q && !`${item.title} ${item.detail} ${item.source} ${item.stage}`.toLowerCase().includes(q)) return false;
       return true;
     });
-    document.getElementById("expExplorerList").innerHTML = exps.length
+    setHtmlIfChanged(document.getElementById("expExplorerList"), exps.length
       ? exps.slice(0, 60).map((item, idx) => `
           <div class="exp-row" data-exp-idx="${idx}">
             <div class="exp-row-top">
@@ -334,7 +355,7 @@
             <div class="exp-detail">${esc(item.detail.slice(0, 180))}</div>
           </div>
         `).join("")
-      : `<div class="mono" style="color:var(--muted);padding:12px">No matching experiments or hypotheses</div>`;
+      : `<div class="mono" style="color:var(--muted);padding:12px">No matching experiments or hypotheses</div>`);
     ui._filteredExperiments = exps;
 
     // Searchable Board Stream
@@ -344,7 +365,7 @@
       return `${m.agent} ${m.summary} ${m.text || ""}`.toLowerCase().includes(bq);
     });
     document.getElementById("boardMeta").textContent = `${msgs.length} messages`;
-    document.getElementById("boardStream").innerHTML = msgs.slice(0, 60).map(m => `
+    setHtmlIfChanged(document.getElementById("boardStream"), msgs.slice(0, 60).map(m => `
       <div class="board-row">
         <div class="exp-row-top">
           <span class="mono" style="font-weight:700">#${esc(m.seq)} · ${esc(m.agent)}</span>
@@ -352,7 +373,7 @@
         </div>
         <div class="exp-detail">${esc(m.summary)}</div>
       </div>
-    `).join("");
+    `).join(""));
   }
 
   function renderE2EView(state, ui) {
@@ -376,16 +397,16 @@
       ui.diffCandId = top.id;
     }
 
-    const optsHtml = selectedId => allReports.map(r => {
+    const optsHtml = allReports.map(r => {
       const tag = r.is_ood ? "[OOD] " : `[${r.suite}] `;
-      return `<option value="${esc(r.id)}" ${r.id === selectedId ? "selected" : ""}>${esc(tag + r.label)} (${r.e2e_score.toFixed(4)})</option>`;
+      return `<option value="${esc(r.id)}">${esc(tag + r.label)} (${r.e2e_score.toFixed(4)})</option>`;
     }).join("");
-    baseSel.innerHTML = optsHtml(ui.diffBaseId);
-    candSel.innerHTML = optsHtml(ui.diffCandId);
+    setSelectIfChanged(baseSel, optsHtml, ui.diffBaseId);
+    setSelectIfChanged(candSel, optsHtml, ui.diffCandId);
 
     // Scoreboard table
     const rows = ui.scoreboardMode === "ood" ? oodReports : idReports;
-    document.getElementById("e2eScoreboardBody").innerHTML = rows.length
+    setHtmlIfChanged(document.getElementById("e2eScoreboardBody"), rows.length
       ? rows.map(r => {
           const m = (r.modes && r.modes.e2e) || {};
           const dStr = typeof r.delta_bps === "number" ? `${r.delta_bps >= 0 ? "+" : ""}${r.delta_bps.toFixed(1)}` : "--";
@@ -401,20 +422,20 @@
             <td class="${r.guardrails_pass ? "pos" : "neg"}">${r.guardrails_pass ? "PASS" : "FAIL"}</td>
           </tr>`;
         }).join("")
-      : `<tr><td colspan="9" style="text-align:center;color:var(--muted)">No reports in this suite</td></tr>`;
+      : `<tr><td colspan="9" style="text-align:center;color:var(--muted)">No reports in this suite</td></tr>`);
 
     // MetaStacker OOF table
     const metas = state.meta_reports || [];
-    document.getElementById("metaReportsBody").innerHTML = metas.length
+    setHtmlIfChanged(document.getElementById("metaReportsBody"), metas.length
       ? metas.map(m => `<tr>
           <td title="${esc(m.name)}">${esc(m.name.slice(0, 34))}</td>
-          <td>${m.best_epoch != null ? m.best_epoch : "--"}</td>
+          <td>${m.best_epoch != null ? esc(m.best_epoch) : "--"}</td>
           <td><strong>${fmtNum(m.oof_nll, 5)}</strong></td>
           <td class="${typeof m.delta_nll === "number" && m.delta_nll <= 0 ? "pos" : "neg"}">${typeof m.delta_nll === "number" ? `${(m.delta_nll * 10000).toFixed(1)}b` : "--"}</td>
           <td>${fmtPct(m.top1)}</td>
           <td>${fmtPct(m.hold_acc)}</td>
         </tr>`).join("")
-      : `<tr><td colspan="6" style="text-align:center;color:var(--muted)">No MetaStacker OOF reports found</td></tr>`;
+      : `<tr><td colspan="6" style="text-align:center;color:var(--muted)">No MetaStacker OOF reports found</td></tr>`);
 
     ui.ensureDiffLoaded();
   }
@@ -472,7 +493,7 @@
             const chips = keys.map(k => {
               const bv = r.base_metrics ? r.base_metrics[k] : null;
               const cv = r.cand_metrics[k];
-              return `<span class="badge badge-muted">${esc(k)}: ${bv != null ? bv : "--"} → ${cv}</span>`;
+              return `<span class="badge badge-muted">${esc(k)}: ${bv != null ? esc(bv) : "--"} → ${esc(cv)}</span>`;
             }).join(" ");
             detailRow = `<tr class="song-detail-row"><td colspan="5"><div style="display:flex;flex-wrap:wrap;gap:6px">${chips}</div></td></tr>`;
           }

@@ -24,12 +24,14 @@
     diffBaseId: "",
     diffCandId: "",
     diffCacheKey: "",
+    lastRenderedDiffKey: "",
     diffData: null,
     songSearch: "",
     songSort: "reg",
     expandedSongKey: "",
     drawerMode: "",
     drawerRunId: "",
+    drawerToken: 0,
     _filteredExperiments: [],
 
     updateAgo() {
@@ -65,6 +67,11 @@
     },
 
     openDrawer(title, sub, bodyHtml, actionCfg) {
+      this.drawerToken += 1;
+      if (this.logTimer) {
+        clearTimeout(this.logTimer);
+        this.logTimer = null;
+      }
       document.getElementById("drawerTitle").textContent = title;
       document.getElementById("drawerSub").textContent = sub || "";
       document.getElementById("drawerBody").innerHTML = bodyHtml;
@@ -79,9 +86,11 @@
       }
       document.getElementById("drawerBackdrop").classList.remove("hidden");
       document.getElementById("inspectorDrawer").classList.remove("hidden");
+      return this.drawerToken;
     },
 
     closeDrawer() {
+      this.drawerToken += 1;
       this.drawerMode = "";
       this.drawerRunId = "";
       if (this.logTimer) {
@@ -143,7 +152,7 @@
       const baselines = (this.state && this.state.e2e && this.state.e2e.baselines_by_suite) || {};
       const baseId = report.baseline_id || baselines[report.suite] || report.id;
       this.drawerMode = "e2e";
-      this.openDrawer(
+      const token = this.openDrawer(
         report.label,
         `Loading E2E diff vs ${baseId}...`,
         `<div class="mono" style="color:var(--muted)">Fetching /api/diff...</div>`,
@@ -153,6 +162,7 @@
             this.diffBaseId = baseId;
             this.diffCandId = report.id;
             this.diffCacheKey = "";
+            this.lastRenderedDiffKey = "";
             this.closeDrawer();
             this.setView("e2e");
           },
@@ -160,8 +170,10 @@
       );
       try {
         const res = await fetch(`/api/diff?base=${encodeURIComponent(baseId)}&cand=${encodeURIComponent(report.id)}`, { cache: "no-store" });
+        if (token !== this.drawerToken) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const diff = await res.json();
+        if (token !== this.drawerToken) return;
         const bars = (diff.metric_deltas || []).slice(0, 10).map(d =>
           `<div class="exp-row-top mono" style="padding:4px 0;border-bottom:1px solid var(--border)">
             <span>${esc(d.label)}</span>
@@ -175,25 +187,32 @@
         document.getElementById("drawerBody").innerHTML = `<div><h3 class="panel-title" style="margin-bottom:6px">Metric Deltas</h3>${bars}</div>
           <div><h3 class="panel-title" style="margin-bottom:6px">Biggest Song Regressions</h3>${worst}</div>`;
       } catch (err) {
+        if (token !== this.drawerToken) return;
         document.getElementById("drawerBody").innerHTML = `<div class="neg mono">Failed to load diff: ${esc(err.message)}</div>`;
       }
     },
 
     async openLogDrawer(runId) {
       if (!runId) return;
+      if (this.logTimer) {
+        clearTimeout(this.logTimer);
+        this.logTimer = null;
+      }
       this.drawerMode = "log";
       this.drawerRunId = runId;
-      this.openDrawer(`Live Log · ${runId}`, "Streaming tail (120 lines)...", `<pre class="log-terminal" id="logTerminalPre">Loading...</pre>`);
-      await this.pollLogOnce();
+      const token = this.openDrawer(`Live Log · ${runId}`, "Streaming tail (120 lines)...", `<pre class="log-terminal" id="logTerminalPre">Loading...</pre>`);
+      await this.pollLogOnce(token);
     },
 
-    async pollLogOnce() {
-      if (this.drawerMode !== "log" || !this.drawerRunId) return;
+    async pollLogOnce(token) {
+      if (token !== this.drawerToken || this.drawerMode !== "log" || !this.drawerRunId) return;
       const runId = this.drawerRunId;
       try {
         const res = await fetch(`/api/log?id=${encodeURIComponent(runId)}&lines=120`, { cache: "no-store" });
+        if (token !== this.drawerToken) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (token !== this.drawerToken) return;
         const pre = document.getElementById("logTerminalPre");
         if (pre && this.drawerRunId === runId) {
           const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
@@ -202,32 +221,45 @@
           document.getElementById("drawerSub").textContent = `${data.source || runId} · ${data.lines.length} lines`;
         }
       } catch (err) {
+        if (token !== this.drawerToken) return;
         const pre = document.getElementById("logTerminalPre");
         if (pre) pre.textContent = `Log unavailable: ${err.message}`;
       }
-      if (this.drawerMode === "log" && this.drawerRunId === runId) {
-        this.logTimer = setTimeout(() => this.pollLogOnce(), 3000);
+      if (token === this.drawerToken && this.drawerMode === "log" && this.drawerRunId === runId) {
+        this.logTimer = setTimeout(() => this.pollLogOnce(token), 3000);
       }
     },
 
     async ensureDiffLoaded() {
       if (!this.diffBaseId || !this.diffCandId) {
-        global.DashViews.renderDiffData(null, this);
+        if (this.lastRenderedDiffKey !== "__empty__") {
+          this.lastRenderedDiffKey = "__empty__";
+          global.DashViews.renderDiffData(null, this);
+        }
         return;
       }
       const key = `${this.diffBaseId}||${this.diffCandId}`;
-      if (key === this.diffCacheKey && this.diffData) {
-        global.DashViews.renderDiffData(this.diffData, this);
+      if (key === this.diffCacheKey) {
+        if (this.diffData && this.lastRenderedDiffKey !== key) {
+          this.lastRenderedDiffKey = key;
+          global.DashViews.renderDiffData(this.diffData, this);
+        }
         return;
       }
       this.diffCacheKey = key;
       try {
         const res = await fetch(`/api/diff?base=${encodeURIComponent(this.diffBaseId)}&cand=${encodeURIComponent(this.diffCandId)}`, { cache: "no-store" });
+        if (key !== this.diffCacheKey) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        this.diffData = await res.json();
+        const data = await res.json();
+        if (key !== this.diffCacheKey) return;
+        this.diffData = data;
+        this.lastRenderedDiffKey = key;
         global.DashViews.renderDiffData(this.diffData, this);
       } catch (_err) {
+        if (key !== this.diffCacheKey) return;
         this.diffData = null;
+        this.lastRenderedDiffKey = "";
         global.DashViews.renderDiffData(null, this);
       }
     },

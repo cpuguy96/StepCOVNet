@@ -68,10 +68,11 @@ class LiveDashboardSwarmTest(unittest.TestCase):
             self.assertEqual(lds.discover_swarm_dir(root, "auto", brain_root=brain), s1)
             self.assertEqual(lds.discover_swarm_dir(root, str(s2)), s2)
 
-            # Swarm dir without board.jsonl + board line without agent
+            # Swarm dir without board.jsonl + board line without agent + vanished mtime
             empty_sw = pathlib.Path(tmp) / "empty_sw"
             empty_sw.mkdir()
             self.assertEqual(lds.collect_swarm_state(empty_sw)["messages"], [])
+            self.assertEqual(lds._safe_mtime(empty_sw / "missing"), 0.0)
 
             # Empty brain dir with no board.jsonl
             empty_brain = pathlib.Path(tmp) / "empty_brain"

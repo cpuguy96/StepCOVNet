@@ -16,6 +16,14 @@ _E2E_PHASE_RE = re.compile(
 _E2E_DONE_RE = re.compile(r"E2E Eval \(([^)]+)\):\s*(\d+)\s*songs\s*/\s*(\d+)\s*charts")
 
 
+def _safe_mtime(path: pathlib.Path) -> float:
+    """Return file mtime in seconds, or ``0.0`` if the file vanished."""
+    try:
+        return float(path.stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
 def _safe_load_json(path: pathlib.Path) -> dict[str, Any] | None:
     """Read a JSON object from ``path``, returning ``None`` on error.
 
@@ -71,7 +79,8 @@ def _build_local_run_record(
         for ln in lines
         if "[perf-steady]" in ln or "[PERF WARNING]" in ln or "DONE]" in ln
     ][-16:]
-    age_s = round(max(0.0, time.time() - log_path.stat().st_mtime), 1)
+    mtime_ts = _safe_mtime(log_path)
+    age_s = round(max(0.0, time.time() - mtime_ts), 1)
     is_done = bool(epochs[-1]["ep"] >= epochs[-1]["total"] or "DONE]" in txt)
     if default_status:
         status = default_status
@@ -93,7 +102,7 @@ def _build_local_run_record(
         "stage": stage,
         "status": status,
         "age_s": age_s,
-        "mtime_ts": log_path.stat().st_mtime,
+        "mtime_ts": mtime_ts,
         "log_path": str(log_path.relative_to(repo_root)),
         "epochs": epochs,
         "perf_tail": perf_lines,
@@ -122,23 +131,21 @@ def collect_local_runs(
 
     runs_dir = repo_root / "runs"
     if runs_dir.is_dir():
-        for p in sorted(
-            runs_dir.glob("*/train.log"), key=lambda x: x.stat().st_mtime, reverse=True
-        )[:12]:
+        for p in sorted(runs_dir.glob("*/train.log"), key=_safe_mtime, reverse=True)[
+            :12
+        ]:
             sources.append((p, f"runs:{p.parent.name}", gpu_name, None))
 
     tmp_dir = repo_root / "_tmp"
     if tmp_dir.is_dir():
-        for p in sorted(
-            tmp_dir.glob("*.log"), key=lambda x: x.stat().st_mtime, reverse=True
-        )[:16]:
+        for p in sorted(tmp_dir.glob("*.log"), key=_safe_mtime, reverse=True)[:16]:
             sources.append((p, f"tmp:{p.stem}", gpu_name, None))
 
     colab_dir = repo_root / "experiments" / "colab"
     if colab_dir.is_dir():
-        for p in sorted(
-            colab_dir.glob("*/train.log"), key=lambda x: x.stat().st_mtime, reverse=True
-        )[:12]:
+        for p in sorted(colab_dir.glob("*/train.log"), key=_safe_mtime, reverse=True)[
+            :12
+        ]:
             sources.append((p, f"colab:{p.parent.name}", "Pulled Colab", "PULLED"))
 
     for log_path, run_id, src, fixed_status in sources:
@@ -187,11 +194,9 @@ def detect_local_active_job(
 
     tmp_dir = repo_root / "_tmp"
     if tmp_dir.is_dir():
-        recent_logs = sorted(
-            tmp_dir.glob("*.log"), key=lambda x: x.stat().st_mtime, reverse=True
-        )[:8]
+        recent_logs = sorted(tmp_dir.glob("*.log"), key=_safe_mtime, reverse=True)[:8]
         for log_path in recent_logs:
-            age_s = max(0.0, now - log_path.stat().st_mtime)
+            age_s = max(0.0, now - _safe_mtime(log_path))
             if age_s > fresh_window_s:
                 continue
             try:

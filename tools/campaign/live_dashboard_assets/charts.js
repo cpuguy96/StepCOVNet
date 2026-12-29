@@ -4,6 +4,15 @@
 
   const PALETTE = ["#38bdf8", "#10b981", "#f59e0b", "#c084fc"];
 
+  function esc(val) {
+    return String(val == null ? "" : val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function cssVar(name, fallback) {
     const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     return v || fallback;
@@ -191,9 +200,9 @@
         }
         const p = best.p;
         const dStr = typeof p.delta_bps === "number" ? `${p.delta_bps >= 0 ? "+" : ""}${p.delta_bps.toFixed(1)} bps` : "--";
-        tooltipEl.innerHTML = `<div style="font-weight:700">${p.label}</div>
-          <div class="mono" style="margin-top:2px">E2E <strong>${p.e2e_score.toFixed(4)}</strong> (${dStr}) · ${p.suite}</div>
-          <div class="mono" style="color:var(--muted)">${p.n_songs} songs · Guard: ${p.guardrails_pass ? "PASS" : "FAIL"} · click for diff</div>`;
+        tooltipEl.innerHTML = `<div style="font-weight:700">${esc(p.label)}</div>
+          <div class="mono" style="margin-top:2px">E2E <strong>${p.e2e_score.toFixed(4)}</strong> (${esc(dStr)}) · ${esc(p.suite)}</div>
+          <div class="mono" style="color:var(--muted)">${esc(p.n_songs)} songs · Guard: ${p.guardrails_pass ? "PASS" : "FAIL"} · click for diff</div>`;
         tooltipEl.style.left = `${Math.min(r.width - 260, Math.max(8, best.x + 12))}px`;
         tooltipEl.style.top = `${Math.max(8, best.y - 44)}px`;
         tooltipEl.classList.remove("hidden");
@@ -419,7 +428,7 @@
             const tp = item.trPts.find(t => t.ep === nearest.ep);
             if (tp) extra = ` · tr ${tp.y.toFixed(4)} · gap ${(nearest.y - tp.y >= 0 ? "+" : "")}${(nearest.y - tp.y).toFixed(4)}`;
           }
-          rows.push(`<div class="mono"><span class="overlay-swatch" style="background:${item.color}"></span> ${item.run.run_name.slice(0, 26)} ep ${nearest.ep}: <strong>${nearest.y.toFixed(4)}</strong>${extra}</div>`);
+          rows.push(`<div class="mono"><span class="overlay-swatch" style="background:${item.color}"></span> ${esc(item.run.run_name.slice(0, 26))} ep ${esc(nearest.ep)}: <strong>${nearest.y.toFixed(4)}</strong>${esc(extra)}</div>`);
         });
         tooltipEl.innerHTML = rows.join("");
         tooltipEl.style.left = `${Math.min(r.width - 290, Math.max(8, mx + 14))}px`;
@@ -463,19 +472,19 @@
       const rad = 11, circ = 2 * Math.PI * rad, dash = (pct / 100) * circ;
       const stroke = ringColor(m.state);
       const tier = (m.model_display_name || "").slice(0, 14);
-      return `<g class="topo-node" data-member="${name}" style="cursor:pointer" transform="translate(${(x - width / 2).toFixed(1)},${(y - 24).toFixed(1)})">
+      return `<g class="topo-node" data-member="${esc(name)}" style="cursor:pointer" transform="translate(${(x - width / 2).toFixed(1)},${(y - 24).toFixed(1)})">
         <rect width="${width}" height="48" rx="8" fill="var(--surface-2)" stroke="${stroke}" stroke-width="${m.state === "working" || m.state === "running" ? 1.8 : 1}"/>
         <circle cx="20" cy="24" r="${rad}" fill="none" stroke="var(--surface-3)" stroke-width="3"/>
         <circle cx="20" cy="24" r="${rad}" fill="none" stroke="${pct > 80 ? "var(--warn)" : stroke}" stroke-width="3" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 20 24)"/>
-        <text x="38" y="20" fill="var(--fg)" font-size="11.5" font-weight="700" font-family="var(--mono)">${name.slice(0, 17)}</text>
-        <text x="38" y="36" fill="var(--muted)" font-size="10" font-family="var(--mono)">${m.state} · ${tier}${pct ? ` · ${Math.round(pct)}%` : ""}</text>
+        <text x="38" y="20" fill="var(--fg)" font-size="11.5" font-weight="700" font-family="var(--mono)">${esc(name.slice(0, 17))}</text>
+        <text x="38" y="36" fill="var(--muted)" font-size="10" font-family="var(--mono)">${esc(m.state)} · ${esc(tier)}${pct ? ` · ${Math.round(pct)}%` : ""}</text>
       </g>`;
     };
 
     nodes += drawNode(coord[0], coord[1], cx, cy, 210);
     cols.forEach((col, ci) => {
       const colX = 16 + colW * ci + colW / 2;
-      nodes += `<text x="${colX.toFixed(1)}" y="88" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-weight="700" font-family="var(--sans)">${col.label}</text>`;
+      nodes += `<text x="${colX.toFixed(1)}" y="88" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-weight="700" font-family="var(--sans)">${esc(col.label)}</text>`;
       col.items.forEach(([name, m], ri) => {
         const ny = 122 + ri * 64;
         edges += `<path d="M${cx},${cy + 24} C${cx},${cy + 58} ${colX.toFixed(1)},${ny - 38} ${colX.toFixed(1)},${ny - 24}" fill="none" stroke="var(--border-strong)" stroke-width="1.2"/>`;

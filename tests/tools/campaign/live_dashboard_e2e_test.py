@@ -4,6 +4,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 from tools.campaign import live_dashboard_e2e as lde
 
@@ -48,7 +49,13 @@ class LiveDashboardE2ETest(unittest.TestCase):
         self.assertTrue(lde.is_blind_ood_name("blind_mg_ood"))
         self.assertTrue(lde.is_blind_ood_name("sweet_arrows_v3"))
         self.assertTrue(lde.is_blind_ood_name("eval_e2e_sweet3.json"))
+        self.assertTrue(lde.is_blind_ood_name("experiments/e2e/ood_pack/eval_e2e.json"))
+        self.assertTrue(lde.is_blind_ood_name("experiments/e2e/run1/ood_eval.json"))
+        self.assertTrue(lde.is_blind_ood_name("experiments/e2e/ood/eval_e2e.json"))
         self.assertFalse(lde.is_blind_ood_name("e2e_cand_id_mg"))
+        self.assertFalse(
+            lde.is_blind_ood_name("experiments/e2e/good_run/eval_e2e.json")
+        )
 
         self.assertEqual(lde.infer_suite_name("ood_test"), "ood")
         self.assertEqual(lde.infer_suite_name("e2e_cand_id_mg"), "id_mg")
@@ -126,6 +133,15 @@ class LiveDashboardE2ETest(unittest.TestCase):
             ood_p.parent.mkdir(parents=True)
             ood_p.write_text(json.dumps(_sample_e2e_json(0.8950)), encoding="utf-8")
 
+            for ood_rel in (
+                "experiments/e2e/ood_pack/eval_e2e.json",
+                "experiments/e2e/run1/ood_eval.json",
+                "experiments/e2e/ood/eval_e2e.json",
+            ):
+                op = root / ood_rel
+                op.parent.mkdir(parents=True, exist_ok=True)
+                op.write_text(json.dumps(_sample_e2e_json(0.8910)), encoding="utf-8")
+
             bad_p = root / "_tmp" / "e2e_bad.json"
             bad_p.write_text("{bad", encoding="utf-8")
             not_dict_p = root / "_tmp" / "e2e_list.json"
@@ -152,8 +168,9 @@ class LiveDashboardE2ETest(unittest.TestCase):
 
             bundle = lde.load_e2e_reports(root, max_reports=10)
             self.assertEqual(len(bundle["id_reports"]), 3)
-            self.assertEqual(len(bundle["ood_reports"]), 1)
+            self.assertEqual(len(bundle["ood_reports"]), 4)
             self.assertTrue(all(not r["is_ood"] for r in bundle["trajectory"]))
+            self.assertNotIn("ood", bundle["baselines_by_suite"])
             self.assertIn("id_mg", bundle["baselines_by_suite"])
             self.assertIn("general", bundle["baselines_by_suite"])
 
@@ -222,6 +239,15 @@ class LiveDashboardE2ETest(unittest.TestCase):
                 )
                 self.assertIsNotNone(res_sym)
                 self.assertIsNone(lde._resolve_repo_json(sym_repo / "no_e2e", "x.json"))
+                self.assertIsNone(lde._resolve_repo_json(sym_repo, "a\x00b.json"))
+                self.assertEqual(lde._safe_mtime(sym_repo / "vanished.json"), 0.0)
+                with mock.patch.object(
+                    pathlib.Path,
+                    "resolve",
+                    side_effect=OSError("stat fail"),
+                    autospec=True,
+                ):
+                    self.assertIsNone(lde._resolve_repo_json(sym_repo, "x.json"))
 
             # MetaStacker OOF reports
             meta_dir = root / "experiments" / "meta"

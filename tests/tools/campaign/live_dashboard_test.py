@@ -347,6 +347,10 @@ class LiveDashboardServerTest(unittest.TestCase):
                     urllib_request.urlopen(f"{base_url}/assets/..%5Csecret")
                 self.assertEqual(ctx_403.exception.code, 403)
 
+                with self.assertRaises(urllib_error.HTTPError) as ctx_enc:
+                    urllib_request.urlopen(f"{base_url}/assets/%2e%2e%2fsecret")
+                self.assertEqual(ctx_enc.exception.code, 403)
+
                 # /api/state verifies overtrain detection + swarm + E2E
                 with urllib_request.urlopen(f"{base_url}/api/state") as resp:
                     self.assertEqual(resp.status, 200)
@@ -405,11 +409,17 @@ class LiveDashboardServerTest(unittest.TestCase):
                     urllib_request.urlopen(f"{base_url}/unknown")
                 self.assertEqual(ctx_g404.exception.code, 404)
 
-                # Unknown binary asset + known non-js/css asset (.html) content-type branches
+                # Unknown binary asset + .html asset + symlink escape + resolve OSError
                 custom_asset = root / "custom.unknownext"
                 custom_asset.write_bytes(b"abc")
                 html_asset = root / "snippet.html"
                 html_asset.write_text("<p>ok</p>", encoding="utf-8")
+                outside_asset = (
+                    pathlib.Path(tempfile.gettempdir()) / "stepcovnet_asset_escape.txt"
+                )
+                outside_asset.write_text("nope", encoding="utf-8")
+                escape_link = root / "escape.txt"
+                escape_link.symlink_to(outside_asset)
                 h_custom = live_dashboard.make_handler(store, assets_dir=root)
                 s2 = http_server.ThreadingHTTPServer(("127.0.0.1", 0), h_custom)
                 t2 = threading.Thread(target=s2.serve_forever, daemon=True)
@@ -425,10 +435,29 @@ class LiveDashboardServerTest(unittest.TestCase):
                     ) as resp:
                         self.assertEqual(resp.status, 200)
                         self.assertIn("text/html", resp.headers["Content-Type"])
+                    with self.assertRaises(urllib_error.HTTPError) as ctx_esc:
+                        urllib_request.urlopen(
+                            f"http://127.0.0.1:{s2.server_address[1]}/assets/escape.txt"
+                        )
+                    self.assertEqual(ctx_esc.exception.code, 403)
+                    with (
+                        mock.patch.object(
+                            pathlib.Path,
+                            "resolve",
+                            side_effect=OSError("bad path"),
+                            autospec=True,
+                        ),
+                        self.assertRaises(urllib_error.HTTPError) as ctx_os,
+                    ):
+                        urllib_request.urlopen(
+                            f"http://127.0.0.1:{s2.server_address[1]}/assets/snippet.html"
+                        )
+                    self.assertEqual(ctx_os.exception.code, 403)
                 finally:
                     s2.shutdown()
                     s2.server_close()
                     t2.join(timeout=2.0)
+                    outside_asset.unlink(missing_ok=True)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -450,11 +479,47 @@ class LiveDashboardServerTest(unittest.TestCase):
                     enable_colab_probe=True,
                     start_threads=True,
                 )
-                # Exercise _local_loop body deterministically via one False then True wait
+                # Exercise _local_loop body (ok + exception survival) and _colab_loop exception survival
                 with mock.patch.object(
                     store2._stop_event, "wait", side_effect=[False, True], autospec=True
                 ):
                     store2._local_loop()
+                with (
+                    mock.patch.object(
+                        store2._stop_event,
+                        "wait",
+                        side_effect=[False, True],
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        store2,
+                        "refresh_local_once",
+                        side_effect=RuntimeError("boom local"),
+                        autospec=True,
+                    ),
+                ):
+                    store2._local_loop()
+                with (
+                    mock.patch.object(
+                        store2._stop_event,
+                        "is_set",
+                        side_effect=[False, True],
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        store2,
+                        "refresh_colab_once",
+                        side_effect=RuntimeError("boom colab"),
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        store2._probe_event,
+                        "wait",
+                        return_value=True,
+                        autospec=True,
+                    ),
+                ):
+                    store2._colab_loop()
                 store2.trigger_probe()
                 store2.stop()
                 for th in store2._threads:

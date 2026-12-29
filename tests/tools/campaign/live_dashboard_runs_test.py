@@ -117,6 +117,39 @@ class LiveDashboardRunsTest(unittest.TestCase):
         self.assertEqual(s1["best_slot_f1"], 0.861)
         self.assertAlmostEqual(s1["eta_min"], round(4 * 40.0 / 60.0, 1))
 
+        # Oscillating Stage-1 curve (rises/tail_steps == 0.7, max_consec_rise == 2): MUST NOT flag.
+        osc = ldr.analyze_overtrain(
+            [
+                {"ep": i + 1, "total": 12, "val_loss": v}
+                for i, v in enumerate(
+                    [
+                        0.14,
+                        0.12,
+                        0.13,
+                        0.135,
+                        0.131,
+                        0.138,
+                        0.142,
+                        0.139,
+                        0.145,
+                        0.149,
+                        0.146,
+                        0.152,
+                    ]
+                )
+            ]
+        )
+        self.assertFalse(osc["flag"])
+
+        # Short strictly-rising 4-step tail (>35% waste, rises == tail_steps): flags even before 5 consec.
+        short_strict = ldr.analyze_overtrain(
+            [
+                {"ep": i + 1, "total": 8, "val_loss": v}
+                for i, v in enumerate([0.45, 0.42, 0.40, 0.38, 0.39, 0.40, 0.41, 0.42])
+            ]
+        )
+        self.assertTrue(short_strict["flag"])
+
         # Exempt when primary metric (slot_f1_max / ema_acc) keeps peaking in the tail
         prim_peak = ldr.analyze_overtrain(
             [

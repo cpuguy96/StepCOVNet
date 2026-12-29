@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import time
 from typing import Any
+
+_OOD_SEGMENT_RE = re.compile(r"(?:^|[/\\_-])ood(?:$|[/\\_-])")
 
 _IGNORED_AGG_KEYS: frozenset[str] = frozenset(
     {
@@ -47,6 +50,14 @@ _SONG_DRIVER_KEYS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _safe_mtime(path: pathlib.Path) -> float:
+    """Return file mtime in seconds, or ``0.0`` if the file vanished."""
+    try:
+        return float(path.stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
 def is_blind_ood_name(name: str) -> bool:
     """Return True if a report path/name belongs to a Blind OOD evaluation suite.
 
@@ -57,9 +68,8 @@ def is_blind_ood_name(name: str) -> bool:
         True when the identifier marks a blind OOD suite.
     """
     low = name.lower()
-    return (
-        low.startswith("ood_")
-        or "_ood" in low
+    return bool(
+        _OOD_SEGMENT_RE.search(low)
         or "blind" in low
         or "sweet_arrows" in low
         or "sweet3" in low
@@ -233,14 +243,14 @@ def load_e2e_report_file(
         if parent_name not in ("_tmp", "e2e")
         else path.stem
     )
-    is_ood = is_blind_ood_name(rel)
-    suite = infer_suite_name(label)
+    is_ood = is_blind_ood_name(rel) or is_blind_ood_name(label)
+    suite = "ood" if is_ood else infer_suite_name(label)
     if is_ood:
         kind = "ood"
     elif "baseline" in label.lower():
         kind = "baseline"
 
-    stat = path.stat()
+    mtime_ts = _safe_mtime(path)
     rec: dict[str, Any] = {
         "id": rel,
         "kind": kind,
@@ -250,8 +260,8 @@ def load_e2e_report_file(
         "run_name": str(raw.get("run_name") or path.stem),
         "path": rel,
         "started_utc": str(raw.get("started_utc") or ""),
-        "mtime": time.strftime("%H:%M:%S", time.localtime(stat.st_mtime)),
-        "mtime_ts": stat.st_mtime,
+        "mtime": time.strftime("%H:%M:%S", time.localtime(mtime_ts)),
+        "mtime_ts": mtime_ts,
         "n_songs": int(e2e.get("n_songs", raw.get("n_songs", 0)) or 0),
         "n_charts": int(e2e.get("n_charts", raw.get("n_charts", 0)) or 0),
         "e2e_score": float(e2e.get("e2e_score", 0.0)),
@@ -289,16 +299,12 @@ def load_e2e_reports(
     candidates: list[tuple[str, pathlib.Path]] = []
     tmp_dir = repo_root / "_tmp"
     if tmp_dir.is_dir():
-        for p in sorted(
-            tmp_dir.glob("e2e_*.json"), key=lambda x: x.stat().st_mtime, reverse=True
-        )[:16]:
+        for p in sorted(tmp_dir.glob("e2e_*.json"), key=_safe_mtime, reverse=True)[:16]:
             candidates.append(("candidate", p))
 
     e2e_root = repo_root / "experiments" / "e2e"
     if e2e_root.is_dir():
-        all_saved = sorted(
-            e2e_root.glob("*/*.json"), key=lambda x: x.stat().st_mtime, reverse=True
-        )
+        all_saved = sorted(e2e_root.glob("*/*.json"), key=_safe_mtime, reverse=True)
         baselines = [
             p
             for p in all_saved
@@ -326,10 +332,8 @@ def load_e2e_reports(
     ood_reports = [r for r in reports if r["is_ood"]]
 
     baselines_by_suite: dict[str, dict[str, Any]] = {}
-    for suite in ("allpad", "id_mg", "general"):
+    for suite in sorted({str(r["suite"]) for r in id_reports}):
         suite_rows = [r for r in id_reports if r["suite"] == suite]
-        if not suite_rows:
-            continue
         explicit = [r for r in suite_rows if r["kind"] == "baseline"]
         if explicit:
             explicit.sort(key=lambda r: float(r["mtime_ts"]), reverse=True)
@@ -344,7 +348,7 @@ def load_e2e_reports(
         key=lambda r: (str(r["started_utc"] or ""), float(r["mtime_ts"])),
     )
     for item in trajectory:
-        base = baselines_by_suite[item["suite"]]
+        base = baselines_by_suite.get(item["suite"], item)
         item["delta_bps"] = round((item["e2e_score"] - base["e2e_score"]) * 10000, 1)
         item["baseline_id"] = base["id"]
 
@@ -359,17 +363,20 @@ def load_e2e_reports(
 
 def _resolve_repo_json(repo_root: pathlib.Path, rel: str) -> pathlib.Path | None:
     """Resolve a repo-relative JSON path inside ``repo_root`` (allowing symlinked ``experiments/e2e``)."""
-    if not rel or ".." in rel or rel.startswith(("/", "\\")):
+    if not rel or ".." in rel or "\x00" in rel or rel.startswith(("/", "\\")):
         return None
     logical_p = repo_root / rel
-    cand_p = logical_p.resolve()
-    allowed_roots = [repo_root.resolve()]
-    e2e_dir = repo_root / "experiments" / "e2e"
-    if e2e_dir.exists():
-        allowed_roots.append(e2e_dir.resolve())
-    if not any(cand_p.is_relative_to(r) for r in allowed_roots):
+    try:
+        cand_p = logical_p.resolve()
+        allowed_roots = [repo_root.resolve()]
+        e2e_dir = repo_root / "experiments" / "e2e"
+        if e2e_dir.exists():
+            allowed_roots.append(e2e_dir.resolve())
+        if not any(cand_p.is_relative_to(r) for r in allowed_roots):
+            return None
+        return logical_p if cand_p.is_file() else None
+    except (ValueError, OSError):
         return None
-    return logical_p if cand_p.is_file() else None
 
 
 def compute_e2e_diff(
@@ -484,9 +491,9 @@ def load_meta_reports(
     out: list[dict[str, Any]] = []
     if not meta_dir.is_dir():
         return out
-    for path in sorted(
-        meta_dir.glob("*_oof.json"), key=lambda x: x.stat().st_mtime, reverse=True
-    )[:limit]:
+    for path in sorted(meta_dir.glob("*_oof.json"), key=_safe_mtime, reverse=True)[
+        :limit
+    ]:
         try:
             d = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
         except (OSError, json.JSONDecodeError):
@@ -497,12 +504,12 @@ def load_meta_reports(
         base_m: dict[str, Any] = raw_base_m if isinstance(raw_base_m, dict) else {}
         raw_oof_m = d.get("oof_metrics")
         oof_m: dict[str, Any] = raw_oof_m if isinstance(raw_oof_m, dict) else {}
-        stat = path.stat()
+        mtime_ts = _safe_mtime(path)
         out.append(
             {
                 "name": path.stem,
-                "mtime": time.strftime("%H:%M:%S", time.localtime(stat.st_mtime)),
-                "mtime_ts": stat.st_mtime,
+                "mtime": time.strftime("%H:%M:%S", time.localtime(mtime_ts)),
+                "mtime_ts": mtime_ts,
                 "best_epoch": d.get("best_epoch"),
                 "base_nll": base_m.get("nll"),
                 "oof_nll": oof_m.get("nll"),

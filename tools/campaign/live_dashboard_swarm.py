@@ -31,6 +31,14 @@ _META_CHATTER_TOKENS: tuple[str, ...] = (
 )
 
 
+def _safe_mtime(path: pathlib.Path) -> float:
+    """Return file mtime in seconds, or ``0.0`` if the file vanished."""
+    try:
+        return float(path.stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
 def _safe_read_json(path: pathlib.Path) -> Any:
     """Read and decode a JSON file, returning ``None`` on missing or invalid JSON.
 
@@ -83,7 +91,7 @@ def discover_swarm_dir(
     candidates: list[tuple[int, float, pathlib.Path]] = []
     for board in root.glob("*/.system_generated/swarm/board.jsonl"):
         sdir = board.parent
-        mtime = board.stat().st_mtime
+        mtime = _safe_mtime(board)
         match_score = 0
         members_raw = _safe_read_json(sdir / "members.json")
         if isinstance(members_raw, dict):

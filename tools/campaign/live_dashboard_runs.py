@@ -241,11 +241,7 @@ def analyze_overtrain(epochs: list[dict[str, Any]]) -> dict[str, Any]:
         and not prim_improved
         and (
             monotonic_tail
-            or (
-                tail_steps >= 4
-                and tail_waste_pct > 35.0
-                and (rises / tail_steps) >= 0.7
-            )
+            or (tail_steps >= 4 and tail_waste_pct > 35.0 and rises == tail_steps)
         )
     )
     label = (

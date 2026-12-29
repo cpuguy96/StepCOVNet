@@ -12,6 +12,7 @@ import argparse
 import json
 import mimetypes
 import pathlib
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -53,7 +54,7 @@ class TelemetryStore:
         start_threads: bool = True,
         brain_root: pathlib.Path | None = None,
     ) -> None:
-        self.repo_root = repo_root
+        self.repo_root = repo_root.resolve()
         self.deadline_iso = deadline_iso
         self.swarm_dir_arg = swarm_dir_arg
         self._brain_root = brain_root
@@ -133,14 +134,20 @@ class TelemetryStore:
     def _local_loop(self) -> None:
         """Background loop refreshing local telemetry until stopped."""
         while not self._stop_event.wait(self._local_interval):
-            self.refresh_local_once()
+            try:
+                self.refresh_local_once()
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write(f"[live_dashboard] local loop error: {exc}\n")
 
     def _colab_loop(self) -> None:
         """Background loop probing Colab sessions on schedule or manual trigger."""
         while not self._stop_event.is_set():
-            self.refresh_colab_once()
-            self._probe_event.wait(timeout=self._colab_interval)
             self._probe_event.clear()
+            try:
+                self.refresh_colab_once()
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write(f"[live_dashboard] colab loop error: {exc}\n")
+            self._probe_event.wait(timeout=self._colab_interval)
 
     def trigger_probe(self) -> None:
         """Wake the Colab poller thread to run an immediate non-blocking re-probe."""
@@ -246,13 +253,27 @@ def make_handler(
                 return
 
             if path.startswith("/assets/"):
-                rel = path[len("/assets/") :]
-                if not rel or "/" in rel or "\\" in rel or ".." in rel:
+                rel = urllib_parse.unquote(path[len("/assets/") :])
+                if not rel or "/" in rel or "\\" in rel or ".." in rel or "\x00" in rel:
                     self._send_bytes(
                         HTTPStatus.FORBIDDEN, b"Forbidden", "text/plain; charset=utf-8"
                     )
                     return
-                asset = assets_dir / rel
+                try:
+                    assets_root = assets_dir.resolve()
+                    asset = (assets_root / rel).resolve()
+                    if not asset.is_relative_to(assets_root):
+                        self._send_bytes(
+                            HTTPStatus.FORBIDDEN,
+                            b"Forbidden",
+                            "text/plain; charset=utf-8",
+                        )
+                        return
+                except (ValueError, OSError):
+                    self._send_bytes(
+                        HTTPStatus.FORBIDDEN, b"Forbidden", "text/plain; charset=utf-8"
+                    )
+                    return
                 if not asset.is_file():
                     self._send_bytes(
                         HTTPStatus.NOT_FOUND,
