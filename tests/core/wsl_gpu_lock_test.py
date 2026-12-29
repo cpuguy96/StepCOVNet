@@ -61,6 +61,7 @@ class WslGpuLockTest(unittest.TestCase):
         self.assertIsNone(wsl_gpu_lock.read_lock())
 
     def test_assert_available_passes_when_parent_holds_lock(self) -> None:
+        wsl_gpu_lock.assert_gpu_lock_available()
         wsl_gpu_lock.acquire_gpu_lock("dispatcher")
         try:
             with self.assertRaises(RuntimeError):
@@ -198,6 +199,11 @@ class WslGpuLockTest(unittest.TestCase):
 
         # Calling registered release when no lock is registered is a safe no-op.
         wsl_gpu_lock._release_registered_lock()
+
+
+def test_lock_path_resolves_under_repo_root() -> None:
+    resolved = wsl_gpu_lock.lock_path()
+    assert resolved.parts[-2:] == ("logs", "gpu_wsl.lock")
 
 
 if __name__ == "__main__":

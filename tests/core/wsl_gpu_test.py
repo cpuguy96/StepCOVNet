@@ -8,7 +8,7 @@ from unittest import mock
 
 import torch
 
-from stepcovnet.core import wsl_gpu
+from stepcovnet.core import wsl_gpu, wsl_gpu_lock
 
 
 class WslGpuTest(unittest.TestCase):
@@ -86,18 +86,20 @@ class WslGpuTest(unittest.TestCase):
 
     def test_assert_wsl_gpu_free_raises_when_training_script_running(self):
         with (
+            mock.patch.object(wsl_gpu_lock, "assert_gpu_lock_available", autospec=True),
             mock.patch.object(
                 wsl_gpu,
                 "list_wsl_training_pids",
                 return_value=[6973],
                 autospec=True,
             ),
-            self.assertRaises(RuntimeError),
+            self.assertRaisesRegex(RuntimeError, "WSL AR training already running"),
         ):
             wsl_gpu.assert_wsl_gpu_free_for_training()
 
     def test_assert_wsl_gpu_free_raises_when_busy(self):
         with (
+            mock.patch.object(wsl_gpu_lock, "assert_gpu_lock_available", autospec=True),
             mock.patch.object(
                 wsl_gpu,
                 "list_wsl_training_pids",
@@ -110,7 +112,7 @@ class WslGpuTest(unittest.TestCase):
                 return_value=[(17, "python", "620 MiB")],
                 autospec=True,
             ),
-            self.assertRaises(RuntimeError),
+            self.assertRaisesRegex(RuntimeError, r"python:17 \(620 MiB\)"),
         ):
             wsl_gpu.assert_wsl_gpu_free_for_training()
 
@@ -263,8 +265,6 @@ class WslGpuTest(unittest.TestCase):
             wsl_gpu.require_pytorch_gpu()
 
     def test_dispatch_queries_bootstrap_and_guards(self):
-        from stepcovnet.core import wsl_gpu_lock
-
         with (
             mock.patch.object(
                 wsl_gpu,
