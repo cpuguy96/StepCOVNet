@@ -8,7 +8,28 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
 
-__all__ = ["ItgptRmsNorm", "RmsNorm"]
+__all__ = ["ItgptRmsNorm", "RmsNorm", "unit_rms_norm"]
+
+
+def unit_rms_norm(inputs: torch.Tensor, epsilon: float = 1e-6) -> torch.Tensor:
+    """RMSNorm without affine scale, preserving exact zero/-0.0 rows and NaN.
+
+    Args:
+        inputs: Activation tensor ``(..., d_model)``.
+        epsilon: Stabilizer added inside the square root.
+
+    Returns:
+        Unit-scale normalized tensor with the same shape and dtype as ``inputs``.
+    """
+    in_dtype = inputs.dtype
+    x_fp32 = inputs.float()
+    # Calling `inputs.any()` before casting avoids allocating a full-size bool mask
+    # from `x_fp32` while keeping exact-zero/-0.0 rows at 0.0 and propagating NaN.
+    nonzero = inputs.any(dim=-1, keepdim=True)
+    inv_rms = torch.rsqrt(
+        torch.mean(x_fp32 * x_fp32, dim=-1, keepdim=True) + float(epsilon)
+    )
+    return torch.where(nonzero, x_fp32 * inv_rms, 0.0).to(in_dtype)
 
 
 class RmsNorm(nn.Module):
@@ -62,10 +83,10 @@ class RmsNorm(nn.Module):
                 self.epsilon,
             )
             return torch.where(nonzero, out, 0.0).to(in_dtype)
-        rms = torch.sqrt(
+        inv_rms = torch.rsqrt(
             torch.mean(x_fp32 * x_fp32, dim=-1, keepdim=True) + self.epsilon
         )
-        out = (x_fp32 / rms) * self.scale.float()
+        out = x_fp32 * inv_rms * self.scale.float()
         return torch.where(nonzero, out, 0.0).to(in_dtype)
 
 

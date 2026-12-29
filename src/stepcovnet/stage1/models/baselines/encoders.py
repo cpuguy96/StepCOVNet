@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
+from stepcovnet.nn import norms as nn_norms
 from stepcovnet.stage1 import constants
 from stepcovnet.stage1.models.baselines import transformer
 
@@ -139,6 +140,11 @@ class ItgptBeatMertEncoder(nn.Module):
         self.n_mert_layers = int(n_mert_layers)
         self.mert_time_mask_max_frames = int(mert_time_mask_max_frames)
         self.mert_channel_dropout = float(mert_channel_dropout)
+        if not 0.0 <= self.mert_channel_dropout < 1.0:
+            raise ValueError(
+                "mert_channel_dropout must be in [0, 1), got "
+                f"{self.mert_channel_dropout}"
+            )
         self.mert_time_mask_preserve_downbeat = bool(mert_time_mask_preserve_downbeat)
         self.secondary_feature_dim = int(secondary_feature_dim)
         self.tertiary_feature_dim = int(tertiary_feature_dim)
@@ -226,40 +232,6 @@ class ItgptBeatMertEncoder(nn.Module):
         time_keep = (pos < starts) | (pos >= (starts + widths))
         return time_keep.unsqueeze(-1).to(hidden.dtype)
 
-    def _sample_channel_mask(self, hidden: torch.Tensor) -> torch.Tensor | None:
-        """Sample channel-wise dropout keep mask ``(N, 1, C)``."""
-        if not self.training or self.mert_channel_dropout <= 0.0:
-            return None
-        keep_prob = 1.0 - self.mert_channel_dropout
-        return (
-            torch.rand(
-                (hidden.shape[0], 1, hidden.shape[2]),
-                device=hidden.device,
-                dtype=torch.float32,
-            )
-            < keep_prob
-        ).to(hidden.dtype) / keep_prob
-
-    def _apply_channel_dropout(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Apply channel-wise dropout across the SSL embedding axis."""
-        chan_mask = self._sample_channel_mask(hidden)
-        return hidden if chan_mask is None else hidden * chan_mask
-
-    def _apply_ssl_dropout(
-        self,
-        hidden: torch.Tensor,
-        time_keep: torch.Tensor | None,
-    ) -> torch.Tensor:
-        """Apply fused time-mask and channel dropout with one intermediate copy."""
-        chan_keep = self._sample_channel_mask(hidden)
-        if time_keep is not None and chan_keep is not None:
-            return hidden * (time_keep * chan_keep)
-        if time_keep is not None:
-            return hidden * time_keep
-        if chan_keep is not None:
-            return hidden * chan_keep
-        return hidden
-
     def _reduce_ssl_layers(self, hidden_4d: torch.Tensor) -> torch.Tensor:
         """Reduce ``(N, F, L, D)`` SSL layers via frame attention or static weights."""
         assert self.layer_logits is not None
@@ -290,17 +262,63 @@ class ItgptBeatMertEncoder(nn.Module):
             dim=-2,
         )
 
+    def _ssl_norm_drop_linear(
+        self,
+        x: torch.Tensor,
+        norm: transformer.ItgptRmsNorm,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        time_keep: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Apply zero-grounded unit RMSNorm, SSL dropout, and linear with folded scale.
+
+        Folding ``norm.scale * (1 / keep_prob)`` into the small ``(M, D)`` linear
+        weight eliminates per-element scale/div ops on ``(N, F, D)`` SSL tensors,
+        shrinks ``dL/dscale`` reduction by ``~N*F/M``, and moves ``time_keep`` onto
+        the linear output (preserving bias semantics) so Inductor does not fuse
+        ``arange``/``bitwise_or`` into the large RMSNorm reduction kernel.
+
+        Args:
+            x: Raw SSL stream tensor of shape ``(..., D)``.
+            norm: Per-stream ``ItgptRmsNorm`` providing ``scale`` and ``epsilon``.
+            weight: Linear projection weight of shape ``(M, D)``.
+            bias: Optional linear bias of shape ``(M,)``.
+            time_keep: Optional SpecAugment frame mask of shape ``(N, F, 1)``.
+
+        Returns:
+            Projected tensor of shape ``(..., M)`` in the linear output dtype.
+        """
+        x_hat = nn_norms.unit_rms_norm(x, norm.epsilon)
+        inv_keep = 1.0
+        if self.training and self.mert_channel_dropout > 0.0:
+            keep_prob = 1.0 - self.mert_channel_dropout
+            chan_keep = (
+                torch.rand(
+                    (x.shape[0], 1, x.shape[2]),
+                    device=x.device,
+                    dtype=torch.float32,
+                )
+                < keep_prob
+            ).to(x_hat.dtype)
+            x_hat = x_hat * chan_keep
+            inv_keep = 1.0 / keep_prob
+        # Fold norm.scale * inv_keep in fp32 and keep w_eff in weight.dtype so
+        # autocast chooses bf16/fp16 for the matmul and dL/dscale always reduces
+        # in fp32 (preventing fp16 GradScaler overflow and bf16 double-rounding).
+        scale_eff = norm.scale.float() * inv_keep
+        w_eff = (weight.float() * scale_eff).to(weight.dtype)
+        if time_keep is not None:
+            out = nn_func.linear(x_hat, w_eff, None)
+            out = out * time_keep.to(dtype=out.dtype)
+            return out if bias is None else out + bias.to(dtype=out.dtype)
+        return nn_func.linear(x_hat, w_eff, bias)
+
     def _fuse_dual_ssl(self, x_prim: torch.Tensor, x_sec: torch.Tensor) -> torch.Tensor:
         """Normalize, optionally mask, and gated-fuse primary and secondary SSL."""
         assert self.sec_norm is not None
         assert self.sec_proj0 is not None
         assert self.fusion_gate is not None
-        x_prim = self.norm(x_prim)
-        x_sec = self.sec_norm(x_sec)
-        if self.training:
-            time_keep = self._sample_time_mask(x_prim)
-            x_prim = self._apply_ssl_dropout(x_prim, time_keep)
-            x_sec = self._apply_ssl_dropout(x_sec, time_keep)
+        time_keep = self._sample_time_mask(x_prim) if self.training else None
         # Fuse proj0 + gate slice per stream to eliminate the full-size
         # torch.cat([x_prim, x_sec]) allocation (~805 MiB at B=4, T=1024, 48f fp16)
         # and halve HBM reads of both SSL tensors while preserving state_dict keys.
@@ -321,12 +339,12 @@ class ItgptBeatMertEncoder(nn.Module):
             if self.sec_proj0.bias is not None and self.fusion_gate.bias is not None
             else None
         )
-        p_proj, g_p = nn_func.linear(x_prim, w_p, b_p).split(
-            [self.d_model, self.d_model], dim=-1
-        )
-        s_proj, g_s = nn_func.linear(x_sec, w_s, b_s).split(
-            [self.d_model, self.d_model], dim=-1
-        )
+        p_proj, g_p = self._ssl_norm_drop_linear(
+            x_prim, self.norm, w_p, b_p, time_keep
+        ).split([self.d_model, self.d_model], dim=-1)
+        s_proj, g_s = self._ssl_norm_drop_linear(
+            x_sec, self.sec_norm, w_s, b_s, time_keep
+        ).split([self.d_model, self.d_model], dim=-1)
         gate = torch.sigmoid(g_p + g_s)
         fused = 2.0 * ((1.0 - gate) * p_proj + gate * s_proj)
         return self.drop(nn_func.gelu(fused))
@@ -340,14 +358,7 @@ class ItgptBeatMertEncoder(nn.Module):
         assert self.tert_norm is not None
         assert self.tert_proj0 is not None
         assert self.tri_fusion_gate is not None
-        x_prim = self.norm(x_prim)
-        x_sec = self.sec_norm(x_sec)
-        x_tert = self.tert_norm(x_tert)
-        if self.training:
-            time_keep = self._sample_time_mask(x_prim)
-            x_prim = self._apply_ssl_dropout(x_prim, time_keep)
-            x_sec = self._apply_ssl_dropout(x_sec, time_keep)
-            x_tert = self._apply_ssl_dropout(x_tert, time_keep)
+        time_keep = self._sample_time_mask(x_prim) if self.training else None
         # Fuse proj0 + gate slice per stream to eliminate the full-size
         # torch.cat([x_prim, x_sec, x_tert]) allocation (~1.2 GiB fp16 on Tri-SSL).
         d_p = self.primary_feature_dim
@@ -373,13 +384,15 @@ class ItgptBeatMertEncoder(nn.Module):
             if self.tert_proj0.bias is not None and gate_b is not None
             else None
         )
-        p_proj, g_p = nn_func.linear(x_prim, w_p, b_p).split(
-            [self.d_model, d_g], dim=-1
-        )
-        s_proj, g_s = nn_func.linear(x_sec, w_s, b_s).split([self.d_model, d_g], dim=-1)
-        t_proj, g_t = nn_func.linear(x_tert, w_t, b_t).split(
-            [self.d_model, d_g], dim=-1
-        )
+        p_proj, g_p = self._ssl_norm_drop_linear(
+            x_prim, self.norm, w_p, b_p, time_keep
+        ).split([self.d_model, d_g], dim=-1)
+        s_proj, g_s = self._ssl_norm_drop_linear(
+            x_sec, self.sec_norm, w_s, b_s, time_keep
+        ).split([self.d_model, d_g], dim=-1)
+        t_proj, g_t = self._ssl_norm_drop_linear(
+            x_tert, self.tert_norm, w_t, b_t, time_keep
+        ).split([self.d_model, d_g], dim=-1)
         gate_logits = g_p + g_s + g_t
         gates = torch.softmax(
             gate_logits.view(*x_prim.shape[:-1], 3, self.d_model), dim=-2
@@ -486,13 +499,15 @@ class ItgptBeatMertEncoder(nn.Module):
                 )
                 hidden = self._fuse_dual_ssl(x_prim, x_sec)
             else:
-                hidden = self.norm(hidden)
-                if self.training:
-                    time_keep = self._sample_time_mask(hidden)
-                    if time_keep is not None:
-                        hidden = hidden * time_keep
-                    hidden = self._apply_channel_dropout(hidden)
-                hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
+                time_keep = self._sample_time_mask(hidden) if self.training else None
+                hidden = self._ssl_norm_drop_linear(
+                    hidden,
+                    self.norm,
+                    self.proj0.weight,
+                    self.proj0.bias,
+                    time_keep,
+                )
+                hidden = self.drop(nn_func.gelu(hidden))
         hidden = nn_func.gelu(self.conv(hidden.transpose(1, 2))).transpose(1, 2)
         return self.proj1(hidden)
 

@@ -651,20 +651,6 @@ class ItgptModelsTest(unittest.TestCase):
             out_chunked = mert_enc(_FakeCudaTag(torch.zeros(260, 4, 8)))
         self.assertEqual(tuple(out_chunked.shape), (260, 4, 16))
 
-        # Cover _apply_ssl_dropout single-mask branches (time-only and channel-only).
-        mert_enc_ch = encoders.ItgptBeatMertEncoder(
-            feature_dim=8, d_model=16, mert_channel_dropout=0.5
-        ).train()
-        h = torch.ones(2, 4, 8)
-        tk = torch.ones(2, 4, 1)
-        tk[:, 0, :] = 0.0
-        self.assertEqual(
-            float(mert_enc._apply_ssl_dropout(h, tk)[:, 0, :].abs().max()), 0.0
-        )
-        self.assertEqual(
-            tuple(mert_enc_ch._apply_ssl_dropout(h, None).shape), (2, 4, 8)
-        )
-
 
 if __name__ == "__main__":
     unittest.main()
