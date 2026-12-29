@@ -4,26 +4,30 @@ from __future__ import annotations
 
 import collections
 import dataclasses
-import hashlib
 import json
+import logging
 import pathlib
-import re
 from collections.abc import Sequence
 
 import librosa
 import numpy as np
 import soundfile as sf
 
-from stepcovnet.dataset_prep import (
-    constants as prep_constants,
-)
-from stepcovnet.dataset_prep import (
-    feature_extract,
-    models,
-    training_index,
-)
+from stepcovnet.dataset_prep import constants as prep_constants
+from stepcovnet.dataset_prep import feature_extract, models, training_index
+from stepcovnet.slot48 import pack_audit_keys, pack_ergonomics, spectral48
 from stepcovnet.slot48 import slots as slot48_slots
-from stepcovnet.slot48 import spectral48
+
+# Public key/dedup/shift API re-exported from pack_audit_keys.
+ITG2_SHIFT_SEC = pack_audit_keys.ITG2_SHIFT_SEC
+apply_itg2_to_null_shift_pack = pack_audit_keys.apply_itg2_to_null_shift_pack
+collect_protected_song_keys = pack_audit_keys.collect_protected_song_keys
+compute_file_sha256 = pack_audit_keys.compute_file_sha256
+matches_title_keys = pack_audit_keys.matches_title_keys
+normalize_title_key = pack_audit_keys.normalize_title_key
+_LOGGER = logging.getLogger(__name__)
+_iter_protected_chart_paths = pack_audit_keys.iter_protected_chart_paths
+_file_sha256 = pack_audit_keys.compute_file_sha256
 
 __all__ = [
     "ITG2_SHIFT_SEC",
@@ -33,12 +37,11 @@ __all__ = [
     "audit_audio_bandwidth",
     "audit_prepared_corpus_packs",
     "collect_protected_song_keys",
+    "compute_file_sha256",
     "estimate_song_flux_peak_ms",
+    "matches_title_keys",
     "normalize_title_key",
 ]
-
-ITG2_SHIFT_SEC: float = 0.009
-_TITLE_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,13 +54,17 @@ class SongAuditResult:
         title: Song display title.
         artist: Song artist.
         source_sr: Audio file sample rate in Hz (``0`` if unreadable).
-        hf_ratio_db: ``14-16 kHz`` vs ``1-4 kHz`` median power ratio in dB.
+        hf_ratio_db: ``14-16 kHz`` vs ``1-4 kHz`` 75th-percentile power ratio in dB.
         flux_peak_ms: Physical onset-flux peak residual vs beat grid in ms
             (positive = audio peak occurs after GT beat, e.g. ``+9 ms`` for ITG2).
-        n_charts: Number of exported ``dance-single`` charts.
-        min_meter: Minimum chart meter.
-        max_meter: Maximum chart meter.
+        n_charts: Number of valid standard ``dance-single`` charts (excl. ``edit``).
+        min_meter: Minimum standard chart meter.
+        max_meter: Maximum standard chart meter.
         rejected_reasons: Tuple of rejection reason codes (empty when clean).
+        max_hand_press_rate: Max ``>= 3``-panel press fraction across charts.
+        max_fast_jack_100ms_rate: Max ``< 100 ms`` overlapping-panel jack fraction.
+        max_dump_sub80ms_rate: Max ``< 80 ms`` inter-step dumpstream fraction.
+        diversity: Optional song-level choreography/tempo diversity summary.
     """
 
     bundle: str
@@ -71,6 +78,10 @@ class SongAuditResult:
     min_meter: int
     max_meter: int
     rejected_reasons: tuple[str, ...]
+    max_hand_press_rate: float = 0.0
+    max_fast_jack_100ms_rate: float = 0.0
+    max_dump_sub80ms_rate: float = 0.0
+    diversity: pack_ergonomics.SongDiversityMetrics | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,7 +91,7 @@ class PackSyncStats:
     Attributes:
         bundle: Normalized pack bundle name.
         n_songs_total: Total songs inspected in this pack.
-        n_songs_kept: Songs passing all gates (bandwidth, pad, dedup).
+        n_songs_kept: Songs passing all gates (bandwidth, pad, sync, dedup).
         n_songs_rejected: Songs failing one or more gates.
         median_flux_peak_ms: Pack median physical onset-flux peak in ms.
         iqr_flux_peak_ms: Pack interquartile range of flux peak in ms.
@@ -99,99 +110,6 @@ class PackSyncStats:
     shifted_to_null: bool
 
 
-def normalize_title_key(title: str, artist: str = "") -> tuple[str, str]:
-    """Return canonical lowercase alphanumeric ``(title_slug, artist_title_slug)``."""
-    t_slug = _TITLE_SLUG_RE.sub("", str(title or "").lower())
-    a_slug = _TITLE_SLUG_RE.sub("", str(artist or "").lower())
-    return t_slug, f"{a_slug}::{t_slug}"
-
-
-def _file_sha256(path: pathlib.Path) -> str:
-    """Return fast size + head/tail 64 KiB SHA-256 fingerprint of ``path``."""
-    chunk_bytes = 65536
-    size = path.stat().st_size
-    h = hashlib.sha256()
-    h.update(str(size).encode("ascii"))
-    with path.open("rb") as fh:
-        if size <= 2 * chunk_bytes:
-            h.update(fh.read())
-        else:
-            h.update(fh.read(chunk_bytes))
-            fh.seek(size - chunk_bytes)
-            h.update(fh.read(chunk_bytes))
-    return h.hexdigest()
-
-
-def _iter_protected_chart_paths(ref_path: pathlib.Path) -> list[pathlib.Path]:
-    """Return deduplicated chart JSON paths under ``ref_path``, preferring manifests."""
-    idx_path = ref_path if ref_path.is_file() else ref_path / "training_index.json"
-    if idx_path.is_file():
-        try:
-            idx_obj = training_index.load_training_index(idx_path)
-            out_root = training_index.resolve_output_dir(idx_obj, idx_path)
-            unique_rels = dict.fromkeys(
-                e.chart_relpath for e in idx_obj.entries if e.chart_relpath
-            )
-            paths = [out_root / pathlib.Path(rel) for rel in unique_rels]
-            if paths:
-                return paths
-        except (OSError, ValueError, json.JSONDecodeError):
-            pass
-    scan_root = ref_path.parent if ref_path.is_file() else ref_path
-    return sorted(scan_root.rglob("*.chart.json"))
-
-
-def collect_protected_song_keys(
-    reference_roots: Sequence[str | pathlib.Path],
-) -> tuple[set[str], set[str], set[str]]:
-    """Collect ``(normalized_ids, title_slugs, audio_sha256s)`` from reference corpora.
-
-    Uses ``training_index.json`` when available (avoiding full directory walks
-    over large feature caches) and falls back to ``*.chart.json`` discovery so
-    new packs cannot leak songs already present in ``AllPAD``, ``OOD Cute``,
-    ``OOD Sweet3``, or ``pad_expansion``.
-
-    Args:
-        reference_roots: Directories or manifest paths of protected corpora.
-
-    Returns:
-        Tuple ``(protected_ids, protected_titles, protected_sha256s)``.
-    """
-    ids: set[str] = set()
-    titles: set[str] = set()
-    hashes: set[str] = set()
-    for ref in reference_roots:
-        p = pathlib.Path(ref)
-        if not p.exists():
-            continue
-        for chart_path in _iter_protected_chart_paths(p):
-            try:
-                raw = json.loads(chart_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, json.JSONDecodeError):
-                continue
-            if not isinstance(raw, dict):
-                continue
-            nid = str(raw.get("normalized_id", "") or "").strip().lower()
-            if nid:
-                ids.add(nid)
-            meta = raw.get("metadata", {})
-            if isinstance(meta, dict):
-                t_slug, at_slug = normalize_title_key(
-                    str(meta.get("title", "") or ""),
-                    str(meta.get("artist", "") or ""),
-                )
-                if len(t_slug) >= 4:
-                    titles.add(t_slug)
-                if len(t_slug) >= 2 and len(at_slug) >= 6:
-                    titles.add(at_slug)
-            audio_name = str(raw.get("audio_filename", "") or "")
-            if audio_name:
-                audio_p = chart_path.parent / pathlib.Path(audio_name).name
-                if audio_p.is_file():
-                    hashes.add(_file_sha256(audio_p))
-    return ids, titles, hashes
-
-
 def audit_audio_bandwidth(
     audio_path: pathlib.Path,
     *,
@@ -199,16 +117,13 @@ def audit_audio_bandwidth(
     min_hf_ratio_db: float = -48.0,
     probe_duration_sec: float = 20.0,
 ) -> tuple[int, float, bool]:
-    """Measure source sample rate and ``14-16 kHz`` vs ``1-4 kHz`` energy ratio.
-
-    Rejects low-sample-rate files (``< 44.1 kHz``) and heavily low-passed MP3s
-    whose encoder cuts off above ``12-14 kHz``.
+    """Measure source sample rate and ``14-16 kHz`` vs ``1-4 kHz`` 75th-pct ratio.
 
     Args:
         audio_path: Path to audio file.
         min_sr: Minimum acceptable source sample rate in Hz (default ``44100``).
-        min_hf_ratio_db: Minimum acceptable ``14-16 kHz`` vs ``1-4 kHz`` median
-            band power ratio in dB (default ``-48.0``).
+        min_hf_ratio_db: Minimum acceptable ``14-16 kHz`` vs ``1-4 kHz`` 75th-
+            percentile band power ratio in dB (default ``-48.0``).
         probe_duration_sec: Window length sampled from the middle of the track.
 
     Returns:
@@ -267,9 +182,6 @@ def estimate_song_flux_peak_ms(
 ) -> float | None:
     """Estimate physical onset-flux peak offset relative to GT beat grid in ms.
 
-    Positive values mean physical audio transients arrive *after* GT beats
-    (e.g., ``+7..+12 ms`` for ITG2 ``-9 ms`` packs vs ``-1..+3 ms`` for Null).
-
     Args:
         audio_path: Song audio file path.
         pack: Parsed song pack with timing segments.
@@ -278,13 +190,22 @@ def estimate_song_flux_peak_ms(
     Returns:
         Estimated peak offset in milliseconds, or ``None`` if timing is unusable.
     """
-    segments = models.resolve_timing_segments(pack.metadata)
+    ref_chart = next(
+        (
+            c
+            for c in pack.charts
+            if c.times_sec
+            and str(c.summary.difficulty or "").strip().lower()
+            in pack_ergonomics.STANDARD_DIFFICULTIES
+        ),
+        None,
+    ) or next((c for c in pack.charts if c.times_sec), None)
+    segments = models.resolve_timing_segments(pack.metadata, ref_chart)
     if not segments or any(float(s.bpm) <= 0.0 for s in segments):
         return None
-    max_time = 0.0
-    for ch in pack.charts:
-        if ch.times_sec:
-            max_time = max(max_time, float(ch.times_sec[-1]))
+    max_time = max(
+        (float(ch.times_sec[-1]) for ch in pack.charts if ch.times_sec), default=0.0
+    )
     if max_time <= 2.0:
         return None
     n_beats = int(
@@ -304,16 +225,18 @@ def estimate_song_flux_peak_ms(
     )
     if feats.shape[0] < 16:
         return None
-    # Sum sharp positive spectral-flux channels (8..15).
     flux = np.sum(feats[:, 8:16], axis=1).astype(np.float64)
-    hop_ms = 1000.0 * 64.0 / float(spectral48.SPECTRAL48_SR)
+    hop_sec = 64.0 / float(spectral48.SPECTRAL48_SR)
+    hop_ms = 1000.0 * hop_sec
     radius = max(1, int(round(float(max_window_ms) / hop_ms)))
+    offsets_sec = np.arange(-radius, radius + 1, dtype=np.float64) * hop_sec
+    t_min = float(f_times[0]) + radius * hop_sec
+    t_max = float(f_times[-1]) - radius * hop_sec
     acc = np.zeros((2 * radius + 1,), dtype=np.float64)
     count = 0
     for bt in beat_times:
-        c_idx = int(np.searchsorted(f_times, bt))
-        if radius <= c_idx < flux.size - radius:
-            acc += flux[c_idx - radius : c_idx + radius + 1]
+        if t_min <= float(bt) <= t_max:
+            acc += np.interp(float(bt) + offsets_sec, f_times, flux)
             count += 1
     if count < 8 or float(np.max(acc)) <= 1e-8:
         return None
@@ -321,74 +244,58 @@ def estimate_song_flux_peak_ms(
     frac = 0.0
     if 0 < peak_i < acc.size - 1:
         y0, y1, y2 = float(acc[peak_i - 1]), float(acc[peak_i]), float(acc[peak_i + 1])
-        denom = y0 - 2.0 * y1 + y2
-        if abs(denom) > 1e-12:
-            frac = float(np.clip(0.5 * (y0 - y2) / denom, -0.5, 0.5))
+        denom = min(y0 - 2.0 * y1 + y2, -1e-12)
+        frac = float(np.clip(0.5 * (y0 - y2) / denom, -0.5, 0.5))
     return float((peak_i - radius + frac) * hop_ms)
-
-
-def apply_itg2_to_null_shift_pack(
-    chart_json_path: pathlib.Path,
-    *,
-    shift_sec: float = ITG2_SHIFT_SEC,
-) -> None:
-    """Shift a prepared ``*.chart.json`` from ITG2 (-9 ms) to Null (0 ms) in place.
-
-    Follows the exact verified conversion from ``EXP-20261209-05``:
-    ``metadata.offset_sec -= shift_sec``, ``timing_segments[*].start_time_sec += shift_sec``,
-    and ``charts[*].times_sec += shift_sec``.
-
-    Args:
-        chart_json_path: Path to prepared ``*.chart.json``.
-        shift_sec: Positive shift in seconds (default ``0.009``).
-    """
-    pack = feature_extract.load_parsed_chart_json(chart_json_path)
-    delta = float(shift_sec)
-    pack.metadata.offset_sec = float(pack.metadata.offset_sec) - delta
-    for seg in pack.metadata.timing_segments:
-        seg.start_time_sec = float(seg.start_time_sec) + delta
-    for ch in pack.charts:
-        for c_seg in ch.timing_segments:
-            c_seg.start_time_sec = float(c_seg.start_time_sec) + delta
-        ch.times_sec = [float(t) + delta for t in ch.times_sec]
-    # Validate round-trip before overwriting.
-    payload = pack.as_dict()
-    models.ParsedSongPack.from_dict(payload)
-    tmp_path = chart_json_path.with_suffix(".chart.json.tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp_path.replace(chart_json_path)
 
 
 def audit_prepared_corpus_packs(
     data_root: str | pathlib.Path,
     *,
     protected_roots: Sequence[str | pathlib.Path] = (),
+    strict_protected_roots: bool = True,
+    exclude_normalized_ids: Sequence[str] = (),
     min_sr: int = 44100,
     min_hf_ratio_db: float = -48.0,
     max_single_meter_only: int = 16,
+    enforce_pad_ergonomics: bool = True,
+    max_hand_rate: float = pack_ergonomics.DEFAULT_MAX_HAND_RATE,
+    max_fast_jack_100ms_rate: float = pack_ergonomics.DEFAULT_MAX_FAST_JACK_100MS_RATE,
+    max_dump_sub80ms_rate: float = pack_ergonomics.DEFAULT_MAX_DUMP_SUB80MS_RATE,
+    max_song_sync_outlier_ms: float | None = 15.0,
+    max_single_diff_share: float | None = None,
     apply_sync_shift: bool = False,
     output_clean_index: pathlib.Path | None = None,
 ) -> tuple[list[PackSyncStats], list[SongAuditResult]]:
-    """Run all 4 quality gates on a preprocessed multi-genre corpus root.
+    """Run quality, pad-ergonomics, bandwidth, sync, and dedup gates in 4 phases.
 
-    Gates enforced:
-        1. Pad-only ``dance-single`` charts (rejects empty charts or extreme
-           stamina/keyboard-only single-chart meters ``> max_single_meter_only``).
-        2. Full-bandwidth audio (``>= 44.1 kHz`` and ``14-16 kHz`` energy above
-           ``min_hf_ratio_db``).
-        3. Zero-leakage dedup against ``protected_roots`` AND internal dedup.
-        4. Per-pack Null (``0 ms``) vs ITG2 (``-9 ms``) sync audit, optionally
-           applying ``+0.009 s`` conversion to ITG2 packs and rejecting packs
-           with misaligned/drifting sync (``|median| > 15 ms`` or ``IQR > 15 ms``).
+    Phase 1 checks files, permanent holdouts / protected overlaps, pad ergonomics,
+    and audio bandwidth, measuring flux offsets strictly on clean Phase-1 songs
+    so rejected tracks never pollute pack sync statistics. Phase 2 classifies
+    pack sync and drops drifting bundles and per-song sync outliers before
+    Phase 3 performs internal dedup and optional single-diff capping (so bad
+    packs never poison clean copies in later packs). Phase 4 applies ``+9 ms``
+    ITG2 shifts exclusively to final surviving songs.
 
     Args:
         data_root: Prepared corpus root containing ``training_index.json``.
         protected_roots: Protected corpora checked for zero song leakage.
+        strict_protected_roots: When True, fail loud if any protected root is
+            missing or unreadable.
+        exclude_normalized_ids: Extra song slugs excluded alongside permanent
+            holdouts.
         min_sr: Minimum audio sample rate in Hz.
         min_hf_ratio_db: Minimum ``14-16 kHz`` vs ``1-4 kHz`` ratio in dB.
-        max_single_meter_only: Reject single-chart songs above this meter.
-        apply_sync_shift: When True, shift ITG2 ``-9 ms`` packs to Null in place.
-        output_clean_index: Optional path to write filtered ``training_index_clean.json``.
+        max_single_meter_only: Reject single-difficulty songs above this meter.
+        enforce_pad_ergonomics: When True, enforce keyboard hands/jacks/dumps.
+        max_hand_rate: Maximum ``>= 3``-panel simultaneous press fraction.
+        max_fast_jack_100ms_rate: Maximum ``< 100 ms`` overlapping-panel jack rate.
+        max_dump_sub80ms_rate: Maximum ``< 80 ms`` inter-step dump fraction.
+        max_song_sync_outlier_ms: Reject kept songs deviating from pack median
+            by more than this ms (``None``/``<= 0`` disables).
+        max_single_diff_share: Optional cap in ``[0, 1)`` on single-diff share.
+        apply_sync_shift: When True, shift surviving ITG2 songs to Null in place.
+        output_clean_index: Optional path to write ``training_index_clean.json``.
 
     Returns:
         Tuple ``(pack_stats, song_results)``.
@@ -397,67 +304,93 @@ def audit_prepared_corpus_packs(
     idx_path, _ = training_index.locate_training_index(str(root_p))
     if idx_path is None:
         raise ValueError(f"training_index.json not found under {root_p}")
-    idx_obj = training_index.load_training_index(idx_path)
+    idx_obj = training_index.load_training_index(idx_path, include_holdouts=True)
     out_root = training_index.resolve_output_dir(idx_obj, idx_path)
 
-    prot_ids, prot_titles, prot_hashes = collect_protected_song_keys(protected_roots)
-    seen_ids: set[str] = set()
-    seen_titles: set[str] = set()
-    seen_hashes: set[str] = set()
+    prot_ids, prot_titles, prot_hashes = collect_protected_song_keys(
+        protected_roots, strict=strict_protected_roots
+    )
+    prot_ids.update(
+        str(s).strip().lower()
+        for s in (
+            *prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS,
+            *exclude_normalized_ids,
+        )
+        if str(s).strip()
+    )
 
     entries_by_song: dict[str, list[training_index.TrainingIndexEntry]] = (
         collections.defaultdict(list)
     )
     for entry in idx_obj.entries:
-        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        entries_by_song[key].append(entry)
+        entries_by_song[
+            training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+        ].append(entry)
 
-    song_results: list[SongAuditResult] = []
+    results_by_key: dict[str, SongAuditResult] = {}
     flux_by_bundle: dict[str, list[float]] = collections.defaultdict(list)
-    chart_paths_by_bundle: dict[str, list[pathlib.Path]] = collections.defaultdict(list)
+    chart_path_by_key: dict[str, pathlib.Path] = {}
+    audio_sha_by_key: dict[str, str] = {}
     kept_song_keys: set[str] = set()
 
+    # Phase 1: static file, protected-overlap, pad-ergonomics, and bandwidth gates.
     for key, s_entries in sorted(entries_by_song.items()):
         first = s_entries[0]
         bundle = first.normalized_bundle
         nid = first.normalized_id
-        chart_path = models.chart_json_path(out_root, bundle, nid)
+        chart_path = (
+            out_root / pathlib.Path(first.chart_relpath)
+            if first.chart_relpath
+            else models.chart_json_path(out_root, bundle, nid)
+        )
         audio_path = out_root / first.audio_relpath
         reasons: list[str] = []
 
         if not chart_path.is_file() or not audio_path.is_file():
-            reasons.append("missing_files")
-            song_results.append(
-                SongAuditResult(
-                    bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, tuple(reasons)
-                )
+            results_by_key[key] = SongAuditResult(
+                bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, ("missing_files",)
             )
             continue
 
-        pack = feature_extract.load_parsed_chart_json(chart_path)
+        try:
+            pack = feature_extract.load_parsed_chart_json(chart_path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            results_by_key[key] = SongAuditResult(
+                bundle, nid, nid, "", 0, -120.0, None, 0, 0, 0, ("corrupt_chart_json",)
+            )
+            continue
         title = pack.metadata.title
         artist = pack.metadata.artist
-        t_slug, at_slug = normalize_title_key(title, artist)
-        audio_sha = _file_sha256(audio_path)
+        audio_sha = compute_file_sha256(audio_path)
 
         if (
             nid.lower() in prot_ids
-            or (len(t_slug) >= 4 and t_slug in prot_titles)
-            or (len(t_slug) >= 2 and len(at_slug) >= 6 and at_slug in prot_titles)
+            or matches_title_keys(title, artist, prot_titles)
             or audio_sha in prot_hashes
         ):
             reasons.append("protected_overlap")
-        elif (
-            nid.lower() in seen_ids
-            or (len(t_slug) >= 4 and t_slug in seen_titles)
-            or (audio_sha in seen_hashes)
-        ):
-            reasons.append("internal_duplicate")
 
-        meters = [int(c.summary.meter) for c in pack.charts if c.summary.num_steps > 0]
-        if not meters:
+        _, pad_reasons, div = pack_ergonomics.evaluate_pad_legality(
+            pack,
+            max_hand_rate=max_hand_rate,
+            max_fast_jack_100ms_rate=max_fast_jack_100ms_rate,
+            max_dump_sub80ms_rate=max_dump_sub80ms_rate,
+            max_single_meter_only=max_single_meter_only,
+        )
+        std_meters = [
+            int(c.summary.meter)
+            for c in pack.charts
+            if c.summary.num_steps > 0
+            and len(c.arrow_rows) > 0
+            and len(c.times_sec) > 0
+            and str(c.summary.difficulty or "").strip().lower()
+            in pack_ergonomics.STANDARD_DIFFICULTIES
+        ]
+        if enforce_pad_ergonomics:
+            reasons.extend(pad_reasons)
+        elif not std_meters:
             reasons.append("no_valid_charts")
-        elif len(meters) == 1 and meters[0] > int(max_single_meter_only):
+        elif len(std_meters) == 1 and std_meters[0] > int(max_single_meter_only):
             reasons.append("extreme_single_meter")
 
         src_sr, hf_db, bw_ok = audit_audio_bandwidth(
@@ -466,72 +399,139 @@ def audit_prepared_corpus_packs(
         if not bw_ok:
             reasons.append("low_bandwidth_audio")
 
-        flux_ms = estimate_song_flux_peak_ms(audio_path, pack)
-        if flux_ms is not None:
-            flux_by_bundle[bundle].append(flux_ms)
-
+        flux_ms: float | None = None
         if not reasons:
-            seen_ids.add(nid.lower())
-            if len(t_slug) >= 4:
-                seen_titles.add(t_slug)
-            seen_hashes.add(audio_sha)
+            flux_ms = estimate_song_flux_peak_ms(audio_path, pack)
+            if flux_ms is not None:
+                flux_by_bundle[bundle].append(flux_ms)
             kept_song_keys.add(key)
-            chart_paths_by_bundle[bundle].append(chart_path)
+            chart_path_by_key[key] = chart_path
+            audio_sha_by_key[key] = audio_sha
 
-        song_results.append(
-            SongAuditResult(
-                bundle=bundle,
-                song_id=nid,
-                title=title,
-                artist=artist,
-                source_sr=src_sr,
-                hf_ratio_db=hf_db,
-                flux_peak_ms=flux_ms,
-                n_charts=len(meters),
-                min_meter=min(meters) if meters else 0,
-                max_meter=max(meters) if meters else 0,
-                rejected_reasons=tuple(reasons),
-            )
+        results_by_key[key] = SongAuditResult(
+            bundle=bundle,
+            song_id=nid,
+            title=title,
+            artist=artist,
+            source_sr=src_sr,
+            hf_ratio_db=hf_db,
+            flux_peak_ms=flux_ms,
+            n_charts=div.n_standard_diffs,
+            min_meter=min(std_meters) if std_meters else 0,
+            max_meter=max(std_meters) if std_meters else 0,
+            rejected_reasons=tuple(reasons),
+            max_hand_press_rate=div.max_hand_press_rate,
+            max_fast_jack_100ms_rate=div.max_fast_jack_100ms_rate,
+            max_dump_sub80ms_rate=div.max_dump_sub80ms_rate,
+            diversity=div,
         )
 
-    by_bundle: dict[str, list[SongAuditResult]] = collections.defaultdict(list)
-    for res in song_results:
-        by_bundle[res.bundle].append(res)
+    keys_by_bundle: dict[str, list[str]] = collections.defaultdict(list)
+    for key, res in results_by_key.items():
+        keys_by_bundle[res.bundle].append(key)
 
-    pack_stats: list[PackSyncStats] = []
+    # Phase 2: pack-level sync classification & per-song outlier rejection.
     rejected_bundles: set[str] = set()
-    for bundle, items in sorted(by_bundle.items()):
-        vals = flux_by_bundle.get(bundle, [])
-        med: float | None = None
-        iqr: float | None = None
-        cls_name = "insufficient_data"
-        shifted = False
-        if len(vals) >= 3:
-            arr = np.asarray(vals, dtype=np.float64)
-            med = float(np.median(arr))
-            iqr = float(np.percentile(arr, 75) - np.percentile(arr, 25))
-            if iqr > 15.0 or med < -7.5 or med > 16.0:
-                cls_name = "drifting_or_misaligned"
-                rejected_bundles.add(bundle)
-            elif med >= 4.0:
-                cls_name = "itg2_minus9ms"
-                if apply_sync_shift:
-                    for cp in chart_paths_by_bundle.get(bundle, ()):
-                        apply_itg2_to_null_shift_pack(cp, shift_sec=ITG2_SHIFT_SEC)
-                    shifted = True
-            else:
-                cls_name = "null_0ms"
-        n_kept = (
-            0
-            if bundle in rejected_bundles
-            else sum(1 for x in items if not x.rejected_reasons)
+    bundle_sync: dict[str, tuple[float | None, float | None, str]] = {}
+    outlier_tol = (
+        float(max_song_sync_outlier_ms)
+        if max_song_sync_outlier_ms is not None and float(max_song_sync_outlier_ms) > 0
+        else None
+    )
+    for bundle, b_keys in sorted(keys_by_bundle.items()):
+        med, iqr, cls_name = pack_ergonomics.classify_pack_flux_offsets(
+            flux_by_bundle.get(bundle, ())
         )
+        bundle_sync[bundle] = (med, iqr, cls_name)
+        if cls_name == "drifting_or_misaligned":
+            rejected_bundles.add(bundle)
+            for key in b_keys:
+                kept_song_keys.discard(key)
+                res = results_by_key[key]
+                results_by_key[key] = dataclasses.replace(
+                    res, rejected_reasons=(*res.rejected_reasons, "pack_drifting_sync")
+                )
+        elif med is not None and outlier_tol is not None:
+            for key in b_keys:
+                res = results_by_key[key]
+                if (
+                    key in kept_song_keys
+                    and res.flux_peak_ms is not None
+                    and abs(res.flux_peak_ms - med) > outlier_tol
+                ):
+                    kept_song_keys.discard(key)
+                    results_by_key[key] = dataclasses.replace(
+                        res,
+                        rejected_reasons=(*res.rejected_reasons, "song_sync_outlier"),
+                    )
+
+    # Phase 3: internal dedup (multi-diff preferred) & optional single-diff cap.
+    seen_ids: set[str] = set()
+    seen_title_keys: set[str] = set()
+    seen_hashes: set[str] = set()
+    ordered_survivors = sorted(
+        kept_song_keys,
+        key=lambda k: (-results_by_key[k].n_charts, k),
+    )
+    for key in ordered_survivors:
+        res = results_by_key[key]
+        nid_l = res.song_id.lower()
+        t_slug, at_slug = normalize_title_key(res.title, res.artist)
+        a_slug = at_slug.split("::", 1)[0]
+        sha = audio_sha_by_key[key]
+        is_dup = (
+            nid_l in seen_ids
+            or sha in seen_hashes
+            or matches_title_keys(res.title, res.artist, seen_title_keys)
+        )
+        if is_dup:
+            kept_song_keys.discard(key)
+            results_by_key[key] = dataclasses.replace(
+                res, rejected_reasons=(*res.rejected_reasons, "internal_duplicate")
+            )
+            continue
+        seen_ids.add(nid_l)
+        seen_hashes.add(sha)
+        if t_slug and a_slug:
+            seen_title_keys.add(at_slug)
+        if len(t_slug) >= 4:
+            seen_title_keys.add(t_slug)
+
+    if max_single_diff_share is not None:
+        single_keys = [
+            key for key in sorted(kept_song_keys) if results_by_key[key].n_charts == 1
+        ]
+        overflow = pack_ergonomics.select_single_diff_overflow_keys(
+            single_keys,
+            len(kept_song_keys) - len(single_keys),
+            max_single_diff_share,
+        )
+        for key in sorted(overflow):
+            kept_song_keys.discard(key)
+            res = results_by_key[key]
+            results_by_key[key] = dataclasses.replace(
+                res,
+                rejected_reasons=(*res.rejected_reasons, "single_diff_cap_exceeded"),
+            )
+
+    # Phase 4: apply ITG2 +9 ms shift strictly to final surviving kept songs.
+    pack_stats: list[PackSyncStats] = []
+    for bundle, b_keys in sorted(keys_by_bundle.items()):
+        med, iqr, cls_name = bundle_sync[bundle]
+        bundle_kept = [key for key in b_keys if key in kept_song_keys]
+        shifted = False
+        if cls_name == "itg2_minus9ms" and apply_sync_shift and bundle_kept:
+            for key in bundle_kept:
+                apply_itg2_to_null_shift_pack(
+                    chart_path_by_key[key], shift_sec=ITG2_SHIFT_SEC
+                )
+            shifted = True
         pack_stats.append(
             PackSyncStats(
                 bundle=bundle,
-                n_songs_total=len(items),
-                n_songs_kept=n_kept,
-                n_songs_rejected=len(items) - n_kept,
+                n_songs_total=len(b_keys),
+                n_songs_kept=len(bundle_kept),
+                n_songs_rejected=len(b_keys) - len(bundle_kept),
                 median_flux_peak_ms=med,
                 iqr_flux_peak_ms=iqr,
                 sync_classification=cls_name,
@@ -539,24 +539,34 @@ def audit_prepared_corpus_packs(
             )
         )
 
+    song_results = [results_by_key[key] for key in sorted(results_by_key)]
+
     if output_clean_index is not None:
         clean_entries = [
             e
             for e in idx_obj.entries
             if training_index.song_key(e.normalized_bundle, e.normalized_id)
             in kept_song_keys
-            and e.normalized_bundle not in rejected_bundles
+            and int(e.num_steps) > 0
+            and str(e.difficulty).strip().lower()
+            in pack_ergonomics.STANDARD_DIFFICULTIES
         ]
-        clean_idx = training_index.TrainingIndex(
-            schema_version=prep_constants.SCHEMA_VERSION,
-            output_dir=idx_obj.output_dir,
-            split_policy=idx_obj.split_policy,
-            split_seed=idx_obj.split_seed,
-            val_fraction=idx_obj.val_fraction,
-            created_at=idx_obj.created_at,
-            counts=training_index.counts_from_entries(clean_entries),
-            entries=clean_entries,
-        )
-        training_index.save_training_index(clean_idx, output_clean_index)
+        if clean_entries:
+            clean_idx = training_index.TrainingIndex(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                output_dir=idx_obj.output_dir,
+                split_policy=idx_obj.split_policy,
+                split_seed=idx_obj.split_seed,
+                val_fraction=idx_obj.val_fraction,
+                created_at=idx_obj.created_at,
+                counts=training_index.counts_from_entries(clean_entries),
+                entries=clean_entries,
+            )
+            training_index.save_training_index(clean_idx, output_clean_index)
+        else:
+            _LOGGER.warning(
+                "Skipping empty clean index write at %s (0 songs kept)",
+                output_clean_index,
+            )
 
     return pack_stats, song_results

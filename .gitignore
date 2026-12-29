@@ -241,6 +241,7 @@ scripts/*
 !scripts/build_training_index.py
 !scripts/build_training_index_standard.py
 !scripts/build_training_index_subset.py
+!scripts/build_unified_corpus_manifest.py
 !scripts/calibrate_density_presets.py
 !scripts/preprocess_dataset.py
 !scripts/sweep_val_onset_ckpts.py

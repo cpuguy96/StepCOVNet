@@ -1,0 +1,103 @@
+"""CLI entrypoint for unified multi-root corpus manifest and quota dashboard."""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import pathlib
+from collections.abc import Sequence
+
+from stepcovnet.slot48 import corpus_manifest
+
+__all__ = ["main"]
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build CLI argument parser for unified corpus manifest construction."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Build a unified multi-root clean corpus manifest with pack/charter "
+            "sampling-weight caps and print the live quota dashboard."
+        )
+    )
+    parser.add_argument(
+        "--sources",
+        nargs="+",
+        required=True,
+        help="One or more label=path/to/training_index.json source specs.",
+    )
+    parser.add_argument(
+        "--exclude_bundles",
+        nargs="*",
+        default=[],
+        help="Bundle slugs to exclude (e.g. mizuki_s_simfiles).",
+    )
+    parser.add_argument(
+        "--exclude_normalized_ids",
+        nargs="*",
+        default=[],
+        help="Extra song slugs to exclude alongside permanent holdouts.",
+    )
+    parser.add_argument(
+        "--protected_roots",
+        nargs="*",
+        default=[],
+        help="Protected OOD/holdout corpus roots excluded from train.",
+    )
+    parser.add_argument(
+        "--pack_genre_map",
+        type=str,
+        default="",
+        help="Optional JSON file mapping normalized_bundle -> genre_bucket.",
+    )
+    parser.add_argument("--max_pack_share", type=float, default=0.05)
+    parser.add_argument("--max_charter_share", type=float, default=0.08)
+    parser.add_argument("--balance_genres", action="store_true")
+    parser.add_argument("--target_songs", type=int, default=4000)
+    parser.add_argument("--check_features", action="store_true")
+    parser.add_argument("--output_manifest", type=str, default="")
+    parser.add_argument("--report_json", type=str, default="")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for unified corpus manifest building and quota reporting."""
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    sources = corpus_manifest.parse_source_specs(args.sources)
+    genre_map: dict[str, str] | None = None
+    if str(args.pack_genre_map).strip():
+        raw_map = json.loads(
+            pathlib.Path(args.pack_genre_map).read_text(encoding="utf-8")
+        )
+        if not isinstance(raw_map, dict):
+            raise ValueError(
+                "pack_genre_map JSON must be an object mapping pack->genre"
+            )
+        genre_map = {str(k): str(v) for k, v in raw_map.items()}
+
+    payload, dashboard = corpus_manifest.build_unified_manifest(
+        sources,
+        exclude_bundles=args.exclude_bundles,
+        exclude_normalized_ids=args.exclude_normalized_ids,
+        protected_roots=args.protected_roots,
+        pack_genre_map=genre_map,
+        max_pack_share=float(args.max_pack_share),
+        max_charter_share=float(args.max_charter_share),
+        balance_genres=bool(args.balance_genres),
+        target_songs=int(args.target_songs),
+        check_features=bool(args.check_features),
+    )
+    print(corpus_manifest.format_quota_dashboard(dashboard))
+
+    if str(args.output_manifest).strip():
+        out_p = pathlib.Path(args.output_manifest)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if str(args.report_json).strip():
+        rep_p = pathlib.Path(args.report_json)
+        rep_p.parent.mkdir(parents=True, exist_ok=True)
+        rep_p.write_text(
+            json.dumps(dataclasses.asdict(dashboard), indent=2), encoding="utf-8"
+        )
+    return 0
