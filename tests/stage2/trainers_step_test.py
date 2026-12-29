@@ -313,7 +313,8 @@ class SelectionTrainersStepTest(unittest.TestCase):
                 teacher_probs_t=teacher_3d,
                 kd_temperature=1.25,
             )
-            self.assertEqual(spy_ls_temp.call_count, 2)
+            # 3 calls: fused student log_softmax + temp-scaled student + log-space teacher.
+            self.assertEqual(spy_ls_temp.call_count, 3)
 
         # Verify bfloat16 + all-ignored padding + fullgraph compile parity.
         logits_bf16 = logits_3d.to(torch.bfloat16).requires_grad_(True)
