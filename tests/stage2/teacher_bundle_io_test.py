@@ -71,12 +71,17 @@ def test_teacher_bundle_io_write_merge_and_helpers(tmp_path: pathlib.Path) -> No
     with pytest.raises(ValueError, match="shape mismatch"):
         tbio.merge_teacher_bundles([s1, s2], tmp_path / "bad_shape.npz")
 
-    # Non-matching shard_summaries length raises ValueError.
+    # Non-matching shard_summaries length raises ValueError without clobbering output.
     _write_npz_shard(s2, probs)
+    keep_out = tmp_path / "keep_out.npz"
+    keep_out.write_bytes(b"existing")
     with pytest.raises(ValueError, match="shard_summaries length"):
         tbio.merge_teacher_bundles(
-            [s1, s2], tmp_path / "bad_sum.npz", shard_summaries=[tmp_path / "only.json"]
+            [s1, s2], keep_out, shard_summaries=[tmp_path / "only.json"]
         )
+    assert keep_out.read_bytes() == b"existing"
+    with pytest.raises(ValueError, match="temperature"):
+        tbio.merge_teacher_bundles([s1], tmp_path / "nan.npz", temperature=float("nan"))
 
     # Merge with dataset_config_path, max_charts, non-1.0 temperature, and zero-step chart.
     ds_cfg_p = tmp_path / "ds.json"
@@ -211,3 +216,43 @@ def test_teacher_bundle_io_write_merge_and_helpers(tmp_path: pathlib.Path) -> No
         k4_tta=False,
     )
     assert n_written == 0
+
+    # .pt merge and .pt pack_and_write_logits_bundle keep non-streaming path working.
+    merged_pt = tmp_path / "merged.pt"
+    rep_pt = tbio.merge_teacher_bundles([s1, s2], merged_pt, top_k=4)
+    assert merged_pt.is_file() and rep_pt["n_charts"] == 1
+    packed_pt = tmp_path / "packed.pt"
+    n_pt, _ = tbio.pack_and_write_logits_bundle(
+        packed_pt,
+        [("final_data/s", "hard", 2, np.array([1, 4], dtype=np.int64))],
+        [probs],
+        blend_mode="probs",
+        top_k=4,
+        temperature=1.0,
+        k4_tta=False,
+    )
+    assert packed_pt.is_file() and n_pt == 1
+
+    # .npz merge streams without calling write_teacher_bundle and cleans up on error.
+    stream_out = tmp_path / "stream_merged.npz"
+    with mock.patch.object(
+        tbio,
+        "write_teacher_bundle",
+        side_effect=AssertionError("must stream .npz without write_teacher_bundle"),
+        autospec=True,
+    ):
+        rep_stream = tbio.merge_teacher_bundles([s1, s2], stream_out, top_k=4)
+    assert stream_out.is_file() and rep_stream["n_charts"] == 1
+    with np.load(stream_out, allow_pickle=False) as d_stream:
+        assert "prob_0" in d_stream and "idx_0" in d_stream
+    bundle_stream = datasets.load_teacher_kd_bundle(stream_out)
+    assert ("final_data/s", "hard") in bundle_stream.charts
+    _write_npz_shard(
+        s2,
+        np.full((3, constants.N_ARROW_CLASSES), 1.0 / 256.0, dtype=np.float32),
+    )
+    fail_stream = tmp_path / "fail_stream.npz"
+    with pytest.raises(ValueError, match="shape mismatch"):
+        tbio.merge_teacher_bundles([s1, s2], fail_stream, top_k=4)
+    assert not fail_stream.exists()
+    assert list(tmp_path.glob("*.tmp.npz")) == []

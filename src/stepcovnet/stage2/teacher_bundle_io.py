@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -16,8 +17,15 @@ import torch
 from stepcovnet.stage2 import (
     aleatoric_kd_cache_guards as _guards,
 )
-from stepcovnet.stage2 import config, constants, datasets, evaluation
+from stepcovnet.stage2 import (
+    config,
+    constants,
+    datasets,
+    evaluation,
+    teacher_accumulator,
+)
 
+allocate_logits_accumulator = teacher_accumulator.allocate_logits_accumulator
 _CheckpointMetaUnpickler = _guards._CheckpointMetaUnpickler
 _read_checkpoint_exp_meta = _guards._read_checkpoint_exp_meta
 
@@ -62,35 +70,17 @@ def write_teacher_bundle(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     manifests_list = [str(m) for m in source_manifests if str(m).strip()]
     if output_path.suffix.lower() == ".npz":
-        meta = {
-            "format": "stepcovnet_teacher_kd_v1",
-            "top_k": int(top_k),
-            "n_classes": constants.N_ARROW_CLASSES,
-            "temperature": float(temperature),
-            "k4_tta": bool(k4_tta),
-            "blend_mode": str(blend_mode),
-            "source_manifests": manifests_list,
-            "keys": [[sk, diff] for sk, diff, _, _ in entries],
-        }
-        arrays: dict[str, Any] = {"__meta__": np.array(json.dumps(meta))}
-        for idx, (_sk, _diff, top_idx, top_probs) in enumerate(entries):
-            if top_idx is not None:
-                arrays[f"idx_{idx}"] = top_idx
-            arrays[f"prob_{idx}"] = top_probs
-        with tempfile.NamedTemporaryFile(
-            dir=output_path.parent,
-            prefix=f".{output_path.stem}.",
-            suffix=".tmp.npz",
-            delete=False,
-        ) as handle:
-            tmp_path = pathlib.Path(handle.name)
-        try:
-            with tmp_path.open("wb") as handle:
-                np.savez_compressed(handle, **arrays)
-                handle.flush()
-            tmp_path.replace(output_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        meta = teacher_accumulator.build_teacher_bundle_meta(
+            [[sk, diff] for sk, diff, _, _ in entries],
+            top_k=top_k,
+            temperature=temperature,
+            k4_tta=k4_tta,
+            blend_mode=blend_mode,
+            source_manifests=manifests_list,
+        )
+        with teacher_accumulator.NpzBundleStreamWriter(output_path, meta) as writer:
+            for idx, (_sk, _diff, top_idx, top_probs) in enumerate(entries):
+                writer.write_chart(idx, top_idx, top_probs)
         return
 
     charts_map: dict[tuple[str, str], dict[str, torch.Tensor]] = {}
@@ -181,8 +171,8 @@ def merge_teacher_bundles(
             f"top_k must be in [1, {constants.N_ARROW_CLASSES}], got {top_k}"
         )
     temp = float(temperature)
-    if temp <= 0.0:
-        raise ValueError(f"temperature must be > 0, got {temperature}")
+    if not math.isfinite(temp) or temp <= 0.0:
+        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
 
     _guards.validate_distill_inputs(
         [*shard_paths, *(shard_summaries or ())],
@@ -192,10 +182,45 @@ def merge_teacher_bundles(
     norm_shard_weights = evaluation.normalize_ensemble_weights(
         len(shard_paths), shard_weights
     )
+    merged_ckpts: list[str] = [str(p) for p in shard_paths]
+    merged_weights: list[float] = list(norm_shard_weights)
+    if shard_summaries:
+        if len(shard_summaries) != len(shard_paths):
+            raise ValueError(
+                f"shard_summaries length ({len(shard_summaries)}) must match "
+                f"shard_paths length ({len(shard_paths)})"
+            )
+        merged_ckpts = []
+        merged_weights = []
+        for s_path, w_s in zip(shard_summaries, norm_shard_weights, strict=True):
+            with pathlib.Path(s_path).open(encoding="utf-8") as handle:
+                sj = json.load(handle)
+            s_ckpts = list(sj.get("checkpoints", []))
+            s_wts = evaluation.normalize_ensemble_weights(
+                len(s_ckpts), sj.get("weights")
+            )
+            merged_ckpts.extend(str(c) for c in s_ckpts)
+            merged_weights.extend(float(w_s) * float(wc) for wc in s_wts)
+    out_p = pathlib.Path(output_path)
+    stream_npz = out_p.suffix.lower() == ".npz"
     opened = [np.load(pathlib.Path(p), allow_pickle=False) for p in shard_paths]
     try:
         metas = [json.loads(str(d["__meta__"].item())) for d in opened]
         ref_keys = _guards._validate_shard_metas(metas, require_matching_top_k=False)
+        k4_tta = all(bool(m.get("k4_tta", False)) for m in metas)
+        blend_mode = str(metas[0].get("blend_mode", "probs"))
+        merged_manifests = list(
+            dict.fromkeys(
+                str(item)
+                for m in metas
+                for item in (m.get("source_manifests") or ())
+                if isinstance(item, str) and item.strip()
+            )
+        )
+        if str(dataset_config_path).strip():
+            cfg_s = str(dataset_config_path).strip()
+            if cfg_s not in merged_manifests:
+                merged_manifests.append(cfg_s)
 
         ref_map: dict[tuple[str, str], datasets.SelectionChart] = {}
         if str(dataset_config_path).strip():
@@ -219,91 +244,77 @@ def merge_teacher_bundles(
         }
         entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
         total_steps = 0
-        for c_idx, key_pair in enumerate(ref_keys):
-            sk, diff = str(key_pair[0]), str(key_pair[1])
-            blended: np.ndarray | None = None
-            for s_idx, (npz_data, w_s) in enumerate(
-                zip(opened, norm_shard_weights, strict=True)
-            ):
-                p_s = _reconstruct_chart_probs(npz_data, c_idx)
-                if blended is None:
-                    blended = float(w_s) * p_s
+        out_meta = teacher_accumulator.build_teacher_bundle_meta(
+            ref_keys,
+            top_k=k_val,
+            temperature=temp,
+            k4_tta=k4_tta,
+            blend_mode=blend_mode,
+            source_manifests=merged_manifests,
+        )
+        with contextlib.ExitStack() as writer_stack:
+            writer = (
+                writer_stack.enter_context(
+                    teacher_accumulator.NpzBundleStreamWriter(out_p, out_meta)
+                )
+                if stream_npz
+                else None
+            )
+            for c_idx, key_pair in enumerate(ref_keys):
+                sk, diff = str(key_pair[0]), str(key_pair[1])
+                blended: np.ndarray | None = None
+                for s_idx, (npz_data, w_s) in enumerate(
+                    zip(opened, norm_shard_weights, strict=True)
+                ):
+                    p_s = _reconstruct_chart_probs(npz_data, c_idx)
+                    if blended is None:
+                        blended = float(w_s) * p_s
+                    else:
+                        if p_s.shape != blended.shape:
+                            raise ValueError(
+                                f"Shard {s_idx} shape mismatch on {sk}/{diff}: "
+                                f"{p_s.shape} vs {blended.shape}"
+                            )
+                        blended += float(w_s) * p_s
+                assert blended is not None
+                total_steps += int(blended.shape[0])
+
+                ref_c = ref_map.get((sk, diff))
+                if ref_c is not None:
+                    logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
+                    scores = evaluation.score_chart_logits(logits_c, ref_c.arrow_codes)
+                    for key in totals:
+                        totals[key] += scores[key]
                 else:
-                    if p_s.shape != blended.shape:
-                        raise ValueError(
-                            f"Shard {s_idx} shape mismatch on {sk}/{diff}: "
-                            f"{p_s.shape} vs {blended.shape}"
-                        )
-                    blended += float(w_s) * p_s
-            assert blended is not None
-            total_steps += int(blended.shape[0])
+                    totals["n_steps"] += float(blended.shape[0])
 
-            ref_c = ref_map.get((sk, diff))
-            if ref_c is not None:
-                logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
-                scores = evaluation.score_chart_logits(logits_c, ref_c.arrow_codes)
-                for key in totals:
-                    totals[key] += scores[key]
-            else:
-                totals["n_steps"] += float(blended.shape[0])
+                if not math.isclose(temp, 1.0):
+                    logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
+                    probs = logits_to_probs(logits_c, temperature=temp)
+                else:
+                    row_sums = np.clip(blended.sum(axis=-1, keepdims=True), 1e-12, None)
+                    probs = (blended / row_sums).astype(np.float32)
 
-            if not math.isclose(temp, 1.0):
-                logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
-                probs = logits_to_probs(logits_c, temperature=temp)
-            else:
-                row_sums = np.clip(blended.sum(axis=-1, keepdims=True), 1e-12, None)
-                probs = (blended / row_sums).astype(np.float32)
-
-            top_idx, top_probs = pack_chart_distribution(probs, top_k=k_val)
-            entries.append((sk, diff, top_idx, top_probs))
+                top_idx, top_probs = pack_chart_distribution(probs, top_k=k_val)
+                if writer is not None:
+                    writer.write_chart(c_idx, top_idx, top_probs)
+                else:
+                    entries.append((sk, diff, top_idx, top_probs))
     finally:
         for npz_data in opened:
             npz_data.close()
 
-    k4_tta = all(bool(m.get("k4_tta", False)) for m in metas)
-    blend_mode = str(metas[0].get("blend_mode", "probs"))
-    merged_manifests = list(
-        dict.fromkeys(
-            str(item)
-            for m in metas
-            for item in (m.get("source_manifests") or ())
-            if isinstance(item, str) and item.strip()
+    if not stream_npz:
+        write_teacher_bundle(
+            out_p,
+            entries,
+            top_k=k_val,
+            temperature=temp,
+            k4_tta=k4_tta,
+            blend_mode=blend_mode,
+            source_manifests=merged_manifests,
         )
-    )
-    if str(dataset_config_path).strip():
-        cfg_s = str(dataset_config_path).strip()
-        if cfg_s not in merged_manifests:
-            merged_manifests.append(cfg_s)
-    out_p = pathlib.Path(output_path)
-    write_teacher_bundle(
-        out_p,
-        entries,
-        top_k=k_val,
-        temperature=temp,
-        k4_tta=k4_tta,
-        blend_mode=blend_mode,
-        source_manifests=merged_manifests,
-    )
-
-    merged_ckpts: list[str] = [str(p) for p in shard_paths]
-    merged_weights: list[float] = list(norm_shard_weights)
-    if shard_summaries:
-        if len(shard_summaries) != len(shard_paths):
-            raise ValueError(
-                f"shard_summaries length ({len(shard_summaries)}) must match "
-                f"shard_paths length ({len(shard_paths)})"
-            )
-        merged_ckpts = []
-        merged_weights = []
-        for s_path, w_s in zip(shard_summaries, norm_shard_weights, strict=True):
-            with pathlib.Path(s_path).open(encoding="utf-8") as handle:
-                sj = json.load(handle)
-            s_ckpts = list(sj.get("checkpoints", []))
-            s_wts = evaluation.normalize_ensemble_weights(
-                len(s_ckpts), sj.get("weights")
-            )
-            merged_ckpts.extend(str(c) for c in s_ckpts)
-            merged_weights.extend(float(w_s) * float(wc) for wc in s_wts)
+    n_written = len(ref_keys) if stream_npz else len(entries)
 
     return {
         "output_path": str(out_p),
@@ -319,7 +330,7 @@ def merge_teacher_bundles(
         "split": split,
         "top_k": k_val,
         "temperature": temp,
-        "n_charts": len(entries),
+        "n_charts": n_written,
         "n_steps": int(total_steps),
         "teacher_micro": _teacher_micro_from_totals(totals),
     }
@@ -497,6 +508,8 @@ def pack_and_write_logits_bundle(
     source_manifests: Sequence[str] = (),
 ) -> tuple[int, dict[str, float]]:
     """Score, pack, and atomically write one accumulated logits/probs bundle."""
+    out_p = pathlib.Path(output_path)
+    stream_npz = out_p.suffix.lower() == ".npz"
     entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
     totals = {
         "n_steps": 0.0,
@@ -506,33 +519,58 @@ def pack_and_write_logits_bundle(
         "n_hold": 0.0,
         "hold_hits": 0.0,
     }
-    for c_idx, (ref_song, ref_diff, ref_steps, ref_codes) in enumerate(ref_meta):
-        if ref_steps == 0:
-            continue
-        blended_logits = (
-            np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
-            if blend_mode == "probs"
-            else accum[c_idx]
+    nonzero_keys = [[rs, rd] for rs, rd, rsteps, _ in ref_meta if rsteps > 0]
+    writer_cm = (
+        teacher_accumulator.NpzBundleStreamWriter(
+            out_p,
+            teacher_accumulator.build_teacher_bundle_meta(
+                nonzero_keys,
+                top_k=top_k,
+                temperature=temperature,
+                k4_tta=k4_tta,
+                blend_mode=blend_mode,
+                source_manifests=source_manifests,
+            ),
         )
-        scores = evaluation.score_chart_logits(blended_logits, ref_codes)
-        for key in totals:
-            totals[key] += scores[key]
-        probs = logits_to_probs(blended_logits, temperature=temperature)
-        top_idx, top_probs = pack_chart_distribution(probs, top_k=top_k)
-        entries.append((ref_song, ref_diff, top_idx, top_probs))
-    write_teacher_bundle(
-        output_path,
-        entries,
-        top_k=int(top_k),
-        temperature=float(temperature),
-        k4_tta=bool(k4_tta),
-        blend_mode=blend_mode,
-        source_manifests=source_manifests,
+        if stream_npz
+        else None
     )
-    return len(entries), totals
+    out_idx = 0
+    with contextlib.ExitStack() as stack:
+        writer = stack.enter_context(writer_cm) if writer_cm is not None else None
+        for c_idx, (ref_song, ref_diff, ref_steps, ref_codes) in enumerate(ref_meta):
+            if ref_steps == 0:
+                continue
+            blended_logits = (
+                np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
+                if blend_mode == "probs"
+                else accum[c_idx]
+            )
+            scores = evaluation.score_chart_logits(blended_logits, ref_codes)
+            for key in totals:
+                totals[key] += scores[key]
+            probs = logits_to_probs(blended_logits, temperature=temperature)
+            top_idx, top_probs = pack_chart_distribution(probs, top_k=top_k)
+            if writer is not None:
+                writer.write_chart(out_idx, top_idx, top_probs)
+            else:
+                entries.append((ref_song, ref_diff, top_idx, top_probs))
+            out_idx += 1
+    if not stream_npz:
+        write_teacher_bundle(
+            out_p,
+            entries,
+            top_k=int(top_k),
+            temperature=float(temperature),
+            k4_tta=bool(k4_tta),
+            blend_mode=blend_mode,
+            source_manifests=source_manifests,
+        )
+    return out_idx, totals
 
 
 __all__ = [
+    "allocate_logits_accumulator",
     "collect_ds_source_manifests",
     "dataset_cache_key",
     "logits_to_probs",

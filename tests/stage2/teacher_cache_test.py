@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 from unittest import mock
 
@@ -13,6 +14,7 @@ from stepcovnet.stage2 import (
     datasets,
     evaluation,
     models,
+    teacher_accumulator,
 )
 from stepcovnet.stage2 import (
     teacher_cache as tc,
@@ -69,26 +71,6 @@ def test_teacher_cache_helpers_and_validation(tmp_path: pathlib.Path) -> None:
 
     fc = _FakeCache()
 
-    def _make_loader() -> object:
-        cache_obj = fc
-
-        def _load() -> None:
-            return None
-
-        def _unused_ref() -> object:
-            return cache_obj
-
-        if False:
-            unbound = 1
-        else:
-
-            def _bad_cell() -> int:
-                return unbound  # noqa: F821
-
-            _ = _bad_cell
-        _ = _unused_ref
-        return _load
-
     # Construct closure explicitly containing fc, an int, and an unbound cell;
     # share fc across two charts to hit duplicate seen_caches guard.
     def _loader_with_fc() -> object:
@@ -113,6 +95,8 @@ def test_teacher_cache_helpers_and_validation(tmp_path: pathlib.Path) -> None:
         tc.cache_selection_teacher_logits(["a.pt"], out_p, top_k=0)
     with pytest.raises(ValueError, match="temperature"):
         tc.cache_selection_teacher_logits(["a.pt"], out_p, temperature=0.0)
+    with pytest.raises(ValueError, match="temperature"):
+        tc.cache_selection_teacher_logits(["a.pt"], out_p, temperature=float("inf"))
     with pytest.raises(ValueError, match="blend_mode"):
         tc.cache_selection_teacher_logits(["a.pt"], out_p, blend_mode="bad")
     with pytest.raises(ValueError, match="shard_output_paths length"):
@@ -233,9 +217,7 @@ def test_teacher_cache_multi_model_shards_low_ram_and_cuda_swap(
 
     # 3) Model 1 populates last_prewarmed_radius (low_ram=False), model 2 shares
     #    cache_key with different radius + chunk_precompute_aux=True (low_ram=True)
-    #    -> hits eviction 371-374.
-    import dataclasses
-
+    #    -> hits eviction.
     exp_a_big = dataclasses.replace(
         exp_a, dataset=dataclasses.replace(exp_a.dataset, lazy_audio_cache_size=10)
     )
@@ -297,3 +279,239 @@ def test_teacher_cache_multi_model_shards_low_ram_and_cuda_swap(
             use_amp=False,
         )
     assert rep_evict["n_charts"] == 2
+
+
+def test_teacher_cache_skips_unused_accum_memmap_parity_and_cleanup(
+    tmp_path: pathlib.Path,
+) -> None:
+    ds_cfg = config.SelectionDatasetConfig(
+        training_index_path="final_data/idx_a.json",
+        audio_feature_type=constants.AUDIO_TYPE_MERT,
+        audio_radius=1,
+        lazy_audio_cache_size=4,
+    )
+    exp = config.SelectionExperimentConfig(
+        dataset=ds_cfg,
+        model=config.SelectionModelConfig(model_type="ddc_lstm", lstm_units=8),
+        run=config.SelectionRunConfig(),
+    )
+    ch0 = _chart("final_data/zero", 0)
+    ch1 = _chart("final_data/s1", 3)
+    ch2 = _chart("final_data/s2", 2)
+    rng = np.random.default_rng(42)
+    logits_1 = [
+        np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32),
+        rng.standard_normal((3, constants.N_ARROW_CLASSES)).astype(np.float32),
+        rng.standard_normal((2, constants.N_ARROW_CLASSES)).astype(np.float32),
+    ]
+    logits_2 = [
+        np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32),
+        rng.standard_normal((3, constants.N_ARROW_CLASSES)).astype(np.float32),
+        rng.standard_normal((2, constants.N_ARROW_CLASSES)).astype(np.float32),
+    ]
+
+    class _FakeMdl(torch.nn.Module):
+        def to(self, *_a: object, **_kw: object) -> _FakeMdl:
+            return self
+
+    m1_p = tmp_path / "final_data_m1.pt"
+    m2_p = tmp_path / "final_data_m2.pt"
+    meta_payload = {
+        "experiment": {
+            "dataset": {"mert_file_suffix": ".mert.npy", "audio_radius": 1},
+            "model": {"model_type": "ddc_lstm"},
+        }
+    }
+    torch.save(meta_payload, m1_p)
+    torch.save(meta_payload, m2_p)
+
+    # 1) Non-sharded parity: in-RAM vs memmap (threshold=0) is bit-exact.
+    def _run_non_sharded(
+        out_p: pathlib.Path, *, low_ram: bool, blend_mode: str = "probs"
+    ) -> list[pathlib.Path]:
+        seen_paths: list[pathlib.Path] = []
+        orig_alloc = teacher_accumulator.allocate_logits_accumulator
+
+        def _spy_alloc(
+            *args: object, **kwargs: object
+        ) -> teacher_accumulator.LogitsAccumulator:
+            acc = orig_alloc(*args, **kwargs)  # type: ignore[arg-type]
+            if acc.temp_path is not None:
+                seen_paths.append(acc.temp_path)
+            return acc
+
+        with (
+            mock.patch.object(teacher_accumulator, "MEMMAP_THRESHOLD_BYTES", 0),
+            mock.patch.object(
+                teacher_accumulator,
+                "allocate_logits_accumulator",
+                side_effect=_spy_alloc,
+                autospec=True,
+            ),
+            mock.patch.object(
+                models,
+                "load_selection_checkpoint",
+                side_effect=[(_FakeMdl(), exp, {}), (_FakeMdl(), exp, {})],
+                autospec=True,
+            ),
+            mock.patch.object(
+                datasets,
+                "load_selection_split",
+                return_value=[ch0, ch1, ch2],
+                autospec=True,
+            ),
+            mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+            mock.patch.object(
+                evaluation,
+                "predict_charts_logits_batched",
+                side_effect=[logits_1, logits_2],
+                autospec=True,
+            ),
+        ):
+            tc.cache_selection_teacher_logits(
+                [str(m1_p), str(m2_p)],
+                out_p,
+                blend_mode=blend_mode,
+                device="cpu",
+                is_low_ram_fn=lambda: low_ram,
+                use_amp=False,
+                top_k=32,
+            )
+        return seen_paths
+
+    for mode in ("probs", "logits"):
+        out_ram = tmp_path / f"ram_{mode}.npz"
+        out_mm = tmp_path / f"mm_{mode}.npz"
+        assert _run_non_sharded(out_ram, low_ram=False, blend_mode=mode) == []
+        mm_paths = _run_non_sharded(out_mm, low_ram=True, blend_mode=mode)
+        assert len(mm_paths) == 1
+        assert not mm_paths[0].exists()
+        with (
+            np.load(out_ram, allow_pickle=False) as d_ram,
+            np.load(out_mm, allow_pickle=False) as d_mm,
+        ):
+            assert sorted(d_ram.files) == sorted(d_mm.files)
+            for name in d_ram.files:
+                np.testing.assert_array_equal(d_ram[name], d_mm[name])
+
+    # 2) Sharded path skips unused `accum` completely and frees each memmap right after write.
+    shard1_mm = tmp_path / "s1_mm.npz"
+    shard2_mm = tmp_path / "s2_mm.npz"
+    alloc_calls: list[teacher_accumulator.LogitsAccumulator] = []
+    orig_alloc = teacher_accumulator.allocate_logits_accumulator
+
+    def _spy_alloc_shard(
+        *args: object, **kwargs: object
+    ) -> teacher_accumulator.LogitsAccumulator:
+        acc = orig_alloc(*args, **kwargs)  # type: ignore[arg-type]
+        alloc_calls.append(acc)
+        return acc
+
+    orig_pack = tc.teacher_bundle_io.pack_and_write_logits_bundle
+    pack_snapshots: list[list[bool]] = []
+
+    def _spy_pack(*args: object, **kwargs: object) -> tuple[int, dict[str, float]]:
+        res = orig_pack(*args, **kwargs)
+        pack_snapshots.append(
+            [a.temp_path is not None and a.temp_path.exists() for a in alloc_calls]
+        )
+        return res
+
+    with (
+        mock.patch.object(teacher_accumulator, "MEMMAP_THRESHOLD_BYTES", 0),
+        mock.patch.object(
+            teacher_accumulator,
+            "allocate_logits_accumulator",
+            side_effect=_spy_alloc_shard,
+            autospec=True,
+        ),
+        mock.patch.object(
+            tc.teacher_bundle_io,
+            "pack_and_write_logits_bundle",
+            side_effect=_spy_pack,
+            autospec=True,
+        ),
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            side_effect=[(_FakeMdl(), exp, {}), (_FakeMdl(), exp, {})],
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            return_value=[ch0, ch1, ch2],
+            autospec=True,
+        ),
+        mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+        mock.patch.object(
+            evaluation,
+            "predict_charts_logits_batched",
+            side_effect=[logits_1, logits_2],
+            autospec=True,
+        ),
+    ):
+        tc.cache_selection_teacher_logits(
+            [str(m1_p), str(m2_p)],
+            tmp_path / "unused_out.npz",
+            device="cpu",
+            is_low_ram_fn=lambda: True,
+            shard_output_paths=[shard1_mm, shard2_mm],
+            use_amp=False,
+        )
+    # Only 2 shard accumulators allocated (NO unused 3rd `accum`!).
+    # Shard 0 memmap is already unlinked before shard 1 packs!
+    assert len(alloc_calls) == 2
+    assert all(
+        a.temp_path is not None and not a.temp_path.exists() for a in alloc_calls
+    )
+    assert pack_snapshots == [[True], [False, True]]
+
+    # 3) Exception during inference cleans up temp memmap files immediately.
+    err_allocs: list[teacher_accumulator.LogitsAccumulator] = []
+
+    def _spy_alloc_err(
+        *args: object, **kwargs: object
+    ) -> teacher_accumulator.LogitsAccumulator:
+        acc = orig_alloc(*args, **kwargs)  # type: ignore[arg-type]
+        err_allocs.append(acc)
+        return acc
+
+    with (
+        mock.patch.object(teacher_accumulator, "MEMMAP_THRESHOLD_BYTES", 0),
+        mock.patch.object(
+            teacher_accumulator,
+            "allocate_logits_accumulator",
+            side_effect=_spy_alloc_err,
+            autospec=True,
+        ),
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            return_value=(_FakeMdl(), exp, {}),
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            return_value=[ch0, ch1, ch2],
+            autospec=True,
+        ),
+        mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+        mock.patch.object(
+            evaluation,
+            "predict_charts_logits_batched",
+            side_effect=RuntimeError("inference boom"),
+            autospec=True,
+        ),
+        pytest.raises(RuntimeError, match="inference boom"),
+    ):
+        tc.cache_selection_teacher_logits(
+            [str(m1_p)],
+            tmp_path / "err_out.npz",
+            device="cpu",
+            is_low_ram_fn=lambda: True,
+            use_amp=False,
+        )
+    assert len(err_allocs) == 1
+    assert err_allocs[0].temp_path is not None and not err_allocs[0].temp_path.exists()
