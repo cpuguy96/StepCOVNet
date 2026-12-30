@@ -480,16 +480,22 @@ describe("Customer-facing website copy hygiene", () => {
     expect(controlsSrc).not.toContain("<ControlsHelpButton");
 
     // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-10 mobile touch height
-    // + mid-run "Restarts from 0:00" footer and zero redundant "Select difficulty" eyebrow
+    // + plain-English mid-run restart footer (zero robotic "0:00" copy) and zero redundant eyebrow
     expect(diffMenuSrc).toContain("min-w-[124px]");
     expect(diffMenuSrc).toContain("overflow-hidden");
     expect(diffMenuSrc).toContain("h-10 sm:h-8");
-    expect(diffMenuSrc).toContain("Restarts from 0:00");
+    expect(diffMenuSrc).toContain("Starts the song over");
+    expect(diffMenuSrc).not.toContain("Restarts from 0:00");
     expect(diffMenuSrc).not.toContain("Select difficulty");
 
-    // TrackSwitcherMenu & StudioWidget keep 40px mobile touch height and honest sentence-case upload label
+    // TrackSwitcherMenu hugs its title tightly inside a subtle bordered pill (never bg-transparent justify-between),
+    // keeps 40px mobile touch height, plain-English mid-run footer, and StudioWidget keeps honest upload label
     expect(trackMenuSrc).toContain("h-10 sm:h-8");
-    expect(trackMenuSrc).toContain("Restarts from 0:00");
+    expect(trackMenuSrc).toContain("inline-flex items-center gap-1.5 min-w-0 max-w-full");
+    expect(trackMenuSrc).toContain("border-white/[0.12]");
+    expect(trackMenuSrc).not.toContain("bg-transparent hover:bg-white/[0.06]");
+    expect(trackMenuSrc).toContain("Starts from the beginning");
+    expect(trackMenuSrc).not.toContain("Restarts from 0:00");
     expect(studioSrc).toContain("h-10 sm:h-8");
     expect(studioSrc).toContain("Your song:");
 
@@ -501,14 +507,19 @@ describe("Customer-facing website copy hygiene", () => {
     expect(topBarSrc).not.toContain("h-9");
     expect(topBarSrc).not.toContain("<ControlsHelpButton");
 
-    // Pause & Options overlays enforce Gestalt Common Region & zero orphan Playback sub-headers
-    expect(pauseOverlaySrc).toContain("Changes here restart from 0:00");
-    expect(pauseOverlaySrc).toContain("Will restart from 0:00");
+    // Pause & Options overlays enforce Space Resume, Gestalt Common Region, plain-English restart copy,
+    // and zero orphan Playback sub-headers or robotic "0:00" / "Changes here" phrasing
+    expect(pauseOverlaySrc).toContain("Switching difficulty or song starts over");
+    expect(pauseOverlaySrc).toContain("Starts new song from the start");
     expect(pauseOverlaySrc).toContain("Apply & restart");
+    expect(pauseOverlaySrc).not.toContain("Changes here restart from 0:00");
+    expect(pauseOverlaySrc).not.toContain("Will restart from 0:00");
+    expect(pauseOverlaySrc).not.toContain("Restarts from 0:00");
     expect(pauseOverlaySrc).not.toContain(">Playback<");
 
     // Layered .btn-accent and .sc-seek-range stay in @layer components; direct-tap playfield (no ChartTouchPads);
-    // zero emoji in Tap for sound
+    // honest Watch Play along CTA (no fake <kbd>D F J K</kbd>), mid-song Resuming countdown,
+    // inline Results hiding transport rail, and Full-Screen Next song keeping desktopFullStage active
     expect(globalCss).toMatch(/@layer\s+components\s*\{[\s\S]*?\.btn-accent\s*\{/);
     expect(globalCss).toMatch(
       /@layer\s+components\s*\{[\s\S]*?input\[type="range"\]\.sc-seek-range\s*\{[^}]*height:\s*100%/,
@@ -516,8 +527,22 @@ describe("Customer-facing website copy hygiene", () => {
     expect(previewerSrc).not.toContain("<ChartTouchPads");
     expect(previewerSrc).not.toContain("🔇");
     expect(previewerSrc).toContain('"Preview song"');
+    expect(previewerSrc).toContain("Play along");
+    expect(previewerSrc).not.toMatch(/<kbd[^>]*>\s*D F J K\s*<\/kbd>/);
+    expect(previewerSrc).toContain('"Resuming"');
+    expect(previewerSrc).toContain("showInlineResults");
+    expect(previewerSrc).toContain("showTransportRail");
+    expect(previewerSrc).not.toContain("reset to 0:00");
     expect(previewerSrc).not.toContain("bg-[#0A1122]/95");
     expect(previewerSrc).not.toContain("Tap to play");
+    // Full-Screen Results Next song must never collapse out of desktop full screen
+    const fullResultsIdx = previewerSrc.indexOf("Full-Screen Results");
+    expect(fullResultsIdx).toBeGreaterThan(-1);
+    const fullResultsSlice = previewerSrc.slice(
+      fullResultsIdx,
+      previewerSrc.indexOf("{showTransportRail &&", fullResultsIdx),
+    );
+    expect(fullResultsSlice).not.toContain("setDesktopFullStage(false);\n                  onSelectTrack");
 
     // Mobile touch targets (>=40px on transport; >=36px compact canvas stepper inside h-[38px], never 24px/28px)
     expect(transportSrc).toContain("w-10 h-10 sm:w-8 sm:h-8");

@@ -8,6 +8,7 @@ import {
   needsAudioReload,
   primeAudioElementForGesture,
   resetAudioToStart,
+  resolveResumePositionSec,
   resolveTransportShortcut,
   stepTrackIndex,
 } from "../src/components/chart/chartConstants";
@@ -660,5 +661,69 @@ describe("iOS Safari / WKWebView audio lifecycle helpers", () => {
     expect(isNotAllowedMediaError(notAllowed)).toBe(true);
     expect(blockedUnlocked).not.toHaveBeenCalled();
     expect(blockedClearPause).toHaveBeenCalledTimes(1);
+  });
+
+  it("primeAudioElementForGesture preserves non-zero mid-song currentTime when preservePosition is true", async () => {
+    for (const volumeAdjustable of [true, false]) {
+      const { audio } = makeFakeAudio({
+        readyState: 4,
+        currentTime: 24.5,
+        muted: false,
+        volume: volumeAdjustable ? 0.5 : 1,
+      });
+      await primeAudioElementForGesture(audio, {
+        volumeAdjustable,
+        preservePosition: true,
+        shouldStayPaused: () => true,
+        isIntentActive: () => true,
+        restoreVolume: () => (volumeAdjustable ? 0.5 : 1),
+        restoreMuted: () => false,
+        onSuppressPrimePause: vi.fn(),
+        onUnlocked: vi.fn(),
+        onSettled: vi.fn(),
+      });
+      expect(audio.currentTime).toBe(24.5);
+    }
+  });
+
+  it("resolveResumePositionSec preserves mid-song timestamp across iOS buffer eviction and audio reloads", () => {
+    // Healthy mid-song audio element uses live currentTime
+    const healthy = {
+      currentTime: 24.5,
+      readyState: 4,
+      networkState: 1,
+      error: null,
+    };
+    expect(resolveResumePositionSec(healthy, null, 24.3)).toBe(24.5);
+
+    // Pending seek takes precedence while metadata/seekable catches up
+    expect(resolveResumePositionSec(healthy, 31.2, 24.3)).toBe(31.2);
+
+    // Reloaded / evicted iOS audio (currentTime=0, readyState=0) falls back to lastUiTimeSec instead of rewinding to 0
+    const evicted = {
+      currentTime: 0,
+      readyState: 0,
+      networkState: 3,
+      error: null,
+    };
+    expect(resolveResumePositionSec(evicted, null, 24.5)).toBe(24.5);
+
+    // Audio reset to 0 after error while UI was mid-song falls back to lastUiTimeSec
+    const errored = {
+      currentTime: 0,
+      readyState: 2,
+      networkState: 1,
+      error: {} as MediaError,
+    };
+    expect(resolveResumePositionSec(errored, null, 18.75)).toBe(18.75);
+
+    // Genuine start-of-song pause (<= 0.1s) keeps 0
+    const atStart = {
+      currentTime: 0,
+      readyState: 4,
+      networkState: 1,
+      error: null,
+    };
+    expect(resolveResumePositionSec(atStart, null, 0)).toBe(0);
   });
 });

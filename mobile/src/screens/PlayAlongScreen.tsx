@@ -647,7 +647,14 @@ export function PlayAlongScreen({
         return;
       }
       if (e.code === "Space") {
-        // Space is ignored during active play & pause to match Desktop symmetric keyboard shortcuts
+        // Space resumes cleanly from Pause (hands stay on D F J K), and is strictly ignored mid-play
+        if (phaseRef.current === "paused" && pauseViewRef.current === "pause") {
+          const target = e.target as HTMLElement | null;
+          if (!target?.closest?.("button, a, [role='button'], input, select")) {
+            e.preventDefault();
+            handleResume();
+          }
+        }
         return;
       }
       const col = keyToLane(e.code);
@@ -1314,9 +1321,7 @@ export function PlayAlongScreen({
                           : "text-[#94A3B8]"
                       }`}
                     >
-                      {difficultyChanged
-                        ? "Will restart from 0:00"
-                        : "Restarts from 0:00"}
+                      Restarts song
                     </div>
                   </div>
                   <div className="w-[180px] shrink-0">

@@ -28,6 +28,7 @@ import ChartPreviewer, {
 } from "../src/components/chart/ChartPreviewer";
 import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { DifficultyStepper } from "../src/components/chart/DifficultyStepper";
+import { TrackSwitcherMenu } from "../src/components/chart/TrackSwitcherMenu";
 import {
   DesktopFullPauseOverlay,
   DesktopInlinePauseCard,
@@ -344,7 +345,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(pickSuggestedDifficulty(charts, "Beginner", 45.0)).toBeNull();
     expect(pickSuggestedDifficulty([charts[3]], "Hard", 90)).toBeNull();
 
-    // Desktop Inline (compactInline) inside StudioWidget: compact card, silent 5-slot DifficultyStrip
+    // Desktop Inline (compactInline) inside StudioWidget: frameless header, omits duplicate Export when hideExport=true
     const compactHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         title: "Fight for Better Future",
@@ -353,7 +354,10 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
         resultsSummary: makeSummary({ accuracyPct: 49.0, grade: "D" }),
         downloading: false,
         compactInline: true,
+        hideExport: true,
         availableDifficulties: charts,
+        onExit: () => {},
+        onEnterFullScreen: () => {},
         onPlayAgain: () => {},
         onDownloadZip: () => {},
         onSelectNextDifficulty: () => {},
@@ -364,6 +368,8 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(compactHtml).toContain("Chal");
     expect(compactHtml).toContain("Lv 8");
     expect(compactHtml).toContain("bg-[#06080C] flex flex-col");
+    expect(compactHtml).toContain("Full screen results");
+    expect(compactHtml).not.toContain(">Export<");
     // Monotonic ramp & neutral counts (no rainbow numbers, no Try a new difficulty / Suggested / Song Clear)
     expect(compactHtml).toContain("#38BDF8");
     expect(compactHtml).toContain("#10B981");
@@ -453,7 +459,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       { difficulty: "Challenge" as const, meter: 10 },
     ];
 
-    // Desktop Inline Pause: compact canvas-scoped card with Resume [Esc], Restart [Shift+R], Full screen
+    // Desktop Inline Pause: compact canvas-scoped card with Resume [Space], Restart [Shift+R], Full screen
     const inlinePauseHtml = renderToStaticMarkup(
       createElement(DesktopInlinePauseCard, {
         currentTime: 42,
@@ -466,13 +472,14 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(inlinePauseHtml).toContain("Paused");
     expect(inlinePauseHtml).toContain("0:42 / 2:00");
     expect(inlinePauseHtml).toContain("Resume");
-    expect(inlinePauseHtml).toContain(">Esc<");
+    expect(inlinePauseHtml).toContain(">Space<");
+    expect(inlinePauseHtml).not.toContain(">Esc<");
     expect(inlinePauseHtml).toContain("Restart");
     expect(inlinePauseHtml).toContain("Shift+R");
     expect(inlinePauseHtml).toContain("Full screen");
     expect(inlinePauseHtml).not.toContain("Scroll Speed");
 
-    // Desktop Full-Screen 2-Col Pause: Exit full height + live controls + Gestalt Common Region inset box
+    // Desktop Full-Screen 2-Col Pause: Resume [Space] + Exit full height + live controls + plain-English Common Region
     const fullPauseHtml = renderToStaticMarkup(
       createElement(DesktopFullPauseOverlay, {
         title: "Fight for Better Future",
@@ -502,8 +509,27 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullPauseHtml).toContain("Exit full height");
     expect(fullPauseHtml).toContain("Scroll Speed");
     expect(fullPauseHtml).toContain("Volume");
-    expect(fullPauseHtml).toContain("Changes here restart from 0:00");
+    expect(fullPauseHtml).toContain(">Space<");
+    expect(fullPauseHtml).toContain("Switching difficulty or song starts over");
+    expect(fullPauseHtml).not.toContain("Changes here restart from 0:00");
     expect(fullPauseHtml).not.toContain(">Playback<");
+
+    // TrackSwitcherMenu hugs its song title inside a subtle bordered pill with grouped prev/next arrows
+    const trackMenuHtml = renderToStaticMarkup(
+      createElement(TrackSwitcherMenu, {
+        tracks: [
+          { id: "t1", title: "Fight for Better Future", bpm: 155 },
+          { id: "t2", title: "Cyberpunk Moonlight", bpm: 216 },
+        ],
+        activeTrackId: "t1",
+        isPlaying: false,
+        midRun: true,
+        onSelectTrack: () => {},
+      }),
+    );
+    expect(trackMenuHtml).toContain("Fight for Better Future");
+    expect(trackMenuHtml).toContain("border-white/[0.12]");
+    expect(trackMenuHtml).not.toContain("justify-between");
 
     // Mobile Before Ready Card + Before -> Options (omits Difficulty) + Pause -> Options (Common Region)
     const mobileBeforeHtml = renderToStaticMarkup(
@@ -582,7 +608,8 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
         onCommitChanges: () => {},
       }),
     );
-    expect(pauseOptsHtml).toContain("Changes here restart from 0:00");
+    expect(pauseOptsHtml).toContain("Switching difficulty or song starts over");
+    expect(pauseOptsHtml).not.toContain("Changes here restart from 0:00");
     expect(pauseOptsHtml).toContain("Easier difficulty");
     expect(pauseOptsHtml).toContain("Resume");
   });
@@ -640,7 +667,8 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       createElement(ChartPreviewer, baseProps),
     );
     expect(watchHtml).toContain("Watch");
-    expect(watchHtml).toContain(">Play<");
+    expect(watchHtml).toContain("Play along");
+    expect(watchHtml).not.toContain(">D F J K<");
     expect(watchHtml).toContain("Full screen");
     // Strictly ONE #2563EB (btn-accent) primary CTA in parked Watch mode (no dual-blue competition)
     expect((watchHtml.match(/\bbtn-accent\b/g) ?? []).length).toBe(1);
@@ -830,6 +858,20 @@ describe("web Play Along 3-2-1 prep countdown helpers", () => {
     // Song with 0s natural runway launches immediately once 3-2-1 prep ends
     const noRunwayDone = resolveWebPreRollFrame(1.8, 1.8, 0);
     expect(noRunwayDone).toEqual({ done: true, timeSec: 0, countdownStep: null });
+  });
+
+  it("holds mid-song resume frozen at exact paused timestamp during 3-2-1 countdown and never rewinds to 0", () => {
+    const start = resolveWebPreRollFrame(0.0, 1.8, 0.95, 24.5);
+    expect(start).toEqual({ done: false, timeSec: 24.5, countdownStep: 3 });
+
+    const mid = resolveWebPreRollFrame(0.85, 1.8, 0.95, 24.5);
+    expect(mid).toEqual({ done: false, timeSec: 24.5, countdownStep: 2 });
+
+    const late = resolveWebPreRollFrame(1.65, 1.8, 0.95, 24.5);
+    expect(late).toEqual({ done: false, timeSec: 24.5, countdownStep: 1 });
+
+    const done = resolveWebPreRollFrame(1.8, 1.8, 0.95, 24.5);
+    expect(done).toEqual({ done: true, timeSec: 24.5, countdownStep: null });
   });
 
   it("maps remaining countdown seconds cleanly to 3, 2, 1", () => {

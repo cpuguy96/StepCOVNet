@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-14](journal/2026-12-29/JRN-20261229-14.md) | 2026-12-29 21:13:54 | steering | Enforce hands-on-keys Space Resume with 1.8s countdown, hugged song pill, calm inline Results, Full-Screen Next song continuity, honest Watch CTA, and plain-English restart copy |
 | [JRN-20261229-13](journal/2026-12-29/JRN-20261229-13.md) | 2026-12-29 19:14:00 | steering | Enforce Spatial Continuity across Inline Desktop Pause vs Full-Screen 2-Column Pause with zero control duplication |
 | [JRN-20261229-12](journal/2026-12-29/JRN-20261229-12.md) | 2026-12-29 18:49:00 | steering | Enforce borderless-first desktop chrome, 2-pane Studio sidebar, Spatial Continuity Results, Gestalt Common Region restart box, and online difficulty selection |
 | [JRN-20261229-11](journal/2026-12-29/JRN-20261229-11.md) | 2026-12-29 18:15:00 | steering | Remove orphan modal sub-headers, enforce 60-30-10 neutral chrome & WCAG >= 6:1 tonal difficulty text, and lock symmetric Space/Esc/Enter desktop shortcuts |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261228-06](journal/2026-12-28/JRN-20261228-06.md) | 2026-12-28 22:06:35 | steering | Mandate dynamic progressive-disclosure live swarm dashboards delegated to a dedicated coder-dashboard worker with browser verification |
 | [JRN-20261228-05](journal/2026-12-28/JRN-20261228-05.md) | 2026-12-28 20:23:59 | steering | Block fake PR #N and bare #<digits> GitHub auto-links in commit messages via commit-msg hook, PreToolUse guard, and swarm playbook scrub |
 | [JRN-20261228-04](journal/2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
-| [JRN-20261228-03](journal/2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

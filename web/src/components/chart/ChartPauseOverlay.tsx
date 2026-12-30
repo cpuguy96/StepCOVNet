@@ -580,15 +580,34 @@ export function MobilePauseOptionsOverlay({
                 </div>
 
                 <div
-                  className={`text-xs leading-snug px-0.5 ${
+                  className={`text-xs leading-snug px-0.5 flex items-center gap-1.5 ${
                     willRestart ? "text-[#FBBF24]" : "text-[#94A3B8]"
                   }`}
                 >
-                  {willRestart
-                    ? "Will restart from 0:00"
-                    : hasTracks
-                      ? "Changes here restart from 0:00"
-                      : "Restarts from 0:00"}
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  >
+                    <polyline points="1 4 1 10 7 10" />
+                    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                  </svg>
+                  <span>
+                    {willRestart
+                      ? songChanged
+                        ? "Starts new song from the start"
+                        : `Starts over on ${stagedDiff}`
+                      : hasTracks
+                        ? "Switching difficulty or song starts over"
+                        : "Starts the song over"}
+                  </span>
                 </div>
               </div>
             ) : (
@@ -709,7 +728,7 @@ export function DesktopInlinePauseCard({
           >
             <span>Resume</span>
             <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
-              Esc
+              Space
             </kbd>
           </button>
           <button
@@ -864,6 +883,16 @@ export function DesktopFullPauseOverlay({
         }
         return;
       }
+      if (e.code === "Space" && !willRestart) {
+        const onInteractive = Boolean(
+          target?.closest?.("button, a, [role='button']"),
+        );
+        if (onInteractive) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onResume();
+        return;
+      }
       if (e.code === "Enter" && willRestart) {
         const onInteractive = Boolean(
           target?.closest?.("button, a, [role='button']"),
@@ -934,7 +963,7 @@ export function DesktopFullPauseOverlay({
             >
               <span>{willRestart ? "Apply & restart" : "Resume"}</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
-                {willRestart ? "Enter" : "Esc"}
+                {willRestart ? "Enter" : "Space"}
               </kbd>
             </button>
 
@@ -1001,7 +1030,10 @@ export function DesktopFullPauseOverlay({
                   <button
                     type="button"
                     disabled={speed <= MIN_SPEED}
-                    onClick={() => onStepSpeed(-SPEED_STEP)}
+                    onClick={(e) => {
+                      if (e.detail > 0) e.currentTarget.blur();
+                      onStepSpeed(-SPEED_STEP);
+                    }}
                     aria-label="Decrease scroll speed"
                     className="w-8 h-full flex items-center justify-center border-r border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30"
                   >
@@ -1013,7 +1045,10 @@ export function DesktopFullPauseOverlay({
                   <button
                     type="button"
                     disabled={speed >= MAX_SPEED}
-                    onClick={() => onStepSpeed(SPEED_STEP)}
+                    onClick={(e) => {
+                      if (e.detail > 0) e.currentTarget.blur();
+                      onStepSpeed(SPEED_STEP);
+                    }}
                     aria-label="Increase scroll speed"
                     className="w-8 h-full flex items-center justify-center border-l border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30"
                   >
@@ -1028,7 +1063,10 @@ export function DesktopFullPauseOverlay({
                   <button
                     type="button"
                     aria-pressed={scrollDirection === "up"}
-                    onClick={() => onSetDirection("up")}
+                    onClick={(e) => {
+                      if (e.detail > 0) e.currentTarget.blur();
+                      onSetDirection("up");
+                    }}
                     className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
                       scrollDirection === "up"
                         ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
@@ -1041,7 +1079,10 @@ export function DesktopFullPauseOverlay({
                   <button
                     type="button"
                     aria-pressed={scrollDirection === "down"}
-                    onClick={() => onSetDirection("down")}
+                    onClick={(e) => {
+                      if (e.detail > 0) e.currentTarget.blur();
+                      onSetDirection("down");
+                    }}
                     className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
                       scrollDirection === "down"
                         ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
@@ -1066,7 +1107,10 @@ export function DesktopFullPauseOverlay({
                 <div className="h-8 px-2.5 rounded-lg bg-[#070A10] border border-white/[0.14] flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={onToggleMute}
+                    onClick={(e) => {
+                      if (e.detail > 0) e.currentTarget.blur();
+                      onToggleMute();
+                    }}
                     aria-label={isMuted ? "Unmute audio" : "Mute audio"}
                     title={
                       isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
@@ -1168,25 +1212,45 @@ export function DesktopFullPauseOverlay({
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-xs min-h-[20px] px-0.5">
+              <div className="flex items-center justify-between gap-2 text-xs min-h-[20px] px-0.5">
                 <span
-                  className={
+                  className={`inline-flex items-center gap-1.5 ${
                     willRestart ? "text-[#FBBF24]" : "text-[#94A3B8]"
-                  }
+                  }`}
                 >
-                  {willRestart
-                    ? "Will restart from 0:00"
-                    : hasTracks
-                      ? "Changes here restart from 0:00"
-                      : "Restarts from 0:00"}
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  >
+                    <polyline points="1 4 1 10 7 10" />
+                    <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                  </svg>
+                  <span>
+                    {willRestart
+                      ? songChanged
+                        ? "Starts new song from the start"
+                        : `Starts over on ${stagedDiff}`
+                      : hasTracks
+                        ? "Switching difficulty or song starts over"
+                        : "Starts the song over"}
+                  </span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur();
                     setStagedDiff(activeDifficulty);
                     setStagedTrackId(activeTrackId);
                   }}
-                  className={`text-xs font-medium text-[#7DD3FC] hover:text-[#BAE6FD] cursor-pointer ${
+                  className={`text-xs font-medium text-[#7DD3FC] hover:text-[#BAE6FD] cursor-pointer shrink-0 ${
                     willRestart ? "" : "invisible pointer-events-none"
                   }`}
                 >

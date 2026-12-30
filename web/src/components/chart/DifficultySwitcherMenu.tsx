@@ -6,7 +6,7 @@ export interface DifficultySwitcherMenuProps {
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   isPlaying: boolean;
-  /** True while mid-song (playing or inline-paused) so the open dropdown warns of 0:00 reset. */
+  /** True while mid-song (playing or inline-paused) so the open dropdown warns it starts the song over. */
   midRun?: boolean;
   size?: "compact" | "default";
   onSelectDifficulty: (difficulty: DifficultyName) => void;
@@ -177,9 +177,24 @@ export function DifficultySwitcherMenu({
           {midRun && (
             <li
               role="presentation"
-              className="mt-1 pt-1.5 pb-1 px-2.5 border-t border-white/[0.08] text-xs text-[#94A3B8]"
+              className="mt-1 pt-1.5 pb-1 px-2.5 border-t border-white/[0.08] text-xs text-[#94A3B8] flex items-center gap-1.5"
             >
-              Restarts from 0:00
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+              </svg>
+              <span>Starts the song over</span>
             </li>
           )}
         </ul>

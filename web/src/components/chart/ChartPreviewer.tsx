@@ -23,6 +23,7 @@ import {
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
 import { ChartTransportRail } from "./ChartTransportRail";
 import { MobilePlayTopBar } from "./MobilePlayTopBar";
+import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
 import {
   applyAudioOffsetSec,
   applyAudioSeekIfReady,
@@ -41,6 +42,7 @@ import {
   primeAudioElementForGesture,
   readStoredScrollDirection,
   resetAudioToStart,
+  resolveResumePositionSec,
   resolveTransportShortcut,
   runCustomExportZip,
   SPEED_STEP,
@@ -127,15 +129,17 @@ export function computeCountdownStep(
 
 /**
  * Resolve web Play Along pre-roll playback time & countdown step.
- * During the `prepSec` countdown (`elapsedSec < prepSec`), the chart stays
- * calmly parked at `-chartLeadInSec` so `Get ready · 3-2-1` prepares the player
- * without counting down to the first note; once prep completes, the countdown
- * clears and arrows smoothly glide down any natural `chartLeadInSec` runway.
+ * - Start (`resumeAtSec === null`): during `prepSec`, the chart stays calmly parked at
+ *   `-chartLeadInSec` so `Get ready · 3-2-1` prepares the player before arrows glide down
+ *   any natural `chartLeadInSec` runway.
+ * - Mid-song resume (`resumeAtSec >= 0`): during `prepSec`, arrows stay frozen at
+ *   `resumeAtSec` while `Resuming · 3-2-1` gives the player time to set up their hands.
  */
 export function resolveWebPreRollFrame(
   elapsedSec: number,
   prepSec: number,
   chartLeadInSec: number,
+  resumeAtSec: number | null = null,
 ): {
   done: boolean;
   timeSec: number;
@@ -147,6 +151,25 @@ export function resolveWebPreRollFrame(
       ? chartLeadInSec
       : 0;
   const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
+
+  if (
+    resumeAtSec !== null &&
+    Number.isFinite(resumeAtSec) &&
+    resumeAtSec >= 0
+  ) {
+    if (safePrep > 0 && safeElapsed < safePrep) {
+      return {
+        done: false,
+        timeSec: resumeAtSec,
+        countdownStep: computeCountdownStep(safePrep - safeElapsed, safePrep),
+      };
+    }
+    return {
+      done: true,
+      timeSec: resumeAtSec,
+      countdownStep: null,
+    };
+  }
 
   if (safePrep > 0 && safeElapsed < safePrep) {
     return {
@@ -232,6 +255,9 @@ export default function ChartPreviewer({
   >(null);
   const [hudAccuracyPct, setHudAccuracyPct] = useState<number | null>(null);
   const [countdownStep, setCountdownStep] = useState<number | null>(null);
+  const [countdownLabel, setCountdownLabel] = useState<"Get ready" | "Resuming">(
+    "Get ready",
+  );
   const [isMuted, setIsMuted] = useState(initialMode === "watch");
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -297,6 +323,7 @@ export default function ChartPreviewer({
     prepSec: number;
     remainingSec: number;
     totalSec: number;
+    resumeAtSec: number | null;
     intent: number;
     fadeOnStart: boolean;
     autoplayFallback: boolean;
@@ -307,6 +334,7 @@ export default function ChartPreviewer({
     prepSec: 0,
     remainingSec: 0,
     totalSec: 0,
+    resumeAtSec: null,
     intent: 0,
     fadeOnStart: false,
     autoplayFallback: false,
@@ -350,6 +378,7 @@ export default function ChartPreviewer({
     pr.prepSec = 0;
     pr.remainingSec = 0;
     pr.totalSec = 0;
+    pr.resumeAtSec = null;
     pr.fadeOnStart = false;
     pr.autoplayFallback = false;
     setCountdownStep((prev) => (prev === null ? prev : null));
@@ -422,6 +451,7 @@ export default function ChartPreviewer({
       pr.prepSec = validPrep;
       pr.remainingSec = validLeadIn;
       pr.totalSec = validPrep + validLeadIn;
+      pr.resumeAtSec = null;
       pr.intent = playIntentRef.current;
       pr.fadeOnStart = false;
       pr.autoplayFallback = false;
@@ -569,7 +599,11 @@ export default function ChartPreviewer({
   // Unlock media element for unmuted playback inside a user gesture so post-countdown
   // audio.play() succeeds on iOS Safari / WKWebView and desktop browsers without blips.
   const primeAudioInGesture = useCallback(
-    (audio: HTMLAudioElement, expectedIntent: number) => {
+    (
+      audio: HTMLAudioElement,
+      expectedIntent: number,
+      preservePosition = false,
+    ) => {
       if (audioGestureUnlockedRef.current && !needsAudioReload(audio)) {
         configurePlaybackAudioSession();
         return;
@@ -580,6 +614,7 @@ export default function ChartPreviewer({
       primingIntentRef.current = expectedIntent;
       void primeAudioElementForGesture(audio, {
         volumeAdjustable: volumeAdjustableRef.current,
+        preservePosition,
         shouldStayPaused: () =>
           primingIntentRef.current === expectedIntent &&
           (!isPlayingRef.current || preRollRef.current.active),
@@ -731,7 +766,11 @@ export default function ChartPreviewer({
         audio.paused &&
         primingIntentRef.current === 0
       ) {
-        primeAudioInGesture(audio, preRollRef.current.intent);
+        primeAudioInGesture(
+          audio,
+          preRollRef.current.intent,
+          preRollRef.current.resumeAtSec !== null,
+        );
       } else if (audio && primingIntentRef.current === 0) {
         audio.muted = muted;
         if (explicitUser && !muted && !audio.paused) {
@@ -920,6 +959,94 @@ export default function ChartPreviewer({
     [attemptAutoplay, reloadAudio, startVolumeFadeIn],
   );
 
+  const launchAudioAtTime = useCallback(
+    (
+      audio: HTMLAudioElement,
+      resumeAtSec: number,
+      expectedIntent: number,
+    ) => {
+      if (!isMountedRef.current || playIntentRef.current !== expectedIntent) {
+        return;
+      }
+      wantAudioPlayingRef.current = true;
+      primingIntentRef.current = 0;
+      suppressPrimePauseUntilMsRef.current = 0;
+      configurePlaybackAudioSession();
+      if (audio.error) {
+        reloadAudio(audio);
+      }
+      const safeTarget = Math.max(0, resumeAtSec);
+      if (Math.abs(audio.currentTime - safeTarget) > 0.12) {
+        seekAudioSafely(audio, safeTarget);
+      }
+      audio.muted = isMutedRef.current;
+      if (volumeAdjustableRef.current) {
+        audio.volume = volumeRef.current;
+      }
+      playPendingRef.current = true;
+      void audio
+        .play()
+        .then(() => {
+          if (!audio.muted) {
+            audioGestureUnlockedRef.current = true;
+          }
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            if (!wantAudioPlayingRef.current && !audio.paused) {
+              audio.pause();
+            }
+            return;
+          }
+          flushPendingAudioSeek(audio);
+          resetSmoothAudioClock(
+            clockRef.current,
+            audio.currentTime,
+            performance.now(),
+            true,
+          );
+          isMutedRef.current = audio.muted;
+          setIsMuted(audio.muted);
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          if (
+            !isMountedRef.current ||
+            playIntentRef.current !== expectedIntent
+          ) {
+            return;
+          }
+          audioGestureUnlockedRef.current = false;
+          wantAudioPlayingRef.current = false;
+          resetSmoothAudioClock(
+            clockRef.current,
+            safeTarget,
+            performance.now(),
+            false,
+          );
+          lastUiTimeRef.current = safeTarget;
+          setCurrentTime(safeTarget);
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          if (modeRef.current === "play") {
+            playPausedRef.current = true;
+            setPlayPaused(true);
+          }
+          onStatusToastRef.current?.(
+            "Click Resume to allow browser audio playback.",
+          );
+        })
+        .finally(() => {
+          if (playIntentRef.current === expectedIntent) {
+            playPendingRef.current = false;
+          }
+        });
+    },
+    [flushPendingAudioSeek, reloadAudio, seekAudioSafely],
+  );
+
   const beginPlaybackWithLeadIn = useCallback(
     (
       audio: HTMLAudioElement,
@@ -954,9 +1081,11 @@ export default function ChartPreviewer({
       pr.prepSec = validPrep;
       pr.remainingSec = validLeadIn;
       pr.totalSec = validPrep + validLeadIn;
+      pr.resumeAtSec = null;
       pr.intent = expectedIntent;
       pr.fadeOnStart = opts.fadeOnStart;
       pr.autoplayFallback = opts.autoplayFallback;
+      setCountdownLabel("Get ready");
       if (modeRef.current === "play" && validPrep > 0) {
         const step = computeCountdownStep(validPrep, validPrep);
         setCountdownStep((prev) => (prev === step ? prev : step));
@@ -973,6 +1102,37 @@ export default function ChartPreviewer({
     [applyMuted, clearPreRoll, launchAudioAtZero, primeAudioInGesture],
   );
 
+  const beginResumeCountdown = useCallback(
+    (
+      audio: HTMLAudioElement,
+      resumeAtSec: number,
+      expectedIntent: number,
+      muted: boolean,
+    ) => {
+      applyMuted(muted);
+      const safeResume = Math.max(0, resumeAtSec);
+      const prepSec = WEB_PLAY_COUNTDOWN_SEC;
+      const pr = preRollRef.current;
+      pr.active = true;
+      pr.atRest = false;
+      pr.startPerfMs = performance.now();
+      pr.prepSec = prepSec;
+      pr.remainingSec = 0;
+      pr.totalSec = prepSec;
+      pr.resumeAtSec = safeResume;
+      pr.intent = expectedIntent;
+      pr.fadeOnStart = false;
+      pr.autoplayFallback = false;
+      setCountdownLabel("Resuming");
+      const step = computeCountdownStep(prepSec, prepSec);
+      setCountdownStep((prev) => (prev === step ? prev : step));
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      primeAudioInGesture(audio, expectedIntent, true);
+    },
+    [applyMuted, primeAudioInGesture],
+  );
+
   const peekPlaybackTimeSec = useCallback(
     (nowMs: number): number => {
       if (scrubbingTimeRef.current !== null) {
@@ -983,8 +1143,12 @@ export default function ChartPreviewer({
       const pr = preRollRef.current;
       if (pr.active) {
         const elapsed = Math.max(0, (nowMs - pr.startPerfMs) / 1000);
-        return resolveWebPreRollFrame(elapsed, pr.prepSec, pr.remainingSec)
-          .timeSec;
+        return resolveWebPreRollFrame(
+          elapsed,
+          pr.prepSec,
+          pr.remainingSec,
+          pr.resumeAtSec,
+        ).timeSec;
       }
       if (silentClockRef.current.active) {
         return readSilentClockSec(
@@ -1022,6 +1186,7 @@ export default function ChartPreviewer({
           elapsed,
           pr.prepSec,
           pr.remainingSec,
+          pr.resumeAtSec,
         );
         if (!state.done) {
           if (modeRef.current === "play") {
@@ -1031,15 +1196,20 @@ export default function ChartPreviewer({
           }
           return state.timeSec;
         }
-        const { intent, fadeOnStart, autoplayFallback } = pr;
+        const { intent, fadeOnStart, autoplayFallback, resumeAtSec } = pr;
         clearPreRoll();
+        if (resumeAtSec !== null) {
+          resetSmoothAudioClock(clockRef.current, resumeAtSec, nowMs, false);
+          launchAudioAtTime(audio, resumeAtSec, intent);
+          return resumeAtSec;
+        }
         resetSmoothAudioClock(clockRef.current, 0, nowMs, false);
         launchAudioAtZero(audio, intent, fadeOnStart, autoplayFallback);
         return 0;
       }
       return peekPlaybackTimeSec(nowMs);
     },
-    [clearPreRoll, launchAudioAtZero, peekPlaybackTimeSec],
+    [clearPreRoll, launchAudioAtTime, launchAudioAtZero, peekPlaybackTimeSec],
   );
 
   const getEffectiveResetTime = useCallback((): number => {
@@ -1160,7 +1330,7 @@ export default function ChartPreviewer({
           pendingAutoStartRef.current = null;
         }
         if (!autoStart && wasMidRun) {
-          onStatusToastRef.current?.(`Switched to ${nextDiff} · reset to 0:00`);
+          onStatusToastRef.current?.(`Switched to ${nextDiff}`);
         }
       }
       setSelectedDiff(nextDiff);
@@ -1325,7 +1495,12 @@ export default function ChartPreviewer({
 
       const gs = gameStateRef.current;
       const nowMs = performance.now();
-      if (isPlayingRef.current) {
+      const pr = preRollRef.current;
+      const countdownFrozen =
+        pr.active &&
+        pr.prepSec > 0 &&
+        (nowMs - pr.startPerfMs) / 1000 < pr.prepSec;
+      if (isPlayingRef.current && !countdownFrozen) {
         const rawTSec = peekPlaybackTimeSec(nowMs);
         const tSec = applyAudioOffsetSec(rawTSec, audioOffsetMsRef.current);
         pressLane(gs, col, tSec, nowMs);
@@ -1478,7 +1653,7 @@ export default function ChartPreviewer({
           }
           if (resultsSummaryRef.current) {
             e.preventDefault();
-            exitResultsToStartRef.current(fullStageActiveRef.current);
+            exitResultsToStartRef.current(mobilePlayStageRef.current);
             return;
           }
           if (isPlayingRef.current) {
@@ -1507,12 +1682,13 @@ export default function ChartPreviewer({
         e.preventDefault();
         if (e.repeat) return;
         if (modeRef.current === "play") {
-          // Symmetric keyboard mental model: Space starts from Before (and Play again on Results),
-          // and is strictly ignored during active Play & Pause so thumb brushes near D/F/J/K never pause.
+          // Hands-on-keys rhythm ergonomics: Space starts from Before, resumes from Inline Pause
+          // (Full-Screen Pause handles Space directly so dirty edits are never discarded), and
+          // is strictly ignored during active Play & countdowns so thumb brushes near D/F/J/K never pause.
           if (
             !isPlayingRef.current &&
-            !playPausedRef.current &&
-            !resultsSummaryRef.current
+            !resultsSummaryRef.current &&
+            (!playPausedRef.current || !desktopFullStageRef.current)
           ) {
             void togglePlaybackRef.current();
           }
@@ -1674,9 +1850,15 @@ export default function ChartPreviewer({
         simfile.stops,
       );
 
+      const prNow = preRollRef.current;
+      const countdownFrozen =
+        prNow.active &&
+        prNow.prepSec > 0 &&
+        (nowMs - prNow.startPerfMs) / 1000 < prNow.prepSec;
       if (
         modeRef.current === "play" &&
-        (preRollRef.current.active || (audio && !audio.paused))
+        !countdownFrozen &&
+        (prNow.active || (audio && !audio.paused))
       ) {
         advanceGameTime(gameStateRef.current, tSec, nowMs);
       }
@@ -1851,6 +2033,7 @@ export default function ChartPreviewer({
       ) {
         document.activeElement.blur();
       }
+      const wasPlayPaused = playPausedRef.current;
       stopVolumeFade(true);
       playPausedRef.current = false;
       setPlayPaused(false);
@@ -1870,6 +2053,15 @@ export default function ChartPreviewer({
           primeAudio: true,
           prepSec: preRollRef.current.prepSec,
         });
+        return;
+      }
+      if (modeRef.current === "play" && wasPlayPaused) {
+        const resumeAt = resolveResumePositionSec(
+          audio,
+          pendingAudioSeekRef.current,
+          lastUiTimeRef.current,
+        );
+        beginResumeCountdown(audio, resumeAt, intent, targetMuted);
         return;
       }
       if (needsAudioReload(audio)) {
@@ -1932,15 +2124,29 @@ export default function ChartPreviewer({
       stopVolumeFade(true);
       audio.muted = isMutedRef.current;
       if (preRollRef.current.active) {
-        const elapsed = Math.max(
-          0,
-          (performance.now() - preRollRef.current.startPerfMs) / 1000,
-        );
-        const remainingRunway =
-          elapsed < preRollRef.current.prepSec
-            ? preRollRef.current.remainingSec
-            : Math.max(0, -peekPlaybackTimeSec(performance.now()));
-        parkAtStart(remainingRunway, computeWebPlayPrepSec(modeRef.current));
+        if (preRollRef.current.resumeAtSec !== null) {
+          const resumeAt = preRollRef.current.resumeAtSec;
+          clearPreRoll();
+          seekAudioSafely(audio, resumeAt);
+          resetSmoothAudioClock(
+            clockRef.current,
+            resumeAt,
+            performance.now(),
+            false,
+          );
+          lastUiTimeRef.current = resumeAt;
+          setCurrentTime(resumeAt);
+        } else {
+          const elapsed = Math.max(
+            0,
+            (performance.now() - preRollRef.current.startPerfMs) / 1000,
+          );
+          const remainingRunway =
+            elapsed < preRollRef.current.prepSec
+              ? preRollRef.current.remainingSec
+              : Math.max(0, -peekPlaybackTimeSec(performance.now()));
+          parkAtStart(remainingRunway, computeWebPlayPrepSec(modeRef.current));
+        }
       } else if (silentClockRef.current.active) {
         const nowMs = performance.now();
         const curT = readSilentClockSec(
@@ -2584,6 +2790,11 @@ export default function ChartPreviewer({
   const showMobileZenHud =
     mobilePlayStage && (isPlaying || playPaused) && !resultsSummary;
   const showZenHud = showMobileZenHud || showDesktopFullZen;
+  const showInlineResults = Boolean(
+    resultsSummary && mode === "play" && !fullStageActive,
+  );
+  const showTransportRail =
+    (!fullStageActive && !showInlineResults) || showDesktopFullChrome;
   const hasInnerModal =
     (showMobileBefore && mobileOptionsSource === null) ||
     (mobilePlayStage &&
@@ -2770,6 +2981,8 @@ export default function ChartPreviewer({
                 },
                 onFinishResultRef.current,
               );
+            } else {
+              exitResultsToStartRef.current(false);
             }
           } else {
             releaseAllInputs();
@@ -2789,30 +3002,70 @@ export default function ChartPreviewer({
           isDesktop={!mobilePlayStage}
           onPause={() => void togglePlayback()}
         />
-      ) : !fullStageActive || showDesktopFullChrome ? (
-        <div className={showDesktopFullChrome ? "px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0" : ""}>
-          <ChartControlsBar
-            charts={simfile.charts}
-            activeDifficulty={activeChart?.difficulty}
-            speed={speed}
-            scrollDirection={scrollDirection}
-            mode={mode}
-            isPlaying={isPlaying}
-            midRun={mode === "play" && (isPlaying || playPaused)}
-            inFullStage={showDesktopFullChrome}
-            currentTime={currentTime}
-            playModeBtnRef={playModeBtnRef}
-            fullStageBtnRef={fullStageBtnRef}
-            onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
-            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-            onToggleScrollDirection={handleToggleScrollDirection}
-            onSelectWatchMode={handleSelectWatchMode}
-            onSelectPlayMode={handleSelectPlayMode}
-            onPauseInline={() => void togglePlayback()}
-            onRestart={() => void startFromBeginning()}
-            onEnterFullStage={() => setDesktopFullStage(true)}
-            onExitFullStage={() => setDesktopFullStage(false)}
-          />
+      ) : (!fullStageActive && !showInlineResults) || showDesktopFullChrome ? (
+        <div
+          className={
+            showDesktopFullChrome
+              ? "px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0 flex items-center justify-between gap-3"
+              : ""
+          }
+        >
+          {showDesktopFullChrome &&
+            (tracks && tracks.length > 1 && onSelectTrack ? (
+              <TrackSwitcherMenu
+                tracks={tracks}
+                activeTrackId={activeTrackId}
+                isPlaying={isPlaying}
+                midRun={false}
+                onSelectTrack={onSelectTrack}
+              />
+            ) : (
+              <div className="inline-flex items-center gap-2 min-w-0 max-w-[280px] shrink">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#38BDF8"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                </svg>
+                <span className="text-sm font-semibold text-[#F8FAFC] truncate">
+                  {title}
+                </span>
+              </div>
+            ))}
+          <div className={showDesktopFullChrome ? "flex-1 min-w-0" : ""}>
+            <ChartControlsBar
+              charts={simfile.charts}
+              activeDifficulty={activeChart?.difficulty}
+              speed={speed}
+              scrollDirection={scrollDirection}
+              mode={mode}
+              isPlaying={isPlaying}
+              midRun={mode === "play" && (isPlaying || playPaused)}
+              inFullStage={showDesktopFullChrome}
+              currentTime={currentTime}
+              playModeBtnRef={playModeBtnRef}
+              fullStageBtnRef={fullStageBtnRef}
+              onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
+              onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+              onToggleScrollDirection={handleToggleScrollDirection}
+              onSelectWatchMode={handleSelectWatchMode}
+              onSelectPlayMode={handleSelectPlayMode}
+              onPauseInline={() => void togglePlayback()}
+              onRestart={() => void startFromBeginning()}
+              onEnterFullStage={() => setDesktopFullStage(true)}
+              onExitFullStage={() => setDesktopFullStage(false)}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -2825,9 +3078,11 @@ export default function ChartPreviewer({
             : `relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#06080C] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
                 inlineLayout === "studio"
                   ? "flex-1 min-h-[420px]"
-                  : mode === "play"
-                    ? "h-[340px] sm:h-[500px]"
-                    : "h-[340px]"
+                  : showInlineResults
+                    ? "h-[430px] sm:h-[598px]"
+                    : mode === "play"
+                      ? "h-[340px] sm:h-[500px]"
+                      : "h-[340px]"
               }`
         }
       >
@@ -2999,13 +3254,14 @@ export default function ChartPreviewer({
                 viewBox="0 0 24 24"
                 fill="currentColor"
                 aria-hidden="true"
+                className="shrink-0"
               >
-                <polygon points="6 4 20 12 6 20 6 4" />
+                <polygon points="12 2 16.5 7.5 7.5 7.5" />
+                <polygon points="12 22 16.5 16.5 7.5 16.5" />
+                <polygon points="2 12 7.5 7.5 7.5 16.5" />
+                <polygon points="22 12 16.5 7.5 16.5 16.5" />
               </svg>
-              <span>Play</span>
-              <kbd className="hidden sm:inline-block ml-0.5 px-1.5 py-0.5 rounded bg-black/25 border border-white/20 text-xs sc-mono text-white/95 leading-none">
-                D F J K
-              </kbd>
+              <span>Play along</span>
             </button>
           </div>
         )}
@@ -3019,7 +3275,7 @@ export default function ChartPreviewer({
               className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#06080C]/35"
             >
               <span className="text-sm font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
-                Get ready
+                {countdownLabel}
               </span>
               <span className="mt-1 text-[72px] sm:text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
                 {countdownStep}
@@ -3095,7 +3351,7 @@ export default function ChartPreviewer({
           )}
 
         {/* Inline Results (Desktop Web inside StudioWidget / Desktop Studio inside Right Stage) */}
-        {resultsSummary && mode === "play" && !fullStageActive && (
+        {showInlineResults && resultsSummary && (
           <ChartResultsOverlay
             title={title}
             difficulty={activeChart?.difficulty}
@@ -3104,6 +3360,7 @@ export default function ChartPreviewer({
             downloading={downloading}
             fullStage={false}
             compactInline={inlineLayout === "web"}
+            hideExport={hideDesktopExport}
             isMobile={isTouchStage}
             exitLabel="Back"
             availableDifficulties={diffChoices}
@@ -3270,7 +3527,7 @@ export default function ChartPreviewer({
           availableDifficulties={diffChoices}
           nextDifficulty={nextHigherChart}
           nextTrackTitle={nextTrackOption?.title ?? null}
-          onExit={() => exitResultsToStart(true)}
+          onExit={() => exitResultsToStart(mobilePlayStage)}
           onExitFullHeight={
             !mobilePlayStage ? () => setDesktopFullStage(false) : undefined
           }
@@ -3279,16 +3536,13 @@ export default function ChartPreviewer({
           onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
           onSelectNextTrack={
             nextTrackOption && onSelectTrack
-              ? () => {
-                  setDesktopFullStage(false);
-                  onSelectTrack(nextTrackOption.id);
-                }
+              ? () => onSelectTrack(nextTrackOption.id)
               : undefined
           }
         />
       )}
 
-      {(!fullStageActive || showDesktopFullChrome) && (
+      {showTransportRail && (
         <div className={showDesktopFullChrome ? "px-4 py-2 border-t border-white/[0.08] bg-[#080B12] shrink-0" : ""}>
           <ChartTransportRail
             mode={mode}

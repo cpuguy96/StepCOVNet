@@ -19,6 +19,8 @@ export interface ChartResultsOverlayProps {
   fullStage?: boolean;
   /** True when rendered inline inside the compact homepage StudioWidget (~520px). */
   compactInline?: boolean;
+  /** Hide inner Export when outer inline chrome (StudioWidget header / Studio sidebar) already owns Export. */
+  hideExport?: boolean;
   /** True on coarse/mobile viewports (<640px). */
   isMobile?: boolean;
   exitLabel?: string;
@@ -75,6 +77,7 @@ export function ChartResultsOverlay({
   downloading,
   fullStage = false,
   compactInline = false,
+  hideExport = false,
   isMobile = false,
   exitLabel = "Back",
   availableDifficulties,
@@ -342,13 +345,14 @@ export function ChartResultsOverlay({
         aria-label="Chart completion results"
         className="absolute inset-0 z-20 bg-[#06080C] flex flex-col overflow-hidden"
       >
-        <header className="shrink-0 h-10 px-3.5 bg-[#080B12] border-b border-white/[0.08] flex items-center justify-between gap-2">
+        <header className="shrink-0 flex items-center justify-between gap-2 px-4 pt-3 pb-1">
           {onExit ? (
             <button
               type="button"
               onClick={onExit}
               aria-label={exitLabel}
-              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              title="Back (Esc)"
+              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
             >
               <svg
                 width="14"
@@ -364,29 +368,34 @@ export function ChartResultsOverlay({
                 <polyline points="15 18 9 12 15 6" />
               </svg>
               <span>Back</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] text-xs sc-mono text-[#94A3B8] leading-none">
+                Esc
+              </kbd>
             </button>
           ) : (
             <span />
           )}
 
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={onDownloadZip}
-              title="Export this song & chart folder (.zip) for StepMania"
-              className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
-            >
-              {exportIcon}
-              <span>{downloading ? "Exporting…" : "Export"}</span>
-            </button>
+            {!hideExport && (
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={onDownloadZip}
+                title="Export this song & chart folder (.zip) for StepMania"
+                className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+              >
+                {exportIcon}
+                <span>{downloading ? "Exporting…" : "Export"}</span>
+              </button>
+            )}
             {onEnterFullScreen && (
               <button
                 type="button"
                 onClick={onEnterFullScreen}
                 aria-label="Full screen results"
                 title="Full screen"
-                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
               >
                 <svg
                   width="14"
@@ -552,16 +561,44 @@ export function ChartResultsOverlay({
           )}
 
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={onDownloadZip}
-              title="Export this song & chart folder (.zip) for StepMania"
-              className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
-            >
-              {exportIcon}
-              <span>{downloading ? "Exporting…" : "Export"}</span>
-            </button>
+            {(!hideExport || fullStage) && (
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={onDownloadZip}
+                title="Export this song & chart folder (.zip) for StepMania"
+                className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+              >
+                {exportIcon}
+                <span>{downloading ? "Exporting…" : "Export"}</span>
+              </button>
+            )}
+            {!fullStage && onEnterFullScreen && (
+              <button
+                type="button"
+                onClick={onEnterFullScreen}
+                aria-label="Full screen results"
+                title="Full screen"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
+            )}
             {fullStage && onExitFullHeight && (
               <button
                 type="button"

@@ -5,7 +5,7 @@ export interface TrackSwitcherMenuProps {
   tracks: ReadonlyArray<ChartTrackOption>;
   activeTrackId?: string;
   isPlaying: boolean;
-  /** True while mid-song in Play Along so the open song list warns of 0:00 reset. */
+  /** True while mid-song in Play Along so the open song list warns it starts from the beginning. */
   midRun?: boolean;
   onSelectTrack: (trackId: string) => void;
 }
@@ -82,34 +82,64 @@ export function TrackSwitcherMenu({
   return (
     <div
       ref={rootRef}
-      className="relative flex items-center gap-1 min-w-0 flex-1 sm:max-w-[320px]"
+      className="relative flex items-center gap-1 min-w-0 max-w-[min(100%,340px)]"
     >
-      <button
-        type="button"
-        onClick={(e) => {
-          if (e.detail > 0) e.currentTarget.blur();
-          setOpen(false);
-          const prevIdx = stepTrackIndex(activeIdx, -1, tracks.length);
-          if (prevIdx >= 0) onSelectTrack(tracks[prevIdx].id);
-        }}
-        aria-label="Previous song"
-        title="Previous song"
-        className="hidden lg:inline-flex w-7 h-8 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] items-center justify-center shrink-0 transition cursor-pointer"
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <polyline points="15 18 9 12 15 6" />
-        </svg>
-      </button>
+      {tracks.length > 1 && (
+        <div className="hidden lg:inline-flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              setOpen(false);
+              const prevIdx = stepTrackIndex(activeIdx, -1, tracks.length);
+              if (prevIdx >= 0) onSelectTrack(tracks[prevIdx].id);
+            }}
+            aria-label="Previous song"
+            title="Previous song"
+            className="w-7 h-8 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              if (e.detail > 0) e.currentTarget.blur();
+              setOpen(false);
+              const nextIdx = stepTrackIndex(activeIdx, 1, tracks.length);
+              if (nextIdx >= 0) onSelectTrack(tracks[nextIdx].id);
+            }}
+            aria-label="Next song"
+            title="Next song"
+            className="w-7 h-8 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
+      )}
 
       <button
         ref={triggerRef}
@@ -123,30 +153,30 @@ export function TrackSwitcherMenu({
         aria-expanded={open}
         aria-controls={listId}
         title="Switch song"
-        className={`flex items-center justify-between gap-1.5 min-w-0 flex-1 h-10 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 sm:px-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
+        className={`inline-flex items-center gap-1.5 min-w-0 max-w-full h-10 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-sm font-semibold transition cursor-pointer ${
           open
-            ? "bg-white/[0.08] text-[#F8FAFC]"
-            : "bg-transparent hover:bg-white/[0.06] text-[#F8FAFC]"
+            ? "bg-[#1E293B] border-white/[0.22] text-[#F8FAFC]"
+            : "bg-white/[0.04] border-white/[0.12] hover:bg-white/[0.08] hover:border-white/[0.22] text-[#F8FAFC]"
         }`}
       >
-        <span className="inline-flex items-center gap-2 min-w-0 flex-1">
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#38BDF8"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <path d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-          <span className="truncate leading-normal">{activeTrack.title}</span>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="#38BDF8"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className="shrink-0"
+        >
+          <path d="M9 18V5l12-2v13" />
+          <circle cx="6" cy="18" r="3" />
+          <circle cx="18" cy="16" r="3" />
+        </svg>
+        <span className="truncate leading-normal min-w-0">
+          {activeTrack.title}
         </span>
         <svg
           width="12"
@@ -163,33 +193,6 @@ export function TrackSwitcherMenu({
           }`}
         >
           <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-
-      <button
-        type="button"
-        onClick={(e) => {
-          if (e.detail > 0) e.currentTarget.blur();
-          setOpen(false);
-          const nextIdx = stepTrackIndex(activeIdx, 1, tracks.length);
-          if (nextIdx >= 0) onSelectTrack(tracks[nextIdx].id);
-        }}
-        aria-label="Next song"
-        title="Next song"
-        className="hidden lg:inline-flex w-7 h-8 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] items-center justify-center shrink-0 transition cursor-pointer"
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <polyline points="9 18 15 12 9 6" />
         </svg>
       </button>
 
@@ -232,9 +235,24 @@ export function TrackSwitcherMenu({
           {midRun && (
             <li
               role="presentation"
-              className="mt-1 pt-1.5 pb-1 px-2.5 border-t border-white/[0.08] text-xs text-[#94A3B8]"
+              className="mt-1 pt-1.5 pb-1 px-2.5 border-t border-white/[0.08] text-xs text-[#94A3B8] flex items-center gap-1.5"
             >
-              Restarts from 0:00
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="shrink-0"
+              >
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+              </svg>
+              <span>Starts from the beginning</span>
             </li>
           )}
         </ul>

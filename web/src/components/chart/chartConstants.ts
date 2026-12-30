@@ -96,6 +96,33 @@ export function computeLeadInSec(chart: ParsedChart | undefined): number {
   return Math.max(0, TARGET_FIRST_NOTE_RUNWAY_SEC - firstNote.timeSec);
 }
 
+/**
+ * Resolve the exact mid-song resume timestamp safely even if iOS Safari / WKWebView
+ * evicted a paused `<audio>` buffer (`readyState === 0` / `currentTime === 0`) or a
+ * pending seek has not yet flushed.
+ */
+export function resolveResumePositionSec(
+  audio: Pick<HTMLAudioElement, "currentTime" | "readyState" | "networkState" | "error">,
+  pendingSeekSec: number | null,
+  lastUiTimeSec: number,
+): number {
+  const safeUi =
+    Number.isFinite(lastUiTimeSec) && lastUiTimeSec > 0 ? lastUiTimeSec : 0;
+  if (
+    pendingSeekSec !== null &&
+    Number.isFinite(pendingSeekSec) &&
+    pendingSeekSec >= 0
+  ) {
+    return pendingSeekSec;
+  }
+  const audioPosValid =
+    !needsAudioReload(audio as HTMLAudioElement) &&
+    audio.readyState >= 1 &&
+    Number.isFinite(audio.currentTime) &&
+    (audio.currentTime > 0.02 || safeUi <= 0.1);
+  return Math.max(0, audioPosValid ? audio.currentTime : safeUi);
+}
+
 export function needsAudioReload(audio: HTMLAudioElement): boolean {
   return (
     Boolean(audio.error) ||
@@ -200,6 +227,8 @@ export function applyAudioSeekIfReady(
 
 export interface GesturePrimeOptions {
   volumeAdjustable: boolean;
+  /** When true (mid-song resume), preserve current playback position instead of rewinding to 0. */
+  preservePosition?: boolean;
   shouldStayPaused: () => boolean;
   isIntentActive: () => boolean;
   restoreVolume: () => number;
@@ -243,7 +272,9 @@ export function primeAudioElementForGesture(
       opts.onSuppressPrimePause();
     }
     audio.pause();
-    resetAudioToStart(audio);
+    if (!opts.preservePosition) {
+      resetAudioToStart(audio);
+    }
 
     if (!playPromise || typeof playPromise.then !== "function") {
       opts.onUnlocked();
@@ -262,7 +293,9 @@ export function primeAudioElementForGesture(
             opts.onSuppressPrimePause();
           }
           audio.pause();
-          resetAudioToStart(audio);
+          if (!opts.preservePosition) {
+            resetAudioToStart(audio);
+          }
         }
       })
       .catch((err) => {
@@ -300,7 +333,9 @@ export function primeAudioElementForGesture(
         opts.onSuppressPrimePause();
       }
       audio.pause();
-      resetAudioToStart(audio);
+      if (!opts.preservePosition) {
+        resetAudioToStart(audio);
+      }
     }
     if (opts.isIntentActive()) {
       audio.volume = opts.restoreVolume();
@@ -318,7 +353,9 @@ export function primeAudioElementForGesture(
           opts.onSuppressPrimePause();
         }
         audio.pause();
-        resetAudioToStart(audio);
+        if (!opts.preservePosition) {
+          resetAudioToStart(audio);
+        }
       }
     })
     .catch(() => {})
