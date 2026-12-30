@@ -488,6 +488,7 @@ def test_same_radius_pooled_upgrade_and_loaded_attack_sustain(
 def test_pooled_to_chunked_transition_and_unmocked_integration(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     import shutil
     import types
@@ -601,7 +602,9 @@ def test_pooled_to_chunked_transition_and_unmocked_integration(
     for p in (p_r5_b, p_r5_c):
         p.write_bytes(p_r5.read_bytes())
     wave_sizes: list[int] = []
+    wave_allocs: list[teacher_accumulator.LogitsAccumulator] = []
     orig_split = teacher_accumulator.split_shard_waves
+    orig_alloc = teacher_accumulator.allocate_logits_accumulator
 
     def _spy_split(
         items: object, step_counts: object, **kw: object
@@ -609,6 +612,14 @@ def test_pooled_to_chunked_transition_and_unmocked_integration(
         waves = orig_split(items, step_counts, **kw)  # type: ignore[arg-type]
         wave_sizes.extend(len(w) for w in waves)
         return waves
+
+    def _spy_wave_alloc(
+        *a: object, **kw: object
+    ) -> teacher_accumulator.LogitsAccumulator:
+        acc = orig_alloc(*a, **kw)  # type: ignore[arg-type]
+        assert acc.is_memmap is True
+        wave_allocs.append(acc)
+        return acc
 
     shard_bytes = 5 * constants.N_ARROW_CLASSES * 4
     with (
@@ -624,6 +635,12 @@ def test_pooled_to_chunked_transition_and_unmocked_integration(
             teacher_accumulator,
             "split_shard_waves",
             side_effect=_spy_split,
+            autospec=True,
+        ),
+        mock.patch.object(
+            teacher_accumulator,
+            "allocate_logits_accumulator",
+            side_effect=_spy_wave_alloc,
             autospec=True,
         ),
         mock.patch.object(
@@ -660,7 +677,11 @@ def test_pooled_to_chunked_transition_and_unmocked_integration(
             shard_output_paths=[tmp_path / f"w{i}.npz" for i in range(3)],
             use_amp=False,
         )
+    out_wave = capsys.readouterr().out
     assert wave_sizes == [2, 1]
+    assert len(wave_allocs) == 3
+    assert all(a.is_memmap is True for a in wave_allocs)
+    assert "wave 1/2" in out_wave and "wave 2/2" in out_wave
     assert all((tmp_path / f"w{i}.npz").is_file() for i in range(3))
 
     # 2) Unmocked integration: real disable_aux_disk_cache + resolve_cache_dir,

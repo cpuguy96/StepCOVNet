@@ -334,3 +334,155 @@ class TeacherCacheCliShardTest(unittest.TestCase):
                 str(root / "nocfg.npz"),
             ]
             self.assertEqual(teacher_cache_cli.main(no_cfg_argv), 0)
+
+    def test_shard_output_dir_batches_missing_ckpts_and_partial_resume(self) -> None:
+        torch.manual_seed(707)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=8)
+            ckpts = [root / f"m{i}.pt" for i in range(3)]
+            cfg_p = root / "ds.json"
+            exp.to_json(cfg_p)
+            for ckpt_p in ckpts:
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, ckpt_p
+                )
+
+            # Reference non-sharded 3-model ensemble bundle for bit-exact parity check.
+            out_ref = root / "ref.npz"
+            teacher_cache_cli.cache_selection_teacher_logits(
+                [str(p) for p in ckpts],
+                out_ref,
+                weights=[0.5, 0.3, 0.2],
+                blend_mode="probs",
+                split="val",
+                dataset_config_path=str(cfg_p),
+                top_k=constants.N_ARROW_CLASSES,
+                temperature=1.0,
+                device="cpu",
+                use_amp=False,
+            )
+
+            shard_dir = root / "shards3"
+            out_sharded = root / "sharded3.npz"
+            out_json = root / "sharded3.json"
+            argv = [
+                "--checkpoints",
+                *[str(p) for p in ckpts],
+                "--weights",
+                "0.5",
+                "0.3",
+                "0.2",
+                "--split",
+                "val",
+                "--dataset_config",
+                str(cfg_p),
+                "--top_k",
+                str(constants.N_ARROW_CLASSES),
+                "--device",
+                "cpu",
+                "--no_amp",
+                "--shard_output_dir",
+                str(shard_dir),
+                "--output",
+                str(out_sharded),
+                "--output_json",
+                str(out_json),
+            ]
+            orig_cache = teacher_cache_cli.cache_selection_teacher_logits
+            calls: list[dict[str, object]] = []
+
+            def _spy_cache(in_ckpts, *args, **kwargs):
+                calls.append(
+                    {
+                        "ckpts": [str(c) for c in in_ckpts],
+                        "shard_output_paths": [
+                            str(p) for p in kwargs.get("shard_output_paths", ())
+                        ],
+                        "has_cb": callable(kwargs.get("on_shard_written")),
+                    }
+                )
+                return orig_cache(in_ckpts, *args, **kwargs)
+
+            with mock.patch.object(
+                teacher_cache_cli,
+                "cache_selection_teacher_logits",
+                side_effect=_spy_cache,
+                autospec=True,
+            ):
+                self.assertEqual(teacher_cache_cli.main(argv), 0)
+
+            # Single batched call receives ALL 3 missing checkpoints + shard paths + callback.
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["ckpts"], [str(p) for p in ckpts])
+            self.assertEqual(
+                calls[0]["shard_output_paths"],
+                [str(shard_dir / f"shard_{i}.npz") for i in range(3)],
+            )
+            self.assertTrue(calls[0]["has_cb"])
+
+            # Sidecars written atomically by callback include full single-model fields.
+            for i, ckpt_p in enumerate(ckpts):
+                sc_p = shard_dir / f"shard_{i}.json"
+                s_p = shard_dir / f"shard_{i}.npz"
+                sc = json.loads(sc_p.read_text(encoding="utf-8"))
+                self.assertEqual(sc["checkpoints"], [str(ckpt_p)])
+                self.assertEqual(sc["weights"], [1.0])
+                self.assertIn("teacher_micro", sc)
+                self.assertIn("source_manifests", sc)
+                self.assertEqual(sc["bytes"], s_p.stat().st_size)
+                self.assertTrue(
+                    teacher_cache_cli._is_resumable_teacher_shard(
+                        s_p, sc_p, sc["provenance"]
+                    )
+                )
+
+            # Merged output matches non-sharded reference (fp16 roundtrip exact/tight).
+            with (
+                np.load(out_ref, allow_pickle=False) as d_ref,
+                np.load(out_sharded, allow_pickle=False) as d_sh,
+            ):
+                self.assertEqual(sorted(d_ref.files), sorted(d_sh.files))
+                for name in d_ref.files:
+                    if name == "__meta__":
+                        self.assertEqual(
+                            json.loads(str(d_ref[name].item()))["keys"],
+                            json.loads(str(d_sh[name].item()))["keys"],
+                        )
+                    else:
+                        np.testing.assert_allclose(
+                            d_sh[name].astype(np.float32),
+                            d_ref[name].astype(np.float32),
+                            atol=2e-3,
+                            rtol=0.0,
+                        )
+
+            # Second run skips all 3 shards without calling cache_selection_teacher_logits.
+            with mock.patch.object(
+                teacher_cache_cli,
+                "cache_selection_teacher_logits",
+                side_effect=AssertionError("all 3 shards must be skipped on resume"),
+                autospec=True,
+            ):
+                self.assertEqual(teacher_cache_cli.main(argv), 0)
+
+            # Partial resume: keep shard 0 valid, remove shards 1+2 -> ONE batched call for [1, 2].
+            (shard_dir / "shard_1.npz").unlink()
+            (shard_dir / "shard_2.json").unlink()
+            calls.clear()
+            with mock.patch.object(
+                teacher_cache_cli,
+                "cache_selection_teacher_logits",
+                side_effect=_spy_cache,
+                autospec=True,
+            ):
+                self.assertEqual(teacher_cache_cli.main(argv), 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["ckpts"], [str(ckpts[1]), str(ckpts[2])])
+            self.assertEqual(
+                calls[0]["shard_output_paths"],
+                [str(shard_dir / "shard_1.npz"), str(shard_dir / "shard_2.npz")],
+            )

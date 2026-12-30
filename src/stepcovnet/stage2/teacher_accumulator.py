@@ -5,13 +5,14 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import json
+import math
 import os
 import pathlib
 import shutil
 import tempfile
 import threading
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -434,6 +435,125 @@ def clear_song_audio_lru_caches(charts: Sequence[Any]) -> None:
                     obj.clear()
 
 
+def validate_aligned_charts(
+    ref_meta: Sequence[tuple[str, str, int, np.ndarray]],
+    cur_charts: Sequence[Any],
+    model_idx: int,
+) -> None:
+    """Validate that ``cur_charts`` matches ``ref_meta`` length, step counts, and codes."""
+    if len(cur_charts) != len(ref_meta):
+        raise ValueError(
+            f"Checkpoint {model_idx} loaded {len(cur_charts)} charts vs "
+            f"checkpoint 0's {len(ref_meta)}"
+        )
+    for c_idx, ((ref_song, _ref_diff, ref_steps, ref_codes), c_cur) in enumerate(
+        zip(ref_meta, cur_charts, strict=True)
+    ):
+        if c_cur.n_steps != ref_steps or not np.array_equal(
+            ref_codes, c_cur.arrow_codes
+        ):
+            raise ValueError(
+                f"Chart mismatch at index {c_idx} between checkpoint 0 "
+                f"({ref_song}) and checkpoint {model_idx} ({c_cur.song_key})"
+            )
+
+
+def validate_cache_params(
+    top_k: int,
+    temperature: float,
+    blend_mode: str,
+    valid_blend_modes: Sequence[str],
+    n_checkpoints: int,
+    shard_output_paths: Sequence[str | pathlib.Path] | None,
+) -> tuple[int, float]:
+    """Validate scalar caching parameters and shard path arity."""
+    k_val = int(top_k)
+    if not 1 <= k_val <= constants.N_ARROW_CLASSES:
+        raise ValueError(
+            f"top_k must be in [1, {constants.N_ARROW_CLASSES}], got {top_k}"
+        )
+    temp = float(temperature)
+    if not math.isfinite(temp) or temp <= 0.0:
+        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+    if blend_mode not in valid_blend_modes:
+        raise ValueError(
+            f"blend_mode must be in {valid_blend_modes}, got {blend_mode!r}"
+        )
+    if shard_output_paths is not None and len(shard_output_paths) != n_checkpoints:
+        raise ValueError(
+            f"shard_output_paths length ({len(shard_output_paths)}) must match "
+            f"checkpoint_paths length ({n_checkpoints})"
+        )
+    return k_val, temp
+
+
+def flush_shard_wave(
+    wave: Sequence[Any],
+    per_model_handles: dict[int, LogitsAccumulator],
+    shard_output_paths: Sequence[str | pathlib.Path],
+    ref_meta: Sequence[tuple[str, str, int, np.ndarray]],
+    *,
+    dataset_config_path: str | pathlib.Path,
+    collect_manifests_fn: Callable[[Any], list[str]],
+    pack_fn: Callable[..., tuple[int, dict[str, float]]],
+    micro_fn: Callable[[dict[str, float]], dict[str, float]],
+    on_shard_written: Callable[[int, pathlib.Path, dict[str, Any]], None] | None,
+    blend_mode: str,
+    k4_tta: bool,
+    amp_label: str,
+    batch_size: int,
+    ddcl_batch_size: int,
+    ddcl_target_steps: int,
+    split: str,
+    top_k: int,
+    temperature: float,
+) -> None:
+    """Pack/write each shard in ``wave``, close its accumulator, and invoke callback."""
+    cfg_s = str(dataset_config_path).strip()
+    cfg_items = [cfg_s] if cfg_s else []
+    for m_idx, ckpt_m, _, _, eff_ds_m, _, _ in wave:
+        s_manifests = list(dict.fromkeys([*cfg_items, *collect_manifests_fn(eff_ds_m)]))
+        shard_p = pathlib.Path(shard_output_paths[m_idx])
+        shard_handle = per_model_handles.pop(m_idx)
+        try:
+            n_ent, s_tot = pack_fn(
+                shard_p,
+                ref_meta,
+                shard_handle.views,
+                blend_mode=blend_mode,
+                top_k=top_k,
+                temperature=temperature,
+                k4_tta=k4_tta,
+                source_manifests=s_manifests,
+            )
+        finally:
+            shard_handle.close()
+        if on_shard_written is not None:
+            on_shard_written(
+                m_idx,
+                shard_p,
+                {
+                    "output_path": str(shard_p),
+                    "bytes": int(shard_p.stat().st_size),
+                    "checkpoints": [str(ckpt_m)],
+                    "weights": [1.0],
+                    "blend_mode": blend_mode,
+                    "k4_tta": bool(k4_tta),
+                    "amp": amp_label,
+                    "batch_size": max(1, int(batch_size)),
+                    "ddcl_batch_size": max(1, int(ddcl_batch_size)),
+                    "ddcl_target_steps": int(ddcl_target_steps),
+                    "split": split,
+                    "top_k": int(top_k),
+                    "temperature": float(temperature),
+                    "n_charts": int(n_ent),
+                    "n_steps": int(s_tot["n_steps"]),
+                    "teacher_micro": micro_fn(s_tot),
+                    "source_manifests": s_manifests,
+                },
+            )
+
+
 __all__ = [
     "MAX_CONCURRENT_LOW_RAM_SHARDS",
     "MEMMAP_THRESHOLD_BYTES",
@@ -445,6 +565,9 @@ __all__ = [
     "clear_song_audio_lru_caches",
     "deduplicate_identical_charts",
     "disable_aux_disk_cache",
+    "flush_shard_wave",
     "split_shard_waves",
     "trim_host_memory",
+    "validate_aligned_charts",
+    "validate_cache_params",
 ]

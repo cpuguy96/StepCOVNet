@@ -386,6 +386,7 @@ def _cache_resumable_sharded(args: argparse.Namespace) -> dict[str, Any]:
     expected_provs = [_compute_shard_provenance(ckpt, args) for ckpt in ckpts]
     shard_dir.mkdir(parents=True, exist_ok=True)
 
+    missing: list[tuple[int, str, pathlib.Path, pathlib.Path, dict[str, Any]]] = []
     for idx, (ckpt, shard_p, sidecar_p, expected_prov) in enumerate(
         zip(ckpts, shard_paths, sidecar_paths, expected_provs, strict=True)
     ):
@@ -396,9 +397,28 @@ def _cache_resumable_sharded(args: argparse.Namespace) -> dict[str, Any]:
                 flush=True,
             )
             continue
-        summary = cache_selection_teacher_logits(
-            [ckpt],
-            shard_p,
+        missing.append((idx, ckpt, shard_p, sidecar_p, expected_prov))
+
+    if missing:
+
+        def _on_shard_written(
+            local_idx: int,
+            written_path: pathlib.Path,
+            shard_summary: dict[str, Any],
+        ) -> None:
+            _orig_idx, _ckpt, _shard_p, sidecar_p, expected_prov = missing[local_idx]
+            _write_json_atomic(
+                sidecar_p,
+                {
+                    **shard_summary,
+                    "provenance": expected_prov,
+                    "keys_sha256": _read_npz_keys_sha256(written_path),
+                },
+            )
+
+        cache_selection_teacher_logits(
+            [item[1] for item in missing],
+            args.output,
             blend_mode="probs",
             k4_tta=bool(args.k4_tta),
             split=args.split,
@@ -413,14 +433,8 @@ def _cache_resumable_sharded(args: argparse.Namespace) -> dict[str, Any]:
             ddcl_target_steps=args.ddcl_target_steps,
             lazy_audio_cache_size=args.lazy_audio_cache_size,
             prewarm_workers=args.prewarm_workers,
-        )
-        _write_json_atomic(
-            sidecar_p,
-            {
-                **summary,
-                "provenance": expected_prov,
-                "keys_sha256": _read_npz_keys_sha256(shard_p),
-            },
+            shard_output_paths=[item[2] for item in missing],
+            on_shard_written=_on_shard_written,
         )
     report = merge_teacher_bundles(
         shard_paths,

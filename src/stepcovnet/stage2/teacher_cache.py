@@ -5,11 +5,10 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import gc
-import math
 import os
 import pathlib
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -72,28 +71,7 @@ def resolve_lazy_audio_cache_size(
     return base
 
 
-def _validate_aligned_charts(
-    ref_meta: Sequence[tuple[str, str, int, np.ndarray]],
-    cur_charts: Sequence[datasets.SelectionChart],
-    model_idx: int,
-) -> None:
-    if len(cur_charts) != len(ref_meta):
-        raise ValueError(
-            f"Checkpoint {model_idx} loaded {len(cur_charts)} charts vs "
-            f"checkpoint 0's {len(ref_meta)}"
-        )
-    for c_idx, ((ref_song, _ref_diff, ref_steps, ref_codes), c_cur) in enumerate(
-        zip(ref_meta, cur_charts, strict=True)
-    ):
-        if c_cur.n_steps != ref_steps or not np.array_equal(
-            ref_codes, c_cur.arrow_codes
-        ):
-            raise ValueError(
-                f"Chart mismatch at index {c_idx} between checkpoint 0 "
-                f"({ref_song}) and checkpoint {model_idx} ({c_cur.song_key})"
-            )
-
-
+_validate_aligned_charts = teacher_accumulator.validate_aligned_charts
 _trim_host_memory = teacher_accumulator.trim_host_memory
 
 
@@ -145,28 +123,17 @@ def cache_selection_teacher_logits(
     os_mod: Any = os,
     is_low_ram_fn: Any = None,
     shard_output_paths: Sequence[str | pathlib.Path] | None = None,
+    on_shard_written: Callable[[int, pathlib.Path, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Evaluate teacher checkpoints one at a time (model-major) and write KD bundle."""
-    k_val = int(top_k)
-    if not 1 <= k_val <= constants.N_ARROW_CLASSES:
-        raise ValueError(
-            f"top_k must be in [1, {constants.N_ARROW_CLASSES}], got {top_k}"
-        )
-    temp = float(temperature)
-    if not math.isfinite(temp) or temp <= 0.0:
-        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
-    if blend_mode not in evaluation.VALID_ENSEMBLE_BLEND_MODES:
-        raise ValueError(
-            f"blend_mode must be in {evaluation.VALID_ENSEMBLE_BLEND_MODES}, "
-            f"got {blend_mode!r}"
-        )
-    if shard_output_paths is not None and len(shard_output_paths) != len(
-        checkpoint_paths
-    ):
-        raise ValueError(
-            f"shard_output_paths length ({len(shard_output_paths)}) must match "
-            f"checkpoint_paths length ({len(checkpoint_paths)})"
-        )
+    k_val, temp = teacher_accumulator.validate_cache_params(
+        top_k,
+        temperature,
+        blend_mode,
+        evaluation.VALID_ENSEMBLE_BLEND_MODES,
+        len(checkpoint_paths),
+        shard_output_paths,
+    )
 
     for ckpt_p in checkpoint_paths:
         ood_firewall.assert_inner_search_allowed(
@@ -231,7 +198,6 @@ def cache_selection_teacher_logits(
 
     with contextlib.ExitStack() as accum_stack:
         for g_pos, group_indices in enumerate(exec_groups):
-            t_group = time.monotonic()
             loaded_group: list[Any] = []
             swap_cuda = len(group_indices) > 1 and target_device.type == "cuda"
             load_dev = torch.device("cpu") if swap_cuda else target_device
@@ -377,8 +343,16 @@ def cache_selection_teacher_logits(
                     if force_mm
                     else [sub]
                 )
-                for wave in shard_waves:
+                for w_pos, wave in enumerate(shard_waves):
+                    t_wave = time.monotonic()
                     charts_done = 0
+                    swap_per_chunk = swap_cuda and len(wave) > 1
+                    single_wave_move = swap_cuda and len(wave) == 1
+                    wave_tag = (
+                        f"wave {w_pos + 1}/{len(shard_waves)} "
+                        if len(shard_waves) > 1
+                        else ""
+                    )
                     with contextlib.ExitStack() as sub_stack:
                         per_model_handles: dict[
                             int, teacher_accumulator.LogitsAccumulator
@@ -396,114 +370,121 @@ def cache_selection_teacher_logits(
                             if shard_output_paths is not None
                             else {}
                         )
-                        for chunk_pos, (orig_indices, chunk_charts) in enumerate(
-                            song_chunks
-                        ):
-                            if chunk_precompute_aux:
-                                with teacher_accumulator.disable_aux_disk_cache():
-                                    datasets.precompute_selection_aux(
-                                        chunk_charts,
-                                        eff_ds0,
-                                        max_aux_cache_bytes=0,
-                                        include_ddcl_mert_pooled=True,
-                                        save_pooled_to_disk=False,
-                                        num_workers=int(prewarm_workers),
-                                    )
-                            for m_idx, _, mdl, exp, _, _, eff_tgt in wave:
-                                t_m = time.monotonic()
-                                if swap_cuda:
-                                    mdl.to(target_device)
-                                weight_m = (
-                                    1.0
-                                    if shard_output_paths is not None
-                                    else float(norm_weights[m_idx])
-                                )
-                                if shard_output_paths is not None:
-                                    target_accum = per_model_handles[m_idx].views
-                                else:
-                                    assert accum_handle is not None
-                                    target_accum = accum_handle.views
-                                per_chart_logits = (
-                                    evaluation.predict_charts_logits_batched(
-                                        mdl,
-                                        chunk_charts,
-                                        exp,
-                                        device=target_device,
-                                        k4_tta=k4_tta,
-                                        blend_mode=blend_mode,
-                                        eval_chart_batch_size=max(1, int(batch_size)),
-                                        ddcl_batch_size=max(1, int(ddcl_batch_size)),
-                                        precision=eval_precision,
-                                        ddcl_target_steps=eff_tgt,
-                                    )
-                                )
-                                for orig_idx, ch, logits_m in zip(
-                                    orig_indices,
-                                    chunk_charts,
-                                    per_chart_logits,
-                                    strict=True,
-                                ):
-                                    if ch.n_steps == 0:
-                                        continue
-                                    delta = (
-                                        logits_to_probs(logits_m, temperature=1.0)
-                                        if blend_mode == "probs"
-                                        else logits_m.astype(np.float32, copy=False)
-                                    )
-                                    target_accum[orig_idx] += weight_m * delta
-                                del per_chart_logits
-                                if swap_cuda:
-                                    mdl.to("cpu")
-                                model_dt[m_idx] += time.monotonic() - t_m
-                            charts_done += len(chunk_charts)
-                            if n_chunks > 1:
-                                _clear_charts_pooled_and_audio_cache(chunk_charts)
-                                if (chunk_pos + 1) % 2 == 0:
-                                    gc.collect()
-                                    _trim_host_memory()
-                            if n_chunks > 1 and (
-                                chunk_pos == 0
-                                or (chunk_pos + 1) % log_stride == 0
-                                or chunk_pos + 1 == n_chunks
+                        if single_wave_move:
+                            wave[0][2].to(target_device)
+                        try:
+                            for chunk_pos, (orig_indices, chunk_charts) in enumerate(
+                                song_chunks
                             ):
-                                g_elapsed = time.monotonic() - t_group
-                                g_eta = (g_elapsed / (chunk_pos + 1)) * max(
-                                    0, n_chunks - (chunk_pos + 1)
-                                )
-                                print(
-                                    f"[cache teacher KD] group {g_pos + 1}/{len(exec_groups)} "
-                                    f"({len(wave)} models, r={eff_ds0.audio_radius}) "
-                                    f"chunk {chunk_pos + 1}/{n_chunks} "
-                                    f"({charts_done}/{len(m_charts)} charts, "
-                                    f"elapsed={g_elapsed:.1f}s, group_eta={g_eta:.1f}s)",
-                                    flush=True,
-                                )
+                                if chunk_precompute_aux:
+                                    with teacher_accumulator.disable_aux_disk_cache():
+                                        datasets.precompute_selection_aux(
+                                            chunk_charts,
+                                            eff_ds0,
+                                            max_aux_cache_bytes=0,
+                                            include_ddcl_mert_pooled=True,
+                                            save_pooled_to_disk=False,
+                                            num_workers=int(prewarm_workers),
+                                        )
+                                for m_idx, _, mdl, exp, _, _, eff_tgt in wave:
+                                    t_m = time.monotonic()
+                                    if swap_per_chunk:
+                                        mdl.to(target_device)
+                                    weight_m = (
+                                        1.0
+                                        if shard_output_paths is not None
+                                        else float(norm_weights[m_idx])
+                                    )
+                                    if shard_output_paths is not None:
+                                        target_accum = per_model_handles[m_idx].views
+                                    else:
+                                        assert accum_handle is not None
+                                        target_accum = accum_handle.views
+                                    per_chart_logits = (
+                                        evaluation.predict_charts_logits_batched(
+                                            mdl,
+                                            chunk_charts,
+                                            exp,
+                                            device=target_device,
+                                            k4_tta=k4_tta,
+                                            blend_mode=blend_mode,
+                                            eval_chart_batch_size=max(
+                                                1, int(batch_size)
+                                            ),
+                                            ddcl_batch_size=max(
+                                                1, int(ddcl_batch_size)
+                                            ),
+                                            precision=eval_precision,
+                                            ddcl_target_steps=eff_tgt,
+                                        )
+                                    )
+                                    for orig_idx, ch, logits_m in zip(
+                                        orig_indices,
+                                        chunk_charts,
+                                        per_chart_logits,
+                                        strict=True,
+                                    ):
+                                        if ch.n_steps == 0:
+                                            continue
+                                        delta = (
+                                            logits_to_probs(logits_m, temperature=1.0)
+                                            if blend_mode == "probs"
+                                            else logits_m.astype(np.float32, copy=False)
+                                        )
+                                        target_accum[orig_idx] += weight_m * delta
+                                    del per_chart_logits
+                                    if swap_per_chunk:
+                                        mdl.to("cpu")
+                                    model_dt[m_idx] += time.monotonic() - t_m
+                                charts_done += len(chunk_charts)
+                                if n_chunks > 1:
+                                    _clear_charts_pooled_and_audio_cache(chunk_charts)
+                                    if (chunk_pos + 1) % 2 == 0:
+                                        gc.collect()
+                                        _trim_host_memory()
+                                if n_chunks > 1 and (
+                                    chunk_pos == 0
+                                    or (chunk_pos + 1) % log_stride == 0
+                                    or chunk_pos + 1 == n_chunks
+                                ):
+                                    g_elapsed = time.monotonic() - t_wave
+                                    g_eta = (g_elapsed / (chunk_pos + 1)) * max(
+                                        0, n_chunks - (chunk_pos + 1)
+                                    )
+                                    print(
+                                        f"[cache teacher KD] group {g_pos + 1}/{len(exec_groups)} "
+                                        f"{wave_tag}({len(wave)} models, r={eff_ds0.audio_radius}) "
+                                        f"chunk {chunk_pos + 1}/{n_chunks} "
+                                        f"({charts_done}/{len(m_charts)} charts, "
+                                        f"elapsed={g_elapsed:.1f}s, group_eta={g_eta:.1f}s)",
+                                        flush=True,
+                                    )
+                        finally:
+                            if single_wave_move:
+                                wave[0][2].to("cpu")
                         if shard_output_paths is not None:
-                            cfg_s = str(dataset_config_path).strip()
-                            cfg_items = [cfg_s] if cfg_s else []
-                            for m_idx, _, _, _, eff_ds_m, _, _ in wave:
-                                s_manifests = list(
-                                    dict.fromkeys(
-                                        [
-                                            *cfg_items,
-                                            *collect_ds_source_manifests(eff_ds_m),
-                                        ]
-                                    )
-                                )
-                                shard_handle = per_model_handles.pop(m_idx)
-                                try:
-                                    teacher_bundle_io.pack_and_write_logits_bundle(
-                                        pathlib.Path(shard_output_paths[m_idx]),
-                                        ref_meta,
-                                        shard_handle.views,
-                                        blend_mode=blend_mode,
-                                        top_k=k_val,
-                                        temperature=temp,
-                                        k4_tta=k4_tta,
-                                        source_manifests=s_manifests,
-                                    )
-                                finally:
-                                    shard_handle.close()
+                            teacher_accumulator.flush_shard_wave(
+                                wave,
+                                per_model_handles,
+                                shard_output_paths,
+                                ref_meta,
+                                dataset_config_path=dataset_config_path,
+                                collect_manifests_fn=collect_ds_source_manifests,
+                                pack_fn=teacher_bundle_io.pack_and_write_logits_bundle,
+                                micro_fn=_teacher_micro_from_totals,
+                                on_shard_written=on_shard_written,
+                                blend_mode=blend_mode,
+                                k4_tta=k4_tta,
+                                amp_label=(
+                                    str(amp_dtype) if amp_dtype is not None else "fp32"
+                                ),
+                                batch_size=batch_size,
+                                ddcl_batch_size=ddcl_batch_size,
+                                ddcl_target_steps=ddcl_target_steps,
+                                split=split,
+                                top_k=k_val,
+                                temperature=temp,
+                            )
                 if n_chunks > 1 or (n_models > 1 and low_ram_check()):
                     _clear_charts_pooled_and_audio_cache(m_charts)
                     last_prewarmed_has_pooled[cache_key] = False
