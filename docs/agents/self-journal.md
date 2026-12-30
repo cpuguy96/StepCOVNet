@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-12](journal/2026-12-29/JRN-20261229-12.md) | 2026-12-29 18:49:00 | steering | Enforce borderless-first desktop chrome, 2-pane Studio sidebar, Spatial Continuity Results, Gestalt Common Region restart box, and online difficulty selection |
 | [JRN-20261229-11](journal/2026-12-29/JRN-20261229-11.md) | 2026-12-29 18:15:00 | steering | Remove orphan modal sub-headers, enforce 60-30-10 neutral chrome & WCAG >= 6:1 tonal difficulty text, and lock symmetric Space/Esc/Enter desktop shortcuts |
 | [JRN-20261229-10](journal/2026-12-29/JRN-20261229-10.md) | 2026-12-29 18:04:00 | steering | Ban echoed section headers & cross-modal Options duplication, keep Mobile App Settings a frameless tab, and align Web Upload with live LiveGenerator |
 | [JRN-20261229-09](journal/2026-12-29/JRN-20261229-09.md) | 2026-12-29 17:50:00 | steering | Enforce device-native Desktop mouse+keyboard ergonomics vs Mobile thumb ergonomics, Top-Right Pause, monochrome SVG Export icon, and zero instructional filler |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261228-04](journal/2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 | [JRN-20261228-03](journal/2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
 | [JRN-20261228-02](journal/2026-12-28/JRN-20261228-02.md) | 2026-12-28 11:25:00 | ui-ux | Overhaul Microsoft Store public copy pipeline, add release copy hygiene guards, and ship fast in-place desktop updates |
-| [JRN-20261228-01](journal/2026-12-28/JRN-20261228-01.md) | 2026-12-28 09:45:00 | tooling | Close clean-checkout CI parity gap for gitignored web/public/paper assets and pre-push web triggers |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

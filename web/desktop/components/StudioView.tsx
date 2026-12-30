@@ -40,6 +40,37 @@ const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
   { id: "export", label: "Export" },
 ];
 
+const DIFF_PILL_STYLES: Record<
+  DifficultyName,
+  { dotClass: string; active: string }
+> = {
+  Beginner: {
+    dotClass: "bg-[#38BDF8]",
+    active:
+      "border-[#38BDF8]/50 bg-[#38BDF8]/14 text-[#7DD3FC] font-semibold",
+  },
+  Easy: {
+    dotClass: "bg-[#10B981]",
+    active:
+      "border-[#10B981]/50 bg-[#10B981]/14 text-[#34D399] font-semibold",
+  },
+  Medium: {
+    dotClass: "bg-[#F59E0B]",
+    active:
+      "border-[#F59E0B]/50 bg-[#F59E0B]/14 text-[#FBBF24] font-semibold",
+  },
+  Hard: {
+    dotClass: "bg-[#FF3B5C]",
+    active:
+      "border-[#FF3B5C]/50 bg-[#FF3B5C]/15 text-[#FF6B84] font-semibold",
+  },
+  Challenge: {
+    dotClass: "bg-[#A855F7]",
+    active:
+      "border-[#A855F7]/50 bg-[#A855F7]/16 text-[#C084FC] font-semibold",
+  },
+};
+
 export interface StudioViewProps {
   prefs: DesktopPrefs;
   models: ModelsOverview | null;
@@ -368,7 +399,7 @@ export function StudioView({
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Run Mode</span>
-            <span className="text-[11px] sc-mono text-[#64748B]">
+            <span className="text-xs sc-mono text-[#94A3B8]">
               {isOnlineMode ? "Cloud GPU" : offlineEngineInstalled ? "Local" : "Setup needed"}
             </span>
           </div>
@@ -383,8 +414,8 @@ export function StudioView({
               onClick={() => onUpdateSettings({ run_mode: "online" })}
               className={
                 isOnlineMode
-                  ? "h-8 rounded-lg bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition inline-flex items-center justify-center"
-                  : "h-8 rounded-lg text-[#CBD5E1] hover:text-white hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center"
+                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
               }
             >
               Online
@@ -395,8 +426,8 @@ export function StudioView({
               onClick={() => onUpdateSettings({ run_mode: "offline" })}
               className={
                 !isOnlineMode
-                  ? "h-8 rounded-lg bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition inline-flex items-center justify-center"
-                  : "h-8 rounded-lg text-[#CBD5E1] hover:text-white hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center"
+                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
               }
             >
               Offline
@@ -404,9 +435,8 @@ export function StudioView({
           </div>
         </section>
 
-        {!isOnlineMode && (
         <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="min-h-[28px] flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
             {!allDiffsSelected && (
               <button
@@ -414,7 +444,7 @@ export function StudioView({
                 onClick={() =>
                   onUpdateSettings({ difficulties: [...ALL_DIFFICULTIES] })
                 }
-                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
+                className="h-7 px-2 rounded-lg text-xs font-medium text-[#7DD3FC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition"
               >
                 All
               </button>
@@ -427,6 +457,7 @@ export function StudioView({
           >
             {ALL_DIFFICULTIES.map((name) => {
               const active = selectedDiffs.includes(name);
+              const tone = DIFF_PILL_STYLES[name];
               return (
                 <button
                   key={name}
@@ -435,17 +466,22 @@ export function StudioView({
                   onClick={() => toggleDifficulty(name)}
                   className={
                     active
-                      ? "h-7 px-2.5 rounded-lg border border-[#38BDF8]/65 bg-[#2563EB] text-white text-xs font-semibold shadow-sm cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center"
-                      : "h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-[#F8FAFC] text-xs font-medium cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center"
+                      ? `h-7 px-2.5 rounded-lg border text-xs cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${tone.active}`
+                      : "h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-[#F8FAFC] text-xs font-medium cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                   }
                 >
-                  {name}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      active ? tone.dotClass : "bg-[#94A3B8]/35"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{name}</span>
                 </button>
               );
             })}
           </div>
         </section>
-        )}
 
         {/* 3. Quality / Cloud info */}
         {isOnlineMode ? (
@@ -454,15 +490,20 @@ export function StudioView({
               <span className="text-xs font-semibold text-[#F8FAFC]">
                 Cloud GPU · Fast
               </span>
-              <span className="text-[11px] sc-mono text-[#7DD3FC]">
-                All 5 difficulties
+              <span className="text-xs sc-mono text-[#7DD3FC]">
+                {allDiffsSelected
+                  ? "All 5 difficulties"
+                  : `${selectedDiffs.length} ${selectedDiffs.length === 1 ? "difficulty" : "difficulties"}`}
               </span>
             </div>
-            <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+            <p className="text-xs leading-relaxed text-[#94A3B8]">
               Generates online via stepcov.net with zero local downloads (up to 25 MB / 6 min). Audio is deleted immediately.
             </p>
             {onlineDurationTooLong && (
-              <div className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-2 text-[11px] text-[#FBBF24] space-y-1.5">
+              <div
+                role="status"
+                className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-2 text-xs text-[#FBBF24] space-y-1.5"
+              >
                 <div>Tracks over 6 minutes require Offline mode.</div>
                 <button
                   type="button"

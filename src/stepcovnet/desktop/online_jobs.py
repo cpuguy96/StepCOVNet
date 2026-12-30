@@ -399,6 +399,17 @@ def execute_online_generation(
     if not raw_sm_text.strip():
         raise RuntimeError("Online generation returned an empty chart.")
 
+    raw_difficulties = settings.get("difficulties")
+    if isinstance(raw_difficulties, (list, tuple)) and raw_difficulties:
+        filtered_sm = desktop_sm.filter_sm_difficulties(raw_sm_text, raw_difficulties)
+        if filtered_sm != raw_sm_text:
+            desktop_logs.log_event(
+                logs,
+                "Filtered online chart difficulties to: "
+                + ", ".join(str(d) for d in raw_difficulties),
+            )
+            raw_sm_text = filtered_sm
+
     final_title = str(completed.get("title") or "").strip() or resolved_title
     raw_bpm = completed.get("bpm")
     if (

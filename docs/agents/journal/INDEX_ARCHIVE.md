@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-01](2026-12-28/JRN-20261228-01.md) | 2026-12-28 09:45:00 | tooling | Close clean-checkout CI parity gap for gitignored web/public/paper assets and pre-push web triggers |
 | [JRN-20261227-13](2026-12-27/JRN-20261227-13.md) | 2026-12-27 23:59:00 | steering | Overhaul all 7 publication figures (F1–F7) with print palette restraint, inline schematics, and unmocked 7-figure Agg bbox/glyph guards |
 | [JRN-20261227-12](2026-12-27/JRN-20261227-12.md) | 2026-12-27 23:39:00 | steering | Sync README, PIPELINE_ARCHITECTURE, web walkthrough, and paper F2_pipeline with mechanical cross-repo CI parity guards |
 | [JRN-20261227-11](2026-12-27/JRN-20261227-11.md) | 2026-12-27 22:26:00 | steering | Make new-machine Drive workspace & preset bootstrap autonomous and torch-free in AGENTS.md and colab-gpu-stepcovnet |

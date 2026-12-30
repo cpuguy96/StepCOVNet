@@ -2055,8 +2055,53 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     );
     expect(studioOnlineHtml).toContain("Online");
     expect(studioOnlineHtml).toContain("Offline");
-    expect(studioOnlineHtml).toContain("Cloud GPU");
-    expect(studioOnlineHtml).toContain("6 min");
+    expect(studioOnlineHtml).toContain("Difficulties");
+    expect(studioOnlineHtml).toContain("All 5 difficulties");
+    expect(studioOnlineHtml).toContain("Tracks over 6 minutes require Offline mode.");
+    expect(studioOnlineHtml).toContain("Switch to Offline");
+    expect(studioOnlineHtml).not.toContain(">All</button>");
+
+    const studioOnlineSubsetHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: {
+          ...DEFAULT_PREFS,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            run_mode: "online",
+            difficulties: ["Hard"],
+          },
+        },
+        models: onlineOnlyModels,
+        track: longTrack,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(studioOnlineSubsetHtml).toContain("1 difficulty");
+    expect(studioOnlineSubsetHtml).toContain(">All</button>");
+    expect(studioOnlineSubsetHtml).toMatch(/aria-pressed="true"[^>]*>[^<]*<span[^>]*><\/span><span>Hard<\/span>/);
+    expect(studioOnlineSubsetHtml).toMatch(/aria-pressed="false"[^>]*>[^<]*<span[^>]*><\/span><span>Easy<\/span>/);
 
     const studioOfflineSetupHtml = renderToStaticMarkup(
       createElement(StudioView, {

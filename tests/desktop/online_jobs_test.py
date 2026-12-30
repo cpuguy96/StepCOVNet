@@ -769,6 +769,98 @@ class OnlineJobsTest(unittest.TestCase):
                 srv_net.shutdown()
                 srv_net.server_close()
 
+    def test_execute_online_generation_filters_selected_difficulties(self) -> None:
+        multi_sm = (
+            "#TITLE:MultiDiff;\n"
+            "#BPMS:0.000=140.000;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Easy:\n"
+            "     3:\n"
+            "     0,0,0,0,0:\n"
+            "1000\n0000\n0010\n0000\n;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Hard:\n"
+            "     8:\n"
+            "     0,0,0,0,0:\n"
+            "1000\n0100\n0010\n0001\n;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Challenge:\n"
+            "     10:\n"
+            "     0,0,0,0,0:\n"
+            "1100\n0011\n1001\n0110\n;\n"
+        )
+        stub = _CloudStubState()
+        stub.poll_responses = [
+            (
+                200,
+                {
+                    "status": "completed",
+                    "title": "MultiDiff",
+                    "bpm": 140.0,
+                    "sm_text": multi_sm,
+                },
+            )
+        ]
+        srv, base_url = _start_cloud_stub(stub)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_p = pathlib.Path(tmp)
+                audio = tmp_p / "input.wav"
+                _write_wav(audio)
+                out_dir = tmp_p / "out"
+                chart = online_jobs.execute_online_generation(
+                    audio_path=str(audio),
+                    output_dir=str(out_dir),
+                    settings={
+                        "run_mode": "online",
+                        "difficulties": ["Hard", "Challenge"],
+                        "export_song_folder": True,
+                    },
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=str,
+                    turnstile_token="tok",
+                    cloud_api_url=base_url,
+                    poll_interval_sec=0.0,
+                )
+                diff_names = [d["name"] for d in chart["difficulties"]]
+                self.assertEqual(diff_names, ["Hard", "Challenge"])
+                saved_sm = pathlib.Path(chart["sm_path"]).read_text(encoding="utf-8")
+                self.assertEqual(chart["sm_text"], saved_sm)
+                self.assertNotIn("Easy:", saved_sm)
+                self.assertIn("Hard:", saved_sm)
+                self.assertIn("Challenge:", saved_sm)
+                # No-op filter when all returned blocks are requested retains full chart.
+                stub.poll_calls = 0
+                full_chart = online_jobs.execute_online_generation(
+                    audio_path=str(audio),
+                    output_dir=str(tmp_p / "out_full"),
+                    settings={
+                        "run_mode": "online",
+                        "difficulties": ["Easy", "Hard", "Challenge"],
+                        "export_song_folder": False,
+                    },
+                    cancel_event=threading.Event(),
+                    on_stage=lambda *_: None,
+                    register_media=str,
+                    turnstile_token="tok",
+                    cloud_api_url=base_url,
+                    poll_interval_sec=0.0,
+                )
+                self.assertEqual(
+                    [d["name"] for d in full_chart["difficulties"]],
+                    ["Easy", "Hard", "Challenge"],
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

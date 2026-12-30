@@ -347,6 +347,84 @@ def _parse_single_note_block(
     }
 
 
+def _iter_notes_block_spans(sm_text: str) -> list[tuple[int, int, int]]:
+    """Return ``(start, header_end, end_excl)`` for each real ``#NOTES:...;`` block.
+
+    Masks ``//`` line comments with equal-length spaces before scanning so
+    commented ``#NOTES:`` markers or semicolons inside comments never fabricate
+    or prematurely truncate a chart block while preserving exact string indices.
+    """
+    masked = _COMMENT_RE.sub(lambda m: " " * len(m.group(0)), sm_text)
+    spans: list[tuple[int, int, int]] = []
+    pos = 0
+    while (match := _NOTES_HEADER_RE.search(masked, pos)) is not None:
+        end = masked.find(";", match.end())
+        if end == -1:
+            break
+        spans.append((match.start(), match.end(), end + 1))
+        pos = end + 1
+    return spans
+
+
+def filter_sm_difficulties(
+    sm_text: str,
+    difficulties: collections.abc.Iterable[str] | None,
+) -> str:
+    """Filter ``#NOTES:`` blocks in ``sm_text`` to the requested difficulty names.
+
+    Preserves all ``.sm`` header tags and inter-block comments untouched while
+    keeping matching ``#NOTES:`` blocks in their original order. If
+    ``difficulties`` is empty/``None`` or no blocks match, returns ``sm_text``
+    unchanged so a playable chart is always retained.
+
+    Args:
+        sm_text: Raw StepMania ``.sm`` file content.
+        difficulties: Requested difficulty names (case-insensitive, e.g.
+            ``["Hard", "Challenge"]``).
+
+    Returns:
+        Filtered ``.sm`` content string.
+    """
+    if difficulties is None:
+        return sm_text
+    wanted = {str(item).strip().lower() for item in difficulties if str(item).strip()}
+    if not wanted:
+        return sm_text
+
+    spans = _iter_notes_block_spans(sm_text)
+    if not spans:
+        return sm_text
+
+    keep_flags: list[bool] = []
+    for _, header_end, end_excl in spans:
+        body = _COMMENT_RE.sub("", sm_text[header_end : end_excl - 1])
+        parts = body.split(":", 5)
+        if len(parts) < 6:
+            keep_flags.append(False)
+            continue
+        diff_name = (parts[2].strip() or "Challenge").lower()
+        keep_flags.append(diff_name in wanted)
+
+    if not any(keep_flags):
+        return sm_text
+
+    pieces: list[str] = []
+    cursor = 0
+    for (start, _, end_excl), keep in zip(spans, keep_flags, strict=True):
+        pieces.append(sm_text[cursor:start])
+        if keep:
+            pieces.append(sm_text[start:end_excl])
+        cursor = end_excl
+    tail = sm_text[cursor:]
+    masked_tail = _COMMENT_RE.sub(lambda m: " " * len(m.group(0)), tail)
+    unterminated = _NOTES_HEADER_RE.search(masked_tail)
+    if unterminated is not None:
+        tail = tail[: unterminated.start()]
+    pieces.append(tail)
+    collapsed = re.sub(r"\n{3,}", "\n\n", "".join(pieces)).strip()
+    return f"{collapsed}\n"
+
+
 def summarize_sm_difficulties(sm_text: str) -> list[dict[str, typing.Any]]:
     """Parse ``.sm`` difficulties and compute step stats and 5-axis Groove Radar.
 
@@ -366,15 +444,12 @@ def summarize_sm_difficulties(sm_text: str) -> list[dict[str, typing.Any]]:
         offset_sec = 0.0
 
     summaries: list[dict[str, typing.Any]] = []
-    pos = 0
-    while (match := _NOTES_HEADER_RE.search(sm_text, pos)) is not None:
-        end = sm_text.find(";", match.end())
-        if end == -1:
-            break
-        parsed = _parse_single_note_block(sm_text[match.end() : end], bpms, offset_sec)
+    for _, header_end, end_excl in _iter_notes_block_spans(sm_text):
+        parsed = _parse_single_note_block(
+            sm_text[header_end : end_excl - 1], bpms, offset_sec
+        )
         if parsed is not None:
             summaries.append(parsed)
-        pos = end + 1
     return summaries
 
 
@@ -874,6 +949,7 @@ __all__ = [
     "apply_quick_polish",
     "atomic_write_text",
     "export_chart_zip",
+    "filter_sm_difficulties",
     "parse_sm_bpms",
     "probe_audio_info",
     "read_sm_tag",

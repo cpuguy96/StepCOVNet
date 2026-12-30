@@ -641,6 +641,78 @@ class DesktopSmHelpersTest(unittest.TestCase):
                 )
             self.assertEqual(err_urls, {"bg_url": ""})
 
+    def test_filter_sm_difficulties_keeps_requested_and_falls_back_safely(self) -> None:
+        multi_sm = (
+            "#TITLE:FilterTest;\n"
+            "// #NOTES: fake commented header;\n"
+            "#BPMS:0.000=128.000;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Beginner:\n"
+            "     1:\n"
+            "     0,0,0,0,0:\n"
+            "1000\n0000\n0000\n0000\n;\n"
+            "// keep comment between blocks\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet: // pack v1; fixed\n"
+            "     Hard:\n"
+            "     8:\n"
+            "     0,0,0,0,0:\n"
+            "1000\n0100\n0010\n0001\n;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     :\n"
+            "     10:\n"
+            "     0,0,0,0,0:\n"
+            "1100\n0011\n1001\n0110\n;\n"
+        )
+        # Reversed/duplicate/whitespace input still preserves original block order,
+        # skips `//` comment semicolons & `#NOTES:`, maps blank diff to Challenge,
+        # and excises unselected blocks cleanly.
+        filtered = desktop_sm.filter_sm_difficulties(
+            multi_sm, [" CHALLENGE ", "hard", "hard", ""]
+        )
+        self.assertIn("#TITLE:FilterTest;", filtered)
+        self.assertIn("// keep comment between blocks", filtered)
+        self.assertNotIn("Beginner:", filtered)
+        names = [d["name"] for d in desktop_sm.summarize_sm_difficulties(filtered)]
+        self.assertEqual(names, ["Hard", "Challenge"])
+
+        # Empty, None, whitespace-only, no-notes, or non-matching selection safely retains original .sm.
+        self.assertEqual(desktop_sm.filter_sm_difficulties(multi_sm, None), multi_sm)
+        self.assertEqual(desktop_sm.filter_sm_difficulties(multi_sm, []), multi_sm)
+        self.assertEqual(desktop_sm.filter_sm_difficulties(multi_sm, ["  "]), multi_sm)
+        self.assertEqual(
+            desktop_sm.filter_sm_difficulties(multi_sm, ["Edit"]), multi_sm
+        )
+        header_only = "#TITLE:NoNotes;\n#BPMS:0.000=120.000;\n"
+        self.assertEqual(
+            desktop_sm.filter_sm_difficulties(header_only, ["Hard"]), header_only
+        )
+        # Malformed (<6 parts) and trailing unterminated (missing `;`) #NOTES blocks are safely dropped.
+        malformed_and_valid = (
+            "#TITLE:Edge;\n"
+            "#NOTES:\n     dance-single:bad;\n"
+            "#NOTES:\n"
+            "     dance-single:\n"
+            "     StepCOVNet:\n"
+            "     Hard:\n"
+            "     8:\n"
+            "     0,0,0,0,0:\n"
+            "1000\n0100\n0010\n0001\n;\n"
+            "#NOTES:\n     dance-single:\n     unterminated"
+        )
+        edge_filtered = desktop_sm.filter_sm_difficulties(malformed_and_valid, ["Hard"])
+        self.assertNotIn("unterminated", edge_filtered)
+        self.assertNotIn("dance-single:bad", edge_filtered)
+        self.assertEqual(
+            [d["name"] for d in desktop_sm.summarize_sm_difficulties(edge_filtered)],
+            ["Hard"],
+        )
+
     def test_lazy_getattr_unknown_attribute_raises(self) -> None:
         self.assertIsNotNone(desktop_sm.__getattr__("soundfile"))
         with self.assertRaises(AttributeError):
