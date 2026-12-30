@@ -1388,8 +1388,8 @@ export default function DesktopApp() {
         }}
       />
 
-      {/* Slim 48px Top Bar */}
-      <header className="h-12 px-2 sm:px-4 border-b border-white/[0.08] bg-[#0C1019]/90 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+      {/* Slim 48px Top Bar (borderless-first chrome) */}
+      <header className="h-12 px-2 sm:px-4 border-b border-white/[0.08] bg-[#0C1019]/95 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <div className="flex items-center gap-2 shrink-0">
             <BrandMark size={22} />
@@ -1398,10 +1398,15 @@ export default function DesktopApp() {
             </span>
           </div>
 
+          <span
+            aria-hidden="true"
+            className="hidden sm:block h-4 w-px bg-white/[0.1] shrink-0"
+          />
+
           <nav
             role="tablist"
             aria-label="Workspace views"
-            className="inline-flex items-center rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] shrink-0"
+            className="inline-flex items-center gap-0.5 shrink-0"
           >
             {(
               [
@@ -1420,13 +1425,13 @@ export default function DesktopApp() {
                   onClick={() => setView(tab.id)}
                   className={
                     active
-                      ? "px-2 sm:px-2.5 py-1 rounded-md bg-[#1E293B] border border-white/[0.12] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      : "px-2 sm:px-2.5 py-1 rounded-md border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      ? "h-8 px-2.5 sm:px-3 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                      : "h-8 px-2.5 sm:px-3 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
                   }
                 >
                   <span>{tab.label}</span>
                   {"badge" in tab && tab.badge > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#38BDF8]/20 text-[#7DD3FC] text-[11px] sc-mono leading-none tabular-nums">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#38BDF8]/18 text-[#7DD3FC] text-xs sc-mono leading-none tabular-nums">
                       {tab.badge}
                     </span>
                   )}

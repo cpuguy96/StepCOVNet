@@ -42,14 +42,17 @@ export function HelpMenu({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
+        containerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, onClose]);
 
@@ -72,8 +75,8 @@ export function HelpMenu({
           onClick={onToggle}
           className={`w-8 h-8 rounded-lg border text-xs sc-mono font-semibold inline-flex items-center justify-center cursor-pointer shrink-0 transition ${
             open
-              ? "border-[#38BDF8]/70 bg-[#131927] text-white"
-              : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
+              ? "border-white/[0.14] bg-[#1E293B] text-[#F8FAFC]"
+              : "border-transparent bg-transparent hover:bg-white/[0.06] text-[#CBD5E1] hover:text-[#F8FAFC]"
           }`}
         >
           ?
@@ -110,7 +113,7 @@ export function HelpMenu({
             </svg>
             <div className="min-w-0">
               <div className="text-xs font-medium text-[#F8FAFC]">Quick Tour</div>
-              <div className="text-[11px] text-[#94A3B8]">
+              <div className="text-xs text-[#94A3B8]">
                 4-step walkthrough
               </div>
             </div>
@@ -143,7 +146,7 @@ export function HelpMenu({
                 <div className="text-xs font-medium text-[#F8FAFC]">
                   {logsOpen ? "Hide Console Logs" : "Console Logs"}
                 </div>
-                <div className="text-[11px] text-[#94A3B8]">
+                <div className="text-xs text-[#94A3B8]">
                   Live output &amp; diagnostics
                 </div>
               </div>
@@ -175,7 +178,7 @@ export function HelpMenu({
                 Check for Updates
               </div>
               <div
-                className={`text-[11px] ${
+                className={`text-xs ${
                   updateInfo?.update_available
                     ? "text-[#7DD3FC]"
                     : updateInfo?.checked && !checkingUpdate
@@ -201,14 +204,14 @@ export function HelpMenu({
               <span className="text-xs font-semibold text-[#7DD3FC]">
                 Get v{updateInfo.latest_version}
               </span>
-              <span className="text-[11px] text-[#94A3B8]">
+              <span className="text-xs text-[#94A3B8]">
                 {updateInfo.channel === "msix" ? "Microsoft Store" : "Download"}
               </span>
             </button>
           )}
 
           {updateInfo?.current_version && (
-            <div className="mt-1 pt-1.5 px-3 pb-1 border-t border-white/[0.08] flex items-center justify-between text-[11px] sc-mono text-[#94A3B8] tabular-nums">
+            <div className="mt-1 pt-1.5 px-3 pb-1 border-t border-white/[0.08] flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums">
               <span>StepCOVNet</span>
               <span>v{updateInfo.current_version}</span>
             </div>

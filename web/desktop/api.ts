@@ -83,12 +83,16 @@ async function apiRequest<T>(
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
   const text = await res.text();
+  const contentType = res.headers.get("content-type") || "";
+  const looksLikeHtml =
+    contentType.toLowerCase().includes("text/html") ||
+    /^\s*<(?:!doctype|html|head|body)\b/i.test(text);
   let parsed: unknown = null;
-  if (text) {
+  if (text && !looksLikeHtml) {
     try {
       parsed = JSON.parse(text);
     } catch {
-      parsed = { error: text };
+      parsed = { error: text.trim().slice(0, 200) };
     }
   }
   if (!res.ok) {
@@ -109,8 +113,13 @@ async function apiRequest<T>(
     const msg =
       (typeof errObj?.error === "string" && errObj.error) ||
       (typeof errObj?.message === "string" && errObj.message) ||
-      `Request failed (${res.status})`;
+      (looksLikeHtml
+        ? `Backend offline (${res.status})`
+        : `Request failed (${res.status})`);
     throw new ApiError(res.status, msg, errObj);
+  }
+  if (looksLikeHtml) {
+    throw new ApiError(res.status, `Backend offline (${res.status})`, null);
   }
   return parsed as T;
 }

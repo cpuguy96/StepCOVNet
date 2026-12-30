@@ -1,5 +1,8 @@
-import { useMemo, useRef, useState } from "react";
-import ChartPreviewer, { type StudioPlayMode } from "../../src/components/chart/ChartPreviewer";
+import { useEffect, useMemo, useRef, useState } from "react";
+import ChartPreviewer, {
+  type StudioPlayMode,
+} from "../../src/components/chart/ChartPreviewer";
+import type { StagePhase } from "../../src/components/chart/chartConstants";
 import type { DifficultyName } from "../../src/components/chart/SmParser";
 import {
   basename,
@@ -84,6 +87,7 @@ export interface StudioViewProps {
   verifyingOnline?: boolean;
   polishBusy: boolean;
   walkthroughStagePreview?: boolean;
+  initialSidebarTab?: "chart" | "generate";
   onPickTrack: () => void;
   onDropTrackFile: (file: File) => void;
   onPickOutputDir: () => void;
@@ -133,6 +137,43 @@ function buildStages(activeJob: JobSnapshot | null): JobStageState[] {
   }));
 }
 
+export interface StudioGenerateConfig {
+  runMode: RunMode;
+  preset: QualityPreset;
+  difficulties: ReadonlyArray<DifficultyName>;
+  bpmOverride: number | null;
+}
+
+export function isStudioGenerateDirty(
+  baseline: StudioGenerateConfig | null,
+  current: StudioGenerateConfig,
+): boolean {
+  if (!baseline) return false;
+  if (baseline.runMode !== current.runMode) return true;
+  if (baseline.bpmOverride !== current.bpmOverride) return true;
+  if (current.runMode === "offline" && baseline.preset !== current.preset) {
+    return true;
+  }
+  if (baseline.difficulties.length !== current.difficulties.length) return true;
+  for (let i = 0; i < baseline.difficulties.length; i++) {
+    if (baseline.difficulties[i] !== current.difficulties[i]) return true;
+  }
+  return false;
+}
+
+export function resolveSidebarPrimaryCtaOwnership(
+  stageReady: boolean,
+  sidebarTab: "chart" | "generate",
+  generateDirty: boolean,
+  stagePhase: StagePhase,
+): boolean {
+  if (!stageReady || sidebarTab !== "generate" || !generateDirty) {
+    return false;
+  }
+  // Stage Pause & Results always keep their primary #2563EB CTA; sidebar yields.
+  return stagePhase !== "paused" && stagePhase !== "results";
+}
+
 export function resolveTrackCoverUrl(
   stageState: "empty" | "loaded" | "generating" | "ready",
   activeChart: ChartPayload | null,
@@ -159,6 +200,7 @@ export function StudioView({
   verifyingOnline = false,
   polishBusy,
   walkthroughStagePreview = false,
+  initialSidebarTab = "chart",
   onPickTrack,
   onDropTrackFile,
   onPickOutputDir,
@@ -187,7 +229,15 @@ export function StudioView({
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Hard");
   const [offlineInstallGpu, setOfflineInstallGpu] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<"chart" | "generate">(
+    initialSidebarTab,
+  );
+  const [stagePhase, setStagePhase] = useState<StagePhase>("before");
+  const [chartBaseline, setChartBaseline] = useState<StudioGenerateConfig | null>(
+    null,
+  );
   const downloadZipRef = useRef<(() => void) | null>(null);
+  const lastChartIdRef = useRef<string | null>(activeChart?.id ?? null);
 
   const isGenerating =
     activeJob !== null && activeJob.status === "running";
@@ -230,12 +280,91 @@ export function StudioView({
     !verifyingOnline &&
     !needsOfflineInstall &&
     !onlineDurationTooLong;
+  const canRegenerate =
+    Boolean(activeChart && (activeChart.audio_path || track?.audio_path)) &&
+    !isGenerating &&
+    !verifyingOnline &&
+    !needsOfflineInstall &&
+    !onlineDurationTooLong;
 
   const selectedDiffs: DifficultyName[] =
     Array.isArray(prefs.settings.difficulties) && prefs.settings.difficulties.length > 0
       ? prefs.settings.difficulties
       : [...ALL_DIFFICULTIES];
   const allDiffsSelected = selectedDiffs.length === ALL_DIFFICULTIES.length;
+
+  const currentGenerateConfig: StudioGenerateConfig = useMemo(
+    () => ({
+      runMode,
+      preset: prefs.settings.preset,
+      difficulties: selectedDiffs,
+      bpmOverride,
+    }),
+    [bpmOverride, prefs.settings.preset, runMode, selectedDiffs],
+  );
+
+  // Auto-open Chart tab and capture generation baseline whenever a new chart loads.
+  useEffect(() => {
+    const nextId = activeChart?.id ?? null;
+    if (nextId !== lastChartIdRef.current) {
+      lastChartIdRef.current = nextId;
+      setStagePhase("before");
+      if (nextId) {
+        setSidebarTab("chart");
+        setChartBaseline({
+          runMode,
+          preset: prefs.settings.preset,
+          difficulties: [...selectedDiffs],
+          bpmOverride,
+        });
+      } else {
+        setChartBaseline(null);
+      }
+    } else if (nextId && chartBaseline === null) {
+      setChartBaseline({
+        runMode,
+        preset: prefs.settings.preset,
+        difficulties: [...selectedDiffs],
+        bpmOverride,
+      });
+    }
+  }, [
+    activeChart?.id,
+    bpmOverride,
+    chartBaseline,
+    prefs.settings.preset,
+    runMode,
+    selectedDiffs,
+  ]);
+
+  const generateDirty =
+    stageState === "ready" &&
+    isStudioGenerateDirty(chartBaseline, currentGenerateConfig);
+
+  const sidebarOwnsPrimaryCta = resolveSidebarPrimaryCtaOwnership(
+    stageState === "ready",
+    sidebarTab,
+    generateDirty,
+    stagePhase,
+  );
+
+  const handleResetGenerateSettings = () => {
+    if (!chartBaseline) return;
+    onUpdateSettings({
+      run_mode: chartBaseline.runMode,
+      preset: chartBaseline.preset,
+      difficulties: [...chartBaseline.difficulties],
+    });
+    onBpmOverrideChange(chartBaseline.bpmOverride);
+  };
+
+  const defaultStageDifficulty: DifficultyName = useMemo(() => {
+    if (!activeChart || activeChart.difficulties.length === 0) return "Hard";
+    return (
+      activeChart.difficulties.find((d) => d.name === "Hard")?.name ??
+      activeChart.difficulties[activeChart.difficulties.length - 1].name
+    );
+  }, [activeChart]);
 
   const toggleDifficulty = (name: DifficultyName) => {
     const exists = selectedDiffs.includes(name);
@@ -296,10 +425,143 @@ export function StudioView({
     prefs.settings.arrow_model_path,
   ]);
 
+  const showChartInspector = stageState === "ready" && activeChart !== null && sidebarTab === "chart";
+  const activeCoverUrl =
+    activeChart && track
+      ? resolveTrackCoverUrl(stageState, activeChart, track)
+      : activeChart?.cover_url || track?.cover_url || "";
+
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-      {/* Left Rail: all studio controls directly in view, zero drawers */}
-      <aside className="w-full lg:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019]/75 p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
+      {/* Left Pane: contextual 2-tab inspector (Chart | Generate when chart ready; pure Generate before) */}
+      <aside className="w-full lg:w-[304px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
+        {stageState === "ready" && activeChart && (
+          <div className="relative flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08] shrink-0">
+            <div
+              role="tablist"
+              aria-label="Sidebar mode"
+              className="inline-flex items-center gap-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === "chart"}
+                onClick={() => setSidebarTab("chart")}
+                className={
+                  sidebarTab === "chart"
+                    ? "h-7 px-2.5 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] cursor-pointer transition whitespace-nowrap"
+                    : "h-7 px-2.5 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition whitespace-nowrap"
+                }
+              >
+                Chart
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === "generate"}
+                onClick={() => setSidebarTab("generate")}
+                className={
+                  sidebarTab === "generate"
+                    ? "h-7 px-2.5 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+                    : "h-7 px-2.5 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+                }
+              >
+                <span>Generate</span>
+                {generateDirty && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                    aria-label="Unsaved generation changes"
+                  />
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              {recent.length > 0 && (
+                <RecentChartsMenu
+                  open={recentMenuOpen}
+                  recent={recent}
+                  activeChartId={activeChart.id}
+                  disabled={isGenerating}
+                  onToggle={() => setRecentMenuOpen((v) => !v)}
+                  onClose={() => setRecentMenuOpen(false)}
+                  onSelect={onOpenRecent}
+                  onRemove={onRemoveRecent}
+                  onClear={onClearRecent}
+                />
+              )}
+              <button
+                type="button"
+                onClick={onPickTrack}
+                className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition whitespace-nowrap"
+              >
+                Change
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showChartInspector && activeChart ? (
+          <div className="flex flex-col gap-4 min-w-0">
+            {/* Compact Track Identity */}
+            <section data-walkthrough-target="track" className="flex items-center gap-2.5 min-w-0">
+              {activeCoverUrl ? (
+                <img
+                  src={withTokenQuery(activeCoverUrl)}
+                  alt=""
+                  className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M9 18V5l12-2v13" />
+                    <circle cx="6" cy="18" r="3" />
+                    <circle cx="18" cy="16" r="3" />
+                  </svg>
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-[#F8FAFC] leading-snug break-words">
+                  {activeChart.title || track?.title || track?.filename}
+                </div>
+                {(activeChart.artist || track?.artist)?.trim() && (
+                  <div className="text-xs text-[#94A3B8] truncate">
+                    {activeChart.artist || track?.artist}
+                  </div>
+                )}
+                <div className="text-xs sc-mono text-[#94A3B8] tabular-nums">
+                  {Math.round(activeChart.bpm)} BPM
+                  {track?.duration_sec
+                    ? ` · ${formatDurationSec(track.duration_sec)}`
+                    : ""}
+                </div>
+              </div>
+            </section>
+
+            {/* Groove Radar & Stats synced live to stage active difficulty */}
+            <div className="pt-3 border-t border-white/[0.08]">
+              <GrooveRadar
+                sidebar
+                difficulty={selectedDifficultySummary}
+                playabilityErrors={activeChart.playability_errors}
+              />
+            </div>
+
+            {/* Output & Metadata Actions (Save / Open Folder + .ZIP, Edit Info) */}
+            <div className="pt-3 border-t border-white/[0.08]">
+              <QuickPolish
+                sidebar
+                hideRegenerate
+                chart={activeChart}
+                busy={polishBusy}
+                onPolish={onPolish}
+                onSaveChart={() => onSaveChart(activeChart)}
+                onOpenFolder={() => onOpenFolder(activeChart)}
+                onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
+              />
+            </div>
+          </div>
+        ) : (
         <fieldset
           disabled={isGenerating}
           aria-disabled={isGenerating}
@@ -309,35 +571,37 @@ export function StudioView({
         >
         {/* 1. Track */}
         <section data-walkthrough-target="track" className="space-y-2">
-          <div className="relative flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">Track</span>
-            {(track || (recent.length > 0 && stageState !== "empty")) && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                {recent.length > 0 && stageState !== "empty" && (
-                  <RecentChartsMenu
-                    open={recentMenuOpen}
-                    recent={recent}
-                    activeChartId={activeChart?.id ?? null}
-                    disabled={isGenerating}
-                    onToggle={() => setRecentMenuOpen((v) => !v)}
-                    onClose={() => setRecentMenuOpen(false)}
-                    onSelect={onOpenRecent}
-                    onRemove={onRemoveRecent}
-                    onClear={onClearRecent}
-                  />
-                )}
-                {track && (
-                  <button
-                    type="button"
-                    onClick={onPickTrack}
-                    className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
-                  >
-                    Change
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          {stageState !== "ready" && (
+            <div className="relative flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#94A3B8]">Track</span>
+              {(track || (recent.length > 0 && stageState !== "empty")) && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {recent.length > 0 && stageState !== "empty" && (
+                    <RecentChartsMenu
+                      open={recentMenuOpen}
+                      recent={recent}
+                      activeChartId={activeChart?.id ?? null}
+                      disabled={isGenerating}
+                      onToggle={() => setRecentMenuOpen((v) => !v)}
+                      onClose={() => setRecentMenuOpen(false)}
+                      onSelect={onOpenRecent}
+                      onRemove={onRemoveRecent}
+                      onClear={onClearRecent}
+                    />
+                  )}
+                  {track && (
+                    <button
+                      type="button"
+                      onClick={onPickTrack}
+                      className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
+                    >
+                      Change
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {track ? (
             (() => {
               const trackCoverUrl = resolveTrackCoverUrl(
@@ -346,7 +610,7 @@ export function StudioView({
                 track,
               );
               return (
-                <div className="rounded-xl border border-white/[0.1] bg-[#131927]/80 p-2.5 flex items-center gap-2.5 min-w-0">
+                <div className="rounded-xl border border-white/[0.08] bg-[#131927]/75 p-2.5 flex items-center gap-2.5 min-w-0">
                   {trackCoverUrl ? (
                     <img
                       src={withTokenQuery(trackCoverUrl)}
@@ -371,7 +635,7 @@ export function StudioView({
                         {track.artist}
                       </div>
                     )}
-                    <div className="text-xs sc-mono text-[#64748B] tabular-nums">
+                    <div className="text-xs sc-mono text-[#94A3B8] tabular-nums">
                       {track.format.toUpperCase()} · {formatDurationSec(track.duration_sec)}
                     </div>
                   </div>
@@ -437,7 +701,9 @@ export function StudioView({
 
         <section className="space-y-2">
           <div className="min-h-[28px] flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">Difficulties</span>
+            <span className="text-xs font-medium text-[#94A3B8]">
+              {stageState === "ready" ? "Difficulties to build" : "Difficulties"}
+            </span>
             {!allDiffsSelected && (
               <button
                 type="button"
@@ -452,7 +718,7 @@ export function StudioView({
           </div>
           <div
             role="group"
-            aria-label="Difficulties"
+            aria-label={stageState === "ready" ? "Difficulties to build" : "Difficulties"}
             className="flex flex-wrap gap-1.5"
           >
             {ALL_DIFFICULTIES.map((name) => {
@@ -563,7 +829,7 @@ export function StudioView({
                     onClick={() => onUpdateSettings({ preset: opt.id })}
                     className={
                       active
-                        ? "w-full px-2.5 py-2 rounded-xl border border-[#38BDF8]/65 bg-[#131927] text-left cursor-pointer transition min-w-0"
+                        ? "w-full px-2.5 py-2 rounded-xl border border-white/[0.22] bg-[#1E293B] text-left cursor-pointer transition min-w-0"
                         : "w-full px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0"
                     }
                   >
@@ -606,7 +872,7 @@ export function StudioView({
                         </svg>
                       )}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#94A3B8] truncate">
+                    <div className="mt-0.5 text-xs text-[#94A3B8] truncate">
                       {opt.tag}
                     </div>
                   </button>
@@ -618,19 +884,19 @@ export function StudioView({
         )}
         </div>
 
-        {/* 4. Generate CTA or Offline Engine Setup Card */}
+        {/* 4. Generate / Regenerate CTA or Offline Engine Setup Card */}
         <div data-walkthrough-target="generate" className="pt-1">
           {needsOfflineInstall ? (
             <div className="rounded-xl border border-[#38BDF8]/35 bg-[#0A1120] p-3 space-y-2.5">
               <div className="text-xs font-semibold text-[#F8FAFC]">
                 Download for Offline Run
               </div>
-              <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+              <p className="text-xs leading-relaxed text-[#94A3B8]">
                 Installs the local AI engine (PyTorch &amp; audio dependencies) plus the{" "}
                 {prefs.settings.preset === "champion" ? "Best" : "Fast"} model for unlimited offline charts and batch packs.
               </p>
               {hw?.nvidia_gpu_name && (
-                <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#06080C] text-[11px] text-[#CBD5E1] cursor-pointer select-none">
+                <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#06080C] text-xs text-[#CBD5E1] cursor-pointer select-none">
                   <span className="truncate">
                     Include NVIDIA GPU ({hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})
                   </span>
@@ -652,7 +918,7 @@ export function StudioView({
                       }}
                     />
                   </div>
-                  <div className="text-[11px] sc-mono text-[#94A3B8]">
+                  <div className="text-xs sc-mono text-[#94A3B8]">
                     {acceleration.message}
                   </div>
                 </div>
@@ -667,7 +933,11 @@ export function StudioView({
                       prefs.settings.preset === "champion" ? "champion" : "fast",
                     )
                   }
-                  className="w-full h-9 px-3 rounded-lg btn-accent text-xs font-semibold flex items-center justify-center cursor-pointer disabled:opacity-45"
+                  className={`w-full h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center cursor-pointer disabled:opacity-45 transition ${
+                    stageState !== "ready" || sidebarOwnsPrimaryCta
+                      ? "btn-accent text-white"
+                      : "bg-[#1E293B] border border-white/[0.16] hover:border-white/[0.28] text-[#F8FAFC]"
+                  }`}
                 >
                   {accelRunning
                     ? "Installing Offline Engine…"
@@ -682,6 +952,38 @@ export function StudioView({
                   Open Offline Setup in Models
                 </button>
               )}
+            </div>
+          ) : stageState === "ready" && activeChart ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                {generateDirty && (
+                  <button
+                    type="button"
+                    onClick={handleResetGenerateSettings}
+                    className="h-10 px-3 rounded-xl border border-white/[0.12] bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer transition shrink-0"
+                  >
+                    Reset
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!canRegenerate}
+                  onClick={() => onRegenerateChart(activeChart)}
+                  className={`flex-1 h-10 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition ${
+                    sidebarOwnsPrimaryCta
+                      ? "btn-accent text-white"
+                      : "bg-[#1E293B] border border-white/[0.16] hover:border-white/[0.28] text-[#F8FAFC]"
+                  }`}
+                >
+                  <span>
+                    {verifyingOnline
+                      ? "Verifying…"
+                      : generateDirty
+                        ? "Apply & regenerate"
+                        : "Regenerate"}
+                  </span>
+                </button>
+              </div>
             </div>
           ) : (
           <button
@@ -704,7 +1006,7 @@ export function StudioView({
           {isGenerating && (
             <div
               role="note"
-              className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-[#94A3B8]"
+              className="mt-2 flex items-center justify-center gap-1.5 text-xs text-[#94A3B8]"
             >
               <svg
                 width="11"
@@ -748,12 +1050,12 @@ export function StudioView({
             </span>
             <span className="inline-flex items-center gap-1.5">
               {!outputMissing && (
-                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none">
+                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-xs sc-mono text-[#7DD3FC] leading-none">
                   Auto-save
                 </span>
               )}
               {bpmOverride !== null && (
-                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[11px] sc-mono text-[#7DD3FC] leading-none tabular-nums">
+                <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-xs sc-mono text-[#7DD3FC] leading-none tabular-nums">
                   {bpmOverride} BPM
                 </span>
               )}
@@ -863,9 +1165,10 @@ export function StudioView({
           )}
         </section>
         </fieldset>
+        )}
       </aside>
 
-      {/* Right Focal Stage */}
+      {/* Right Focal Stage (full-height chart runway on ready; scrollable on empty/loaded/generating) */}
       <main
         onDragOver={(e) => {
           e.preventDefault();
@@ -879,7 +1182,11 @@ export function StudioView({
           const file = e.dataTransfer.files[0];
           if (file) onDropTrackFile(file);
         }}
-        className={`flex-1 min-w-0 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6 ${
+        className={`flex-1 min-w-0 min-h-0 bg-[#06080C] ${
+          stageState === "ready"
+            ? "flex flex-col overflow-hidden p-3 lg:p-4"
+            : "overflow-y-auto sc-scroll p-4 lg:p-6"
+        } ${
           dragOver ? "ring-2 ring-inset ring-[#38BDF8]/60 bg-[#38BDF8]/[0.03]" : ""
         }`}
       >
@@ -912,7 +1219,7 @@ export function StudioView({
                 </svg>
               </div>
               <div className="text-lg font-semibold text-[#F8FAFC]">Drop audio</div>
-              <div className="text-xs sc-mono text-[#64748B]">
+              <div className="text-xs sc-mono text-[#94A3B8]">
                 MP3 · WAV · OGG · FLAC · M4A
               </div>
               <span className="mt-1 px-4 py-2 rounded-xl btn-accent text-xs font-semibold">
@@ -980,11 +1287,11 @@ export function StudioView({
                             {item.title}
                           </div>
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs sc-mono text-[#64748B] truncate">
+                            <span className="text-xs sc-mono text-[#94A3B8] truncate">
                               {Math.round(item.bpm)} BPM
                             </span>
                             {item.saved === false && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-[10px] sc-mono text-[#FBBF24] leading-none shrink-0">
+                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-xs sc-mono text-[#FBBF24] leading-none shrink-0">
                                 Unsaved
                               </span>
                             )}
@@ -1000,7 +1307,7 @@ export function StudioView({
                             type="button"
                             aria-label={`Remove ${item.title} from recent`}
                             onClick={() => onRemoveRecent(item.id)}
-                            className="mr-2 w-7 h-7 rounded-lg text-xs text-[#64748B] hover:text-[#FF5C77] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                            className="mr-2 w-7 h-7 rounded-lg text-xs text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
                           >
                             ×
                           </button>
@@ -1091,7 +1398,7 @@ export function StudioView({
                 <button
                   type="button"
                   onClick={onCancelJob}
-                  className="px-3 py-1.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#FF3B5C]/60 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer transition"
+                  className="px-3 py-1.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#FF3B5C]/60 hover:text-[#FF6B84] text-xs font-medium text-[#E2E8F0] cursor-pointer transition"
                 >
                   Cancel
                 </button>
@@ -1136,8 +1443,8 @@ export function StudioView({
                       : st.status === "active"
                         ? "border-[#38BDF8]/65 bg-[#38BDF8]/12 text-[#7DD3FC] animate-pulse"
                         : st.status === "error"
-                          ? "border-[#FF3B5C]/60 bg-[#FF3B5C]/12 text-[#FF5C77]"
-                          : "border-white/[0.07] bg-[#0C1019] text-[#64748B]";
+                          ? "border-[#FF3B5C]/60 bg-[#FF3B5C]/12 text-[#FF6B84]"
+                          : "border-white/[0.07] bg-[#0C1019] text-[#94A3B8]";
                   return (
                     <div
                       key={st.id}
@@ -1169,62 +1476,43 @@ export function StudioView({
         )}
 
         {stageState === "ready" && activeChart && (
-          <div data-walkthrough-target="stage" className="max-w-4xl mx-auto space-y-3">
-            <div className="sc-instrument rounded-2xl p-3 sm:p-4">
-              <ChartPreviewer
-                chartId={activeChart.id}
-                title={activeChart.title}
-                smText={activeChart.sm_text}
-                audioUrl={withTokenQuery(activeChart.audio_url)}
-                audioFilename={basename(activeChart.audio_path)}
-                bannerUrl={
-                  activeChart.banner_url
-                    ? withTokenQuery(activeChart.banner_url)
-                    : undefined
-                }
-                backgroundUrl={
-                  activeChart.bg_url
-                    ? withTokenQuery(activeChart.bg_url)
-                    : undefined
-                }
-                jacketUrl={
-                  activeChart.cover_url
-                    ? withTokenQuery(activeChart.cover_url)
-                    : undefined
-                }
-                defaultDifficulty="Hard"
-                playMode={playMode}
-                onPlayModeChange={setPlayMode}
-                onDifficultyChange={setSelectedDiff}
-                onStatusToast={(msg) => onToast(msg, "info")}
-                downloadTriggerRef={downloadZipRef}
-                hideDesktopExport
-              />
-            </div>
-
-            <div
-              data-chart-footer="true"
-              className="rounded-2xl bg-[#0C1019] border border-white/[0.08] p-4 flex flex-col xl:flex-row xl:items-center gap-4 xl:gap-5"
-            >
-              <GrooveRadar
-                embedded
-                difficulty={selectedDifficultySummary}
-                playabilityErrors={activeChart.playability_errors}
-              />
-              <div
-                aria-hidden="true"
-                className="h-px w-full xl:h-28 xl:w-px bg-white/[0.08] shrink-0"
-              />
-              <QuickPolish
-                chart={activeChart}
-                busy={polishBusy}
-                onPolish={onPolish}
-                onSaveChart={() => onSaveChart(activeChart)}
-                onOpenFolder={() => onOpenFolder(activeChart)}
-                onExportZip={() => onExportZip(activeChart, downloadZipRef.current)}
-                onRegenerate={() => onRegenerateChart(activeChart)}
-              />
-            </div>
+          <div
+            data-walkthrough-target="stage"
+            className="flex-1 min-h-0 flex flex-col"
+          >
+            <ChartPreviewer
+              key={activeChart.id}
+              chartId={activeChart.id}
+              title={activeChart.title}
+              smText={activeChart.sm_text}
+              audioUrl={withTokenQuery(activeChart.audio_url)}
+              audioFilename={basename(activeChart.audio_path)}
+              bannerUrl={
+                activeChart.banner_url
+                  ? withTokenQuery(activeChart.banner_url)
+                  : undefined
+              }
+              backgroundUrl={
+                activeChart.bg_url
+                  ? withTokenQuery(activeChart.bg_url)
+                  : undefined
+              }
+              jacketUrl={
+                activeChart.cover_url
+                  ? withTokenQuery(activeChart.cover_url)
+                  : undefined
+              }
+              defaultDifficulty={defaultStageDifficulty}
+              playMode={playMode}
+              onPlayModeChange={setPlayMode}
+              onDifficultyChange={setSelectedDiff}
+              onStatusToast={(msg) => onToast(msg, "info")}
+              downloadTriggerRef={downloadZipRef}
+              hideDesktopExport
+              inlineLayout="studio"
+              primaryCtaYields={sidebarOwnsPrimaryCta}
+              onStagePhaseChange={setStagePhase}
+            />
           </div>
         )}
       </main>

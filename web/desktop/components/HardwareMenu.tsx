@@ -64,14 +64,17 @@ export function HardwareMenu({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         onClose();
+        containerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, onClose]);
 
@@ -158,8 +161,8 @@ export function HardwareMenu({
           onClick={onToggle}
           className={`h-8 w-8 px-0 justify-center min-[420px]:w-auto min-[420px]:px-2 sm:px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer max-w-full sm:max-w-[260px] overflow-hidden transition ${
             open
-              ? "border-[#38BDF8]/70 bg-[#131927] text-white"
-              : "border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/60 text-[#CBD5E1] hover:text-white"
+              ? "border-white/[0.14] bg-[#1E293B] text-[#F8FAFC]"
+              : "border-transparent bg-transparent hover:bg-white/[0.06] text-[#CBD5E1] hover:text-[#F8FAFC]"
           }`}
         >
           <span
@@ -181,7 +184,7 @@ export function HardwareMenu({
             stroke="currentColor"
             strokeWidth="2.2"
             aria-hidden="true"
-            className={`hidden sm:block shrink-0 text-[#64748B] transition-transform ${open ? "rotate-180 text-[#CBD5E1]" : ""}`}
+            className={`hidden sm:block shrink-0 text-[#94A3B8] transition-transform ${open ? "rotate-180 text-[#F8FAFC]" : ""}`}
           >
             <polyline points="6 9 12 15 18 9" />
           </svg>
@@ -208,7 +211,7 @@ export function HardwareMenu({
                 {fullDevice}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] sc-mono text-[#94A3B8] tabular-nums pl-4">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs sc-mono text-[#94A3B8] tabular-nums pl-4">
               {isOnlineMode ? (
                 <>
                   <span>Cloud GPU · Fast</span>
@@ -232,7 +235,7 @@ export function HardwareMenu({
               )}
             </div>
             {detectedGpuShort && !hw?.cuda_available && (
-              <div className="text-[11px] sc-mono text-[#7DD3FC] pl-4">
+              <div className="text-xs sc-mono text-[#7DD3FC] pl-4">
                 GPU available: {detectedGpuShort}
               </div>
             )}
@@ -241,7 +244,7 @@ export function HardwareMenu({
           {/* VRAM usage */}
           {showVram && (
             <div className="rounded-lg border border-white/[0.08] bg-[#06080C] px-3 py-2 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums">
+              <div className="flex items-center justify-between text-xs sc-mono tabular-nums">
                 <span className="text-[#94A3B8]">VRAM</span>
                 <span className="text-[#F8FAFC] font-medium">
                   {formatVramUsage(session!.vram_mb!, session?.vram_total_mb)}
@@ -275,9 +278,9 @@ export function HardwareMenu({
                 </div>
               )}
               <div
-                className={`text-[11px] sc-mono ${
+                className={`text-xs sc-mono ${
                   acceleration.status === "error"
-                    ? "text-[#FF5C77]"
+                    ? "text-[#FF6B84]"
                     : acceleration.status === "done"
                       ? "text-[#34D399]"
                       : "text-[#94A3B8]"
@@ -345,7 +348,7 @@ export function HardwareMenu({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[#E2E8F0]">Force CPU</div>
-                  <div className="text-[11px] text-[#94A3B8]">
+                  <div className="text-xs text-[#94A3B8]">
                     {busy ? "Locked while busy" : "Run chart generation on CPU"}
                   </div>
                 </div>
@@ -376,7 +379,7 @@ export function HardwareMenu({
                   </button>
                 </Tooltip>
               ) : (
-                <div className="text-[11px] text-[#64748B] text-center py-0.5">
+                <div className="text-xs text-[#94A3B8] text-center py-0.5">
                   No models loaded in memory
                 </div>
               ))}

@@ -58,7 +58,12 @@ import {
   resolvePreviousWalkthroughStep,
 } from "../desktop/components/WalkthroughOverlay";
 import { QueueView } from "../desktop/components/QueueView";
-import { StudioView, resolveTrackCoverUrl } from "../desktop/components/StudioView";
+import {
+  StudioView,
+  isStudioGenerateDirty,
+  resolveSidebarPrimaryCtaOwnership,
+  resolveTrackCoverUrl,
+} from "../desktop/components/StudioView";
 import {
   applyPolishToTrack,
   applyRecentTrackInspection,
@@ -250,6 +255,22 @@ describe("Desktop API auth and guards", () => {
       "/api/logs/clear",
       expect.objectContaining({ method: "POST" }),
     );
+
+    // Non-JSON HTML error pages or 200 SPA fallbacks sanitize cleanly instead of returning null or raw markup
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<!DOCTYPE HTML><html><body>Not found</body></html>", {
+        status: 404,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    );
+    await expect(getConsoleLogs(0)).rejects.toThrow("Backend offline (404)");
+    fetchSpy.mockResolvedValueOnce(
+      new Response("<!DOCTYPE html><html><body>SPA</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    );
+    await expect(getConsoleLogs(0)).rejects.toThrow("Backend offline (200)");
   });
 
   it("formats Quick Polish offset math and path helpers accurately", () => {
@@ -1327,7 +1348,8 @@ describe("GrooveRadar geometry", () => {
         },
       }),
     );
-    expect(radarHtml).toContain("Beginner · Level 2");
+    expect(radarHtml).toContain(">Beginner<");
+    expect(radarHtml).toContain("Lv 2");
     expect(radarHtml).toContain('width="186"');
     expect(radarHtml).toContain('height="156"');
     expect((radarHtml.match(/<polygon /g) ?? []).length).toBe(4);
@@ -1336,6 +1358,28 @@ describe("GrooveRadar geometry", () => {
     expect(radarHtml).toContain("Holds &amp; Rolls");
     expect(radarHtml).toContain(">6<");
     expect(radarHtml).toContain("Peak Speed");
+
+    // Sidebar variant omits duplicate difficulty title echo and shows compact "0 errors"
+    const sidebarRadarHtml = renderToStaticMarkup(
+      createElement(GrooveRadar, {
+        sidebar: true,
+        difficulty: {
+          name: "Challenge",
+          meter: 9,
+          steps: 420,
+          taps: 387,
+          jumps: 18,
+          holds: 12,
+          rolls: 3,
+          peak_nps: 6.4,
+          validity_errors: 0,
+          radar: { stream: 0.72, voltage: 0.68, air: 0.35, freeze: 0.25, chaos: 0.41 },
+        },
+      }),
+    );
+    expect(sidebarRadarHtml).toContain("Groove Radar");
+    expect(sidebarRadarHtml).toContain("0 errors");
+    expect(sidebarRadarHtml).not.toContain("Challenge · Level 9");
     expect(radarHtml).toContain("steps/s");
     expect(radarHtml).toContain("4-second window");
     expect(radarHtml).toContain("Chart validity check passed");
@@ -1455,8 +1499,155 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect((asideHtml.match(/\bOGG\b/g) ?? []).length).toBe(1);
     expect(asideHtml).toContain("OGG · 3:14");
     expect(asideHtml).toMatch(
-      /<button[^>]*h-7 px-2\.5 rounded-lg border border-white\/\[0\.12\] bg-\[#131927\][^>]*>Change<\/button>/,
+      /<button[^>]*h-7 px-2 rounded-lg border border-transparent bg-transparent[^>]*>Change<\/button>/,
     );
+  });
+
+  it("renders 2-pane Desktop Studio Chart|Generate sidebar on ready with single-CTA discipline and no bottom footer", () => {
+    const baseline = {
+      runMode: "offline" as const,
+      preset: "fast" as const,
+      difficulties: [...ALL_DIFFICULTIES],
+      bpmOverride: null,
+    };
+    expect(isStudioGenerateDirty(baseline, { ...baseline })).toBe(false);
+    expect(
+      isStudioGenerateDirty(baseline, { ...baseline, preset: "champion" }),
+    ).toBe(true);
+    expect(
+      isStudioGenerateDirty(baseline, { ...baseline, difficulties: ["Hard"] }),
+    ).toBe(true);
+    expect(
+      isStudioGenerateDirty(baseline, { ...baseline, bpmOverride: 140 }),
+    ).toBe(true);
+    expect(
+      isStudioGenerateDirty(
+        { ...baseline, runMode: "online" },
+        { ...baseline, runMode: "online", preset: "champion" },
+      ),
+    ).toBe(false);
+
+    // Sidebar only owns #2563EB primary CTA when dirty on Generate tab AND stage is not paused/results
+    expect(resolveSidebarPrimaryCtaOwnership(true, "chart", true, "before")).toBe(false);
+    expect(resolveSidebarPrimaryCtaOwnership(true, "generate", false, "before")).toBe(false);
+    expect(resolveSidebarPrimaryCtaOwnership(true, "generate", true, "before")).toBe(true);
+    expect(resolveSidebarPrimaryCtaOwnership(true, "generate", true, "playing")).toBe(true);
+    expect(resolveSidebarPrimaryCtaOwnership(true, "generate", true, "paused")).toBe(false);
+    expect(resolveSidebarPrimaryCtaOwnership(true, "generate", true, "results")).toBe(false);
+
+    const readyChart = {
+      id: "chart-ready",
+      title: "Midnight Run",
+      artist: "Studio Artist",
+      subtitle: "",
+      genre: "",
+      credit: "StepCOVNet",
+      bpm: 155,
+      offset_sec: 0,
+      sample_start_sec: 20,
+      sample_length_sec: 15,
+      preset: "fast",
+      saved: false,
+      sm_path: "/tmp/song/song.sm",
+      sm_text: `#TITLE:Midnight Run;\n#BPMS:0.000=155.000;\n#NOTES:\n dance-single:\n :\n Challenge:\n 9:\n 0,0,0,0,0:\n1000\n0100\n0010\n0001\n;`,
+      audio_path: "/tmp/song/song.mp3",
+      audio_url: "/api/media/a1",
+      cover_url: "",
+      banner_url: "",
+      bg_url: "",
+      output_dir: "",
+      song_dir: "/tmp/song",
+      created_at: "2026-12-29T00:00:00Z",
+      difficulties: [
+        {
+          name: "Challenge" as const,
+          meter: 9,
+          steps: 229,
+          taps: 202,
+          jumps: 12,
+          holds: 15,
+          rolls: 0,
+          peak_nps: 5.8,
+          validity_errors: 0,
+          radar: { stream: 0.6, voltage: 0.5, air: 0.3, freeze: 0.2, chaos: 0.4 },
+        },
+      ],
+      playability_errors: 0,
+    };
+
+    const readyChartTabHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: readyChart,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(readyChartTabHtml).toContain(">Chart<");
+    expect(readyChartTabHtml).toContain(">Generate<");
+    expect(readyChartTabHtml).toContain("Groove Radar");
+    expect(readyChartTabHtml).toContain("0 errors");
+    expect(readyChartTabHtml).toContain("Save…");
+    expect(readyChartTabHtml).toContain("Edit Info");
+    expect(readyChartTabHtml).not.toContain('data-chart-footer="true"');
+    // Save button uses cyan-outlined elevated style so Play [Space] stays sole #2563EB CTA
+    expect(readyChartTabHtml).toContain("border-[#38BDF8]/65 bg-[#38BDF8]/12");
+
+    const readyGenTabHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [],
+        activeChart: readyChart,
+        activeJob: null,
+        polishBusy: false,
+        initialSidebarTab: "generate",
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(readyGenTabHtml).toContain("Difficulties to build");
+    expect(readyGenTabHtml).toContain(">Regenerate<");
   });
 
   it("supports Recent charts dismissal, clearing, and left-rail quick switcher when a track is loaded", async () => {

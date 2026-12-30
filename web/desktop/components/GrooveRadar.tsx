@@ -15,10 +15,19 @@ export const RADAR_AXES: ReadonlyArray<{
 
 export const DIFF_ACCENT: Record<DifficultyName, string> = {
   Beginner: "#38BDF8",
-  Easy: "#22C55E",
+  Easy: "#10B981",
   Medium: "#F59E0B",
   Hard: "#FF3B5C",
   Challenge: "#A855F7",
+};
+
+/** High-contrast tonal text colors (>= 6.0:1 on #06080C / #0C1019). */
+export const DIFF_TEXT_ACCENT: Record<DifficultyName, string> = {
+  Beginner: "#7DD3FC",
+  Easy: "#34D399",
+  Medium: "#FBBF24",
+  Hard: "#FF6B84",
+  Challenge: "#C084FC",
 };
 
 export interface RadarPoint {
@@ -62,17 +71,21 @@ export interface GrooveRadarProps {
   difficulty: DifficultySummary | undefined;
   playabilityErrors?: number;
   embedded?: boolean;
+  /** Compact vertical layout for Desktop Studio 2-pane left sidebar (`Chart` tab). */
+  sidebar?: boolean;
 }
 
 export function GrooveRadar({
   difficulty,
   playabilityErrors,
   embedded = false,
+  sidebar = false,
 }: GrooveRadarProps) {
   const cx = 125;
   const cy = 104;
   const radius = 64;
   const color = difficulty ? DIFF_ACCENT[difficulty.name] : "#38BDF8";
+  const textColor = difficulty ? DIFF_TEXT_ACCENT[difficulty.name] : "#7DD3FC";
   const errorCount = difficulty?.validity_errors ?? playabilityErrors;
   const radar: GrooveRadarData = difficulty?.radar ?? {
     stream: 0,
@@ -131,6 +144,157 @@ export function GrooveRadar({
     },
   ];
 
+  const radarSvg = (
+    <Tooltip
+      side="top"
+      label="Groove Radar"
+      content="Chart profile: Stream (density), Voltage (peak bursts), Air (jumps), Freeze (holds & rolls), and Chaos (off-beat rhythms)."
+      className={
+        sidebar
+          ? "inline-flex self-center shrink-0"
+          : "inline-flex self-center sm:self-auto shrink-0"
+      }
+    >
+      <svg
+        viewBox="0 0 250 204"
+        width={sidebar ? "196" : "186"}
+        height={sidebar ? "160" : "156"}
+        role="img"
+        aria-label={
+          difficulty ? `${difficulty.name} groove radar` : "Groove radar"
+        }
+        className="shrink-0"
+      >
+        <polygon
+          points={outerPoints}
+          fill="rgba(255,255,255,0.025)"
+          stroke="rgba(255,255,255,0.13)"
+          strokeWidth="1"
+        />
+        <polygon
+          points={twoThirdsPoints}
+          fill="none"
+          stroke="rgba(255,255,255,0.08)"
+          strokeWidth="1"
+        />
+        <polygon
+          points={oneThirdPoints}
+          fill="none"
+          stroke="rgba(255,255,255,0.06)"
+          strokeWidth="1"
+        />
+        {RADAR_AXES.map((axis, idx) => {
+          const outer = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius);
+          const lbl = buildRadarVertex(
+            idx,
+            RADAR_AXES.length,
+            cx,
+            cy,
+            radius + 26,
+          );
+          return (
+            <g key={axis.key}>
+              <line
+                x1={cx}
+                y1={cy}
+                x2={outer.x}
+                y2={outer.y}
+                stroke="rgba(255,255,255,0.08)"
+                strokeWidth="1"
+              />
+              <text
+                x={lbl.x}
+                y={lbl.y + 4}
+                textAnchor="middle"
+                fill="#94A3B8"
+                fontSize="12.5"
+                fontFamily="Geist, sans-serif"
+                fontWeight="500"
+              >
+                {axis.label}
+              </text>
+            </g>
+          );
+        })}
+        <polygon
+          points={dataPoints}
+          fill={`${color}34`}
+          stroke={color}
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </Tooltip>
+  );
+
+  const errorBadge =
+    errorCount !== undefined ? (
+      <Tooltip
+        side="top"
+        content={
+          errorCount === 0
+            ? "Chart validity check passed: no overlapping holds, taps during holds, or unclosed hold tails."
+            : `${errorCount} hold/tail validity ${errorCount === 1 ? "issue" : "issues"} detected (overlapping holds, taps during holds, or unclosed hold tails).`
+        }
+      >
+        <span
+          className={
+            errorCount === 0
+              ? "px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-xs sc-mono text-[#34D399] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
+              : "px-2 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF6B84] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
+          }
+        >
+          {sidebar
+            ? errorCount === 0
+              ? "0 errors"
+              : `${errorCount} ${errorCount === 1 ? "error" : "errors"}`
+            : `${errorCount} ${errorCount === 1 ? "playability error" : "playability errors"}`}
+        </span>
+      </Tooltip>
+    ) : null;
+
+  if (sidebar) {
+    return (
+      <section className="space-y-3 min-w-0 flex flex-col">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[#94A3B8]">
+            Groove Radar
+          </span>
+          {errorBadge}
+        </div>
+
+        <div className="flex justify-center py-0.5">{radarSvg}</div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {stats.map((item) => (
+            <Tooltip
+              key={item.label}
+              side="top"
+              content={item.tooltip}
+              className="block min-w-0"
+            >
+              <div className="rounded-xl bg-[#06080C]/85 border border-white/[0.08] px-3 py-2 min-w-0">
+                <div className="text-xs text-[#94A3B8] leading-snug whitespace-nowrap">
+                  {item.label}
+                </div>
+                <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                  <span className="text-sm sc-mono font-semibold text-[#F8FAFC] tabular-nums leading-tight">
+                    {item.value}
+                  </span>
+                  {item.unit && (
+                    <span className="text-xs sc-mono text-[#94A3B8] font-normal">
+                      {item.unit}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </Tooltip>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <div
       className={
@@ -139,109 +303,24 @@ export function GrooveRadar({
           : "rounded-2xl bg-[#0C1019] border border-white/[0.08] p-4 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 min-w-0"
       }
     >
-      <Tooltip
-        side="top"
-        label="Groove Radar"
-        content="Chart profile: Stream (density), Voltage (peak bursts), Air (jumps), Freeze (holds & rolls), and Chaos (off-beat rhythms)."
-        className="inline-flex self-center sm:self-auto shrink-0"
-      >
-        <svg
-          viewBox="0 0 250 204"
-          width="186"
-          height="156"
-          role="img"
-          aria-label={
-            difficulty ? `${difficulty.name} groove radar` : "Groove radar"
-          }
-          className="shrink-0"
-        >
-          <polygon
-            points={outerPoints}
-            fill="rgba(255,255,255,0.025)"
-            stroke="rgba(255,255,255,0.13)"
-            strokeWidth="1"
-          />
-          <polygon
-            points={twoThirdsPoints}
-            fill="none"
-            stroke="rgba(255,255,255,0.08)"
-            strokeWidth="1"
-          />
-          <polygon
-            points={oneThirdPoints}
-            fill="none"
-            stroke="rgba(255,255,255,0.06)"
-            strokeWidth="1"
-          />
-          {RADAR_AXES.map((axis, idx) => {
-            const outer = buildRadarVertex(idx, RADAR_AXES.length, cx, cy, radius);
-            const lbl = buildRadarVertex(
-              idx,
-              RADAR_AXES.length,
-              cx,
-              cy,
-              radius + 26,
-            );
-            return (
-              <g key={axis.key}>
-                <line
-                  x1={cx}
-                  y1={cy}
-                  x2={outer.x}
-                  y2={outer.y}
-                  stroke="rgba(255,255,255,0.08)"
-                  strokeWidth="1"
-                />
-                <text
-                  x={lbl.x}
-                  y={lbl.y + 4}
-                  textAnchor="middle"
-                  fill="#94A3B8"
-                  fontSize="12.5"
-                  fontFamily="Geist, sans-serif"
-                  fontWeight="500"
-                >
-                  {axis.label}
-                </text>
-              </g>
-            );
-          })}
-          <polygon
-            points={dataPoints}
-            fill={`${color}34`}
-            stroke={color}
-            strokeWidth="2.2"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </Tooltip>
+      {radarSvg}
 
       <div className="flex-1 min-w-0 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-base font-semibold tracking-tight" style={{ color }}>
-            {difficulty ? `${difficulty.name} · Level ${difficulty.meter}` : "Chart"}
-          </span>
-          {errorCount !== undefined && (
-            <Tooltip
-              side="top"
-              content={
-                errorCount === 0
-                  ? "Chart validity check passed: no overlapping holds, taps during holds, or unclosed hold tails."
-                  : `${errorCount} hold/tail validity ${errorCount === 1 ? "issue" : "issues"} detected (overlapping holds, taps during holds, or unclosed hold tails).`
-              }
+          <div className="inline-flex items-center gap-2">
+            <span
+              className="text-base font-semibold tracking-tight"
+              style={{ color: textColor }}
             >
-              <span
-                className={
-                  errorCount === 0
-                    ? "px-2.5 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-xs sc-mono text-[#34D399] font-medium shrink-0 tabular-nums whitespace-nowrap"
-                    : "px-2.5 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF5C77] font-medium shrink-0 tabular-nums whitespace-nowrap"
-                }
-              >
-                {errorCount}{" "}
-                {errorCount === 1 ? "playability error" : "playability errors"}
+              {difficulty ? difficulty.name : "Chart"}
+            </span>
+            {difficulty && (
+              <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-xs sc-mono text-[#F8FAFC] tabular-nums">
+                Lv {difficulty.meter}
               </span>
-            </Tooltip>
-          )}
+            )}
+          </div>
+          {errorBadge}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
