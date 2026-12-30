@@ -527,7 +527,7 @@ def test_cross_shard_local_sim_no_double_count_and_rejected_pooled_write(
     # Seed wrong tail_shape so write_chart rejects (2, 8) slice cleanly.
     writer._mode = "stream"
     writer._tail_shape = (2, 4)
-    writer._mm = np.zeros((4, 2, 4), dtype=np.float16)  # type: ignore[assignment]
+    writer._fd = -1
     rep_rej = aux_shard_reuse.apply_shard_reuse(
         rej_plan, [ch_rej], ds_cfg, motif_k=0, pooled_writer=writer
     )

@@ -380,9 +380,8 @@ def test_streaming_pooled_writer_fallbacks_and_error_cleanup(
         w_te.write_chart(0, np.ones((4, 2, 4), dtype=np.float16))
         assert w_te.is_streaming is False
         w_te._init_mode_locked((2, 4))
-        w_te._mm = types.SimpleNamespace(flush=lambda: None)  # type: ignore[assignment]
-        w_te._close_memmap()
-        assert w_te._mm is None
+        w_te._close_fd(sync=False)
+        assert w_te._fd is None
 
     # Double-checked lock race branch inside write_chart when _mode initializes mid-wait.
     c_race = _make_chart("b/race", 2)
@@ -409,9 +408,9 @@ def test_streaming_pooled_writer_fallbacks_and_error_cleanup(
             autospec=True,
         ),
         mock.patch.object(
-            aux_pooled_stream.np_format,
-            "open_memmap",
-            side_effect=OSError("mmap denied"),
+            aux_pooled_stream.aux_pooled_io,
+            "write_npy_header",
+            side_effect=OSError("header write denied"),
             autospec=True,
         ),
         aux_pooled_stream.StreamingPooledWriter(
@@ -776,3 +775,118 @@ def test_streaming_pooled_writer_fallbacks_and_error_cleanup(
         assert ch._ddcl_mert_pooled_cache is not None
         assert ch._ddcl_mert_pooled_cache[1].shape == (4, 2, 8)
         ch._ddcl_mert_pooled_cache = None
+
+
+def test_copy_from_pooled_npy_and_read_chart_edge_branches(
+    tmp_path: pathlib.Path,
+) -> None:
+    ds_cfg = _make_ds_cfg(tmp_path, radius=2)
+    fake_usage = types.SimpleNamespace(free=50 * _GIB)
+    src_data = np.arange(4 * 2 * 4, dtype=np.float16).reshape(4, 2, 4)
+    src_path = tmp_path / "src_edge.pooled.npy"
+    np.save(src_path, src_data)
+    src_offsets = np.asarray([0, 4, 4], dtype=np.int64)
+
+    # 1) read_chart on a written 0-row chart returns an empty array without pread.
+    c0 = _make_chart("b/e0", 4)
+    c1 = _make_chart("b/e1", 0)
+    with (
+        mock.patch.object(
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        aux_pooled_stream.StreamingPooledWriter(
+            tmp_path, "k_zero_read", [c0, c1], ds_cfg, force_mmap_pooled=True
+        ) as w_zr,
+    ):
+        assert w_zr.copy_from_pooled_npy(src_path, [(0, 0), (1, 1)], src_offsets)
+        empty_out = w_zr.read_chart(1)
+        assert empty_out is not None
+        assert empty_out.shape == (0, 2, 4)
+
+        # Out-of-bounds pair flags _shape_mismatch and returns True with no runs.
+        assert w_zr.copy_from_pooled_npy(src_path, [(99, 0)], src_offsets) is True
+        assert w_zr.finalize() is False
+
+    # 2) Corrupt/missing source layout returns False.
+    c_bad = _make_chart("b/bad", 4)
+    with aux_pooled_stream.StreamingPooledWriter(
+        tmp_path, "k_bad_layout", [c_bad], ds_cfg, force_mmap_pooled=True
+    ) as w_bad:
+        assert (
+            w_bad.copy_from_pooled_npy(tmp_path / "missing.npy", [(0, 0)], src_offsets)
+            is False
+        )
+
+    # 3) Double-checked lock race inside copy_from_pooled_npy.
+    c_race = _make_chart("b/cr", 4)
+    with aux_pooled_stream.StreamingPooledWriter(
+        tmp_path, "k_copy_race", [c_race], ds_cfg, force_mmap_pooled=False
+    ) as w_cr:
+
+        class _CopyRaceLock:
+            def __enter__(self) -> None:
+                w_cr._mode = "ram"
+
+            def __exit__(self, *_a: object) -> None:
+                pass
+
+        w_cr._lock = _CopyRaceLock()  # type: ignore[assignment]
+        assert w_cr.copy_from_pooled_npy(src_path, [(0, 0)], src_offsets) is False
+
+    # 4) os.open failure on source file returns False cleanly.
+    real_open = os.open
+
+    def _deny_src_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+    ) -> int:
+        if os.fspath(path) == str(src_path):
+            raise OSError("open src denied")
+        return real_open(path, flags, mode)
+
+    c_oe = _make_chart("b/oe", 4)
+    with (
+        mock.patch.object(
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        mock.patch.object(aux_pooled_stream.os, "open", side_effect=_deny_src_open),
+        aux_pooled_stream.StreamingPooledWriter(
+            tmp_path, "k_open_src_err", [c_oe], ds_cfg, force_mmap_pooled=True
+        ) as w_oe,
+    ):
+        assert w_oe.copy_from_pooled_npy(src_path, [(0, 0)], src_offsets) is False
+
+    # 5) Zero-target pair with on_chart_slice callback invokes callback with empty array.
+    got_empty: list[tuple[int, tuple[int, ...]]] = []
+
+    def _rec_empty(idx: int, arr: np.ndarray) -> None:
+        got_empty.append((idx, arr.shape))
+
+    c_z0 = _make_chart("b/z_only0", 4)
+    c_z1 = _make_chart("b/z_only1", 0)
+    with (
+        mock.patch.object(
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        aux_pooled_stream.StreamingPooledWriter(
+            tmp_path, "k_z_cb", [c_z0, c_z1], ds_cfg, force_mmap_pooled=True
+        ) as w_zcb,
+    ):
+        assert (
+            w_zcb.copy_from_pooled_npy(
+                src_path, [(1, 1)], src_offsets, on_chart_slice=_rec_empty
+            )
+            is True
+        )
+        assert got_empty == [(1, (0, 2, 4))]
+        assert w_zcb.has_chart(1) is True

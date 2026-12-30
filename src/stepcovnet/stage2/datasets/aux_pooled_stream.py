@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import pathlib
 import tempfile
 import threading
 import warnings
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
 
 import numpy as np
-from numpy.lib import format as np_format
 
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
-from stepcovnet.stage2.datasets import aux_disk_cache
+from stepcovnet.stage2.datasets import aux_disk_cache, aux_pooled_io
 from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
 from stepcovnet.stage2.datasets import chart as chart_mod
 
@@ -109,7 +108,9 @@ class StreamingPooledWriter:
         self._lock = threading.Lock()
         self._mode: str | None = None
         self._tail_shape: tuple[int, ...] | None = None
-        self._mm: np.memmap[Any, Any] | None = None
+        self._row_bytes = 0
+        self._fd: int | None = None
+        self._data_offset = 0
         self._tmp_path: pathlib.Path | None = None
         self._pooled_path = cache_dir / f"{cache_key}.pooled.npy"
         self._core_path = cache_dir / f"{cache_key}.core.npz"
@@ -117,6 +118,7 @@ class StreamingPooledWriter:
         self._stale = False
         self._written_indices: set[int] = set()
         self._shape_mismatch = False
+        self._dirty_ranges: list[tuple[int, int]] = []
         self._bytes_since_flush = 0
         self._entered_stream = False
         self._committed = False
@@ -130,7 +132,7 @@ class StreamingPooledWriter:
 
     @property
     def is_streaming(self) -> bool:
-        """Return True when slices are actively streaming into a disk memmap."""
+        """Return True when slices are actively streaming into a disk file."""
         return self._mode == "stream"
 
     @property
@@ -153,28 +155,41 @@ class StreamingPooledWriter:
         with self._lock:
             if (
                 self._mode != "stream"
-                or self._mm is None
+                or self._fd is None
+                or self._tail_shape is None
                 or chart_idx not in self._written_indices
             ):
                 return None
             start = int(self._offsets[chart_idx])
             end = int(self._offsets[chart_idx + 1])
-            return np.array(self._mm[start:end], copy=True)
+            out = np.empty((end - start, *self._tail_shape), dtype=self._out_dtype)
+            nbytes = int(out.nbytes)
+            if nbytes > 0:
+                aux_pooled_io.pread_into_all(
+                    self._fd,
+                    aux_pooled_io.raw_bytes_view(out),
+                    self._data_offset + start * self._row_bytes,
+                    nbytes,
+                )
+            return out
 
-    def _close_memmap(self) -> None:
-        if self._mm is not None:
-            with contextlib.suppress(OSError, ValueError):
-                self._mm.flush()
-            mm_obj = getattr(self._mm, "_mmap", None)
-            if mm_obj is not None:
-                with contextlib.suppress(OSError, ValueError):
-                    mm_obj.close()
-            self._mm = None
+    def _close_fd(self, *, sync: bool = False) -> None:
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
+            if sync:
+                with contextlib.suppress(OSError):
+                    aux_pooled_io.sync_fd(fd)
+                aux_pooled_io.advise_dontneed_range(fd, 0, 0, full_file=True)
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     def close(self) -> None:
-        """Release any open memmap handle and remove uncommitted temp files."""
+        """Release any open file descriptor and remove uncommitted temp files."""
         with self._lock:
-            self._close_memmap()
+            self._close_fd(sync=False)
+            self._dirty_ranges.clear()
+            self._bytes_since_flush = 0
             if self._tmp_path is not None:
                 with contextlib.suppress(OSError):
                     self._tmp_path.unlink(missing_ok=True)
@@ -230,6 +245,7 @@ class StreamingPooledWriter:
             return
 
         tmp_path: pathlib.Path | None = None
+        fd: int | None = None
         try:
             with tempfile.NamedTemporaryFile(
                 mode="wb",
@@ -239,13 +255,16 @@ class StreamingPooledWriter:
                 delete=False,
             ) as handle:
                 tmp_path = pathlib.Path(handle.name)
-            mm = np_format.open_memmap(
-                tmp_path,
-                mode="w+",
-                dtype=self._out_dtype,
-                shape=expected_shape,
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+            fd = os.open(str(tmp_path), flags, 0o600)
+            data_offset = aux_pooled_io.write_npy_header(
+                fd, expected_shape, self._out_dtype
             )
+            os.ftruncate(fd, data_offset + pooled_nbytes)
         except OSError:
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
             if tmp_path is not None:
                 with contextlib.suppress(OSError):
                     tmp_path.unlink(missing_ok=True)
@@ -253,12 +272,162 @@ class StreamingPooledWriter:
             return
 
         self._tail_shape = tail_shape
+        self._row_bytes = int(math.prod(tail_shape)) * self._out_dtype.itemsize
         self._pooled_nbytes = pooled_nbytes
         self._stale = stale
         self._tmp_path = tmp_path
-        self._mm = mm
+        self._fd = fd
+        self._data_offset = data_offset
         self._mode = "stream"
         self._entered_stream = True
+
+    def _record_written_range(self, byte_offset: int, written_bytes: int) -> None:
+        flush_ranges: list[tuple[int, int]] | None = None
+        fd: int | None = None
+        with self._lock:
+            if written_bytes > 0:
+                self._dirty_ranges.append((byte_offset, written_bytes))
+                self._bytes_since_flush += written_bytes
+            if self._bytes_since_flush >= self._flush_interval_bytes:
+                flush_ranges = self._dirty_ranges
+                self._dirty_ranges = []
+                self._bytes_since_flush = 0
+                fd = self._fd
+        if flush_ranges and fd is not None:
+            aux_pooled_io.flush_and_drop_ranges(fd, flush_ranges)
+
+    def _write_rows(self, start_row: int, arr: np.ndarray) -> tuple[int, int]:
+        assert self._fd is not None
+        src_arr = (
+            arr
+            if (arr.dtype == self._out_dtype and arr.flags.c_contiguous)
+            else np.ascontiguousarray(arr, dtype=self._out_dtype)
+        )
+        byte_offset = self._data_offset + start_row * self._row_bytes
+        mv = aux_pooled_io.raw_bytes_view(src_arr)
+        aux_pooled_io.pwrite_all(self._fd, mv, byte_offset, lock=self._lock)
+        return (byte_offset, len(mv))
+
+    def copy_from_pooled_npy(
+        self,
+        src_path: pathlib.Path,
+        chart_pairs: Sequence[tuple[int, int]],
+        src_offsets: np.ndarray,
+        *,
+        on_chart_slice: Callable[[int, np.ndarray], None] | None = None,
+    ) -> bool:
+        """Bulk-copy contiguous chart slices from ``src_path`` via bounded chunks.
+
+        Initializes disk-streaming mode from ``src_path`` header when ``_mode``
+        is unset. Returns ``False`` (making zero writes) when streaming is
+        inactive or ``src_path`` dtype, order, or shape is incompatible so the
+        caller can fall back to slice-wise ``write_chart``.
+        """
+        if not chart_pairs:
+            return False
+        layout = aux_pooled_io.read_npy_data_layout(src_path)
+        if layout is None:
+            return False
+        shape, src_dtype, src_data_offset, fortran_order = layout
+        if (
+            fortran_order
+            or len(shape) < 3
+            or src_dtype != self._out_dtype
+            or shape[0] != int(src_offsets[-1])
+        ):
+            return False
+        tail_shape = tuple(int(d) for d in shape[1:])
+        if self._mode is None:
+            with self._lock:
+                if self._mode is None:
+                    self._init_mode_locked(tail_shape)
+        if (
+            self._mode != "stream"
+            or self._fd is None
+            or self._fd < 0
+            or self._tail_shape != tail_shape
+        ):
+            return False
+
+        valid_items: list[tuple[int, int, int, int]] = []
+        zero_targets: list[int] = []
+        n_src = len(src_offsets) - 1
+        n_dst = len(self.charts)
+        for s_idx, t_idx in chart_pairs:
+            if not (0 <= s_idx < n_src and 0 <= t_idx < n_dst):
+                with self._lock:
+                    self._shape_mismatch = True
+                continue
+            s0, s1 = int(src_offsets[s_idx]), int(src_offsets[s_idx + 1])
+            t0, t1 = int(self._offsets[t_idx]), int(self._offsets[t_idx + 1])
+            if (s1 - s0) != (t1 - t0):
+                with self._lock:
+                    self._shape_mismatch = True
+                continue
+            if s1 == s0:
+                zero_targets.append(t_idx)
+            else:
+                valid_items.append((s0, t0, s1 - s0, t_idx))
+
+        runs = aux_pooled_io.coalesce_contiguous_runs(valid_items)
+        src_fd: int | None = None
+        if runs:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            try:
+                src_fd = os.open(str(src_path), flags)
+            except OSError:
+                return False
+
+        if zero_targets:
+            with self._lock:
+                self._written_indices.update(zero_targets)
+            if on_chart_slice is not None:
+                empty_arr = np.empty((0, *tail_shape), dtype=self._out_dtype)
+                for t_idx in zero_targets:
+                    on_chart_slice(t_idx, empty_arr)
+
+        if not runs:
+            return True
+        assert src_fd is not None
+
+        try:
+            aux_pooled_io.advise_sequential(src_fd)
+            max_run_bytes = max(r.row_count for r in runs) * self._row_bytes
+            lazy_buf_size = max(
+                self._row_bytes,
+                min(max_run_bytes, aux_pooled_io.BULK_COPY_CHUNK_BYTES),
+            )
+            buf_state: list[memoryview] = []
+            allow_cfr = on_chart_slice is None
+
+            def _mark_chart(t_idx: int) -> None:
+                with self._lock:
+                    self._written_indices.add(t_idx)
+
+            for run in runs:
+                allow_cfr = aux_pooled_io.stream_run_copy(
+                    src_fd,
+                    self._fd,
+                    run,
+                    src_data_offset=src_data_offset,
+                    dst_data_offset=self._data_offset,
+                    row_bytes=self._row_bytes,
+                    tail_shape=tail_shape,
+                    out_dtype=self._out_dtype,
+                    buf_mv=None,
+                    dst_lock=self._lock,
+                    allow_cfr=allow_cfr,
+                    on_chart_slice=on_chart_slice,
+                    on_chunk_written=self._record_written_range,
+                    on_chart_written=_mark_chart,
+                    buf_state=buf_state,
+                    lazy_buf_size=lazy_buf_size,
+                )
+        finally:
+            aux_pooled_io.advise_dontneed_range(src_fd, 0, 0, full_file=True)
+            with contextlib.suppress(OSError):
+                os.close(src_fd)
+        return True
 
     def write_chart(self, chart_idx: int, pooled: np.ndarray) -> None:
         """Record ``pooled`` for ``charts[chart_idx]`` via disk stream or RAM.
@@ -281,7 +450,7 @@ class StreamingPooledWriter:
                 if self._mode is None:
                     self._init_mode_locked(tuple(int(d) for d in pooled.shape[1:]))
 
-        if self._mode != "stream" or self._mm is None:
+        if self._mode != "stream" or self._fd is None:
             # Never retain a caller's transient memmap view in RAM cache (closing
             # the source mmap would SIGSEGV on subsequent reads).
             ram_arr = (
@@ -304,26 +473,13 @@ class StreamingPooledWriter:
                 with self._lock:
                     self._shape_mismatch = True
                 return
-            self._mm[start:end] = np.ascontiguousarray(pooled, dtype=self._out_dtype)
-            written_bytes = (
-                expected_rows
-                * int(np.prod(self._tail_shape) if self._tail_shape else 1)
-                * self._out_dtype.itemsize
-            )
+            byte_offset, written_bytes = self._write_rows(start, pooled)
         else:
-            written_bytes = 0
+            byte_offset, written_bytes = 0, 0
 
-        should_flush = False
         with self._lock:
             self._written_indices.add(chart_idx)
-            self._bytes_since_flush += written_bytes
-            if self._bytes_since_flush >= self._flush_interval_bytes:
-                self._bytes_since_flush = 0
-                should_flush = True
-        if should_flush and self._mm is not None and self._tmp_path is not None:
-            with contextlib.suppress(OSError, ValueError):
-                self._mm.flush()
-            aux_disk_cache._advise_dontneed(self._tmp_path)
+        self._record_written_range(byte_offset, written_bytes)
 
     def finalize(self) -> bool:
         """Atomically commit the streamed ``.pooled.npy`` and attach read-only mmaps.
@@ -337,7 +493,7 @@ class StreamingPooledWriter:
         self._finalized = True
         if (
             self._mode != "stream"
-            or self._mm is None
+            or self._fd is None
             or self._tmp_path is None
             or self._tail_shape is None
         ):
@@ -360,9 +516,7 @@ class StreamingPooledWriter:
                     if tuple(int(d) for d in arr.shape[1:]) != self._tail_shape:
                         self._shape_mismatch = True
                         break
-                    self._mm[start:end] = np.ascontiguousarray(
-                        arr, dtype=self._out_dtype
-                    )
+                    self._write_rows(start, arr)
                 self._written_indices.add(idx)
             elif expected_rows == 0:
                 self._written_indices.add(idx)
@@ -372,7 +526,7 @@ class StreamingPooledWriter:
             return False
 
         tmp_path = self._tmp_path
-        self._close_memmap()
+        self._close_fd(sync=True)
         try:
             try:
                 tmp_path.replace(self._pooled_path)

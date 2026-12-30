@@ -93,7 +93,6 @@ def test_five_corpus_pooled_array_passes_default_budget_and_streams_on_15gib_hos
         )
 
     fake_usage = types.SimpleNamespace(free=800 * _GIB)
-    fake_mm = types.SimpleNamespace(flush=lambda: None, _mmap=None)
     ds_cfg = _make_ds_cfg(tmp_path, radius=7)
     chart = _make_chart("mv2/s0", 4)
     with (
@@ -107,11 +106,16 @@ def test_five_corpus_pooled_array_passes_default_budget_and_streams_on_15gib_hos
             autospec=True,
         ),
         mock.patch.object(
-            aux_pooled_stream.np_format,
-            "open_memmap",
-            return_value=fake_mm,
+            aux_pooled_stream.aux_pooled_io,
+            "write_npy_header",
+            return_value=128,
             autospec=True,
-        ) as mock_open_mm,
+        ) as mock_hdr,
+        mock.patch.object(
+            aux_pooled_stream.os,
+            "ftruncate",
+            autospec=True,
+        ) as mock_ftrunc,
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "k_mv2_5corpus", [chart], ds_cfg
         ) as writer,
@@ -120,10 +124,11 @@ def test_five_corpus_pooled_array_passes_default_budget_and_streams_on_15gib_hos
         writer._init_mode_locked(tail_shape)
         assert writer.is_streaming is True
         assert writer.entered_stream is True
-        assert mock_open_mm.call_count == 1
-        assert mock_open_mm.call_args.kwargs["shape"] == (total_steps, *tail_shape)
-        assert mock_open_mm.call_args.kwargs["dtype"] == np.dtype(np.float16)
-        writer._mm = None
+        assert mock_hdr.call_count == 1
+        assert mock_hdr.call_args.args[1] == (total_steps, *tail_shape)
+        assert mock_hdr.call_args.args[2] == np.dtype(np.float16)
+        assert mock_ftrunc.call_count == 1
+        assert mock_ftrunc.call_args.args[1] == 128 + pooled_nbytes
 
 
 def test_streaming_writer_warns_loudly_when_over_budget_or_low_disk(

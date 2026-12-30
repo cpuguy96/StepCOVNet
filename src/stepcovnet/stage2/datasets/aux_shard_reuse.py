@@ -18,6 +18,7 @@ from stepcovnet.stage2 import config, motif
 from stepcovnet.stage2.datasets import (
     aux_disk_cache,
     aux_disk_cache_core,
+    aux_pooled_io,
     aux_pooled_stream,
     aux_shard_keys,
 )
@@ -509,66 +510,49 @@ def apply_shard_reuse(
 
         pooled_hit = False
         if match.use_pooled and "pooled" in match.mappings:
-            src_mm: Any = None
-            loaded_mm: Any = None
-            slc: Any = None
-            try:
-                loaded_mm = np.load(
-                    match.pooled_path, mmap_mode="r", allow_pickle=False
+            pairs = sorted(match.mappings["pooled"], key=lambda pair: pair[0])
+
+            def _needs_lsim(t_idx: int) -> bool:
+                c = charts[t_idx]._local_audio_sim_cache
+                return (
+                    need_local_sim
+                    and r_cfg >= 1
+                    and t_idx not in planned_local_sim_targets
+                    and (c is None or c[0] != r_cfg)
                 )
-                src_mm = loaded_mm
-                for s_idx, t_idx in sorted(
-                    match.mappings["pooled"], key=lambda pair: pair[0]
-                ):
-                    s0, s1 = int(src_offsets[s_idx]), int(src_offsets[s_idx + 1])
-                    slc = loaded_mm[s0:s1]
-                    ch = charts[t_idx]
-                    if pooled_writer is not None and pooled_writer.is_streaming:
-                        pooled_writer.write_chart(t_idx, slc)
-                        wrote_ok = pooled_writer.has_chart(t_idx)
-                    else:
-                        arr = np.array(slc, copy=True)
-                        arr.setflags(write=False)
-                        if pooled_writer is not None:
-                            pooled_writer.write_chart(t_idx, arr)
-                        else:
-                            ch._ddcl_mert_pooled_cache = (r_cfg, arr)
-                        wrote_ok = True
-                    if wrote_ok:
-                        counts["pooled"] += 1
-                        pooled_hit = True
-                        if (
-                            need_local_sim
-                            and r_cfg >= 1
-                            and t_idx not in planned_local_sim_targets
-                            and (
-                                ch._local_audio_sim_cache is None
-                                or ch._local_audio_sim_cache[0] != r_cfg
-                            )
-                        ):
-                            lsim = derive_local_audio_sim_from_pooled(
-                                ch,
-                                slc,
-                                dataset_config=dataset_config,
-                                candidate_roots=cand_roots,
-                                mirror_root=mirror_root,
-                                n_frames_by_song=n_frames_by_song,
-                                oob_audio_state=oob_audio_state,
-                            )
-                            ch._local_audio_sim_cache = (r_cfg, lsim)
-                            counts["local_audio_sim"] += 1
-            except (OSError, ValueError, EOFError):
-                pass
-            finally:
-                slc = None
-                loaded_mm = None
-                if src_mm is not None:
-                    mm_obj = getattr(src_mm, "_mmap", None)
-                    if mm_obj is not None:
-                        with contextlib.suppress(OSError, ValueError):
-                            mm_obj.close()
-                    del src_mm
-                aux_disk_cache._advise_dontneed(match.pooled_path)
+
+            def _maybe_derive_lsim(t_idx: int, slc: np.ndarray | None) -> None:
+                if slc is None or not _needs_lsim(t_idx):
+                    return
+                lsim = derive_local_audio_sim_from_pooled(
+                    charts[t_idx],
+                    slc,
+                    dataset_config=dataset_config,
+                    candidate_roots=cand_roots,
+                    mirror_root=mirror_root,
+                    n_frames_by_song=n_frames_by_song,
+                    oob_audio_state=oob_audio_state,
+                )
+                charts[t_idx]._local_audio_sim_cache = (r_cfg, lsim)
+                counts["local_audio_sim"] += 1
+
+            need_lsim_cb = pooled_writer is not None and any(
+                _needs_lsim(t_idx) for _, t_idx in pairs
+            )
+            n_copied = aux_pooled_io.copy_pooled_shard_to_target(
+                match.pooled_path,
+                pairs,
+                src_offsets,
+                pooled_writer=pooled_writer,
+                on_ram_slice=lambda ti, arr: setattr(
+                    charts[ti], "_ddcl_mert_pooled_cache", (r_cfg, arr)
+                ),
+                on_chart_copied=_maybe_derive_lsim,
+                on_chart_slice=_maybe_derive_lsim if need_lsim_cb else None,
+                advise_dontneed_path=aux_disk_cache._advise_dontneed,
+            )
+            counts["pooled"] += n_copied
+            pooled_hit = n_copied > 0
             if pooled_hit:
                 disk_cache.touch_cache_hit(match.pooled_path)
                 shard_hit = True
