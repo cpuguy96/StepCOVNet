@@ -10,6 +10,7 @@ import {
   computeJudgmentY,
   computeMobilePxPerBeat,
   computeMobileReceptorY,
+  computeUpscrollThumbGuideY,
   drawMobilePlayCanvas,
   noteBeatToY,
   resolveTouchCol,
@@ -76,17 +77,22 @@ const SAMPLE_NOTES: ParsedNote[] = [
 ];
 
 describe("MobilePlayCanvas geometry", () => {
-  it("places receptors at bottom thumb sweet-spot for downscroll and top for upscroll", () => {
+  it("places receptors in Hoober thumb sweet-spot for downscroll (~79-80%) and mirrored ~19% for upscroll", () => {
     const downY = computeMobileReceptorY(780, "down");
     const upY = computeMobileReceptorY(780, "up");
-    expect(downY).toBe(Math.round(780 * 0.79));
-    expect(upY).toBe(Math.round(780 * 0.17));
+    // 780 * 0.19 = 148 -> clamped to 144px bottom clearance -> 636 (~81.5%)
+    expect(downY).toBe(780 - 144);
+    expect(upY).toBe(Math.round(780 * 0.19));
     expect(downY).toBeGreaterThan(upY + 400);
+    // Mid-size playfield 640px -> 640 - round(640*0.19) = 518 (~80.9%)
+    expect(computeMobileReceptorY(640, "down")).toBe(640 - Math.round(640 * 0.19));
 
     // Clamping on short screens
     expect(computeMobileReceptorY(180, "down")).toBe(140);
-    expect(computeMobileReceptorY(180, "up")).toBe(32);
-    expect(computeMobileReceptorY(Number.NaN, "down")).toBe(Math.round(640 * 0.79));
+    expect(computeMobileReceptorY(180, "up")).toBe(40);
+    expect(computeMobileReceptorY(Number.NaN, "down")).toBe(
+      640 - Math.round(640 * 0.19),
+    );
   });
 
   it("maps beats downward for downscroll and upward for upscroll", () => {
@@ -230,11 +236,16 @@ describe("MobilePlayCanvas geometry", () => {
     };
 
     const downReceptorY = computeMobileReceptorY(760, "down");
+    const upReceptorY = computeMobileReceptorY(760, "up");
+    const expectedGuideY = computeUpscrollThumbGuideY(760, upReceptorY);
+    // Strictly clear of the 34px gesture guard (never H - 56)
+    expect(760 - expectedGuideY).toBeGreaterThanOrEqual(76);
+
     // In downscroll, no duplicate mini guide chevrons are drawn below the bottom receptors.
     expect(countTranslatesAt("down", (y) => y > downReceptorY + 24)).toBe(0);
 
-    // In upscroll, 4 subtle guide chevrons are drawn along the bottom thumb zone (y = H - 56).
-    expect(countTranslatesAt("up", (y) => y === 760 - 56)).toBe(4);
+    // In upscroll, 4 subtle guide chevrons are drawn at ~80% height (computeUpscrollThumbGuideY).
+    expect(countTranslatesAt("up", (y) => y === expectedGuideY)).toBe(4);
   });
 
   it("parks playfield calmly during 3-2-1 start countdown before gliding into natural runway", () => {

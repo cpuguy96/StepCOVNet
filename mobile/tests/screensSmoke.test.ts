@@ -157,7 +157,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("My Songs");
   });
 
-  it("renders SongPrepSheet with hero jacket, difficulties, note counts, personal bests, options, and Play", () => {
+  it("renders SongPrepSheet with calm Ready Card, silent DifficultyStepper, Options summary, and Play", () => {
     const html = renderToStaticMarkup(
       createElement(SongPrepSheet, {
         song: SAMPLE_SONGS[1],
@@ -178,20 +178,19 @@ describe("mobile screen smoke renders", () => {
     );
     expect(html).toContain("My Saved Track");
     expect(html).toContain("Edit My Saved Track");
-    expect(html).toContain("Easy");
-    expect(html).toContain("Lv 3");
-    expect(html).toContain("4 notes");
-    expect(html).toContain("Not played");
     expect(html).toContain("Hard");
     expect(html).toContain("Lv 8");
     expect(html).toContain("6 notes");
-    expect(html).toContain("Downscroll");
-    expect(html).toContain("Upscroll");
+    expect(html).toContain("Best S 99.1%");
+    expect(html).toContain("Easier difficulty");
+    expect(html).toContain("Harder difficulty");
+    expect(html).toContain("Options");
     expect(html).toContain("1.25x");
-    expect(html).toContain("Autoplay (Watch)");
+    expect(html).toContain("Down");
     expect(html).toContain(">Play<");
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("fixed inset-0");
+    expect(html).not.toContain("Tap to choose");
     expect(html).not.toContain("uppercase");
 
     const easyPrepHtml = renderToStaticMarkup(
@@ -205,10 +204,10 @@ describe("mobile screen smoke renders", () => {
         onPlay: () => {},
       }),
     );
-    expect(easyPrepHtml).toContain('aria-pressed="true"');
-    expect(easyPrepHtml).toMatch(
-      /aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*?Easy/,
-    );
+    expect(easyPrepHtml).toContain("Easy");
+    expect(easyPrepHtml).toContain("Lv 3");
+    expect(easyPrepHtml).toContain("4 notes");
+    expect(easyPrepHtml).toContain("Not played yet");
   });
 
   it("renders SongEditSheet for user song with cover picker, 16px inputs, offset tuner, and actions", () => {
@@ -263,7 +262,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("Reset Best Scores");
   });
 
-  it("renders PlayAlongScreen with minimal immersive HUD and title-case countdown", () => {
+  it("renders PlayAlongScreen with Zen 1-Row HUD (Accuracy left, separated Difficulty/Lv N center, Pause right)", () => {
     const html = renderToStaticMarkup(
       createElement(PlayAlongScreen, {
         song: SAMPLE_SONGS[0],
@@ -280,17 +279,19 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain('aria-label="Pause game"');
-    expect(html).toContain("Hard Lv 8");
-    expect(html).toContain("#FF3B5C");
+    // Accuracy Top-Left, Pause Top-Right (strictly no "Ready" filler or fused "Hard Lv 8")
+    expect(html.indexOf("--.-%")).toBeLessThan(html.indexOf('aria-label="Pause game"'));
+    expect(html).toContain(">Hard<");
+    expect(html).toContain("Lv 8");
+    expect(html).toContain("text-[#FF6B84]");
+    expect(html).not.toContain("Hard Lv 8");
+    expect(html).not.toContain(">Ready<");
     expect(html).toContain("Cyberpunk Moonlight");
-    expect(html).toContain("leading-snug");
     expect(html).toContain("Get ready");
     expect(html).toContain("sc-countdown-pop");
     expect(html).toContain(">3<");
     expect(html).toMatch(/text-\[#94A3B8\][^>]*>--\.-%/);
-    expect(html).toContain("--.-%");
     expect(html).not.toContain("100.0%");
-    expect(html).toContain("Ready");
     expect(html).toContain("sc-safe-top-bar");
     expect(html).toContain('role="progressbar"');
     expect(html).toContain("absolute inset-0");
@@ -315,9 +316,10 @@ describe("mobile screen smoke renders", () => {
         onExit: () => {},
       }),
     );
-    expect(easyHtml).toContain("Easy Lv 3");
-    expect(easyHtml).toContain("#22C55E");
-    expect(easyHtml).not.toContain("#FF3B5C");
+    expect(easyHtml).toContain(">Easy<");
+    expect(easyHtml).toContain("Lv 3");
+    expect(easyHtml).toContain("text-[#34D399]");
+    expect(easyHtml).not.toContain("text-[#FF6B84]");
 
     const autoHtml = renderToStaticMarkup(
       createElement(PlayAlongScreen, {
@@ -334,8 +336,7 @@ describe("mobile screen smoke renders", () => {
         onExit: () => {},
       }),
     );
-    expect(autoHtml).toContain("Autoplay");
-    expect(autoHtml).toContain(">Auto<");
+    expect(autoHtml).toContain(">Watch<");
     expect(autoHtml).not.toContain("--.-%");
   });
 
@@ -375,7 +376,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain('src="./samples/cyberpunk-moonlight-bg.png"');
   });
 
-  it("renders PlayResultsView with grade, badges, breakdown, read-only timing, and NO global calibration-apply button", () => {
+  it("renders frameless PlayResultsView with monotonic ramp, plain-English Timing details, silent DifficultyStepper, and NO calibration mutator", () => {
     const html = renderToStaticMarkup(
       createElement(PlayResultsView, {
         songTitle: "Cyberpunk Moonlight",
@@ -417,18 +418,25 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("97.9%");
     expect(html).toContain("Full Combo");
     expect(html).toContain("New Best");
-    expect(html).toContain("MARVELOUS");
-    expect(html).toContain("OK 4");
-    expect(html).toContain("NG 0");
-    expect(html).toContain("+32 ms");
-    expect(html).toContain("Early 2");
-    expect(html).toContain("Late 10");
+    expect(html).toContain("Marvelous");
+    expect(html).toContain("4 OK");
+    expect(html).toContain("Timing details");
+    expect(html).toContain("32 ms late");
+    expect(html).not.toContain("+32 ms");
+    // Monotonic ramp: Cyan -> Emerald -> Amber -> Slate -> Crimson
+    expect(html).toContain("#38BDF8");
+    expect(html).toContain("#10B981");
+    expect(html).toContain("#F59E0B");
+    expect(html).toContain("#64748B");
+    expect(html).toContain("#FF3B5C");
     // Regression guard: ending screen must never expose a one-tap global calibration mutator
     expect(html).not.toMatch(/calibrat|apply/i);
-    expect(html).toContain("Play Again");
-    expect(html).toContain("Try a new difficulty");
-    expect(html).toContain("Suggested: Challenge");
-    expect(html).toContain("Song Setup");
+    expect(html).toContain("Play again");
+    expect(html).toContain("Easier difficulty");
+    expect(html).toContain("Harder difficulty");
+    expect(html).not.toContain("Try a new difficulty");
+    expect(html).not.toContain("Suggested:");
+    expect(html).not.toContain("Song Setup");
     expect(html).toContain("Export");
     expect(html).toContain("Library");
     expect(html).toContain("my-auto");
@@ -437,7 +445,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("<footer");
   });
 
-  it("keeps PlayResultsView free of calibration buttons even on large negative meanOffsetMs", () => {
+  it("keeps PlayResultsView free of calibration buttons on large negative meanOffsetMs and shows plain-English early summary", () => {
     const html = renderToStaticMarkup(
       createElement(PlayResultsView, {
         songTitle: "Cyberpunk Moonlight",
@@ -468,15 +476,17 @@ describe("mobile screen smoke renders", () => {
         onExitLibrary: () => {},
       }),
     );
-    expect(html).toContain("Hard Lv 8");
-    expect(html).toContain("#FF3B5C");
-    expect(html).toContain("-48 ms");
+    expect(html).toContain(">Hard<");
+    expect(html).toContain("Lv 8");
+    expect(html).toContain("text-[#FF6B84]");
+    expect(html).toContain("48 ms early");
+    expect(html).not.toContain("-48 ms");
     expect(html).not.toMatch(/calibrat|apply/i);
-    // Omitted onSelectDifficulty hides "Try a new difficulty"
-    expect(html).not.toContain("Try a new difficulty");
+    // Omitted onSelectDifficulty hides DifficultyStepper cleanly
+    expect(html).not.toContain("Easier difficulty");
   });
 
-  it("recommends stepping down on PlayResultsView when accuracy < 70%, hides picker on single-chart songs, and clamps non-finite accuracy", () => {
+  it("hides DifficultyStepper on single-chart songs and clamps non-finite accuracy on PlayResultsView", () => {
     const baseSummary = {
       counts: { marvelous: 5, perfect: 5, great: 5, good: 5, miss: 30 },
       okCount: 0,
@@ -495,7 +505,7 @@ describe("mobile screen smoke renders", () => {
       grade: "D" as const,
     };
 
-    const stepDownHtml = renderToStaticMarkup(
+    const multiChartHtml = renderToStaticMarkup(
       createElement(PlayResultsView, {
         songTitle: "Fight for Better Future",
         difficulty: "Hard",
@@ -516,8 +526,9 @@ describe("mobile screen smoke renders", () => {
         onExitLibrary: () => {},
       }),
     );
-    expect(stepDownHtml).toContain("Try a new difficulty");
-    expect(stepDownHtml).toContain("Suggested: Medium");
+    expect(multiChartHtml).toContain("Easier difficulty");
+    expect(multiChartHtml).toContain("On beat");
+    expect(multiChartHtml).not.toContain("Try a new difficulty");
 
     const singleChartHtml = renderToStaticMarkup(
       createElement(PlayResultsView, {
@@ -535,7 +546,7 @@ describe("mobile screen smoke renders", () => {
         onExitLibrary: () => {},
       }),
     );
-    expect(singleChartHtml).not.toContain("Try a new difficulty");
+    expect(singleChartHtml).not.toContain("Easier difficulty");
     expect(singleChartHtml).toContain("0.0%");
     expect(singleChartHtml).not.toContain("NaN%");
   });

@@ -69,7 +69,7 @@ export function SettingsScreen({
                 onClick={() => onChangeScrollDirection(dir)}
                 className={`min-h-[44px] rounded-lg text-[14px] font-semibold border transition cursor-pointer ${
                   active
-                    ? "bg-[#1C263B] border-[#38BDF8]/55 text-[#F8FAFC]"
+                    ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
                     : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
                 }`}
               >
@@ -102,7 +102,7 @@ export function SettingsScreen({
             </button>
             <span
               aria-live="polite"
-              className="w-16 text-center text-[15px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
+              className="w-16 text-center text-[15px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
             >
               {formatSpeed(settings.scrollSpeed)}
             </span>
@@ -163,7 +163,7 @@ export function SettingsScreen({
           </div>
           <span
             aria-live="polite"
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[14px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
+            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
           >
             {formatSignedOffsetMs(settings.audioOffsetMs)}
           </span>
@@ -177,10 +177,10 @@ export function SettingsScreen({
           value={settings.audioOffsetMs}
           aria-label="Audio offset in milliseconds"
           onChange={(e) => onChangeOffset(Number(e.target.value))}
-          className="w-full"
+          className="min-w-0 w-full"
         />
 
-        <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums text-[#64748B]">
+        <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
           <span>{MIN_AUDIO_OFFSET_MS} ms</span>
           <span>0 ms</span>
           <span>+{MAX_AUDIO_OFFSET_MS} ms</span>
@@ -259,7 +259,7 @@ export function SettingsScreen({
           >
             Privacy Policy
           </a>
-          <span className="text-[12px] sc-mono text-[#64748B]">
+          <span className="text-[12px] sc-mono text-[#94A3B8]">
             StepCOVNet Mobile
           </span>
         </div>

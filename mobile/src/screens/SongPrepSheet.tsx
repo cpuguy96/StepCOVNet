@@ -1,13 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { App } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
   GRADE_COLORS,
   formatSec,
+  formatSignedOffsetMs,
   formatSpeed,
 } from "@chart/chartConstants";
 import { parseSm, type DifficultyName } from "@chart/SmParser";
 import {
   BackIcon,
-  CheckIcon,
   EditIcon,
   EyeIcon,
   PlayIcon,
@@ -15,9 +18,12 @@ import {
 } from "../components/Icons";
 import { personalBestKey } from "../services/libraryStore";
 import {
+  MAX_AUDIO_OFFSET_MS,
   MAX_SCROLL_SPEED,
+  MIN_AUDIO_OFFSET_MS,
   MIN_SCROLL_SPEED,
   SCROLL_SPEED_STEP,
+  clampAudioOffsetMs,
   clampScrollSpeed,
 } from "../services/settingsStore";
 import type {
@@ -32,10 +38,12 @@ export interface SongPrepSheetProps {
   personalBests: Record<string, PersonalBest>;
   defaultScrollSpeed: number;
   defaultScrollDirection: ScrollDirection;
+  audioOffsetMs?: number;
   initialDifficulty?: DifficultyName;
   initialAutoplay?: boolean;
   onChangeScrollSpeed?: (speed: number) => void;
   onChangeScrollDirection?: (dir: ScrollDirection) => void;
+  onChangeAudioOffset?: (offsetMs: number) => void;
   onEditSong?: (song: LibrarySong) => void;
   onExportSong?: (song: LibrarySong) => void;
   exporting?: boolean;
@@ -49,37 +57,6 @@ interface PrepDifficultyOption {
   noteCount: number | null;
 }
 
-const DIFF_ACCENT: Record<
-  DifficultyName,
-  { bar: string; selected: string; badge: string }
-> = {
-  Beginner: {
-    bar: "border-l-[#38BDF8]",
-    selected: "bg-[#38BDF8]/[0.12] border-[#38BDF8]/55 text-[#F8FAFC]",
-    badge: "text-[#7DD3FC]",
-  },
-  Easy: {
-    bar: "border-l-[#22C55E]",
-    selected: "bg-[#22C55E]/[0.12] border-[#22C55E]/55 text-[#F8FAFC]",
-    badge: "text-[#4ADE80]",
-  },
-  Medium: {
-    bar: "border-l-[#F59E0B]",
-    selected: "bg-[#F59E0B]/[0.12] border-[#F59E0B]/55 text-[#F8FAFC]",
-    badge: "text-[#FBBF24]",
-  },
-  Hard: {
-    bar: "border-l-[#FF3B5C]",
-    selected: "bg-[#FF3B5C]/[0.12] border-[#FF3B5C]/55 text-[#F8FAFC]",
-    badge: "text-[#FF6B84]",
-  },
-  Challenge: {
-    bar: "border-l-[#A855F7]",
-    selected: "bg-[#A855F7]/[0.12] border-[#A855F7]/55 text-[#F8FAFC]",
-    badge: "text-[#C084FC]",
-  },
-};
-
 function pickInitialDifficulty(
   options: readonly PrepDifficultyOption[],
   preferred?: DifficultyName,
@@ -92,15 +69,24 @@ function pickInitialDifficulty(
   return options[options.length - 1]?.difficulty ?? "Hard";
 }
 
+/**
+ * Calm, unified Mobile App song-prep screen (Ready Card):
+ * - Silent DifficultyStepper (0px shift, separated Difficulty + mono Lv N, +5 pips)
+ * - 48px #2563EB Play CTA (never repeats difficulty name)
+ * - 44px Options summary row opening Before -> Options modal (live controls only;
+ *   never duplicates parent Difficulty or floats orphan Playback headers).
+ */
 export function SongPrepSheet({
   song,
   personalBests,
   defaultScrollSpeed,
   defaultScrollDirection,
+  audioOffsetMs: initialAudioOffsetMs = 0,
   initialDifficulty,
   initialAutoplay = false,
   onChangeScrollSpeed,
   onChangeScrollDirection,
+  onChangeAudioOffset,
   onEditSong,
   onExportSong,
   exporting = false,
@@ -135,7 +121,43 @@ export function SongPrepSheet({
   const [scrollDirection, setScrollDirection] = useState<ScrollDirection>(
     defaultScrollDirection,
   );
+  const [audioOffsetMs, setAudioOffsetMs] = useState<number>(() =>
+    clampAudioOffsetMs(initialAudioOffsetMs),
+  );
   const [autoplay, setAutoplay] = useState<boolean>(initialAutoplay);
+  const [optionsOpen, setOptionsOpen] = useState<boolean>(false);
+
+  // Dismiss Before -> Options cleanly on Escape or Android hardware Back button.
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        e.preventDefault();
+        setOptionsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    let removed = false;
+    let removeBack: (() => Promise<void>) | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void App.addListener("backButton", () => {
+        if (!removed) setOptionsOpen(false);
+      }).then((handle) => {
+        if (removed) void handle.remove();
+        else removeBack = () => handle.remove();
+      });
+    }
+    return () => {
+      removed = true;
+      window.removeEventListener("keydown", onKeyDown);
+      if (removeBack) void removeBack();
+    };
+  }, [optionsOpen]);
+
+  const activeOption =
+    options.find((o) => o.difficulty === selectedDiff) ?? options[0];
+  const activePb =
+    personalBests[personalBestKey(song.id, activeOption.difficulty)];
 
   const artUrl = song.jacketUrl ?? song.backgroundUrl ?? song.bannerUrl;
   const isStarterBg = Boolean(
@@ -153,12 +175,15 @@ export function SongPrepSheet({
     onChangeScrollDirection?.(next);
   };
 
+  const handleOffsetStep = (delta: number) => {
+    const next = clampAudioOffsetMs(audioOffsetMs + delta);
+    setAudioOffsetMs(next);
+    onChangeAudioOffset?.(next);
+  };
+
   const handleLaunch = () => {
-    const activeDiff = options.some((o) => o.difficulty === selectedDiff)
-      ? selectedDiff
-      : options[0].difficulty;
     onPlay(song, {
-      difficulty: activeDiff,
+      difficulty: activeOption.difficulty,
       scrollSpeed,
       scrollDirection,
       autoplay,
@@ -180,23 +205,24 @@ export function SongPrepSheet({
           <img
             src={artUrl}
             alt=""
-            className={`w-full h-full object-cover blur-xl opacity-25 ${
+            className={`w-full h-full object-cover blur-xl opacity-22 ${
               isStarterBg ? "scale-[1.35]" : "scale-110"
             }`}
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#06080C]/40 via-[#06080C]/75 to-[#06080C]" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#06080C]/40 via-[#06080C]/80 to-[#06080C]" />
         </div>
       )}
 
-      {/* Top navigation row */}
-      <header className="relative z-10 px-4 pt-safe-top pb-2 flex items-center justify-between gap-3">
+      {/* Quiet top bar */}
+      <header className="relative z-10 px-4 pt-safe-top pb-2 flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back to library"
-          className="w-11 h-11 shrink-0 rounded-xl bg-[#0B0F17]/80 border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+          className="min-w-[44px] h-11 px-2 -ml-2 rounded-xl text-[14px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer active:scale-95 transition"
         >
           <BackIcon />
+          <span>Library</span>
         </button>
 
         {!song.isStarter && onEditSong ? (
@@ -204,7 +230,7 @@ export function SongPrepSheet({
             type="button"
             onClick={() => onEditSong(song)}
             aria-label={`Edit ${song.title}`}
-            className="min-w-[44px] h-11 px-3 rounded-xl bg-[#0B0F17]/80 border border-white/[0.12] text-[#E2E8F0] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
           >
             <EditIcon />
             <span>Edit</span>
@@ -215,7 +241,7 @@ export function SongPrepSheet({
             disabled={exporting}
             onClick={() => onExportSong(song)}
             aria-label={`Export ${song.title} as StepMania ZIP`}
-            className="min-w-[44px] h-11 px-3 rounded-xl bg-[#0B0F17]/80 border border-white/[0.12] text-[#E2E8F0] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
           >
             <ShareIcon />
             <span>{exporting ? "Exporting..." : "Export"}</span>
@@ -225,231 +251,286 @@ export function SongPrepSheet({
         )}
       </header>
 
-      {/* Main scrollable prep body */}
-      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-6 space-y-5">
-        {/* Hero artwork + metadata */}
-        <section className="flex items-center gap-4 pt-1">
-          <div className="w-[84px] h-[84px] rounded-2xl overflow-hidden bg-[#131927] border border-white/[0.12] shadow-2xl shrink-0">
-            {artUrl ? (
-              <img
-                src={artUrl}
-                alt=""
-                className={`w-full h-full object-cover ${
-                  isStarterBg ? "scale-[1.28]" : "scale-100"
-                }`}
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-xl sc-mono tabular-nums">
-                {Math.round(song.bpm)}
-              </div>
-            )}
-          </div>
-          <div className="min-w-0 flex-1 space-y-1">
-            <h1 className="text-[20px] font-semibold tracking-tight text-[#F8FAFC] leading-snug line-clamp-2">
-              {song.title}
-            </h1>
-            {song.subtitle && (
-              <div className="text-[13px] text-[#CBD5E1] truncate">
-                {song.subtitle}
-              </div>
-            )}
-            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center gap-2.5 pt-0.5">
-              <span>{Math.round(song.bpm)} BPM</span>
-              {song.durationSec > 0 && <span>{formatSec(song.durationSec)}</span>}
-            </div>
-          </div>
-        </section>
-
-        {/* Difficulty selector list */}
-        <section aria-label="Select difficulty" className="space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <h2 className="text-[14px] font-semibold text-[#E2E8F0]">
-              Select Difficulty
-            </h2>
-            <span className="text-[12px] text-[#94A3B8]">
-              Tap to choose
-            </span>
-          </div>
-
-          <div
-            className={`grid gap-2.5 ${
-              options.length > 1 ? "grid-cols-2" : "grid-cols-1"
-            }`}
-          >
-            {options.map((opt) => {
-              const active = opt.difficulty === selectedDiff;
-              const accent = DIFF_ACCENT[opt.difficulty];
-              const pb = personalBests[personalBestKey(song.id, opt.difficulty)];
-              return (
-                <button
-                  key={opt.difficulty}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setSelectedDiff(opt.difficulty)}
-                  className={`min-h-[76px] rounded-2xl p-3 text-left border border-l-[3px] transition cursor-pointer flex flex-col justify-between gap-2 active:scale-[0.985] ${
-                    accent.bar
-                  } ${
-                    active
-                      ? accent.selected
-                      : "bg-[#0B0F17] border-white/[0.08] text-[#E2E8F0] hover:border-white/[0.15]"
+      {/* Vertically balanced calm Ready Card body */}
+      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-safe-nav flex flex-col">
+        <div className="my-auto w-full max-w-md mx-auto py-4 space-y-6">
+          {/* Song identity */}
+          <section className="flex flex-col items-center text-center gap-3.5">
+            <div className="w-24 h-24 rounded-2xl overflow-hidden bg-[#131927] border border-white/[0.12] shadow-2xl shrink-0">
+              {artUrl ? (
+                <img
+                  src={artUrl}
+                  alt=""
+                  className={`w-full h-full object-cover ${
+                    isStarterBg ? "scale-[1.28]" : "scale-100"
                   }`}
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-xl sc-mono tabular-nums">
+                  {Math.round(song.bpm)}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1 max-w-full px-2">
+              <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-snug break-words">
+                {song.title}
+              </h1>
+              {song.subtitle && (
+                <div className="text-[13px] text-[#CBD5E1] break-words">
+                  {song.subtitle}
+                </div>
+              )}
+              <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center justify-center gap-2 pt-0.5">
+                <span>{Math.round(song.bpm)} BPM</span>
+                {song.durationSec > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatSec(song.durationSec)}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Silent Difficulty Stepper + live note count / PB */}
+          <section aria-label="Difficulty" className="space-y-2.5">
+            <DifficultyStepper
+              charts={options}
+              selected={activeOption.difficulty}
+              onSelect={setSelectedDiff}
+            />
+
+            <div className="flex items-center justify-between gap-2 px-1 text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+              <span>
+                {activeOption.noteCount !== null
+                  ? `${activeOption.noteCount} notes`
+                  : "4-panel"}
+              </span>
+              {activePb ? (
+                <span
+                  className={`px-2 py-0.5 rounded-md border font-semibold leading-none ${GRADE_COLORS[activePb.bestGrade]}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[14px] font-semibold tracking-tight flex items-center gap-1.5 min-w-0 truncate">
-                      {active && (
-                        <span className={accent.badge}>
-                          <CheckIcon />
-                        </span>
-                      )}
-                      <span className="truncate">{opt.difficulty}</span>
-                    </span>
-                    <span
-                      className={`shrink-0 text-[12px] font-semibold sc-mono tabular-nums ${
-                        active ? accent.badge : "text-[#94A3B8]"
-                      }`}
-                    >
-                      Lv {opt.meter}
-                    </span>
-                  </div>
+                  Best {activePb.bestGrade} {activePb.bestAccuracy.toFixed(1)}%
+                </span>
+              ) : (
+                <span>Not played yet</span>
+              )}
+            </div>
+          </section>
 
-                  <div className="flex items-center justify-between gap-2 text-[11px] sc-mono tabular-nums">
-                    <span className={active ? "text-[#CBD5E1]" : "text-[#94A3B8]"}>
-                      {opt.noteCount !== null ? `${opt.noteCount} notes` : "4-panel"}
-                    </span>
-                    {pb ? (
-                      <span
-                        className={`px-1.5 py-0.5 rounded border font-semibold leading-none ${GRADE_COLORS[pb.bestGrade]}`}
-                      >
-                        {pb.bestGrade} {pb.bestAccuracy.toFixed(1)}%
-                      </span>
-                    ) : (
-                      <span className="text-[#64748B] font-sans">Not played</span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Play options */}
-        <section
-          aria-label="Play options"
-          className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4"
-        >
-          {/* Symmetric Scroll Direction toggle */}
-          <div className="space-y-2">
-            <div className="text-[13px] font-medium text-[#E2E8F0]">
-              Scroll Direction
-            </div>
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#070A10] border border-white/[0.08]">
-              {(["down", "up"] as const).map((dir) => {
-                const active = scrollDirection === dir;
-                return (
-                  <button
-                    key={dir}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleDirectionChange(dir)}
-                    className={`min-h-[44px] rounded-lg text-[14px] font-semibold border transition cursor-pointer ${
-                      active
-                        ? "bg-[#1C263B] border-[#38BDF8]/55 text-[#F8FAFC]"
-                        : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
-                    }`}
-                  >
-                    {dir === "down" ? "Downscroll" : "Upscroll"}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Scroll Speed */}
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.07]">
-            <div>
-              <div className="text-[13px] font-medium text-[#E2E8F0]">
-                Scroll Speed
-              </div>
-              <div className="text-[12px] text-[#94A3B8]">
-                Note reading speed
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label="Decrease scroll speed"
-                disabled={scrollSpeed <= MIN_SCROLL_SPEED}
-                onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35 active:scale-95"
-              >
-                -
-              </button>
-              <span
-                aria-live="polite"
-                className="w-16 text-center text-[15px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
-              >
-                {formatSpeed(scrollSpeed)}
-              </span>
-              <button
-                type="button"
-                aria-label="Increase scroll speed"
-                disabled={scrollSpeed >= MAX_SCROLL_SPEED}
-                onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35 active:scale-95"
-              >
-                +
-              </button>
-            </div>
-          </div>
-
-          {/* Autoplay / Watch toggle */}
-          <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.07]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-9 h-9 rounded-xl bg-[#131927] border border-white/[0.08] text-[#38BDF8] inline-flex items-center justify-center shrink-0">
-                <EyeIcon />
-              </span>
-              <div className="min-w-0">
-                <div className="text-[14px] font-medium text-[#E2E8F0]">
-                  Autoplay (Watch)
-                </div>
-                <div className="text-[12px] text-[#94A3B8]">
-                  Preview chart without saving score
-                </div>
-              </div>
-            </div>
+          {/* Primary Play CTA + single-line Options summary */}
+          <section className="space-y-2.5">
             <button
               type="button"
-              role="switch"
-              aria-checked={autoplay}
-              aria-label="Toggle autoplay watch mode"
-              onClick={() => setAutoplay((prev) => !prev)}
-              className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+              onClick={handleLaunch}
+              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer text-white active:scale-[0.99] transition"
             >
-              <span
-                className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
-                  autoplay
-                    ? "bg-[#2563EB] border-[#38BDF8]/60 justify-end"
-                    : "bg-[#131927] border-white/[0.16] justify-start"
-                }`}
-              >
-                <span className="w-5 h-5 rounded-full bg-[#F8FAFC] shadow" />
+              {autoplay ? <EyeIcon /> : <PlayIcon />}
+              <span>{autoplay ? "Watch" : "Play"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOptionsOpen(true)}
+              aria-label="Options"
+              className="w-full min-h-[44px] px-4 rounded-xl border border-white/[0.1] bg-[#0B0F17] hover:bg-[#131927] flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition"
+            >
+              <span className="text-[14px] font-medium text-[#E2E8F0]">
+                Options
+              </span>
+              <span className="inline-flex items-center gap-2 text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+                <span>
+                  {formatSpeed(scrollSpeed)} ·{" "}
+                  <span aria-hidden="true">
+                    {scrollDirection === "down" ? "↓" : "↑"}
+                  </span>{" "}
+                  {scrollDirection === "down" ? "Down" : "Up"}
+                  {autoplay ? " · Watch" : ""}
+                </span>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
               </span>
             </button>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
 
-      {/* Frosted bottom action bar */}
-      <footer className="relative z-10 px-4 pt-3 pb-safe-nav bg-[#06080C]/90 backdrop-blur-xl border-t border-white/[0.08]">
-        <button
-          type="button"
-          onClick={handleLaunch}
-          className="btn-accent w-full h-14 rounded-2xl text-[16px] font-semibold tracking-wide inline-flex items-center justify-center gap-2.5 cursor-pointer"
+      {/* Before -> Options modal (live controls only; zero duplicated Difficulty or orphan headers) */}
+      {optionsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Options"
+          className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
         >
-          {autoplay ? <EyeIcon /> : <PlayIcon />}
-          <span>{autoplay ? "Watch" : "Play"}</span>
-        </button>
-      </footer>
+          <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-4 space-y-4 shadow-2xl">
+            <div className="grid grid-cols-[72px_1fr_72px] items-center">
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                className="min-h-[44px] -ml-1 px-1 text-left text-[13px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <BackIcon />
+                <span>Back</span>
+              </button>
+              <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC]">
+                Options
+              </h2>
+              <span aria-hidden="true" />
+            </div>
+
+            <div className="space-y-3">
+              {/* Scroll Speed (180px zero-shift rail) */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-medium text-[#E2E8F0]">
+                  Scroll Speed
+                </span>
+                <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                  <button
+                    type="button"
+                    aria-label="Decrease scroll speed"
+                    disabled={scrollSpeed <= MIN_SCROLL_SPEED}
+                    onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
+                    className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <span
+                    aria-live="polite"
+                    className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                  >
+                    {formatSpeed(scrollSpeed)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase scroll speed"
+                    disabled={scrollSpeed >= MAX_SCROLL_SPEED}
+                    onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
+                    className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              {/* Direction (180px zero-shift rail, neutral #1E293B active pill) */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-medium text-[#E2E8F0]">
+                  Direction
+                </span>
+                <div
+                  role="group"
+                  aria-label="Scroll direction"
+                  className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
+                >
+                  {(["up", "down"] as const).map((dir) => {
+                    const active = scrollDirection === dir;
+                    return (
+                      <button
+                        key={dir}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleDirectionChange(dir)}
+                        className={`h-10 rounded-[10px] text-[13px] font-semibold transition cursor-pointer ${
+                          active
+                            ? "bg-[#1E293B] text-[#F8FAFC]"
+                            : "bg-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        <span aria-hidden="true" className="mr-1">
+                          {dir === "down" ? "↓" : "↑"}
+                        </span>
+                        <span>{dir === "down" ? "Down" : "Up"}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Audio Sync (180px zero-shift rail) */}
+              {onChangeAudioOffset && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] font-medium text-[#E2E8F0]">
+                    Audio Sync
+                  </span>
+                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                    <button
+                      type="button"
+                      aria-label="Decrease audio sync"
+                      disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
+                      onClick={() => handleOffsetStep(-5)}
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      -5
+                    </button>
+                    <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                      {formatSignedOffsetMs(audioOffsetMs)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase audio sync"
+                      disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
+                      onClick={() => handleOffsetStep(5)}
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      +5
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Watch / Autoplay */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-medium text-[#E2E8F0]">
+                  Watch (Autoplay)
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoplay}
+                  aria-label="Toggle autoplay watch mode"
+                  onClick={() => setAutoplay((prev) => !prev)}
+                  className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+                >
+                  <span
+                    className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
+                      autoplay
+                        ? "bg-[#1E293B] border-[#38BDF8]/65 justify-end"
+                        : "bg-[#06080C] border-white/[0.16] justify-start"
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full shadow transition ${
+                        autoplay ? "bg-[#38BDF8]" : "bg-[#94A3B8]"
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOptionsOpen(false)}
+              className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

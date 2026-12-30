@@ -605,10 +605,12 @@ export default function App() {
           personalBests={personalBests}
           defaultScrollSpeed={settings.scrollSpeed}
           defaultScrollDirection={settings.scrollDirection}
+          audioOffsetMs={settings.audioOffsetMs}
           initialDifficulty={prepInitialDifficulty}
           exporting={exportingSongId === prepSong.id}
           onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
           onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+          onChangeAudioOffset={(val) => void handleChangeOffset(val)}
           onEditSong={setEditSong}
           onExportSong={(s) => void handleExportSong(s)}
           onBack={() => {
@@ -656,6 +658,17 @@ export default function App() {
             setActivePlay((prev) =>
               prev
                 ? { ...prev, config: { ...prev.config, scrollSpeed: speed } }
+                : prev,
+            );
+          }}
+          onChangeScrollDirection={(dir) => {
+            void handleChangeScrollDirection(dir);
+            setActivePlay((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    config: { ...prev.config, scrollDirection: dir },
+                  }
                 : prev,
             );
           }}

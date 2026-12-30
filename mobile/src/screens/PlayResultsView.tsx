@@ -1,14 +1,14 @@
+import { useEffect, useState } from "react";
+import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
-  DIFF_DOT_COLORS,
-  DIFFICULTY_STYLES,
-  GRADE_COLORS,
+  DIFF_TONAL_TEXT,
+  formatPlainTimingSummary,
   formatSignedOffsetMs,
-  pickSuggestedDifficulty,
   type DifficultyChoice,
 } from "@chart/chartConstants";
-import { JUDGMENT_META, type GameSummary, type Judgment } from "@chart/GameEngine";
+import { JUDGMENT_META, type GameSummary, type LetterGrade } from "@chart/GameEngine";
 import type { DifficultyName } from "@chart/SmParser";
-import { BackIcon, RestartIcon, ShareIcon } from "../components/Icons";
+import { BackIcon, PlayIcon, RestartIcon, ShareIcon } from "../components/Icons";
 
 export interface PlayResultsViewProps {
   songTitle: string;
@@ -27,14 +27,33 @@ export interface PlayResultsViewProps {
   onExitLibrary: () => void;
 }
 
-const JUDGMENT_ROWS: readonly Judgment[] = [
-  "marvelous",
-  "perfect",
-  "great",
-  "good",
-  "miss",
-];
+const GRADE_THEME: Record<LetterGrade, { stroke: string; text: string }> = {
+  S: { stroke: "#38BDF8", text: "text-[#38BDF8]" },
+  A: { stroke: "#10B981", text: "text-[#34D399]" },
+  B: { stroke: "#60A5FA", text: "text-[#60A5FA]" },
+  C: { stroke: "#F59E0B", text: "text-[#FBBF24]" },
+  D: { stroke: "#FF3B5C", text: "text-[#FF6B84]" },
+};
 
+const TIMING_TONE_CLS: Record<
+  "emerald" | "cyan" | "amber" | "muted",
+  string
+> = {
+  emerald: "text-[#34D399]",
+  cyan: "text-[#7DD3FC]",
+  amber: "text-[#FBBF24]",
+  muted: "text-[#94A3B8]",
+};
+
+/**
+ * Unified frameless Mobile App Results screen matching Mobile Web Results 1:1:
+ * - Safe top bar (`< Back`, monochrome tray `Export`)
+ * - Wrapped song title + separated tonal Difficulty & mono `Lv N` + circular Grade dial
+ * - Monotonic tokens.css judgment bar & flat 2-col counts (neutral #F8FAFC counts,
+ *   neutral outline ring Holds — no rainbow numbers or nested card walls)
+ * - Expandable plain-English Timing details ("15 ms early" / "On beat" / "15 ms late")
+ * - Silent DifficultyStepper above 48px #2563EB Play again -> Play + quiet Library link.
+ */
 export function PlayResultsView({
   songTitle,
   difficulty,
@@ -47,30 +66,63 @@ export function PlayResultsView({
   availableDifficulties,
   onPlayAgain,
   onSelectDifficulty,
-  onOpenSongSetup,
   onExportSm,
   onExitLibrary,
 }: PlayResultsViewProps) {
-  const maxBarCount = Math.max(
-    1,
-    summary.counts.marvelous,
-    summary.counts.perfect,
-    summary.counts.great,
-    summary.counts.good,
-    summary.counts.miss,
-  );
+  const [pickedDiff, setPickedDiff] = useState<DifficultyName>(difficulty);
+  const [timingOpen, setTimingOpen] = useState(false);
 
-  const otherDifficulties = (availableDifficulties ?? []).filter(
-    (c) => c.difficulty !== difficulty,
+  useEffect(() => {
+    setPickedDiff(difficulty);
+  }, [difficulty]);
+
+  const { counts } = summary;
+  const theme = GRADE_THEME[summary.grade];
+  const rawAcc = Number.isFinite(summary.accuracyPct) ? summary.accuracyPct : 0;
+  const clampedAcc = Math.max(0, Math.min(100, rawAcc));
+  const ringRadius = 29;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringDashOffset = ringCircumference * (1 - clampedAcc / 100);
+
+  const totalJudged = Math.max(
+    1,
+    counts.marvelous + counts.perfect + counts.great + counts.good + counts.miss,
   );
-  const suggestedDifficulty =
-    otherDifficulties.length > 0
-      ? pickSuggestedDifficulty(
-          availableDifficulties ?? [],
-          difficulty,
-          summary.accuracyPct,
-        )
-      : null;
+  const segments = [
+    { key: "marvelous" as const, label: "Marvelous", count: counts.marvelous, color: JUDGMENT_META.marvelous.color },
+    { key: "perfect" as const, label: "Perfect", count: counts.perfect, color: JUDGMENT_META.perfect.color },
+    { key: "great" as const, label: "Great", count: counts.great, color: JUDGMENT_META.great.color },
+    { key: "good" as const, label: "Good", count: counts.good, color: JUDGMENT_META.good.color },
+    { key: "miss" as const, label: "Miss", count: counts.miss, color: JUDGMENT_META.miss.color },
+  ];
+
+  const totalHolds = summary.holdOkCount + summary.holdNgCount;
+  const hitNotes =
+    counts.marvelous + counts.perfect + counts.great + counts.good;
+  const totalNotesCount =
+    summary.totalNotes > 0 ? summary.totalNotes : totalJudged;
+
+  const timingSummary = formatPlainTimingSummary(summary.meanOffsetMs);
+  const totalOffCenter = summary.earlyCount + summary.lateCount;
+  const earlyPct =
+    totalOffCenter > 0
+      ? Math.round((summary.earlyCount / totalOffCenter) * 100)
+      : 50;
+
+  const canSwitchDiff = Boolean(
+    availableDifficulties &&
+      availableDifficulties.length > 1 &&
+      onSelectDifficulty,
+  );
+  const diffChanged = pickedDiff !== difficulty;
+
+  const handlePrimaryAction = () => {
+    if (diffChanged && onSelectDifficulty) {
+      onSelectDifficulty(pickedDiff);
+    } else {
+      onPlayAgain();
+    }
+  };
 
   return (
     <div
@@ -78,243 +130,284 @@ export function PlayResultsView({
       aria-label="Play results"
       className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden"
     >
-      {/* Top navigation bar matching SongPrepSheet */}
-      <header className="px-4 pt-safe-top pb-2 shrink-0">
-        <div className="max-w-lg mx-auto w-full space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onExitLibrary}
-              aria-label="Back to library"
-              className="w-11 h-11 shrink-0 rounded-xl bg-[#0B0F17]/80 border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
-            >
-              <BackIcon />
-            </button>
+      {/* Safe top bar */}
+      <header className="px-4 pt-safe-top pb-2 shrink-0 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onExitLibrary}
+          aria-label="Back to library"
+          className="min-w-[44px] h-11 px-2 -ml-2 rounded-xl text-[14px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer active:scale-95 transition"
+        >
+          <BackIcon />
+          <span>Back</span>
+        </button>
 
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={onExportSm}
-              aria-label={
-                exporting
-                  ? `Exporting ${songTitle}`
-                  : `Export ${songTitle} as StepMania ZIP`
-              }
-              className="min-w-[44px] h-11 px-3 shrink-0 rounded-xl bg-[#0B0F17]/80 border border-white/[0.12] text-[#E2E8F0] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
-            >
-              <ShareIcon />
-              <span>{exporting ? "Saving..." : "Export"}</span>
-            </button>
-          </div>
-
-          <div className="text-center space-y-1.5">
-            <div
-              className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-[12px] font-semibold sc-mono tabular-nums whitespace-nowrap ${
-                autoplay
-                  ? "bg-white/[0.06] border-white/[0.12] text-[#CBD5E1]"
-                  : DIFFICULTY_STYLES[difficulty].active
-              }`}
-            >
-              <span>{autoplay ? "Autoplay" : `${difficulty} Lv ${meter}`}</span>
-            </div>
-
-            <h1 className="text-[19px] font-semibold text-[#F8FAFC] truncate">
-              {songTitle}
-            </h1>
-          </div>
-        </div>
+        <button
+          type="button"
+          disabled={exporting}
+          onClick={onExportSm}
+          aria-label={
+            exporting
+              ? `Exporting ${songTitle}`
+              : `Export ${songTitle} as StepMania ZIP`
+          }
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
+        >
+          <ShareIcon />
+          <span>{exporting ? "Saving..." : "Export"}</span>
+        </button>
       </header>
 
-      {/* Vertically balanced scrollable results stack + inline actions */}
-      <div className="flex-1 min-h-0 sc-scroll px-4 pt-2 pb-safe-nav flex flex-col">
-        <div className="my-auto w-full max-w-lg mx-auto py-2 space-y-4">
-          {/* Hero Grade & Accuracy */}
-          <section className="rounded-3xl bg-[#0C1019] border border-white/[0.1] px-5 py-5 flex items-center gap-4">
-            <div
-              className={`w-20 h-20 rounded-2xl border-2 flex items-center justify-center text-[48px] font-black leading-none shrink-0 shadow-lg ${GRADE_COLORS[summary.grade]}`}
-            >
-              {summary.grade}
+      {/* Frameless vertical stack */}
+      <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-safe-nav flex flex-col">
+        <div className="my-auto w-full max-w-md mx-auto py-2 space-y-5">
+          {/* Song Title + separated Difficulty / Lv N + Grade Ring */}
+          <section className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <h1 className="text-[20px] font-semibold text-[#F8FAFC] leading-snug break-words">
+                {songTitle}
+              </h1>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`text-[13px] font-semibold ${
+                    autoplay ? "text-[#CBD5E1]" : DIFF_TONAL_TEXT[difficulty]
+                  }`}
+                >
+                  {autoplay ? "Watch" : difficulty}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                  Lv {meter}
+                </span>
+                {!autoplay && summary.fullCombo && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#10B981]/15 text-[#34D399] text-[12px] font-semibold">
+                    Full Combo
+                  </span>
+                )}
+                {!autoplay && isNewBest && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#FBBF24] text-[12px] font-semibold">
+                    New Best
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[34px] font-black text-[#F8FAFC] sc-mono tabular-nums leading-none">
-                {(Number.isFinite(summary.accuracyPct)
-                  ? Math.max(0, Math.min(100, summary.accuracyPct))
-                  : 0
-                ).toFixed(1)}
-                %
+
+            <div className="relative w-[68px] h-[68px] shrink-0 flex items-center justify-center">
+              <svg
+                width="68"
+                height="68"
+                viewBox="0 0 68 68"
+                aria-hidden="true"
+                className="-rotate-90"
+              >
+                <circle
+                  cx="34"
+                  cy="34"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="rgba(255,255,255,0.08)"
+                  strokeWidth="5"
+                />
+                <circle
+                  cx="34"
+                  cy="34"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={theme.stroke}
+                  strokeWidth="5"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringDashOffset}
+                />
+              </svg>
+              <span
+                className={`absolute text-[26px] font-black leading-none ${theme.text}`}
+              >
+                {summary.grade}
+              </span>
+            </div>
+          </section>
+
+          {/* 2-col Hero Metrics */}
+          <section className="grid grid-cols-2 py-3 border-y border-white/[0.08]">
+            <div className="pr-3">
+              <div className="text-[12px] font-medium text-[#94A3B8]">
+                Accuracy
               </div>
-              <div className="text-[12px] text-[#94A3B8] mt-1 sc-mono tabular-nums">
-                Max Combo {summary.maxCombo}
+              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none">
+                {clampedAcc.toFixed(1)}%
               </div>
-              {!autoplay && (summary.fullCombo || isNewBest) && (
-                <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                  {summary.fullCombo && (
-                    <span className="px-2 py-0.5 rounded-lg bg-[#10B981]/20 border border-[#10B981]/50 text-[#6EE7B7] text-[12px] font-semibold">
-                      Full Combo
-                    </span>
-                  )}
-                  {isNewBest && (
-                    <span className="px-2 py-0.5 rounded-lg bg-[#F59E0B]/20 border border-[#F59E0B]/55 text-[#FDE68A] text-[12px] font-semibold">
-                      New Best
-                    </span>
+            </div>
+            <div className="pl-3 border-l border-white/[0.08]">
+              <div className="text-[12px] font-medium text-[#94A3B8]">
+                Max Combo
+              </div>
+              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none">
+                {summary.maxCombo}
+                {summary.totalNotes > 0 && (
+                  <span className="text-[13px] font-medium text-[#94A3B8] ml-1">
+                    / {summary.totalNotes}
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Monotonic judgment bar + flat 2-col breakdown */}
+          <section aria-label="Judgment breakdown" className="space-y-3">
+            <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden flex">
+              {segments.map((seg) => {
+                if (seg.count <= 0) return null;
+                return (
+                  <div
+                    key={seg.key}
+                    style={{
+                      width: `${(seg.count / totalJudged) * 100}%`,
+                      backgroundColor: seg.color,
+                    }}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-5 gap-y-2">
+              {segments.map((seg) => (
+                <div
+                  key={seg.key}
+                  className="flex items-center justify-between gap-2 text-[14px]"
+                >
+                  <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: seg.color }}
+                      aria-hidden="true"
+                    />
+                    <span>{seg.label}</span>
+                  </span>
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    {seg.count}
+                  </span>
+                </div>
+              ))}
+
+              <div className="flex items-center justify-between gap-2 text-[14px]">
+                <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0 border border-[#94A3B8]"
+                    aria-hidden="true"
+                  />
+                  <span>{totalHolds > 0 ? "Holds" : "Notes Hit"}</span>
+                </span>
+                {totalHolds > 0 ? (
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    {summary.holdOkCount} OK
+                    {summary.holdNgCount > 0 && (
+                      <span className="text-[#FF6B84] ml-1.5">
+                        {summary.holdNgCount} NG
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    {hitNotes}/{totalNotesCount}
+                  </span>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Expandable plain-English Timing details */}
+          {!autoplay && (
+            <section
+              aria-label="Timing details"
+              className="border-t border-white/[0.08] pt-3"
+            >
+              <button
+                type="button"
+                aria-expanded={timingOpen}
+                onClick={() => setTimingOpen((v) => !v)}
+                className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <span className="text-[14px] font-medium text-[#CBD5E1]">
+                  Timing details
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className={`text-[13px] font-semibold sc-mono tabular-nums ${TIMING_TONE_CLS[timingSummary.tone]}`}
+                  >
+                    {timingSummary.label}
+                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className={`text-[#94A3B8] transition-transform ${
+                      timingOpen ? "rotate-180" : ""
+                    }`}
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </span>
+              </button>
+
+              {timingOpen && (
+                <div className="pt-2 pb-1 space-y-2.5">
+                  <p className="text-[14px] text-[#CBD5E1]">
+                    {timingSummary.description}
+                  </p>
+                  <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+                    <span>Early {summary.earlyCount}</span>
+                    <span>Audio Sync {formatSignedOffsetMs(audioOffsetMs)}</span>
+                    <span>Late {summary.lateCount}</span>
+                  </div>
+                  {totalOffCenter > 0 && (
+                    <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden flex">
+                      <div
+                        className="h-full bg-[#38BDF8]"
+                        style={{ width: `${earlyPct}%` }}
+                      />
+                      <div
+                        className="h-full bg-[#F59E0B]"
+                        style={{ width: `${100 - earlyPct}%` }}
+                      />
+                    </div>
                   )}
                 </div>
               )}
-            </div>
-          </section>
-
-          {/* 5-row judgment breakdown */}
-          <section
-            aria-label="Judgment breakdown"
-            className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-2.5"
-          >
-            {JUDGMENT_ROWS.map((key) => {
-              const count = summary.counts[key];
-              const meta = JUDGMENT_META[key];
-              const pct = Math.round((count / maxBarCount) * 100);
-              return (
-                <div key={key} className="grid grid-cols-[88px_1fr_44px] items-center gap-3">
-                  <span
-                    className="text-[12px] font-extrabold tracking-wide"
-                    style={{ color: meta.color }}
-                  >
-                    {meta.label}
-                  </span>
-                  <div className="h-2.5 rounded-full bg-white/[0.06] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-300"
-                      style={{
-                        width: `${count > 0 ? Math.max(4, pct) : 0}%`,
-                        backgroundColor: meta.color,
-                      }}
-                    />
-                  </div>
-                  <span className="text-right text-[14px] font-bold sc-mono tabular-nums text-[#F8FAFC]">
-                    {count}
-                  </span>
-                </div>
-              );
-            })}
-
-            <div className="pt-2.5 mt-1 border-t border-white/[0.08] flex items-center justify-between text-[13px] sc-mono tabular-nums">
-              <span className="text-[#94A3B8]">
-                Holds{" "}
-                <strong className="text-[#10B981]">OK {summary.holdOkCount}</strong>
-                {" / "}
-                <strong className="text-[#FF5C77]">NG {summary.holdNgCount}</strong>
-              </span>
-              <span className="text-[#94A3B8]">
-                Combo <strong className="text-[#F8FAFC]">{summary.maxCombo}</strong>
-              </span>
-            </div>
-          </section>
-
-          {/* Read-only timing telemetry (global audio offset stays in Settings) */}
-          {!autoplay && summary.meanOffsetMs !== null && (
-            <section
-              aria-label="Timing offset"
-              className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-4 space-y-2.5"
-            >
-              <div className="flex items-center justify-between text-[13px]">
-                <span className="font-semibold text-[#E2E8F0]">Timing</span>
-                <span className="sc-mono tabular-nums text-[#38BDF8] font-bold">
-                  {formatSignedOffsetMs(summary.meanOffsetMs)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
-                <span>Early {summary.earlyCount}</span>
-                <span>Offset {formatSignedOffsetMs(audioOffsetMs)}</span>
-                <span>Late {summary.lateCount}</span>
-              </div>
             </section>
           )}
 
-          {/* Grounded inline actions directly below results (no tall-screen dead void) */}
+          {/* Silent DifficultyStepper directly above Play again -> Play + quiet Library */}
           <div className="pt-1 space-y-3">
-            <button
-              type="button"
-              onClick={onPlayAgain}
-              className="btn-accent w-full h-[52px] rounded-2xl text-[16px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RestartIcon />
-              <span>Play Again</span>
-            </button>
-
-            {otherDifficulties.length > 0 && onSelectDifficulty && (
-              <section
-                aria-label="Try a new difficulty"
-                className="rounded-2xl bg-[#0C1019] border border-white/[0.09] p-3.5 space-y-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[13px]">
-                  <span className="font-semibold text-[#E2E8F0]">
-                    Try a new difficulty
-                  </span>
-                  {suggestedDifficulty && (
-                    <span className="text-[12px] text-[#94A3B8]">
-                      Suggested: {suggestedDifficulty.difficulty}
-                    </span>
-                  )}
-                </div>
-                <div
-                  className={
-                    otherDifficulties.length > 1
-                      ? "grid grid-cols-1 min-[360px]:grid-cols-2 gap-2"
-                      : "grid grid-cols-1 gap-2"
-                  }
-                >
-                  {otherDifficulties.map((opt) => {
-                    const isSuggested =
-                      suggestedDifficulty?.difficulty === opt.difficulty;
-                    return (
-                      <button
-                        key={opt.difficulty}
-                        type="button"
-                        onClick={() => onSelectDifficulty(opt.difficulty)}
-                        className={`min-h-[44px] px-2.5 rounded-xl border text-[12px] font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer active:scale-[0.985] transition ${
-                          isSuggested
-                            ? DIFFICULTY_STYLES[opt.difficulty].active
-                            : "bg-[#131927] border-white/[0.12] text-[#E2E8F0]"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[opt.difficulty]}`}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate">{opt.difficulty}</span>
-                        </span>
-                        <span className="sc-mono text-[12px] shrink-0">
-                          Lv {opt.meter}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
+            {canSwitchDiff && availableDifficulties && (
+              <DifficultyStepper
+                charts={availableDifficulties}
+                selected={pickedDiff}
+                onSelect={setPickedDiff}
+              />
             )}
 
-            <div
-              className={
-                onOpenSongSetup ? "grid grid-cols-2 gap-2.5" : "flex"
-              }
+            <button
+              type="button"
+              onClick={handlePrimaryAction}
+              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
             >
-              {onOpenSongSetup && (
-                <button
-                  type="button"
-                  onClick={onOpenSongSetup}
-                  className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer active:scale-[0.985] transition"
-                >
-                  Song Setup
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onExitLibrary}
-                className="flex-1 h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer active:scale-[0.985] transition"
-              >
-                Library
-              </button>
-            </div>
+              {diffChanged ? <PlayIcon /> : <RestartIcon />}
+              <span>{diffChanged ? "Play" : "Play again"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onExitLibrary}
+              className="w-full min-h-[44px] rounded-xl text-[14px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center justify-center cursor-pointer transition"
+            >
+              Library
+            </button>
           </div>
         </div>
       </div>

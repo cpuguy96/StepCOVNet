@@ -3,8 +3,9 @@ import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
 import { KeepAwake } from "@capacitor-community/keep-awake";
+import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
-  DIFFICULTY_STYLES,
+  DIFF_TONAL_TEXT,
   applyAudioOffsetSec,
   computeLeadInSec,
   createFinishResultReporter,
@@ -31,7 +32,7 @@ import {
   resetSmoothAudioClock,
 } from "@chart/PlaybackClock";
 import { parseSm, primaryBpm, timeSecToBeat, type DifficultyName } from "@chart/SmParser";
-import { PauseIcon, PlayIcon, RestartIcon } from "../components/Icons";
+import { BackIcon, PauseIcon, PlayIcon, RestartIcon } from "../components/Icons";
 import {
   drawMobilePlayCanvas,
   resolveTouchCol,
@@ -68,6 +69,7 @@ export interface PlayAlongScreenProps {
   preUnlockedAudio?: HTMLAudioElement | null;
   onChangeAudioOffset?: (nextOffsetMs: number) => void;
   onChangeScrollSpeed?: (nextSpeed: number) => void;
+  onChangeScrollDirection?: (nextDir: ScrollDirection) => void;
   onRecordResult: (
     songId: string,
     summary: GameSummary,
@@ -175,6 +177,7 @@ export function PlayAlongScreen({
   preUnlockedAudio = null,
   onChangeAudioOffset,
   onChangeScrollSpeed,
+  onChangeScrollDirection,
   onRecordResult,
   onStatusToast,
   onSelectDifficulty,
@@ -209,13 +212,17 @@ export function PlayAlongScreen({
   const [scrollSpeed, setScrollSpeed] = useState<number>(() =>
     clampScrollSpeed(initialScrollSpeed),
   );
+  const [liveScrollDirection, setLiveScrollDirection] =
+    useState<ScrollDirection>(scrollDirection);
   const [phase, setPhase] = useState<StagePhase>("start-countdown");
+  const [pauseView, setPauseView] = useState<"pause" | "options">("pause");
+  const [stagedDifficulty, setStagedDifficulty] =
+    useState<DifficultyName>(activeDifficulty);
   const [countdownNum, setCountdownNum] = useState<number>(3);
   const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(null);
   const [isNewBest, setIsNewBest] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [hudAccuracy, setHudAccuracy] = useState<number | null>(null);
-  const [hudCombo, setHudCombo] = useState<number>(0);
   const [progressPct, setProgressPct] = useState<number>(0);
 
   // Live refs used inside 60/120fps rAF loop & non-passive touch handlers
@@ -230,6 +237,8 @@ export function PlayAlongScreen({
   const reporterRef = useRef(createFinishResultReporter());
 
   const phaseRef = useRef<StagePhase>("start-countdown");
+  const pauseViewRef = useRef<"pause" | "options">("pause");
+  pauseViewRef.current = pauseView;
   const songTimeRef = useRef<number>(-chartLeadInSec);
   const leadInStartPerfRef = useRef<number>(0);
   const leadInOffsetSecRef = useRef<number>(-chartLeadInSec);
@@ -264,6 +273,14 @@ export function PlayAlongScreen({
     setScrollSpeed(clamped);
     scrollSpeedRef.current = clamped;
   }, [initialScrollSpeed]);
+
+  useEffect(() => {
+    setLiveScrollDirection(scrollDirection);
+  }, [scrollDirection]);
+
+  useEffect(() => {
+    setStagedDifficulty(activeDifficulty);
+  }, [activeDifficulty]);
 
   useEffect(() => {
     hapticsRef.current = hapticsEnabled;
@@ -410,7 +427,6 @@ export function PlayAlongScreen({
     setResultsSummary(summary);
     setProgressPct(100);
     setHudAccuracy(summary.judgedCount > 0 ? summary.accuracyPct : null);
-    setHudCombo(summary.combo);
     phaseRef.current = "results";
     setPhase("results");
   }, [
@@ -436,8 +452,9 @@ export function PlayAlongScreen({
       setResultsSummary(null);
       setIsNewBest(false);
       setHudAccuracy(null);
-      setHudCombo(0);
       setProgressPct(0);
+      setPauseView("pause");
+      setStagedDifficulty(activeDifficulty);
 
       const isPriming =
         reuseGestureStart && audio?.dataset.scUnlockState === "priming";
@@ -464,7 +481,7 @@ export function PlayAlongScreen({
       phaseRef.current = "start-countdown";
       setPhase("start-countdown");
     },
-    [chartLeadInSec, notes, releaseAllInputs],
+    [activeDifficulty, chartLeadInSec, notes, releaseAllInputs],
   );
 
   const handlePause = useCallback(() => {
@@ -490,11 +507,14 @@ export function PlayAlongScreen({
       }
     }
     phaseRef.current = "paused";
+    setPauseView("pause");
+    setStagedDifficulty(activeDifficulty);
     setPhase("paused");
-  }, [releaseAllInputs]);
+  }, [activeDifficulty, releaseAllInputs]);
 
   const handleResume = useCallback(() => {
     if (phaseRef.current !== "paused") return;
+    setPauseView("pause");
     const nowMs = performance.now();
     countdownStartPerfRef.current = nowMs;
     setCountdownNum(3);
@@ -580,7 +600,12 @@ export function PlayAlongScreen({
       if (cur === "results") {
         onExit();
       } else if (cur === "paused") {
-        handleResume();
+        if (pauseViewRef.current === "options") {
+          setStagedDifficulty(activeDifficulty);
+          setPauseView("pause");
+        } else {
+          handleResume();
+        }
       } else {
         handlePause();
       }
@@ -595,13 +620,13 @@ export function PlayAlongScreen({
       removed = true;
       if (removeFn) void removeFn();
     };
-  }, [handlePause, handleResume, onExit]);
+  }, [activeDifficulty, handlePause, handleResume, onExit]);
 
   // Keyboard support for desktop testing (Arrow keys / DFJK + Escape/Space pause)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
-      if (e.code === "Escape" || e.code === "Space") {
+      if (e.code === "Escape") {
         if (
           phaseRef.current === "playing" ||
           phaseRef.current === "leadin" ||
@@ -612,8 +637,17 @@ export function PlayAlongScreen({
           handlePause();
         } else if (phaseRef.current === "paused") {
           e.preventDefault();
-          handleResume();
+          if (pauseViewRef.current === "options") {
+            setStagedDifficulty(activeDifficulty);
+            setPauseView("pause");
+          } else {
+            handleResume();
+          }
         }
+        return;
+      }
+      if (e.code === "Space") {
+        // Space is ignored during active play & pause to match Desktop symmetric keyboard shortcuts
         return;
       }
       const col = keyToLane(e.code);
@@ -635,7 +669,7 @@ export function PlayAlongScreen({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [handlePause, handleResume, triggerLaneDown, triggerLaneUp]);
+  }, [activeDifficulty, handlePause, handleResume, triggerLaneDown, triggerLaneUp]);
 
   // Full-column gapless multi-touch listeners (non-passive for zero scroll lag)
   useEffect(() => {
@@ -862,7 +896,7 @@ export function PlayAlongScreen({
             beatPos,
             bpm,
             speed: scrollSpeedRef.current,
-            scrollDirection,
+            scrollDirection: liveScrollDirection,
             notes,
             gameState: autoplay ? null : gameStateRef.current,
             autoplay,
@@ -883,7 +917,6 @@ export function PlayAlongScreen({
               ? computeAccuracyPct(gameStateRef.current)
               : null,
           );
-          setHudCombo(gameStateRef.current.combo);
         }
         const pct = Math.max(
           0,
@@ -897,7 +930,7 @@ export function PlayAlongScreen({
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [autoplay, bpm, chartEndSec, chartLeadInSec, finishRun, notes, parsed.bpms, parsed.offset, parsed.stops, scrollDirection]);
+  }, [autoplay, bpm, chartEndSec, chartLeadInSec, finishRun, liveScrollDirection, notes, parsed.bpms, parsed.offset, parsed.stops]);
 
   // Pointer fallback for mouse/stylus desktop testing (ignore touch to prevent double-firing)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -946,6 +979,11 @@ export function PlayAlongScreen({
     onChangeScrollSpeed?.(next);
   };
 
+  const handleDirectionChange = (next: ScrollDirection) => {
+    setLiveScrollDirection(next);
+    onChangeScrollDirection?.(next);
+  };
+
   const handleExportSm = async () => {
     setExporting(true);
     try {
@@ -962,73 +1000,85 @@ export function PlayAlongScreen({
     }
   };
 
-  const diffBadge = autoplay
-    ? "Autoplay"
-    : `${activeDifficulty} Lv ${activeMeter}`;
-  const diffBadgeTone = autoplay
-    ? "bg-white/[0.07] border-white/[0.14] text-[#CBD5E1]"
-    : DIFFICULTY_STYLES[activeDifficulty].active;
+  const availableDifficulties = useMemo(
+    () =>
+      parsed.charts.map((c) => ({
+        difficulty: c.difficulty,
+        meter: c.meter,
+      })),
+    [parsed.charts],
+  );
+  const difficultyChanged = stagedDifficulty !== activeDifficulty;
 
   return (
     <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col overflow-hidden select-none">
-      {/* Minimal immersive top HUD strip (~52px + safe-area top) */}
-      <header className="relative z-20 shrink-0 bg-[#06080C]/90 border-b border-white/[0.08]">
+      {/* Zen 1-Row Play HUD: Top-Left Accuracy % only · Center Title + separated Difficulty / Lv N · Top-Right Pause */}
+      <header className="relative z-20 shrink-0 bg-[#06080C]/92 border-b border-white/[0.08]">
         <div className="sc-safe-top-bar" aria-hidden="true" />
         <div className="relative">
-          {/* Topmost 3px glowing progress bar below Android/iOS status bar */}
-          <div
-            role="progressbar"
-            aria-valuenow={Math.round(progressPct)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Song progress"
-            className="absolute top-0 left-0 right-0 h-[3px] bg-white/[0.08]"
-          >
-            <div
-              className="h-full bg-gradient-to-r from-[#38BDF8] to-[#3B82F6] shadow-[0_0_8px_rgba(56,189,248,0.8)] transition-[width] duration-75"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-
-          <div className="min-h-[52px] pt-[5px] pb-[3px] px-2.5 flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handlePause}
-              aria-label="Pause game"
-              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
-            >
-              <PauseIcon />
-            </button>
-
-            <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
-              <span
-                className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold sc-mono tabular-nums leading-none ${diffBadgeTone}`}
-              >
-                {diffBadge}
-              </span>
-              <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full mt-1 leading-snug">
-                {song.title}
-              </span>
-            </div>
-
-            <div className="min-w-[66px] shrink-0 text-right pr-1 sc-mono tabular-nums">
+          <div className="min-h-[52px] px-3 py-1.5 flex items-center gap-2.5">
+            {/* Top-Left: Accuracy % only (no Ready filler or duplicate Combo) */}
+            <div className="min-w-[64px] shrink-0 text-left sc-mono tabular-nums">
               <div
-                className={`text-[16px] font-bold leading-none ${
+                className={`text-[15px] font-bold leading-none ${
                   !autoplay && hudAccuracy === null
                     ? "text-[#94A3B8]"
                     : "text-[#F8FAFC]"
                 }`}
               >
                 {autoplay
-                  ? "Auto"
+                  ? "Watch"
                   : hudAccuracy !== null
                     ? `${hudAccuracy.toFixed(1)}%`
                     : "--.-%"}
               </div>
-              <div className="text-[11px] font-medium text-[#94A3B8] mt-1 leading-none">
-                {autoplay ? `${activeDifficulty} ${activeMeter}` : hudCombo >= 2 ? `${hudCombo}x` : "Ready"}
+            </div>
+
+            {/* Center: Single-line Title + separated tonal Difficulty & mono Lv N */}
+            <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
+              <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full leading-tight">
+                {song.title}
+              </span>
+              <div className="mt-1 inline-flex items-center gap-1.5 leading-none">
+                <span
+                  className={`text-[12px] font-semibold ${
+                    autoplay
+                      ? "text-[#CBD5E1]"
+                      : DIFF_TONAL_TEXT[activeDifficulty]
+                  }`}
+                >
+                  {autoplay ? "Watch" : activeDifficulty}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                  Lv {activeMeter}
+                </span>
               </div>
             </div>
+
+            {/* Top-Right: 44x44px Pause */}
+            <button
+              type="button"
+              onClick={handlePause}
+              aria-label="Pause game"
+              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            >
+              <PauseIcon />
+            </button>
+          </div>
+
+          {/* 2px cyan progress hairline */}
+          <div
+            role="progressbar"
+            aria-valuenow={Math.round(progressPct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Song progress"
+            className="h-[2px] w-full bg-white/[0.08] overflow-hidden"
+          >
+            <div
+              className="h-full bg-[#38BDF8] transition-[width] duration-75"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
         </div>
       </header>
@@ -1064,119 +1114,238 @@ export function PlayAlongScreen({
         )}
       </div>
 
-      {/* Translucent Pause Modal */}
+      {/* Full-Viewport Scrim (z-30 covers Zen Top HUD cleanly): 3-Row Pause & Pause -> Options */}
       {phase === "paused" && (
         <div
           role="dialog"
-          aria-label="Paused"
-          className="absolute inset-0 z-30 bg-[#06080C]/85 backdrop-blur-md flex flex-col px-5 pt-safe-top pb-safe-nav sc-scroll"
+          aria-modal="true"
+          aria-label={pauseView === "options" ? "Options" : "Paused"}
+          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
         >
-          <div className="my-auto rounded-3xl bg-[#0C1019]/95 border border-white/[0.12] p-5 space-y-4 shadow-2xl">
-            <div className="text-center">
-              <div className="text-[13px] font-semibold text-[#38BDF8]">
-                Paused
-              </div>
-              <h2 className="text-[20px] font-semibold text-[#F8FAFC] truncate mt-1">
-                {song.title}
-              </h2>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleResume}
-              className="btn-accent w-full h-[52px] rounded-2xl text-[16px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <PlayIcon />
-              <span>Resume</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => startPlaybackRun(false)}
-              className="w-full h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[15px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <RestartIcon />
-              <span>Restart</span>
-            </button>
-
-            {/* Quick inline Offset & Scroll Speed tweaks */}
-            <div className="rounded-2xl bg-black/25 border border-white/[0.08] p-3 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[#CBD5E1]">
-                  Audio Offset
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-label="Decrease audio offset"
-                    disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
-                    onClick={() => handleOffsetStep(-5)}
-                    className="min-w-[44px] h-11 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+          {pauseView === "pause" ? (
+            <div className="my-auto w-full max-w-[340px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-5 space-y-4 shadow-2xl">
+              <div className="text-center space-y-1.5">
+                <div className="text-[12px] font-medium text-[#94A3B8]">
+                  Paused
+                </div>
+                <h2 className="text-[19px] font-semibold text-[#F8FAFC] leading-snug break-words">
+                  {song.title}
+                </h2>
+                <div className="inline-flex items-center justify-center gap-1.5">
+                  <span
+                    className={`text-[13px] font-semibold ${
+                      autoplay
+                        ? "text-[#CBD5E1]"
+                        : DIFF_TONAL_TEXT[activeDifficulty]
+                    }`}
                   >
-                    -5
-                  </button>
-                  <span className="w-[62px] text-center text-[13px] font-bold sc-mono tabular-nums text-[#38BDF8]">
-                    {formatSignedOffsetMs(audioOffsetMs)}
+                    {autoplay ? "Watch" : activeDifficulty}
                   </span>
-                  <button
-                    type="button"
-                    aria-label="Increase audio offset"
-                    disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
-                    onClick={() => handleOffsetStep(5)}
-                    className="min-w-[44px] h-11 px-2 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-semibold sc-mono text-[#E2E8F0] cursor-pointer disabled:opacity-35"
-                  >
-                    +5
-                  </button>
+                  <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    Lv {activeMeter}
+                  </span>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
-                <span className="text-[13px] font-medium text-[#CBD5E1]">
-                  Scroll Speed
-                </span>
-                <div className="flex items-center gap-1.5">
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleResume}
+                  className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
+                >
+                  <PlayIcon />
+                  <span>Resume</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    aria-label="Decrease scroll speed"
-                    disabled={scrollSpeed <= MIN_SCROLL_SPEED}
-                    onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                    className="min-w-[44px] h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    onClick={() => startPlaybackRun(false)}
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition"
                   >
-                    -
+                    <RestartIcon />
+                    <span>Restart</span>
                   </button>
-                  <span className="w-[62px] text-center text-[13px] font-bold sc-mono tabular-nums text-[#38BDF8]">
-                    {formatSpeed(scrollSpeed)}
-                  </span>
+
                   <button
                     type="button"
-                    aria-label="Increase scroll speed"
-                    disabled={scrollSpeed >= MAX_SCROLL_SPEED}
-                    onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                    className="min-w-[44px] h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[16px] font-bold text-[#E2E8F0] cursor-pointer disabled:opacity-35"
+                    onClick={() => setPauseView("options")}
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-[0.99] transition"
                   >
-                    +
+                    Options
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={onExit}
+                  aria-label="Back to library"
+                  className="w-full min-h-[44px] rounded-xl text-[14px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center justify-center cursor-pointer transition"
+                >
+                  Library
+                </button>
               </div>
             </div>
+          ) : (
+            <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-4 shadow-2xl">
+              <div className="grid grid-cols-[72px_1fr_72px] items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStagedDifficulty(activeDifficulty);
+                    setPauseView("pause");
+                  }}
+                  className="min-h-[44px] -ml-1 px-1 text-left text-[13px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {!difficultyChanged && <BackIcon />}
+                  <span>{difficultyChanged ? "Cancel" : "Back"}</span>
+                </button>
+                <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC]">
+                  Options
+                </h2>
+                <span aria-hidden="true" />
+              </div>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              {/* Live playback rows (no orphan Playback header) */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] font-medium text-[#E2E8F0]">
+                    Scroll Speed
+                  </span>
+                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                    <button
+                      type="button"
+                      aria-label="Decrease scroll speed"
+                      disabled={scrollSpeed <= MIN_SCROLL_SPEED}
+                      onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
+                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <span className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                      {formatSpeed(scrollSpeed)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase scroll speed"
+                      disabled={scrollSpeed >= MAX_SCROLL_SPEED}
+                      onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
+                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] font-medium text-[#E2E8F0]">
+                    Direction
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Scroll direction"
+                    className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
+                  >
+                    {(["up", "down"] as const).map((dir) => {
+                      const active = liveScrollDirection === dir;
+                      return (
+                        <button
+                          key={dir}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleDirectionChange(dir)}
+                          className={`h-10 rounded-[10px] text-[13px] font-semibold transition cursor-pointer ${
+                            active
+                              ? "bg-[#1E293B] text-[#F8FAFC]"
+                              : "bg-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
+                          }`}
+                        >
+                          <span aria-hidden="true" className="mr-1">
+                            {dir === "down" ? "↓" : "↑"}
+                          </span>
+                          <span>{dir === "down" ? "Down" : "Up"}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] font-medium text-[#E2E8F0]">
+                    Audio Sync
+                  </span>
+                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                    <button
+                      type="button"
+                      aria-label="Decrease audio sync"
+                      disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
+                      onClick={() => handleOffsetStep(-5)}
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      -5
+                    </button>
+                    <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                      {formatSignedOffsetMs(audioOffsetMs)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase audio sync"
+                      disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
+                      onClick={() => handleOffsetStep(5)}
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    >
+                      +5
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 1px hairline separating live rows from restart-triggering Difficulty */}
+              {availableDifficulties.length > 1 && onSelectDifficulty && (
+                <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-[#E2E8F0]">
+                      Difficulty
+                    </div>
+                    <div
+                      className={`text-[12px] leading-snug ${
+                        difficultyChanged
+                          ? "text-[#FBBF24] font-medium"
+                          : "text-[#94A3B8]"
+                      }`}
+                    >
+                      {difficultyChanged
+                        ? "Will restart from 0:00"
+                        : "Restarts from 0:00"}
+                    </div>
+                  </div>
+                  <div className="w-[180px] shrink-0">
+                    <DifficultyStepper
+                      compact
+                      dirty={difficultyChanged}
+                      charts={availableDifficulties}
+                      selected={stagedDifficulty}
+                      onSelect={setStagedDifficulty}
+                    />
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={onOpenSongSetup}
-                className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#E2E8F0] cursor-pointer"
+                onClick={() => {
+                  if (difficultyChanged && onSelectDifficulty) {
+                    onSelectDifficulty(stagedDifficulty);
+                  } else {
+                    handleResume();
+                  }
+                }}
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition"
               >
-                Change Difficulty
-              </button>
-              <button
-                type="button"
-                onClick={onExit}
-                className="h-12 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#FF5C77] cursor-pointer"
-              >
-                Quit to Library
+                {difficultyChanged ? "Apply & restart" : "Resume"}
               </button>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -1191,10 +1360,7 @@ export function PlayAlongScreen({
           autoplay={autoplay}
           isNewBest={isNewBest}
           exporting={exporting}
-          availableDifficulties={parsed.charts.map((c) => ({
-            difficulty: c.difficulty,
-            meter: c.meter,
-          }))}
+          availableDifficulties={availableDifficulties}
           onPlayAgain={() => startPlaybackRun(false)}
           onSelectDifficulty={onSelectDifficulty}
           onOpenSongSetup={onOpenSongSetup}

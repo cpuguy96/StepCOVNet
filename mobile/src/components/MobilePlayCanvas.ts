@@ -33,8 +33,9 @@ const MIN_RECEPTOR_HEIGHT = 240;
 
 /**
  * Compute the vertical receptor hit-line coordinate for the active scroll direction.
- * - Downscroll: bottom thumb sweet-spot (~79% of playfield height).
- * - Upscroll: upper sightline (~17% of playfield height) below the minimal HUD.
+ * - Downscroll: Hoober thumb sweet-spot (~79-80% of playfield height, bottom clearance
+ *   clamped to 76..144px so receptors sit strictly clear of the 34px gesture guard).
+ * - Upscroll: mirrored upper sightline (~19% of playfield height) cleanly below Zen HUD.
  */
 export function computeMobileReceptorY(
   height: number,
@@ -45,12 +46,26 @@ export function computeMobileReceptorY(
     if (safeH < MIN_RECEPTOR_HEIGHT) {
       return Math.round(safeH * 0.78);
     }
-    return Math.round(Math.max(120, Math.min(safeH - 80, safeH * 0.79)));
+    const bottomClearance = Math.max(76, Math.min(144, Math.round(safeH * 0.19)));
+    return Math.round(Math.max(120, safeH - bottomClearance));
   }
   if (safeH < MIN_RECEPTOR_HEIGHT) {
-    return Math.round(safeH * 0.18);
+    return Math.round(safeH * 0.22);
   }
-  return Math.round(Math.max(68, Math.min(180, safeH * 0.17)));
+  return Math.round(Math.max(72, Math.min(168, safeH * 0.19)));
+}
+
+/**
+ * Compute the bottom thumb-guide chevron Y coordinate for Upscroll (~80% height),
+ * strictly clear of the 34px Android/iOS home gesture guard.
+ */
+export function computeUpscrollThumbGuideY(
+  height: number,
+  receptorY: number,
+): number {
+  const safeH = Number.isFinite(height) && height > 0 ? height : 640;
+  const bottomClearance = Math.max(76, Math.min(144, Math.round(safeH * 0.19)));
+  return Math.round(Math.max(receptorY + 48, safeH - bottomClearance));
 }
 
 /**
@@ -119,7 +134,9 @@ export function computeMobilePxPerBeat(
 }
 
 /**
- * Upper-middle sightline placement for Judgment & Combo so thumbs never obscure feedback.
+ * Sightline placement for Judgment & Combo so thumbs never obscure feedback:
+ * - Downscroll: upper-middle Eye-Line (~36%).
+ * - Upscroll: mirrored lower-middle Eye-Line (~60%), cleanly between receptors & thumb zone.
  */
 export function computeJudgmentY(
   height: number,
@@ -131,7 +148,7 @@ export function computeJudgmentY(
     return Math.round(Math.min(receptorY - 110, Math.max(96, safeH * 0.36)));
   }
   return Math.round(
-    Math.min(safeH - 150, Math.max(receptorY + 112, safeH * 0.44)),
+    Math.min(safeH - 150, Math.max(receptorY + 96, safeH * 0.6)),
   );
 }
 
@@ -752,11 +769,12 @@ export function drawMobilePlayCanvas({
     );
   }
 
-  // Subtle translucent guide chevrons in the bottom thumb zone (Upscroll only;
-  // in Downscroll the full-size receptors already anchor the bottom thumb zone).
+  // Subtle translucent directional thumb guides at ~80% height (Upscroll only,
+  // strictly clear of the 34px bottom gesture guard; in Downscroll the full-size
+  // receptors already anchor the ~79-80% thumb zone).
   if (!isDown) {
-    const guideY = H - 56;
-    if (guideY > receptorY + 24 && guideY < H - 10) {
+    const guideY = computeUpscrollThumbGuideY(H, receptorY);
+    if (guideY > receptorY + 24 && guideY < H - 48) {
       for (let c = 0; c < 4; c++) {
         const cx = (c + 0.5) * laneW;
         const lit = autoplay
@@ -906,11 +924,11 @@ export function drawMobilePlayCanvas({
         gameState.ngCount === 0 &&
         gameState.combo >= 25;
       const comboColor = milestoneActive
-        ? "#FACC15"
+        ? "#FBBF24"
         : activeFc
           ? gameState.counts.great === 0 && gameState.counts.good === 0
-            ? "#FDE047"
-            : "#7DD3FC"
+            ? "#7DD3FC"
+            : "#34D399"
           : "#F8FAFC";
       const comboScale = milestoneActive
         ? 1 + 0.14 * (1 - milestoneAge / 650)
