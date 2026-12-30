@@ -43,12 +43,14 @@ All customer-facing text follows **Apple HIG Buttons**, **Material Design 3 UX W
    - Never smash bare numbers onto difficulty names (`"Challenge 9"` reads like a quest name). Always visually separate **`Difficulty`** from **`Lv N`** consistently on **Before**, **Play**, **Pause**, **Options**, and **Results** (stacked `Challenge` / `Lv 9` in tight steppers; distinct `Challenge` + mono `Lv 9` pill in headers/bars/heroes).
 3. **Zero Truncation on Song Titles (M3 Text Resilience):**
    - Variable-length Song Titles must have full-width room and wrap cleanly (`line-clamp-2` / `text-wrap: balance`) on **Before**, **Options**, **Pause**, and **Results** so full titles never clip to `"Fight for..."`. Only the single-row **Play** HUD stays single-line (`truncate` on ultra-long titles) so live HUD height never grows into the playfield.
-4. **Music-Player Vocabulary (Zero Engine / Dev Jargon):**
+4. **No Echoed Section Headers or Cross-Modal Control Duplication:**
+   - Never echo a child row's label in its section header (`Difficulty` above `Difficulty`, `Difficulty (restarts song)` above `Difficulty`, `Song & Difficulty (restarts song)` above `Difficulty` + `Song`, or filler `Track` above `Song`), and never repeat a parent screen's primary control inside a child `Options` sheet (`Before → Options` omits `Difficulty` on both Mobile App and Mobile Web because `SongPrepSheet` and the Mobile Web Ready Card already show it front-and-center). Use consequence-only headers mid-song: **`Restarts song`**, morphing in-place (`0px` vertical shift) to **`Restarts from 0:00`** + **`Cancel`** when staged changes exist.
+5. **Music-Player Vocabulary (Zero Engine / Dev Jargon):**
 
 | Say this (player-focused) | Never say this (internal / wordy / cryptic) |
 | --- | --- |
 | `Play` / `Play again` / `Resume` / `Restart` / `Apply & restart` | `Start new run`, `Start Challenge Lv 9`, `Try Hard Lv 8`, `Play <Song Title>` |
-| `Restarts from 0:00` / `Song & Difficulty (restarts song)` | `Starts a new run`, `Session reset` |
+| `Restarts song` (unchanged) → `Restarts from 0:00` + `Cancel` (staged) | `Difficulty` above `Difficulty`, `Song & Difficulty (restarts song)`, `Switch chart`, `Starts a new run` |
 | `Back to songs` / `Back` | `Exit Stage`, `Close dialog` |
 | `15 ms early` / `On beat` / `15 ms late` | Raw `-15 ms` / `+15 ms` in the hero row |
 | `Timing details` (plain-English breakdown) | `Avg Timing` in the top score hero |
@@ -92,11 +94,16 @@ Never blindly copy mobile thumb patterns onto Desktop:
   - *Mobile App:* Dedicated `SongPrepSheet` with cover art, silent `‹ Difficulty / Lv N ›` stepper + live Personal Best & note count underneath, `Options`, and `48px` `Play`.
   - *Desktop Web & Studio (inline):* Unbroken `h-8` toolbar above the canvas + compact unobstructed `Play [Space]` button.
 - **While Playing (Full-Stage):** Zen 1-row HUD below top safe inset: **Accuracy % only** (Top-Left) · Title + separated `Difficulty` `Lv N` (Center) · **`❚❚` Pause** (Top-Right, `+ Esc` badge on Desktop) + `2px` cyan progress hairline. Zero duplicate Combo in HUD.
-- **Pause & Options:** Full-viewport `--sc-scrim` covering the top HUD too.
-  - *Mobile:* Clean 3-row Pause (`Resume` / `Restart | Options` / `Back to songs`) → unified `Options` (`Playback` live: `Scroll Speed` stepper, `Direction` `Up | Down` segmented toggle, `Sound` `On | Off` segmented toggle, plus `Audio Sync` `-5 / +5 ms` stepper on Mobile App; below divider: `Song & Difficulty (restarts song)` on Web, or `Difficulty (restarts song)` on Mobile App where songs come from `Library`, staging `Apply & restart`).
-  - *Desktop Full-Height:* Single 2-column landscape `Pause` overlay (`Esc`) with actions left and live desktop controls right (staging `Apply & restart` on Difficulty/Song change).
+- **Pause, Options & Mobile App Settings:**
+  - *Mobile App `Settings` tab (bottom nav `Library | Add song | Settings`):* **Open frameless full-screen tab** (`SettingsScreen.tsx`) with the persistent bottom nav highlighted on `Settings`, Gameplay defaults (`Direction`, `Scroll Speed`, `Pad Haptics`), `Audio Sync`, and `Offline Storage` — **never** a floating popup/modal card over a scrim with `Back`/`Done` chrome.
+  - *Mobile `Before → Options` (modal over full-viewport `--sc-scrim`):* Mobile App shows Playback controls only (`Scroll Speed`, `Direction`, `Sound`, `Audio Sync` — zero hairline divider, zero `Difficulty`, and no redundant `Playback` sub-header); Mobile Web shows `Playback` (`Scroll Speed`, `Direction`, `Sound`) + hairline + full-width `Song` row directly (no `Difficulty`, no echoed section header).
+  - *Mobile `Pause → Options` (modal over full-viewport `--sc-scrim` covering the top HUD):* Clean 3-row Pause (`Resume` / `Restart | Options` / `Back to songs`) → `Options` (`Playback` live + hairline + consequence-only header **`Restarts song`**, morphing in-place with `0px` vertical shift to **`Restarts from 0:00`** + **`Cancel`** when staged, above `Difficulty` + full-width `Song` on Web, or `Difficulty` only on Mobile App, staging `Apply & restart`).
+  - *Desktop Full-Height `Pause` (`Esc`, modal over full-viewport `--sc-scrim`):* Single 2-column landscape overlay with actions left and live desktop controls + hairline + **`Restarts song`** (`0px`-shift morph to **`Restarts from 0:00`** + **`Cancel`**) above the 1-click 5-difficulty strip & `Song` dropdown right.
 - **Results (`PlayResultsView.tsx`, `ChartResultsOverlay.tsx`):** Open frameless obsidian, read-only (calibration in `Settings`/`Options`, `#OFFSET` in `Edit Info`), safe top bar (`‹ Back`, monochrome tray `Export`), full non-truncated title + separated `Difficulty` `Lv N`, Hero = **Grade + Accuracy + Max Combo** (never raw `-15 ms`), flat 2-col judgments, plain-English `Timing details` (`15 ms early` / `On beat` / `15 ms late`), and silent Difficulty selector directly above **`Play again`** → **`Play`** (thumb stepper on Mobile; 1-click horizontal strip + 2-col landscape layout on Desktop).
-- **Upload / Add Song:** Mobile App uses frameless `Add song` (`Details` audio preview + metadata + cover + `Generate` → honest single indeterminate `Progress` bar → auto-opens `SongPrepSheet` & saves to `Library`); Desktop Studio uses offline local drag-and-drop + `Batch` queue opening straight into the Chart Stage; Website shows an honest `Coming soon` notice directing users to Desktop Studio or Mobile App.
+- **Upload / Add Song:**
+  - *Website (`stepcov.net` — Desktop Web & Mobile Web, `LiveGenerator.tsx` + `StudioWidget.tsx`):* **Live cloud-GPU song upload** (`Drop your song here` / `Choose file`, MP3/WAV/OGG/FLAC/M4A up to 6 min, audio deleted immediately) with honest cloud-GPU progress + `Cancel`, loading finished charts directly into the track switcher as **`Your song: <Title>`** with immediate `Play` and `Export` (reserve the `Coming soon` fallback strictly for `PUBLIC_UPLOAD_ENABLED !== "true"`).
+  - *Mobile App (`Add song` tab):* Frameless full-screen tab (`Details` audio preview + metadata + cover + `Generate` → honest single indeterminate `Progress` bar → opens ready to play & saves offline to `Library`).
+  - *Desktop Studio:* Offline local drag-and-drop + `Batch` folder queue opening straight into the Chart Stage.
 - **Calm Prep Countdown & Honest States:** `Get ready · 3-2-1` pauses calmly at `0:00` before arrows roll in. Reserve `disabled` strictly for in-flight work or true stepper bounds.
 
 ---
