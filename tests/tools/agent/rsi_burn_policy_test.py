@@ -695,6 +695,104 @@ class RsiBurnPolicyTest(unittest.TestCase):
                 rsi_burn_policy.detect_worker_role_from_transcript(str(regex_tp))
             )
 
+    def test_board_telemetry_ignores_zero_count_and_negated_tags(self) -> None:
+        def _detect(text: str) -> tuple[list[str], int]:
+            return rsi_burn_policy.detect_board_telemetry_warnings(
+                {
+                    "type": "GENERIC",
+                    "content": json.dumps(
+                        {
+                            "messages": [
+                                {"seq": 878, "agent": "perf-watch-15", "text": text}
+                            ]
+                        }
+                    ),
+                }
+            )
+
+        negated_lines = (
+            "Alarms: NONE (`0` `[BURN-WARN]`, `0` `[STALE-AXIS]`, Meta-Audit OK)",
+            "0 [STALE-AXIS]",
+            "0x [WARN]",
+            "no [WARN]",
+            "zero [BURN-WARN]",
+            "none [OVERTRAIN-WARN]",
+            "NO [BLOCK]",
+            "Status: 0 [BURN-WARN]; 0 [STALE-AXIS]",
+            "[BURN-WARN]=0",
+            "[BURN-WARN] = 0",
+            "[STALE-AXIS]: 0",
+            "[STALE-AXIS]: 0, ok",
+            "[STALE-AXIS]: 0)",
+            "[STALE-AXIS]: 0; healthy",
+            "[STALE-AXIS]: 0.",
+            "[WARN]: none",
+            "[WARN]: clear",
+            "`[WARN]` `: none`",
+            "`[STALE-AXIS]` `: 0`",
+            "0 `[BURN-WARN]`",
+            "0 **[BURN-WARN]**",
+            "**0** **[BURN-WARN]**",
+            "**[STALE-AXIS]**: 0",
+            "0 [BURN-WARN] and 0 [STALE-AXIS]",
+            "[BURN-WARN]=0, ok",
+            "[BURN-WARN]=0)",
+            "[WARN]: none, ok",
+            "[WARN]: clear;",
+            "[STALE-AXIS]: `0`",
+            "[STALE-AXIS]: **0**",
+            "[BURN-WARN]=`0`",
+            "[WARN]: **clear**",
+            "| 0 [WARN] |",
+            "- 0 [WARN]",
+            "Alarms: 0 [WARN]",
+            "Warns: none [WARN]",
+            "Warnings: zero [BURN-WARN]",
+            "[WARN]: clear | ok",
+        )
+        for line in negated_lines:
+            with self.subTest(negated=line):
+                self.assertEqual(_detect(line), ([], -1))
+
+        active_cases = (
+            ("10 [BURN-WARN]", ["BURN_WARN"]),
+            ("`10` `[BURN-WARN]`", ["BURN_WARN"]),
+            ("[STALE-AXIS]: 0.00 bps", ["STALE_AXIS"]),
+            ("[STALE-AXIS]: 0.5", ["STALE_AXIS"]),
+            ("[BURN-WARN]=0.5", ["BURN_WARN"]),
+            ("[BURN-WARN]=01", ["BURN_WARN"]),
+            ("[STALE-AXIS]: 0 bps drift", ["STALE_AXIS"]),
+            ("[STALE-AXIS]=0 bps", ["STALE_AXIS"]),
+            ("[PERF WARNING]=0% GPU util", ["PERF_OR_BLOCK_WARN"]),
+            ("[WARN]: clear stale lock", ["PERF_OR_BLOCK_WARN"]),
+            ("[BLOCK]: clear hung worker", ["PERF_OR_BLOCK_WARN"]),
+            ("[WARN]: none of the workers responded", ["PERF_OR_BLOCK_WARN"]),
+            ("cuda:0 [PERF WARNING]", ["PERF_OR_BLOCK_WARN"]),
+            ("0/0 [WARN]", ["PERF_OR_BLOCK_WARN"]),
+            ("GPU 0 [PERF WARNING] stalled", ["PERF_OR_BLOCK_WARN"]),
+            ("GPU 0 [PERF WARNING]", ["PERF_OR_BLOCK_WARN"]),
+            ("GPU 0 [PERF WARNING], util=0%", ["PERF_OR_BLOCK_WARN"]),
+            ("GPU 0 [PERF WARNING] and GPU 1 stalled", ["PERF_OR_BLOCK_WARN"]),
+            ("0 [PERF WARNING], util=0%", ["PERF_OR_BLOCK_WARN"]),
+            ("0 [PERF WARNING] and GPU 1 stalled", ["PERF_OR_BLOCK_WARN"]),
+            ("step 0 [WARN]", ["PERF_OR_BLOCK_WARN"]),
+            ("step 0 [WARN] NaN", ["PERF_OR_BLOCK_WARN"]),
+            ("gpu_util: 0 [PERF WARNING]", ["PERF_OR_BLOCK_WARN"]),
+            ("gpu_util: 0 [PERF WARNING] idle", ["PERF_OR_BLOCK_WARN"]),
+            ("heartbeat: none [BLOCK]", ["PERF_OR_BLOCK_WARN"]),
+            ("heartbeat: none [BLOCK] worker dead", ["PERF_OR_BLOCK_WARN"]),
+            ("lane-0 [WARN]", ["PERF_OR_BLOCK_WARN"]),
+            ("0 [STALE-AXIS], 1 [BURN-WARN]", ["BURN_WARN"]),
+            ("0 [BURN-WARN] ... [BURN-WARN] coder-1", ["BURN_WARN"]),
+            ("[META-WARN: git_push_overdue]", ["META_WARN"]),
+            ("0\n[BURN-WARN] next line", ["BURN_WARN"]),
+            ("[STALE-AXIS]\n: 0", ["STALE_AXIS"]),
+            ("0.5 [WARN] slow step", ["PERF_OR_BLOCK_WARN"]),
+        )
+        for line, expected in active_cases:
+            with self.subTest(active=line):
+                self.assertEqual(_detect(line), (expected, 878))
+
 
 if __name__ == "__main__":
     unittest.main()

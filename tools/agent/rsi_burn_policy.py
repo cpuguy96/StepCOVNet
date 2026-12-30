@@ -41,6 +41,24 @@ _BOARD_WARN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\[(?:PERF WARNING|WARN|OVERTRAIN-WARN|BLOCK)\]"),
     ),
 )
+_NEGATED_CLAUSE_END = r"[`*]*(?:\s*$|[,;.)|\]]|\s+\|)"
+_NEGATED_BOARD_PREFIX_RE = re.compile(
+    r"(?:^|(?:^|\s)(?:alarms|warns|warnings|status|alerts):\s+|[(\[|,;]\s*"
+    r"|(?:^|\s)[-*•]\s+|\band\s+)[`*]*(?:0|0x|no|zero|none)$",
+    re.IGNORECASE,
+)
+_NEGATED_PREFIX_TAIL_RE = re.compile(
+    r"^(?:\s*$|[.)|\]]"
+    rf"|[,;]\s*(?:$|[`*]*(?:(?:ok|healthy|clean|clear|meta-audit\s+ok)"
+    rf"{_NEGATED_CLAUSE_END}|(?:0x?|no|zero|none|\d+)[`*]*\s+[`*\[]"
+    rf"|(?:0x?|no|zero|none){_NEGATED_CLAUSE_END}))"
+    r"|\band\s+[`*]*(?:0x?|no|zero|none)\b)",
+    re.IGNORECASE,
+)
+_NEGATED_BOARD_SUFFIX_RE = re.compile(
+    rf"^[=:]\s*[`*]*(?:0(?!\d|\.\d)|none|clear){_NEGATED_CLAUSE_END}",
+    re.IGNORECASE,
+)
 _ACTIVE_REMEDIATION_TOOLS = frozenset(
     {
         "run_command",
@@ -267,6 +285,25 @@ def _parse_board_messages(content: str) -> list[dict[str, Any]]:
     return [m for m in msgs if isinstance(m, dict)]
 
 
+def _has_active_board_tag(text: str, pat: re.Pattern[str]) -> bool:
+    """Return True when ``pat`` matches a tag not negated/zero-counted on its line."""
+    for match in pat.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(text)
+        prefix = text[line_start : match.start()].rstrip(" \t`*")
+        suffix = text[match.end() : line_end].lstrip(" \t`*")
+        if _NEGATED_BOARD_PREFIX_RE.search(prefix) and _NEGATED_PREFIX_TAIL_RE.search(
+            suffix
+        ):
+            continue
+        if _NEGATED_BOARD_SUFFIX_RE.search(suffix):
+            continue
+        return True
+    return False
+
+
 def detect_board_telemetry_warnings(
     row: dict[str, Any], *, min_seq: int = -1
 ) -> tuple[list[str], int]:
@@ -291,7 +328,7 @@ def detect_board_telemetry_warnings(
         text = str(msg.get("text") or "")
         matched = False
         for label, pat in _BOARD_WARN_PATTERNS:
-            if pat.search(text):
+            if _has_active_board_tag(text, pat):
                 matched = True
                 if label not in tags:
                     tags.append(label)
