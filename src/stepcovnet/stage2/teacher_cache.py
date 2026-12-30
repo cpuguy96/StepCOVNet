@@ -299,9 +299,12 @@ def cache_selection_teacher_logits(
                         _trim_host_memory()
                     loaded_charts = datasets.load_selection_split(eff_ds0, split=split)
                     for sk in sorted({ch.song_key for ch in loaded_charts}):
-                        ood_firewall.assert_inner_search_allowed(
+                        ood_firewall.assert_inner_search_allowed_song_key(
                             sk, context="teacher_cache.charts"
                         )
+                    loaded_charts = teacher_accumulator.deduplicate_identical_charts(
+                        loaded_charts
+                    )
                     if max_charts is not None and max_charts > 0:
                         loaded_charts = loaded_charts[: int(max_charts)]
                     chart_cache[cache_key] = loaded_charts

@@ -36,6 +36,12 @@ def test_guards_meta_collect_validate_and_shard_checks(tmp_path: pathlib.Path) -
     }
     with pytest.raises(ValueError, match="missing valid 'keys'"):
         guards._validate_shard_metas([{**good_meta, "keys": "bad"}])
+    with pytest.raises(ValueError, match="format must be"):
+        guards._validate_shard_metas([{**good_meta, "format": "wrong"}])
+    with pytest.raises(PermissionError, match="ood"):
+        guards._validate_shard_metas(
+            [{**good_meta, "manifest": "data/ood_multigenre/index.json"}]
+        )
     with pytest.raises(ValueError, match="missing valid 'top_k'"):
         guards._validate_shard_metas([{**good_meta, "top_k": True}])
     with pytest.raises(ValueError, match="keys mismatch"):
@@ -117,3 +123,15 @@ def test_guards_meta_collect_validate_and_shard_checks(tmp_path: pathlib.Path) -
     )
     merged_t = guards.validate_checkpoint_eff_ds(real_meta_ckpt, override_ds=override)
     assert str(tmp_path / "idx.json") in merged_t
+
+    # Song-key firewall in _validate_shard_metas allows ID titles and blocks OOD prefixes.
+    id_keys = guards._validate_shard_metas(
+        [{**good_meta, "keys": [["lobster_roll/cute_turn", "hard"]]}]
+    )
+    assert id_keys == [["lobster_roll/cute_turn", "hard"]]
+    with pytest.raises(PermissionError, match="cute"):
+        guards._validate_shard_metas(
+            [{**good_meta, "keys": [["fraxtil_cute/song", "hard"]]}]
+        )
+    with pytest.raises(PermissionError, match="cute"):
+        guards._validate_shard_metas([{**good_meta, "keys": [["cute\\song", "hard"]]}])

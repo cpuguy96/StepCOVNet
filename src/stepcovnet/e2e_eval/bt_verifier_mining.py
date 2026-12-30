@@ -397,7 +397,9 @@ def _load_general_id_songs(cfg: MiningConfig) -> list[e2e_types.E2eSongGroup]:
     songs: list[e2e_types.E2eSongGroup] = []
     for song in raw_songs:
         pack = song.song_key.split("/", 1)[0].strip()
-        ood_firewall.assert_inner_search_allowed(pack, context="song_pack")
+        ood_firewall.assert_inner_search_allowed_song_key(
+            song.song_key, context="song_pack"
+        )
         if pack.lower() in exclude_set:
             continue
         if not mining_guards.check_resolved_bundle_allowed(

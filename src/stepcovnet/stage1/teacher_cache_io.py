@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import pathlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -521,6 +521,10 @@ def run_input_bundles_blend(
     split: str,
     weights: Sequence[float] | None,
     blend_mode: str,
+    chart_deduplicator: Callable[
+        [Sequence[ddcl_datasets.DdclChart]], list[ddcl_datasets.DdclChart]
+    ]
+    | None = None,
 ) -> tuple[list[ddcl_datasets.DdclChart], list[np.ndarray], dict[str, object]]:
     """Align and blend pre-cached ``.npz`` teacher bundles on CPU with zero forward passes.
 
@@ -530,6 +534,8 @@ def run_input_bundles_blend(
         split: Dataset split when ``config_path`` is provided.
         weights: Optional non-negative bundle blend weights.
         blend_mode: ``"probs"`` or ``"logits"``.
+        chart_deduplicator: Optional callable deduplicating loaded charts
+            before parity checks when ``config_path`` is provided.
 
     Returns:
         Tuple ``(charts, blended_probs, metadata)``.
@@ -557,6 +563,8 @@ def run_input_bundles_blend(
             ),
         )
         loaded_charts = datasets.load_split_charts(meta_ds, split)
+        if chart_deduplicator is not None:
+            loaded_charts = chart_deduplicator(loaded_charts)
         if not loaded_charts:
             raise ValueError(f"No charts loaded for split={split!r} from {config_path}")
         charts = strip_chart_audio_payload(loaded_charts)

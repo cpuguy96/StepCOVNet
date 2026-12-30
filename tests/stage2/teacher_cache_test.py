@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import pathlib
 from unittest import mock
 
@@ -144,7 +145,9 @@ def test_teacher_cache_multi_model_shards_low_ram_and_cuda_swap(
         def to(self, *_a: object, **_kw: object) -> _FakeMdl:
             return self
 
-    # 1) Duplicate chart key error.
+    # 1) Conflicting duplicate chart key still errors; exact duplicate dedups
+    #    before max_charts slicing; ID song title containing "cute" is allowed.
+    ch1_conflict = _chart("final_data/s1", 3)
     with (
         mock.patch.object(
             models,
@@ -155,13 +158,86 @@ def test_teacher_cache_multi_model_shards_low_ram_and_cuda_swap(
         mock.patch.object(
             datasets,
             "load_selection_split",
-            return_value=[ch1, ch1],
+            return_value=[ch1, ch1_conflict],
             autospec=True,
         ),
-        pytest.raises(ValueError, match="Duplicate chart key"),
+        pytest.raises(ValueError, match="conflicting chart data"),
     ):
         tc.cache_selection_teacher_logits(
             ["final_data/m1.pt"], tmp_path / "dup.npz", device="cpu"
+        )
+
+    ch_id_cute = _chart("lobster_roll/cute_turn", 2)
+    ch1_dup = _chart("final_data/s1", 2)
+    with (
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            return_value=(_FakeMdl(), exp_a, {}),
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            return_value=[ch1, ch1_dup, ch_id_cute],
+            autospec=True,
+        ),
+        mock.patch.object(datasets, "precompute_selection_aux", autospec=True),
+        mock.patch.object(
+            evaluation,
+            "predict_charts_logits_batched",
+            side_effect=lambda _m, chs, *a, **kw: [
+                np.zeros((c.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+                for c in chs
+            ],
+            autospec=True,
+        ),
+    ):
+        rep_dedup = tc.cache_selection_teacher_logits(
+            ["final_data/m1.pt"],
+            tmp_path / "dedup_ok.npz",
+            device="cpu",
+            max_charts=2,
+            use_amp=False,
+        )
+    assert rep_dedup["n_charts"] == 2
+    assert (tmp_path / "dedup_ok.npz").is_file()
+
+    # merge_teacher_bundles deduplicates identical charts before max_charts slicing.
+    cfg_json = tmp_path / "merge_cfg.json"
+    cfg_json.write_text(json.dumps(exp_a.as_dict()), encoding="utf-8")
+    with mock.patch.object(
+        datasets,
+        "load_selection_split",
+        return_value=[ch1, ch1_dup, ch_id_cute],
+        autospec=True,
+    ):
+        rep_merge = tc.merge_teacher_bundles(
+            [tmp_path / "dedup_ok.npz"],
+            tmp_path / "merged_dedup.npz",
+            dataset_config_path=cfg_json,
+            max_charts=2,
+        )
+    assert rep_merge["n_charts"] == 2
+    assert rep_merge["n_steps"] == 4
+
+    with (
+        mock.patch.object(
+            models,
+            "load_selection_checkpoint",
+            return_value=(_FakeMdl(), exp_a, {}),
+            autospec=True,
+        ),
+        mock.patch.object(
+            datasets,
+            "load_selection_split",
+            return_value=[_chart("fraxtil_cute/song", 2)],
+            autospec=True,
+        ),
+        pytest.raises(PermissionError, match="cute"),
+    ):
+        tc.cache_selection_teacher_logits(
+            ["final_data/m1.pt"], tmp_path / "ood.npz", device="cpu"
         )
 
     # 2) Two models on simulated CUDA with shard_output_paths, low_ram=True,

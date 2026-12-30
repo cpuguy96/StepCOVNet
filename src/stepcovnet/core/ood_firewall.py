@@ -21,6 +21,7 @@ __all__ = [
     "BlindOODFirewallError",
     "assert_inner_search_allowed",
     "assert_inner_search_allowed_payload",
+    "assert_inner_search_allowed_song_key",
     "is_blind_ood_target",
     "matched_blind_ood_tokens",
 ]
@@ -138,9 +139,79 @@ def assert_inner_search_allowed(
 
 
 def _bundle_prefix(key: object) -> str | None:
-    """Return the bundle prefix before ``/`` when ``key`` looks like ``bundle/id``."""
-    text = str(key)
-    return text.split("/", 1)[0] if "/" in text else None
+    """Return ``bundle`` for strict canonical ``bundle/id`` keys, else full value.
+
+    Strips whitespace and normalizes ``\\`` to ``/``. Restricts to the prefix
+    only when there is exactly one ``/``, no ``::``, both sides are non-empty,
+    and the prefix is neither ``.`` nor ``..``. Non-canonical strings are
+    returned in full so traversal or multi-slash inputs cannot bypass checks.
+    """
+    normalized = str(key).strip().replace("\\", "/")
+    if not normalized:
+        return None
+    if (
+        normalized.count("/") != 1
+        or "::" in normalized
+        or any(ch.isspace() or ord(ch) < 32 for ch in normalized)
+    ):
+        return normalized
+    prefix, suffix = normalized.split("/", 1)
+    prefix_clean = prefix.strip()
+    if (
+        not prefix_clean
+        or not suffix.strip()
+        or prefix_clean.endswith(":")
+        or prefix_clean.startswith(("~", "."))
+        or prefix_clean.lower() in {"data", "src", "experiments"}
+    ):
+        return normalized
+    return prefix_clean
+
+
+def assert_inner_search_allowed_song_key(
+    song_key: str,
+    *,
+    allow_outer_promotion_gate: bool = False,
+    context: str = "",
+) -> None:
+    """Block Blind OOD song keys using pack prefix only for canonical ``bundle/id``.
+
+    Checks the bundle prefix for all Blind OOD tokens (including ``cute``) so
+    canonical ID titles like ``lobster_roll/cute_turn`` or
+    ``0:lobster_roll/cute_turn`` are allowed, while also blocking any explicit
+    non-``cute`` Blind OOD suite token anywhere in the full normalized key.
+    Multi-slash, ``::``, whitespace/control-char, drive/URI colon-prefix,
+    dot/tilde-prefix, or reserved-dir (``data``, ``src``, ``experiments``) keys
+    validate the full normalized string.
+
+    Args:
+        song_key: Chart or song identifier to validate.
+        allow_outer_promotion_gate: Set ``True`` only for read-only outer
+            promotion verification.
+        context: Optional caller label included in the error message.
+
+    Raises:
+        BlindOODFirewallError: If the checked target matches any Blind OOD
+            token or suite pattern and ``allow_outer_promotion_gate`` is ``False``.
+    """
+    if allow_outer_promotion_gate:
+        return
+    normalized = str(song_key).strip().replace("\\", "/")
+    assert_inner_search_allowed(
+        _bundle_prefix(normalized) or "",
+        allow_outer_promotion_gate=False,
+        context=context,
+    )
+    full_hits = tuple(
+        tok for tok in matched_blind_ood_tokens(normalized) if tok != "cute"
+    )
+    if full_hits:
+        prefix = f"[{context}] " if context else ""
+        raise BlindOODFirewallError(
+            f"{prefix}Blind OOD firewall blocked inner-search access to "
+            f"{str(song_key)!r} (matched: {', '.join(full_hits)}). "
+            "Pass allow_outer_promotion_gate=True only for read-only outer promotion gates."
+        )
 
 
 def _iter_payload_targets(

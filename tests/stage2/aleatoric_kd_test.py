@@ -989,7 +989,7 @@ def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
         s_ood_k = tmp_p / "id_sk.npz"
         teacher_bundle_io.write_teacher_bundle(
             s_ood_k,
-            [("final_data/cute_song", "hard", None, p_ok)],
+            [("fraxtil_cute/song", "hard", None, p_ok)],
             top_k=constants.N_ARROW_CLASSES,
             temperature=1.0,
             k4_tta=True,
@@ -1110,7 +1110,7 @@ def test_audit_regressions_merge_guards_shard_idx_and_stage2_firewall() -> None:
 
         real_charts = datasets.load_selection_split(exp.dataset, split="val")
         ood_chart = dataclasses.replace(
-            real_charts[0], song_key="final_data/cute_secret_song"
+            real_charts[0], song_key="fraxtil_cute/secret_song"
         )
         out_blocked = tmp_p / "blocked_song.npz"
         with (

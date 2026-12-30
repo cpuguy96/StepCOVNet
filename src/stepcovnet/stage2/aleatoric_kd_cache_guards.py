@@ -190,7 +190,7 @@ def _validate_shard_metas(
                 f"Shard {i} keys mismatch shard 0 ({len(meta['keys'])} vs {len(ref_keys)})"
             )
     for song_key in sorted({str(pair[0]) for pair in ref_keys}):
-        ood_firewall.assert_inner_search_allowed(
+        ood_firewall.assert_inner_search_allowed_song_key(
             song_key,
             allow_outer_promotion_gate=False,
             context="phase3_distill.shards.charts",

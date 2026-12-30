@@ -212,6 +212,111 @@ class NpzBundleStreamWriter:
                 tmp_path.unlink(missing_ok=True)
 
 
+_STAGE2_OPTIONAL_ARRAYS: tuple[str, ...] = (
+    "times_sec",
+    "delta_beat_prev",
+    "delta_beat_next",
+    "beat_phase",
+    "hold_states",
+    "density",
+    "panel_recency",
+    "foot_stance",
+    "stage2a_posteriors",
+    "stems48_44k",
+    "chroma",
+    "motif_prior_alpha",
+    "motif_prior_min_sim",
+    "chroma_sr",
+    "chroma_hop_length",
+    "hold_dur_targets",
+    "roll_targets",
+    "s1_hold_start_probs",
+    "s1_hold_end_probs",
+    "s1_jump_probs",
+    "s1_slot_probs",
+)
+
+
+def _optional_arrays_close(prev: Any, cur: Any, names: Sequence[str]) -> bool:
+    """Return True when every named optional array matches in presence, shape, and values."""
+    for name in names:
+        a = getattr(prev, name, None)
+        b = getattr(cur, name, None)
+        if (a is None) != (b is None):
+            return False
+        if a is not None:
+            arr_a = np.asarray(a)
+            arr_b = np.asarray(b)
+            if arr_a.shape != arr_b.shape or not np.allclose(
+                arr_b, arr_a, atol=1e-6, rtol=0.0
+            ):
+                return False
+    return True
+
+
+def _charts_are_identical(prev: Any, cur: Any) -> bool:
+    """Return True when two same-key Stage-2 charts have identical metadata and targets."""
+    if int(cur.n_steps) != int(prev.n_steps):
+        return False
+    if getattr(prev, "meter", None) != getattr(cur, "meter", None):
+        return False
+    if not np.isclose(
+        float(getattr(cur, "bpm", 0.0)),
+        float(getattr(prev, "bpm", 0.0)),
+        atol=1e-6,
+        rtol=0.0,
+    ):
+        return False
+    if str(getattr(prev, "audio_path", "")) != str(getattr(cur, "audio_path", "")):
+        return False
+    if not np.array_equal(cur.arrow_codes, prev.arrow_codes):
+        return False
+    prev_beats = np.asarray(prev.beats)
+    cur_beats = np.asarray(cur.beats)
+    if prev_beats.shape != cur_beats.shape or not np.allclose(
+        cur_beats, prev_beats, atol=1e-6, rtol=0.0
+    ):
+        return False
+    return _optional_arrays_close(prev, cur, _STAGE2_OPTIONAL_ARRAYS)
+
+
+def deduplicate_identical_charts(charts: Sequence[Any]) -> list[Any]:
+    """Keep the first chart per ``(song_key, difficulty)``, skipping exact duplicates.
+
+    Args:
+        charts: Sequence of Stage-2 ``SelectionChart`` instances.
+
+    Returns:
+        Deduplicated list preserving first-seen chart order.
+
+    Raises:
+        ValueError: If a duplicate ``(song_key, difficulty)`` has conflicting
+            step count, metadata, arrow codes, beat/time arrays, or targets.
+    """
+    deduped: list[Any] = []
+    seen: dict[tuple[str, str], Any] = {}
+    n_deduped = 0
+    for ch in charts:
+        key = (ch.song_key, ch.difficulty)
+        prev = seen.get(key)
+        if prev is None:
+            seen[key] = ch
+            deduped.append(ch)
+        elif _charts_are_identical(prev, ch):
+            n_deduped += 1
+        else:
+            raise ValueError(
+                f"Duplicate chart key {key!r} with conflicting chart data "
+                f"(n_steps {ch.n_steps} vs {prev.n_steps})"
+            )
+    if n_deduped > 0:
+        print(
+            f"[cache teacher KD] deduplicated {n_deduped} identical duplicate chart(s)",
+            flush=True,
+        )
+    return deduped
+
+
 def build_ref_meta(
     charts: Sequence[Any],
 ) -> list[tuple[str, str, int, np.ndarray]]:
@@ -245,4 +350,5 @@ __all__ = [
     "allocate_logits_accumulator",
     "build_ref_meta",
     "build_teacher_bundle_meta",
+    "deduplicate_identical_charts",
 ]

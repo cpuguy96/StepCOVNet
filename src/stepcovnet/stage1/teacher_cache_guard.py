@@ -79,7 +79,7 @@ def _validate_bundle_path(bundle_path: str | pathlib.Path, *, context: str) -> N
         except (OSError, ValueError, EOFError, KeyError):
             return
         for sk in song_keys:
-            ood_firewall.assert_inner_search_allowed(
+            ood_firewall.assert_inner_search_allowed_song_key(
                 sk,
                 allow_outer_promotion_gate=False,
                 context=f"{context}.song_keys",
@@ -150,15 +150,108 @@ def write_json_atomic(path: str | pathlib.Path, payload: dict[str, object]) -> N
         tmp_path.unlink(missing_ok=True)
 
 
+_STAGE1_OPTIONAL_ARRAYS: tuple[str, ...] = (
+    "stream",
+    "beat_activations",
+    "transient_features",
+    "hold_start_slots",
+    "hold_end_slots",
+    "active_hold_slots",
+    "jump_slots",
+    "hold_dur_slots",
+    "struct_bar",
+)
+
+
+def _stage1_charts_are_identical(prev: Any, cur: Any) -> bool:
+    """Return True when two same-key Stage-1 charts match without reading lazy audio."""
+    if int(cur.n_beats) != int(prev.n_beats):
+        return False
+    if int(getattr(prev, "memlen", 0)) != int(getattr(cur, "memlen", 0)):
+        return False
+    if not np.isclose(
+        float(getattr(cur, "offset_sec", 0.0)),
+        float(getattr(prev, "offset_sec", 0.0)),
+        atol=1e-6,
+        rtol=0.0,
+    ):
+        return False
+    if getattr(prev, "bpm_segments", ()) != getattr(cur, "bpm_segments", ()):
+        return False
+    if getattr(prev, "timing_segments", ()) != getattr(cur, "timing_segments", ()):
+        return False
+    for name in ("slots", "gt_times_sec", *_STAGE1_OPTIONAL_ARRAYS):
+        a = getattr(prev, name, None)
+        b = getattr(cur, name, None)
+        if (a is None) != (b is None):
+            return False
+        if a is not None:
+            arr_a = np.asarray(a)
+            arr_b = np.asarray(b)
+            if arr_a.shape != arr_b.shape or not np.allclose(
+                arr_b, arr_a, atol=1e-6, rtol=0.0
+            ):
+                return False
+    return True
+
+
+def deduplicate_identical_stage1_charts(
+    charts: Sequence[Any],
+    *,
+    label: str = "charts",
+) -> list[Any]:
+    """Keep the first chart per ``(song_key, difficulty, meter)``, skipping exact duplicates.
+
+    Args:
+        charts: Sequence of Stage-1 ``DdclChart`` instances.
+        label: Source label included in logs and conflict errors.
+
+    Returns:
+        Deduplicated list preserving first-seen chart order.
+
+    Raises:
+        ValueError: If a duplicate key carries conflicting beat count, metadata,
+            timing segments, slot targets, onset timestamps, or optional arrays.
+    """
+    deduped: list[Any] = []
+    seen: dict[tuple[str, str, int], tuple[int, Any]] = {}
+    n_deduped = 0
+    for idx, ch in enumerate(charts):
+        key = (
+            str(ch.song_key),
+            str(ch.difficulty).strip().lower(),
+            int(ch.meter),
+        )
+        prev_entry = seen.get(key)
+        if prev_entry is None:
+            seen[key] = (idx, ch)
+            deduped.append(ch)
+        elif _stage1_charts_are_identical(prev_entry[1], ch):
+            n_deduped += 1
+        else:
+            raise ValueError(
+                f"Duplicate chart key {key} in {label} at indices "
+                f"{prev_entry[0]} and {idx} with conflicting chart data"
+            )
+    if n_deduped > 0:
+        print(
+            f"[teacher_cache] deduplicated {n_deduped} identical duplicate chart(s) "
+            f"in {label}",
+            flush=True,
+        )
+    return deduped
+
+
 def validate_chart_song_keys(charts: Sequence[Any], *, context: str) -> None:
     """Enforce Blind OOD firewall on loaded chart ``song_key`` values."""
     for sk in sorted({str(getattr(ch, "song_key", "")) for ch in charts}):
-        ood_firewall.assert_inner_search_allowed(
+        ood_firewall.assert_inner_search_allowed_song_key(
             sk, allow_outer_promotion_gate=False, context=context
         )
 
 
 __all__ = [
+    "deduplicate_identical_stage1_charts",
     "validate_chart_song_keys",
     "validate_stage1_teacher_inputs",
     "write_json_atomic",

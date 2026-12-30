@@ -245,3 +245,132 @@ def test_npz_bundle_stream_writer_roundtrip_and_cleanup(
         raise RuntimeError("primary")
     assert not mask_fail.exists()
     assert list(tmp_path.glob("*.tmp.npz")) == []
+
+
+def test_deduplicate_identical_charts_and_build_ref_meta(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import types
+
+    def _mk(
+        song_key: str,
+        difficulty: str,
+        arrow_codes: list[int],
+        beats: list[float],
+        **extra: object,
+    ) -> types.SimpleNamespace:
+        return types.SimpleNamespace(
+            song_key=song_key,
+            difficulty=difficulty,
+            n_steps=len(arrow_codes),
+            arrow_codes=np.array(arrow_codes, dtype=np.int64),
+            beats=np.array(beats, dtype=np.float64),
+            meter=extra.pop("meter", 8),
+            bpm=extra.pop("bpm", 120.0),
+            audio_path=extra.pop("audio_path", "song.ogg"),
+            times_sec=extra.pop(
+                "times_sec", np.arange(len(arrow_codes), dtype=np.float64)
+            ),
+            **extra,
+        )
+
+    c1 = _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.0, 2.0])
+    c1_exact = _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.0, 2.0])
+    c1_tol = _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.0 + 5e-7, 2.0])
+    c_zero = _mk("pack/empty", "easy", [], [])
+    c2 = _mk("pack/other", "hard", [2], [0.5])
+
+    deduped = ta.deduplicate_identical_charts([c1, c1_exact, c1_tol, c_zero, c2])
+    assert deduped == [c1, c_zero, c2]
+    assert (
+        "[cache teacher KD] deduplicated 2 identical duplicate chart(s)"
+        in capsys.readouterr().out
+    )
+
+    # build_ref_meta skips 0-step keys and rejects duplicates.
+    meta = ta.build_ref_meta(deduped)
+    assert len(meta) == 3
+    with pytest.raises(ValueError, match="Duplicate chart key"):
+        ta.build_ref_meta([c1, c1_exact])
+
+    # Conflicting n_steps, metadata, arrow_codes, beats, times_sec, or optional arrays raise.
+    for bad in (
+        _mk("pack/gravity_blast", "beginner", [1, 4], [0.0, 1.0]),
+        _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.0, 2.0], meter=9),
+        _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.0, 2.0], bpm=130.0),
+        _mk(
+            "pack/gravity_blast",
+            "beginner",
+            [1, 4, 16],
+            [0.0, 1.0, 2.0],
+            audio_path="other.ogg",
+        ),
+        _mk("pack/gravity_blast", "beginner", [1, 4, 64], [0.0, 1.0, 2.0]),
+        _mk("pack/gravity_blast", "beginner", [1, 4, 16], [0.0, 1.5, 2.0]),
+        _mk(
+            "pack/gravity_blast",
+            "beginner",
+            [1, 4, 16],
+            [0.0, 1.0, 2.0],
+            times_sec=np.array([0.0, 2.0, 4.0]),
+        ),
+        _mk(
+            "pack/gravity_blast",
+            "beginner",
+            [1, 4, 16],
+            [0.0, 1.0, 2.0],
+            hold_dur_targets=np.zeros(3),
+        ),
+        _mk(
+            "pack/gravity_blast",
+            "beginner",
+            [1, 4, 16],
+            [0.0, 1.0, 2.0],
+            density=9.5,
+        ),
+        _mk(
+            "pack/gravity_blast",
+            "beginner",
+            [1, 4, 16],
+            [0.0, 1.0, 2.0],
+            chroma_sr=44100,
+        ),
+    ):
+        with pytest.raises(ValueError, match="conflicting chart data"):
+            ta.deduplicate_identical_charts([c1, bad])
+    c_opt_a = _mk(
+        "pack/gravity_blast",
+        "beginner",
+        [1, 4, 16],
+        [0.0, 1.0, 2.0],
+        hold_dur_targets=np.array([0.0, 1.0, 2.0]),
+    )
+    c_opt_b = _mk(
+        "pack/gravity_blast",
+        "beginner",
+        [1, 4, 16],
+        [0.0, 1.0, 2.0],
+        hold_dur_targets=np.array([0.0, 1.0, 2.0]),
+    )
+    c_opt_c = _mk(
+        "pack/gravity_blast",
+        "beginner",
+        [1, 4, 16],
+        [0.0, 1.0, 2.0],
+        hold_dur_targets=np.array([0.0, 9.0, 2.0]),
+    )
+    assert ta.deduplicate_identical_charts([c_opt_a, c_opt_b]) == [c_opt_a]
+    with pytest.raises(ValueError, match="conflicting chart data"):
+        ta.deduplicate_identical_charts([c_opt_a, c_opt_c])
+    c_bad_shape = types.SimpleNamespace(
+        song_key="pack/gravity_blast",
+        difficulty="beginner",
+        n_steps=3,
+        meter=8,
+        bpm=120.0,
+        audio_path="song.ogg",
+        arrow_codes=np.array([1, 4, 16], dtype=np.int64),
+        beats=np.array([0.0], dtype=np.float64),
+    )
+    with pytest.raises(ValueError, match="conflicting chart data"):
+        ta.deduplicate_identical_charts([c1, c_bad_shape])

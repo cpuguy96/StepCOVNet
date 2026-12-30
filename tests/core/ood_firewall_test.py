@@ -206,3 +206,85 @@ def test_payload_firewall_allows_clean_id_payload() -> None:
         payload, source="eval_e2e_allpad.json"
     )
     ood_firewall.assert_inner_search_allowed_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "song_key",
+    [
+        "lobster_roll/cute_turn",
+        "0:lobster_roll/cute_turn",
+        "pack/good_mood",
+        "lobster_roll\\cute_turn",
+        "itl_online_2026/woodland_execute_acute",
+        "",
+    ],
+)
+def test_song_key_firewall_allows_legitimate_id_titles(song_key: str) -> None:
+    ood_firewall.assert_inner_search_allowed_song_key(song_key, context="unit_test")
+
+
+def test_payload_firewall_blocks_non_canonical_per_song_keys() -> None:
+    for bad_key in (
+        "data/ood_multigenre/song",
+        "./ood_cute/song",
+        "../cute/song",
+        "bundle//cute_song",
+        "src/ood_multigenre::pack/song",
+        "C:/data/ood_multigenre/song",
+    ):
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            ood_firewall.assert_inner_search_allowed_payload(
+                {"modes": {"e2e": {"per_song": {bad_key: {"e2e_score": 0.5}}}}},
+                source="eval_e2e_id.json",
+            )
+
+
+@pytest.mark.parametrize(
+    ("song_key", "expected_token"),
+    [
+        ("ood_fraxtil_cute/song", "cute"),
+        ("fraxtil_cute/song", "cute"),
+        ("cute/song", "cute"),
+        ("sweet_arrows/song", "sweet_arrows"),
+        ("ood_multigenre/song", "ood_multigenre"),
+        ("cute\\song", "cute"),
+        ("fraxtil_cute\\song", "cute"),
+        ("cute", "cute"),
+        ("/cute_song", "cute"),
+        ("data/ood_multigenre/song", "ood_multigenre"),
+        ("data\\ood_multigenre\\song", "ood_multigenre"),
+        ("./ood_cute/song", "cute"),
+        ("../cute/song", "cute"),
+        (" /cute_pack/song", "cute"),
+        ("bundle//cute_song", "cute"),
+        ("src/ood_multigenre::pack/song", "ood_multigenre"),
+        ("C:/data/ood_multigenre/song", "ood_multigenre"),
+        ("./cute", "cute"),
+        ("../cute", "cute"),
+        ("a::cute/song", "cute"),
+        ("cute/ ", "cute"),
+        ("C:/ood_multigenre", "ood_multigenre"),
+        ("file:/cute_pack", "cute"),
+        ("~/cute_pack", "cute"),
+        ("data/cute", "cute"),
+        ("src/cute", "cute"),
+        ("experiments/cute", "cute"),
+        ("pack/ood_multigenre", "ood_multigenre"),
+        ("pack/blind_ood", "blind_ood"),
+        ("pack/sweet_arrows", "sweet_arrows"),
+        ("pack/eval_e2e_multigenre", "eval_e2e_multigenre"),
+        ("pack with/cute", "cute"),
+        ("pack\n/cute", "cute"),
+    ],
+)
+def test_song_key_firewall_blocks_ood_prefixes_and_bare_tokens(
+    song_key: str,
+    expected_token: str,
+) -> None:
+    with pytest.raises(ood_firewall.BlindOODFirewallError) as exc_info:
+        ood_firewall.assert_inner_search_allowed_song_key(song_key, context="song_key")
+    assert expected_token in str(exc_info.value)
+    assert "song_key" in str(exc_info.value)
+    ood_firewall.assert_inner_search_allowed_song_key(
+        song_key, allow_outer_promotion_gate=True, context="outer_gate"
+    )

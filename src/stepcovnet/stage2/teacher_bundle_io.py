@@ -228,6 +228,7 @@ def merge_teacher_bundles(
                 dataset_config_path
             ).dataset
             ref_list = datasets.load_selection_split(override_ds, split=split)
+            ref_list = teacher_accumulator.deduplicate_identical_charts(ref_list)
             if max_charts is not None and max_charts > 0:
                 ref_list = ref_list[: int(max_charts)]
             for ch in ref_list:

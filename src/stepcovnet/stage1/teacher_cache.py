@@ -287,6 +287,9 @@ def _run_multi_group_mode(
         experiment = config.ItgptExperimentConfig.from_json(group.config_path)
         _apply_constrained_ram_lazy_guard(experiment.dataset)
         group_charts = datasets.load_split_charts(experiment.dataset, split)
+        group_charts = teacher_cache_guard.deduplicate_identical_stage1_charts(
+            group_charts, label=f"group[{g_idx}]"
+        )
         if not group_charts:
             raise ValueError(
                 f"No charts loaded for split={split!r} from group[{g_idx}] "
@@ -456,6 +459,7 @@ def run_cache_teacher_probs(
             split=split,
             weights=weights,
             blend_mode=blend_mode,
+            chart_deduplicator=teacher_cache_guard.deduplicate_identical_stage1_charts,
         )
     elif has_groups:
         group_specs = resolve_group_specs(groups=groups, groups_json=groups_json)
@@ -476,6 +480,7 @@ def run_cache_teacher_probs(
         target_device = runtime.resolve_device(device)
         amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
         charts = datasets.load_split_charts(experiment.dataset, split)
+        charts = teacher_cache_guard.deduplicate_identical_stage1_charts(charts)
         if not charts:
             raise ValueError(f"No charts loaded for split={split!r} from {config_path}")
         per_model_probs = _score_checkpoints_on_charts(

@@ -293,7 +293,7 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
                 )
             # --input_bundles with embedded OOD song_key inside ID-named file
             ood_chart = _synthetic_mert_chart(
-                "final_data/cute_secret_song", "Hard", 10, 12, seed=5
+                "fraxtil_cute/secret_song", "Hard", 10, 12, seed=5
             )
             ood_bundle = evaluation.save_val_probs_npz(
                 tmp / "id_named_bundle.npz",
@@ -380,7 +380,7 @@ class CacheStage1TeacherProbsTest(unittest.TestCase):
             )
             cfg_path.write_text(json.dumps(exp_cfg.as_dict()), encoding="utf-8")
             ood_chart = _synthetic_mert_chart(
-                "final_data/cute_secret_song", "Hard", 10, 12, seed=9
+                "fraxtil_cute/secret_song", "Hard", 10, 12, seed=9
             )
             out_npz = tmp / "should_not_exist.npz"
             with (

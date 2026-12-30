@@ -117,8 +117,23 @@ class SelectionTrainersSetupTest(unittest.TestCase):
                     [_mini_chart()], bad_kd_run
                 )
 
-            # Save resume & final checkpoints with dual EMA.
+            # Save resume & final checkpoints with dual EMA, single EMA, and no EMA.
             res_p = root / "resume.pt"
+            trainers_setup.save_resume_checkpoint(
+                res_p,
+                epoch_num=2,
+                global_step=10,
+                model=dst_m,
+                optimizer=opt,
+                target_device=torch.device("cpu"),
+                is_tpu=False,
+                best_val_loss=1.2,
+                best_val_acc=0.6,
+                plateau_bad_evals=1,
+                es_bad_evals=1,
+                ema=ema,
+                use_dual_ema=False,
+            )
             trainers_setup.save_resume_checkpoint(
                 res_p,
                 epoch_num=2,
@@ -137,6 +152,19 @@ class SelectionTrainersSetupTest(unittest.TestCase):
                 best_ema_val_acc=0.65,
             )
             self.assertTrue(res_p.is_file())
+
+            trainers_setup.save_final_checkpoints_and_summary(
+                root / "out_single_ema",
+                model=dst_m,
+                experiment=exp,
+                last_completed_epoch=1,
+                best_val_loss=1.2,
+                best_val_acc=0.6,
+                best_report={"micro": {"top1_acc": 0.6}},
+                stopped_early=False,
+                ema=ema,
+                use_dual_ema=False,
+            )
 
             summary = trainers_setup.save_final_checkpoints_and_summary(
                 root / "out",
@@ -309,6 +337,41 @@ class SelectionTrainersSetupTest(unittest.TestCase):
             ):
                 trainers_setup.load_init_weights(mdl_small, str(ckpt_p))
 
+            # load_init_weights partial load: keeps compatible, skips extra & shape mismatch.
+            target_sd = mdl_small.state_dict()
+            first_key = next(iter(target_sd))
+            partial_sd = {
+                first_key: target_sd[first_key].clone() + 1.0,
+                "extra.weight": torch.zeros(1),
+            }
+            if len(target_sd) > 1:
+                second_key = list(target_sd)[1]
+                partial_sd[second_key] = torch.zeros(
+                    tuple(d + 1 for d in target_sd[second_key].shape)
+                )
+            fake_src.state_dict.return_value = partial_sd
+            with mock.patch.object(
+                models,
+                "load_selection_checkpoint",
+                return_value=(fake_src, exp_small, {}),
+                autospec=True,
+            ):
+                trainers_setup.load_init_weights(mdl_small, str(ckpt_p))
+            torch.testing.assert_close(
+                mdl_small.state_dict()[first_key], partial_sd[first_key]
+            )
+
+            # build_adamw_optimizer on simulated TPU (skips CUDA fused check, uses foreach).
+            class _FakeTpuDev:
+                type = "tpu"
+
+            opt_tpu = trainers_setup.build_adamw_optimizer(
+                mdl_small,
+                exp_small.run,
+                _FakeTpuDev(),  # type: ignore[arg-type]
+            )
+            self.assertIsInstance(opt_tpu, torch.optim.AdamW)
+
             # build_adamw_optimizer on simulated cuda: fused success, fused->foreach, foreach->plain.
             class _FakeCudaDev:
                 type = "cuda"
@@ -463,6 +526,53 @@ class SelectionTrainersSetupTest(unittest.TestCase):
             ):
                 trainers_setup.load_validated_phase3_bundle(
                     charts,
+                    config.SelectionRunConfig(
+                        use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
+                    ),
+                )
+
+            # Song-key firewall in load_validated_phase3_bundle allows ID title and blocks OOD pack.
+            id_entry = aleatoric_kd.Phase3ChartDistillEntry(
+                n_steps=12,
+                top_k_indices=np.zeros((12, 2), dtype=np.uint8),
+                top_k_probs=np.full((12, 2), 0.5, dtype=np.float16),
+                jsd=np.zeros((12,), dtype=np.float16),
+                entropy=np.zeros((12,), dtype=np.float16),
+            )
+            id_chart = _mini_chart(12)
+            id_chart.song_key = "lobster_roll/cute_turn"
+            with mock.patch.object(
+                aleatoric_kd,
+                "load_phase3_distill_bundle",
+                return_value=aleatoric_kd.Phase3DistillBundle(
+                    charts={("lobster_roll/cute_turn", "hard"): id_entry},
+                    n_classes=constants.N_ARROW_CLASSES,
+                    top_k=2,
+                ),
+                autospec=True,
+            ):
+                loaded_p3 = trainers_setup.load_validated_phase3_bundle(
+                    [id_chart],
+                    config.SelectionRunConfig(
+                        use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
+                    ),
+                )
+                self.assertIsNotNone(loaded_p3)
+            with (
+                mock.patch.object(
+                    aleatoric_kd,
+                    "load_phase3_distill_bundle",
+                    return_value=aleatoric_kd.Phase3DistillBundle(
+                        charts={("fraxtil_cute/song", "hard"): id_entry},
+                        n_classes=constants.N_ARROW_CLASSES,
+                        top_k=2,
+                    ),
+                    autospec=True,
+                ),
+                self.assertRaises(PermissionError),
+            ):
+                trainers_setup.load_validated_phase3_bundle(
+                    [id_chart],
                     config.SelectionRunConfig(
                         use_aleatoric_kd=True, kd_teacher_logits_path=p3_path
                     ),

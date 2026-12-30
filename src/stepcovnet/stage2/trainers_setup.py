@@ -422,7 +422,7 @@ def load_validated_phase3_bundle(
             context="phase3_aleatoric_kd.source_manifests",
         )
     for song_key in sorted({sk for sk, _ in bundle.charts}):
-        ood_firewall.assert_inner_search_allowed(
+        ood_firewall.assert_inner_search_allowed_song_key(
             song_key,
             allow_outer_promotion_gate=False,
             context="phase3_aleatoric_kd.charts",
