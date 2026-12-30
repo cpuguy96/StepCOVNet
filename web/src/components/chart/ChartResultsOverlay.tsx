@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { DifficultyStepper } from "./DifficultyStepper";
 import { DifficultyStrip } from "./DifficultyStrip";
 import {
+  computeTimingBreakdown,
   DIFF_DOT_COLORS,
   DIFF_TONAL_TEXT,
+  formatMissDetail,
   formatPlainTimingSummary,
   type DifficultyChoice,
 } from "./chartConstants";
@@ -23,6 +25,8 @@ export interface ChartResultsOverlayProps {
   hideExport?: boolean;
   /** True on coarse/mobile viewports (<640px). */
   isMobile?: boolean;
+  /** Initial expanded state of the mobile Timing details accordion (defaults to false). */
+  initialTimingOpen?: boolean;
   exitLabel?: string;
   availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
@@ -79,6 +83,7 @@ export function ChartResultsOverlay({
   compactInline = false,
   hideExport = false,
   isMobile = false,
+  initialTimingOpen = false,
   exitLabel = "Back",
   availableDifficulties,
   nextTrackTitle,
@@ -93,7 +98,7 @@ export function ChartResultsOverlay({
   const [pickedDiff, setPickedDiff] = useState<DifficultyName | undefined>(
     difficulty,
   );
-  const [timingOpen, setTimingOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(initialTimingOpen);
 
   useEffect(() => {
     setPickedDiff(difficulty);
@@ -126,19 +131,13 @@ export function ChartResultsOverlay({
   const clampedAcc = Math.min(100, Math.max(0, rawAcc));
   const ringOffset = ringCircumference * (1 - clampedAcc / 100);
 
-  const tapTotal =
-    counts.marvelous +
-    counts.perfect +
-    counts.great +
-    counts.good +
-    counts.miss;
-  const hitsTotal = Math.max(0, tapTotal - counts.miss);
+  const breakdown = computeTimingBreakdown(resultsSummary);
+  const tapTotal = breakdown.judgedTotal;
   const holdTotal = resultsSummary.holdOkCount + resultsSummary.holdNgCount;
-  const earlyLateTotal = resultsSummary.earlyCount + resultsSummary.lateCount;
-  const earlyPct =
-    earlyLateTotal > 0
-      ? Math.round((resultsSummary.earlyCount / earlyLateTotal) * 100)
-      : 50;
+  const missTooltip = formatMissDetail(
+    breakdown.missedNotes,
+    breakdown.extraTaps,
+  );
 
   const timing = formatPlainTimingSummary(resultsSummary.meanOffsetMs);
   const charts = availableDifficulties ?? [];
@@ -149,11 +148,11 @@ export function ChartResultsOverlay({
 
   // Monotonic tokens.css judgment ramp with crisp neutral #F8FAFC counts
   const judgmentRows = [
-    { label: "Marvelous", count: counts.marvelous, dotColor: "bg-[#38BDF8]" },
-    { label: "Perfect", count: counts.perfect, dotColor: "bg-[#10B981]" },
-    { label: "Great", count: counts.great, dotColor: "bg-[#F59E0B]" },
-    { label: "Good", count: counts.good, dotColor: "bg-[#64748B]" },
-    { label: "Miss", count: counts.miss, dotColor: "bg-[#FF3B5C]" },
+    { label: "Marvelous", count: breakdown.counts.marvelous, dotColor: "bg-[#38BDF8]" },
+    { label: "Perfect", count: breakdown.counts.perfect, dotColor: "bg-[#10B981]" },
+    { label: "Great", count: breakdown.counts.great, dotColor: "bg-[#F59E0B]" },
+    { label: "Good", count: breakdown.counts.good, dotColor: "bg-[#64748B]" },
+    { label: "Miss", count: breakdown.counts.miss, dotColor: "bg-[#FF3B5C]" },
   ] as const;
 
   const handleLaunch = () => {
@@ -230,6 +229,46 @@ export function ChartResultsOverlay({
     </svg>
   );
 
+  const timingBreakdownBlock =
+    breakdown.timingTotal > 0 ? (
+      <>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs sc-mono tabular-nums">
+          <span className="text-[#7DD3FC] whitespace-nowrap">
+            Early {breakdown.earlyCount}
+          </span>
+          <span className="text-[#34D399] whitespace-nowrap">
+            On beat {breakdown.onBeatCount}
+          </span>
+          <span className="text-[#FBBF24] whitespace-nowrap">
+            Late {breakdown.lateCount}
+          </span>
+        </div>
+        <div
+          aria-hidden="true"
+          className="h-[3px] rounded-full overflow-hidden flex bg-white/[0.08]"
+        >
+          {breakdown.earlyCount > 0 && (
+            <div
+              className="h-full bg-[#38BDF8]"
+              style={{ width: `${breakdown.earlyPct}%` }}
+            />
+          )}
+          {breakdown.onBeatCount > 0 && (
+            <div
+              className="h-full bg-[#10B981]"
+              style={{ width: `${breakdown.onBeatPct}%` }}
+            />
+          )}
+          {breakdown.lateCount > 0 && (
+            <div
+              className="h-full bg-[#F59E0B]"
+              style={{ width: `${breakdown.latePct}%` }}
+            />
+          )}
+        </div>
+      </>
+    ) : null;
+
   const judgmentBlock = (
     <div className="space-y-3">
       {tapTotal > 0 && (
@@ -253,6 +292,7 @@ export function ChartResultsOverlay({
         {judgmentRows.map((row) => (
           <div
             key={row.label}
+            title={row.label === "Miss" ? missTooltip : undefined}
             className="flex items-center justify-between gap-2"
           >
             <span className="flex items-center gap-2 text-[#CBD5E1]">
@@ -264,6 +304,9 @@ export function ChartResultsOverlay({
             </span>
             <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC]">
               {row.count}
+              {row.label === "Miss" && missTooltip && (
+                <span className="sr-only"> ({missTooltip})</span>
+              )}
             </span>
           </div>
         ))}
@@ -287,8 +330,11 @@ export function ChartResultsOverlay({
             </span>
           ) : (
             <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC] whitespace-nowrap">
-              {hitsTotal}
-              <span className="text-[#94A3B8] font-normal">/{tapTotal}</span>
+              {breakdown.notesHit}
+              <span className="text-[#94A3B8] font-normal">
+                {" "}
+                / {breakdown.totalNotes}
+              </span>
             </span>
           )}
         </div>
@@ -458,15 +504,17 @@ export function ChartResultsOverlay({
 
           <div className="pt-3 border-t border-white/[0.08] space-y-3">
             {judgmentBlock}
-            {earlyLateTotal > 0 && (
-              <div className="flex items-center justify-between text-xs pt-2 border-t border-white/[0.06] gap-2">
-                <span className="text-[#94A3B8]">Timing</span>
-                <span
-                  className={`sc-mono tabular-nums font-medium ${TIMING_TONE_CLS[timing.tone]}`}
-                >
-                  {timing.label} ({resultsSummary.earlyCount} early ·{" "}
-                  {resultsSummary.lateCount} late)
-                </span>
+            {breakdown.timingTotal > 0 && (
+              <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="text-[#94A3B8]">Timing</span>
+                  <span
+                    className={`sc-mono tabular-nums font-medium ${TIMING_TONE_CLS[timing.tone]}`}
+                  >
+                    {timing.label}
+                  </span>
+                </div>
+                {timingBreakdownBlock}
               </div>
             )}
           </div>
@@ -672,12 +720,12 @@ export function ChartResultsOverlay({
                   <div className="text-xs text-[#94A3B8]">Accuracy</div>
                 </div>
                 <div className="pl-4 border-l border-white/[0.08]">
-                  <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
+                  <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
                     {resultsSummary.maxCombo}
-                    {resultsSummary.totalNotes > 0 && (
+                    {breakdown.totalNotes > 0 && (
                       <span className="text-xs font-normal text-[#94A3B8]">
                         {" "}
-                        / {resultsSummary.totalNotes}
+                        / {breakdown.totalNotes}
                       </span>
                     )}
                   </div>
@@ -750,31 +798,7 @@ export function ChartResultsOverlay({
                 <p className="text-sm leading-relaxed text-[#CBD5E1]">
                   {timing.description}
                 </p>
-                {earlyLateTotal > 0 && (
-                  <>
-                    <div className="flex justify-between text-xs sc-mono tabular-nums">
-                      <span className="text-[#7DD3FC]">
-                        Early hits: {resultsSummary.earlyCount}
-                      </span>
-                      <span className="text-[#FBBF24]">
-                        Late hits: {resultsSummary.lateCount}
-                      </span>
-                    </div>
-                    <div
-                      aria-hidden="true"
-                      className="h-[3px] rounded-full overflow-hidden flex bg-white/[0.08]"
-                    >
-                      <div
-                        className="h-full bg-[#38BDF8]"
-                        style={{ width: `${earlyPct}%` }}
-                      />
-                      <div
-                        className="h-full bg-[#F59E0B]"
-                        style={{ width: `${100 - earlyPct}%` }}
-                      />
-                    </div>
-                  </>
-                )}
+                {timingBreakdownBlock}
               </div>
             </div>
           </div>
@@ -874,12 +898,12 @@ export function ChartResultsOverlay({
               <div className="text-xs text-[#94A3B8]">Accuracy</div>
             </div>
             <div className="pl-4 border-l border-white/[0.08]">
-              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
+              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
                 {resultsSummary.maxCombo}
-                {resultsSummary.totalNotes > 0 && (
+                {breakdown.totalNotes > 0 && (
                   <span className="text-xs font-normal text-[#94A3B8]">
                     {" "}
-                    / {resultsSummary.totalNotes}
+                    / {breakdown.totalNotes}
                   </span>
                 )}
               </div>
@@ -925,31 +949,7 @@ export function ChartResultsOverlay({
                   <p className="text-sm leading-relaxed text-[#CBD5E1]">
                     {timing.description}
                   </p>
-                  {earlyLateTotal > 0 && (
-                    <>
-                      <div className="flex justify-between text-xs sc-mono tabular-nums">
-                        <span className="text-[#7DD3FC]">
-                          Early hits: {resultsSummary.earlyCount}
-                        </span>
-                        <span className="text-[#FBBF24]">
-                          Late hits: {resultsSummary.lateCount}
-                        </span>
-                      </div>
-                      <div
-                        aria-hidden="true"
-                        className="h-[3px] rounded-full overflow-hidden flex bg-white/[0.08]"
-                      >
-                        <div
-                          className="h-full bg-[#38BDF8]"
-                          style={{ width: `${earlyPct}%` }}
-                        />
-                        <div
-                          className="h-full bg-[#F59E0B]"
-                          style={{ width: `${100 - earlyPct}%` }}
-                        />
-                      </div>
-                    </>
-                  )}
+                  {timingBreakdownBlock}
                 </div>
               )}
             </div>

@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-05](2026-12-28/JRN-20261228-05.md) | 2026-12-28 20:23:59 | steering | Block fake PR #N and bare #<digits> GitHub auto-links in commit messages via commit-msg hook, PreToolUse guard, and swarm playbook scrub |
 | [JRN-20261228-04](2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 | [JRN-20261228-03](2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
 | [JRN-20261228-02](2026-12-28/JRN-20261228-02.md) | 2026-12-28 11:25:00 | ui-ux | Overhaul Microsoft Store public copy pipeline, add release copy hygiene guards, and ship fast in-place desktop updates |

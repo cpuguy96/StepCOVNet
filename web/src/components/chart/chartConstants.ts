@@ -550,6 +550,107 @@ export function formatPlainTimingSummary(
   };
 }
 
+export interface TimingBreakdown {
+  counts: {
+    marvelous: number;
+    perfect: number;
+    great: number;
+    good: number;
+    miss: number;
+  };
+  judgedTotal: number;
+  hitsTotal: number;
+  notesHit: number;
+  totalNotes: number;
+  missedNotes: number;
+  extraTaps: number;
+  earlyCount: number;
+  onBeatCount: number;
+  lateCount: number;
+  timingTotal: number;
+  earlyPct: number;
+  onBeatPct: number;
+  latePct: number;
+}
+
+function toNonNegativeInt(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
+/**
+ * Shared Results summary math across Desktop Inline, Desktop Full-Screen/Studio,
+ * Mobile Web, and Mobile App:
+ * - Anchors `Notes Hit` strictly to `summary.totalNotes` (matching `Max Combo`)
+ *   so unmatched extra taps counted in `counts.miss` never inflate the denominator.
+ * - Derives `onBeatCount = hitsTotal - earlyCount - lateCount` (Marvelous hits
+ *   excluded from early/late) so `Early + On beat + Late === hitsTotal` (100% of hits).
+ */
+export function computeTimingBreakdown(
+  summary: Pick<
+    GameResultsSummary,
+    "counts" | "earlyCount" | "lateCount" | "totalNotes"
+  >,
+): TimingBreakdown {
+  const marvelous = toNonNegativeInt(summary.counts.marvelous);
+  const perfect = toNonNegativeInt(summary.counts.perfect);
+  const great = toNonNegativeInt(summary.counts.great);
+  const good = toNonNegativeInt(summary.counts.good);
+  const miss = toNonNegativeInt(summary.counts.miss);
+  const hitsTotal = marvelous + perfect + great + good;
+  const judgedTotal = hitsTotal + miss;
+  const rawTotalNotes = toNonNegativeInt(summary.totalNotes);
+  const totalNotes = rawTotalNotes > 0 ? rawTotalNotes : judgedTotal;
+  const notesHit =
+    totalNotes > 0 ? Math.min(hitsTotal, totalNotes) : hitsTotal;
+  const missedNotes = Math.max(0, totalNotes - notesHit);
+  const extraTaps = Math.max(0, miss - missedNotes);
+
+  const earlyCount = Math.min(toNonNegativeInt(summary.earlyCount), hitsTotal);
+  const lateCount = Math.min(
+    toNonNegativeInt(summary.lateCount),
+    Math.max(0, hitsTotal - earlyCount),
+  );
+  const onBeatCount = hitsTotal - earlyCount - lateCount;
+  const timingTotal = hitsTotal;
+
+  const earlyPct = timingTotal > 0 ? (earlyCount / timingTotal) * 100 : 0;
+  const onBeatPct = timingTotal > 0 ? (onBeatCount / timingTotal) * 100 : 0;
+  const latePct = timingTotal > 0 ? (lateCount / timingTotal) * 100 : 0;
+
+  return {
+    counts: { marvelous, perfect, great, good, miss },
+    judgedTotal,
+    hitsTotal,
+    notesHit,
+    totalNotes,
+    missedNotes,
+    extraTaps,
+    earlyCount,
+    onBeatCount,
+    lateCount,
+    timingTotal,
+    earlyPct,
+    onBeatPct,
+    latePct,
+  };
+}
+
+/**
+ * Formats the subtle Miss breakdown detail when unmatched extra taps
+ * (wrong-lane, premature, or double-taps) added misses beyond missed notes.
+ */
+export function formatMissDetail(
+  missedNotes: number,
+  extraTaps: number,
+): string | undefined {
+  const extra = toNonNegativeInt(extraTaps);
+  if (extra <= 0) return undefined;
+  const missed = toNonNegativeInt(missedNotes);
+  const extraLabel = `${extra} extra ${extra === 1 ? "tap" : "taps"}`;
+  if (missed <= 0) return extraLabel;
+  return `${missed} missed ${missed === 1 ? "note" : "notes"} · ${extraLabel}`;
+}
+
 export interface DifficultyChoice {
   difficulty: DifficultyName;
   meter: number;

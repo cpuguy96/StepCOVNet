@@ -481,9 +481,125 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("text-[#FF6B84]");
     expect(html).toContain("48 ms early");
     expect(html).not.toContain("-48 ms");
+    expect(html).toContain("/ 25");
     expect(html).not.toMatch(/calibrat|apply/i);
     // Omitted onSelectDifficulty hides DifficultyStepper cleanly
     expect(html).not.toContain("Easier difficulty");
+
+    // Ghost-tap misses never inflate Notes Hit denominator beyond totalNotes,
+    // and expanded Timing details render all 3 buckets + 3-segment bar summing to hitsTotal
+    const ghostMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 165, perfect: 85, great: 38, good: 5, miss: 7 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 15,
+          lateCount: 113,
+          meanOffsetMs: 20,
+          fullCombo: false,
+          combo: 12,
+          maxCombo: 135,
+          judgedCount: 300,
+          totalNotes: 297,
+          accuracyPct: 90.6,
+          grade: "A",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(ghostMobileHtml).toMatch(/293<span[^>]*>\s*\/ 297<\/span>/);
+    expect(ghostMobileHtml).not.toContain("293/300");
+    expect(ghostMobileHtml).not.toContain("/ 300");
+    expect(ghostMobileHtml).toContain('title="4 missed notes · 3 extra taps"');
+    expect(ghostMobileHtml).toContain('<span class="sr-only"> (4 missed notes · 3 extra taps)</span>');
+    expect(ghostMobileHtml).not.toMatch(/<div[^>]*aria-label="Miss:/);
+    expect(ghostMobileHtml).toContain("Early 15");
+    expect(ghostMobileHtml).toContain("On beat 165");
+    expect(ghostMobileHtml).toContain("Late 113");
+    expect(ghostMobileHtml).toContain("bg-[#38BDF8]");
+    expect(ghostMobileHtml).toContain("bg-[#10B981]");
+    expect(ghostMobileHtml).toContain("bg-[#F59E0B]");
+
+    // All-Marvelous Mobile App run keeps 100% emerald On beat bar; zero-hit hides timing breakdown
+    const allMarvelousMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 297, perfect: 0, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: 0,
+          fullCombo: true,
+          combo: 297,
+          maxCombo: 297,
+          judgedCount: 297,
+          totalNotes: 297,
+          accuracyPct: 100,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: true,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(allMarvelousMobileHtml).toContain("On beat 297");
+    expect(allMarvelousMobileHtml).toContain('bg-[#10B981]" style="width:100%"');
+
+    const zeroHitMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 0, perfect: 0, great: 0, good: 0, miss: 50 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          fullCombo: false,
+          combo: 0,
+          maxCombo: 0,
+          judgedCount: 50,
+          totalNotes: 50,
+          accuracyPct: 0,
+          grade: "D",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(zeroHitMobileHtml).not.toContain("Early 0");
+    expect(zeroHitMobileHtml).not.toContain("On beat 0");
   });
 
   it("hides DifficultyStepper on single-chart songs and clamps non-finite accuracy on PlayResultsView", () => {

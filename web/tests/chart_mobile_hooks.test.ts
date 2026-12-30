@@ -5,7 +5,9 @@ import {
   applyAudioOffsetSec,
   clampAudioOffsetMs,
   computeSuggestedAudioOffsetMs,
+  computeTimingBreakdown,
   createFinishResultReporter,
+  formatMissDetail,
   formatPlainTimingSummary,
   isExportCancelledError,
   MAX_AUDIO_OFFSET_MS,
@@ -381,19 +383,141 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(compactHtml).not.toContain("Timing Balance");
     expect(compactHtml).not.toContain("Song Clear");
 
-    // Full-stage desktop 2-col results render Back, Export, Next song, and Space shortcut hint
+    // Full-stage desktop 2-col results render Back, Export, Next song, Space hint,
+    // consistent Notes Hit denominator (totalNotes even with ghost-tap misses), and 3-part Early / On beat / Late timing
+    const ghostTapSummary = makeSummary({
+      counts: { marvelous: 165, perfect: 85, great: 38, good: 5, miss: 7 },
+      holdOkCount: 0,
+      holdNgCount: 0,
+      earlyCount: 15,
+      lateCount: 113,
+      meanOffsetMs: 20,
+      maxCombo: 135,
+      totalNotes: 297,
+      judgedCount: 300,
+      accuracyPct: 90.6,
+      grade: "A",
+    });
+    const tb = computeTimingBreakdown(ghostTapSummary);
+    expect(tb.hitsTotal).toBe(293);
+    expect(tb.totalNotes).toBe(297);
+    expect(tb.missedNotes).toBe(4);
+    expect(tb.extraTaps).toBe(3);
+    expect(tb.earlyCount + tb.onBeatCount + tb.lateCount).toBe(293);
+    expect(tb.onBeatCount).toBe(165);
+    expect(tb.earlyPct + tb.onBeatPct + tb.latePct).toBeCloseTo(100, 6);
+
+    // All-Marvelous run keeps 100% On beat bar (early=0, late=0)
+    const am = computeTimingBreakdown(
+      makeSummary({
+        counts: { marvelous: 297, perfect: 0, great: 0, good: 0, miss: 0 },
+        earlyCount: 0,
+        lateCount: 0,
+        totalNotes: 297,
+      }),
+    );
+    expect(am.onBeatCount).toBe(297);
+    expect(am.onBeatPct).toBe(100);
+    expect(am.extraTaps).toBe(0);
+
+    // Zero-hit run produces 0% widths with no NaN
+    const zeroHits = computeTimingBreakdown(
+      makeSummary({
+        counts: { marvelous: 0, perfect: 0, great: 0, good: 0, miss: 50 },
+        earlyCount: 0,
+        lateCount: 0,
+        totalNotes: 50,
+      }),
+    );
+    expect(zeroHits.timingTotal).toBe(0);
+    expect(zeroHits.earlyPct).toBe(0);
+    expect(zeroHits.onBeatPct).toBe(0);
+    expect(zeroHits.latePct).toBe(0);
+
+    // Edge cases: all-zero, synthetic totalNotes=0 fallback, hits > totalNotes clamp,
+    // early+late > hits conservation, and NaN/Infinity/negative field sanitization
+    const allZero = computeTimingBreakdown(
+      makeSummary({
+        counts: { marvelous: 0, perfect: 0, great: 0, good: 0, miss: 0 },
+        earlyCount: 0,
+        lateCount: 0,
+        totalNotes: 0,
+      }),
+    );
+    expect(allZero.totalNotes).toBe(0);
+    expect(allZero.notesHit).toBe(0);
+    expect(allZero.timingTotal).toBe(0);
+
+    const syntheticZeroTotal = computeTimingBreakdown(
+      makeSummary({
+        counts: { marvelous: 6, perfect: 3, great: 1, good: 0, miss: 2 },
+        earlyCount: 2,
+        lateCount: 2,
+        totalNotes: 0,
+      }),
+    );
+    expect(syntheticZeroTotal.totalNotes).toBe(12);
+    expect(syntheticZeroTotal.notesHit).toBe(10);
+    expect(syntheticZeroTotal.onBeatCount).toBe(6);
+
+    const clampedHits = computeTimingBreakdown(
+      makeSummary({
+        counts: { marvelous: 20, perfect: 10, great: 0, good: 0, miss: 0 },
+        earlyCount: 5,
+        lateCount: 5,
+        totalNotes: 25,
+      }),
+    );
+    expect(clampedHits.notesHit).toBe(25);
+    expect(clampedHits.missedNotes).toBe(0);
+
+    const malformed = computeTimingBreakdown(
+      makeSummary({
+        counts: {
+          marvelous: Number.NaN,
+          perfect: 10,
+          great: -5,
+          good: 0,
+          miss: Number.POSITIVE_INFINITY,
+        },
+        earlyCount: 8,
+        lateCount: 9,
+        totalNotes: Number.POSITIVE_INFINITY,
+      }),
+    );
+    expect(malformed.hitsTotal).toBe(10);
+    expect(malformed.judgedTotal).toBe(10);
+    expect(malformed.notesHit).toBe(10);
+    expect(malformed.totalNotes).toBe(10);
+    expect(malformed.missedNotes).toBe(0);
+    expect(malformed.extraTaps).toBe(0);
+    expect(malformed.earlyCount).toBe(8);
+    expect(malformed.lateCount).toBe(2);
+    expect(malformed.onBeatCount).toBe(0);
+    expect(malformed.timingTotal).toBe(10);
+    expect(malformed.earlyPct + malformed.onBeatPct + malformed.latePct).toBeCloseTo(100, 6);
+
+    // formatMissDetail handles 0/malformed extra taps, singular/plural, and 0 missed notes cleanly
+    expect(formatMissDetail(4, 0)).toBeUndefined();
+    expect(formatMissDetail(4, Number.NaN)).toBeUndefined();
+    expect(formatMissDetail(Number.NaN, 2)).toBe("2 extra taps");
+    expect(formatMissDetail(1, 1)).toBe("1 missed note · 1 extra tap");
+    expect(formatMissDetail(4, 3)).toBe("4 missed notes · 3 extra taps");
+    expect(formatMissDetail(0, 3)).toBe("3 extra taps");
+    expect(formatMissDetail(0, 1)).toBe("1 extra tap");
+
     const fullDesktopHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
-        title: "Fight for Better Future",
+        title: "Cyberpunk Moonlight",
         difficulty: "Challenge",
-        meter: 9,
-        resultsSummary: makeSummary({ accuracyPct: 73.1, grade: "C" }),
+        meter: 10,
+        resultsSummary: ghostTapSummary,
         downloading: false,
         fullStage: true,
         isMobile: false,
         exitLabel: "Back",
         availableDifficulties: charts,
-        nextTrackTitle: "Cyberpunk Moonlight",
+        nextTrackTitle: "Fight for Better Future",
         onExit: () => {},
         onExitFullHeight: () => {},
         onPlayAgain: () => {},
@@ -410,6 +534,164 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullDesktopHtml).toContain(">Space<");
     expect(fullDesktopHtml).not.toContain("Export Chart");
     expect(fullDesktopHtml).not.toMatch(/text-\[(?:10|11)px\]/);
+    // Notes Hit shares totalNotes (297) with Max Combo, never inflated to 300 by extra taps
+    expect(fullDesktopHtml).toMatch(/293<span[^>]*>\s*\/ 297<\/span>/);
+    expect(fullDesktopHtml).not.toContain("/300");
+    expect(fullDesktopHtml).not.toContain("/ 300");
+    expect(fullDesktopHtml).toContain('title="4 missed notes · 3 extra taps"');
+    expect(fullDesktopHtml).toContain('<span class="sr-only"> (4 missed notes · 3 extra taps)</span>');
+    expect(fullDesktopHtml).not.toMatch(/<div[^>]*aria-label="Miss:/);
+    // 3-part timing breakdown sums to 100% of hits (15 + 165 + 113 = 293)
+    expect(fullDesktopHtml).toContain("Early 15");
+    expect(fullDesktopHtml).toContain("On beat 165");
+    expect(fullDesktopHtml).toContain("Late 113");
+    expect(fullDesktopHtml).toContain("bg-[#38BDF8]");
+    expect(fullDesktopHtml).toContain("bg-[#10B981]");
+    expect(fullDesktopHtml).toContain("bg-[#F59E0B]");
+    expect(fullDesktopHtml).not.toContain("Early hits:");
+    expect(fullDesktopHtml).not.toContain("Late hits:");
+
+    // All-Marvelous desktop render keeps 100% emerald On beat bar; zero-hit hides timing bar
+    const allMarvelousHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        resultsSummary: makeSummary({
+          counts: { marvelous: 297, perfect: 0, great: 0, good: 0, miss: 0 },
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: 0,
+          fullCombo: true,
+          maxCombo: 297,
+          totalNotes: 297,
+          accuracyPct: 100,
+          grade: "S",
+        }),
+        downloading: false,
+        fullStage: true,
+        isMobile: false,
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(allMarvelousHtml).toContain("On beat 297");
+    expect(allMarvelousHtml).toContain('bg-[#10B981]" style="width:100%"');
+
+    const zeroHitHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        resultsSummary: makeSummary({
+          counts: { marvelous: 0, perfect: 0, great: 0, good: 0, miss: 50 },
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          maxCombo: 0,
+          totalNotes: 50,
+          accuracyPct: 0,
+          grade: "D",
+        }),
+        downloading: false,
+        fullStage: true,
+        isMobile: false,
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(zeroHitHtml).not.toContain("Early 0");
+    expect(zeroHitHtml).not.toContain("On beat 0");
+
+    // Malformed summary never leaks Infinity/NaN or negative CSS bar widths
+    const malformedHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        resultsSummary: makeSummary({
+          counts: {
+            marvelous: Number.NaN,
+            perfect: 10,
+            great: -5,
+            good: 0,
+            miss: Number.POSITIVE_INFINITY,
+          },
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: Number.NaN,
+          lateCount: Number.POSITIVE_INFINITY,
+          meanOffsetMs: null,
+          maxCombo: 4,
+          totalNotes: Number.POSITIVE_INFINITY,
+          accuracyPct: Number.NaN,
+          grade: "D",
+        }),
+        downloading: false,
+        fullStage: true,
+        isMobile: false,
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(malformedHtml).not.toContain("Infinity");
+    expect(malformedHtml).not.toContain("NaN");
+    expect(malformedHtml).not.toMatch(/width:-/);
+
+    // Desktop Inline (compactInline) also shows 3-part Early / On beat / Late summing to hitsTotal
+    const inlineGhostHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        resultsSummary: ghostTapSummary,
+        downloading: false,
+        compactInline: true,
+        hideExport: true,
+        availableDifficulties: charts,
+        onExit: () => {},
+        onEnterFullScreen: () => {},
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(inlineGhostHtml).toContain("Early 15");
+    expect(inlineGhostHtml).toContain("On beat 165");
+    expect(inlineGhostHtml).toContain("Late 113");
+    expect(inlineGhostHtml).toMatch(/293<span[^>]*>\s*\/ 297<\/span>/);
+    expect(inlineGhostHtml).not.toContain("/300");
+
+    // Mobile Web expanded Timing details render 3-part Early / On beat / Late + 3-segment bar
+    const mobileExpandedHtml = renderToStaticMarkup(
+      createElement(ChartResultsOverlay, {
+        title: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        resultsSummary: ghostTapSummary,
+        downloading: false,
+        fullStage: true,
+        isMobile: true,
+        initialTimingOpen: true,
+        availableDifficulties: charts,
+        onExit: () => {},
+        onPlayAgain: () => {},
+        onDownloadZip: () => {},
+        onSelectNextDifficulty: () => {},
+      }),
+    );
+    expect(mobileExpandedHtml).toMatch(/293<span[^>]*>\s*\/ 297<\/span>/);
+    expect(mobileExpandedHtml).toContain("4 missed notes · 3 extra taps");
+    expect(mobileExpandedHtml).toContain("Early 15");
+    expect(mobileExpandedHtml).toContain("On beat 165");
+    expect(mobileExpandedHtml).toContain("Late 113");
+    expect(mobileExpandedHtml).toContain("bg-[#38BDF8]");
+    expect(mobileExpandedHtml).toContain("bg-[#10B981]");
+    expect(mobileExpandedHtml).toContain("bg-[#F59E0B]");
 
     // Full-stage mobile frameless results use silent DifficultyStepper + safe areas
     const fullMobileHtml = renderToStaticMarkup(

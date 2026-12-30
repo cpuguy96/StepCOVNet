@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
+  computeTimingBreakdown,
   DIFF_TONAL_TEXT,
+  formatMissDetail,
   formatPlainTimingSummary,
   formatSignedOffsetMs,
   type DifficultyChoice,
@@ -19,6 +21,8 @@ export interface PlayResultsViewProps {
   autoplay: boolean;
   isNewBest: boolean;
   exporting?: boolean;
+  /** Initial expanded state of the Timing details accordion (defaults to false). */
+  initialTimingOpen?: boolean;
   availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   onPlayAgain: () => void;
   onSelectDifficulty?: (difficulty: DifficultyName) => void;
@@ -63,6 +67,7 @@ export function PlayResultsView({
   autoplay,
   isNewBest,
   exporting = false,
+  initialTimingOpen = false,
   availableDifficulties,
   onPlayAgain,
   onSelectDifficulty,
@@ -70,7 +75,7 @@ export function PlayResultsView({
   onExitLibrary,
 }: PlayResultsViewProps) {
   const [pickedDiff, setPickedDiff] = useState<DifficultyName>(difficulty);
-  const [timingOpen, setTimingOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(initialTimingOpen);
 
   useEffect(() => {
     setPickedDiff(difficulty);
@@ -84,30 +89,23 @@ export function PlayResultsView({
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset = ringCircumference * (1 - clampedAcc / 100);
 
-  const totalJudged = Math.max(
-    1,
-    counts.marvelous + counts.perfect + counts.great + counts.good + counts.miss,
-  );
+  const breakdown = computeTimingBreakdown(summary);
+  const rawTotalJudged = breakdown.judgedTotal;
+  const totalJudged = Math.max(1, rawTotalJudged);
   const segments = [
-    { key: "marvelous" as const, label: "Marvelous", count: counts.marvelous, color: JUDGMENT_META.marvelous.color },
-    { key: "perfect" as const, label: "Perfect", count: counts.perfect, color: JUDGMENT_META.perfect.color },
-    { key: "great" as const, label: "Great", count: counts.great, color: JUDGMENT_META.great.color },
-    { key: "good" as const, label: "Good", count: counts.good, color: JUDGMENT_META.good.color },
-    { key: "miss" as const, label: "Miss", count: counts.miss, color: JUDGMENT_META.miss.color },
+    { key: "marvelous" as const, label: "Marvelous", count: breakdown.counts.marvelous, color: JUDGMENT_META.marvelous.color },
+    { key: "perfect" as const, label: "Perfect", count: breakdown.counts.perfect, color: JUDGMENT_META.perfect.color },
+    { key: "great" as const, label: "Great", count: breakdown.counts.great, color: JUDGMENT_META.great.color },
+    { key: "good" as const, label: "Good", count: breakdown.counts.good, color: JUDGMENT_META.good.color },
+    { key: "miss" as const, label: "Miss", count: breakdown.counts.miss, color: JUDGMENT_META.miss.color },
   ];
 
   const totalHolds = summary.holdOkCount + summary.holdNgCount;
-  const hitNotes =
-    counts.marvelous + counts.perfect + counts.great + counts.good;
-  const totalNotesCount =
-    summary.totalNotes > 0 ? summary.totalNotes : totalJudged;
-
+  const missDetail = formatMissDetail(
+    breakdown.missedNotes,
+    breakdown.extraTaps,
+  );
   const timingSummary = formatPlainTimingSummary(summary.meanOffsetMs);
-  const totalOffCenter = summary.earlyCount + summary.lateCount;
-  const earlyPct =
-    totalOffCenter > 0
-      ? Math.round((summary.earlyCount / totalOffCenter) * 100)
-      : 50;
 
   const canSwitchDiff = Boolean(
     availableDifficulties &&
@@ -241,11 +239,11 @@ export function PlayResultsView({
               <div className="text-[12px] font-medium text-[#94A3B8]">
                 Max Combo
               </div>
-              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none">
+              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none whitespace-nowrap">
                 {summary.maxCombo}
-                {summary.totalNotes > 0 && (
+                {breakdown.totalNotes > 0 && (
                   <span className="text-[13px] font-medium text-[#94A3B8] ml-1">
-                    / {summary.totalNotes}
+                    / {breakdown.totalNotes}
                   </span>
                 )}
               </div>
@@ -254,25 +252,31 @@ export function PlayResultsView({
 
           {/* Monotonic judgment bar + flat 2-col breakdown */}
           <section aria-label="Judgment breakdown" className="space-y-3">
-            <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden flex">
-              {segments.map((seg) => {
-                if (seg.count <= 0) return null;
-                return (
-                  <div
-                    key={seg.key}
-                    style={{
-                      width: `${(seg.count / totalJudged) * 100}%`,
-                      backgroundColor: seg.color,
-                    }}
-                  />
-                );
-              })}
-            </div>
+            {rawTotalJudged > 0 && (
+              <div
+                aria-hidden="true"
+                className="h-2 rounded-full bg-white/[0.06] overflow-hidden flex gap-[1px]"
+              >
+                {segments.map((seg) => {
+                  if (seg.count <= 0) return null;
+                  return (
+                    <div
+                      key={seg.key}
+                      style={{
+                        width: `${(seg.count / totalJudged) * 100}%`,
+                        backgroundColor: seg.color,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-x-5 gap-y-2">
               {segments.map((seg) => (
                 <div
                   key={seg.key}
+                  title={seg.key === "miss" ? missDetail : undefined}
                   className="flex items-center justify-between gap-2 text-[14px]"
                 >
                   <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
@@ -285,6 +289,9 @@ export function PlayResultsView({
                   </span>
                   <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                     {seg.count}
+                    {seg.key === "miss" && missDetail && (
+                      <span className="sr-only"> ({missDetail})</span>
+                    )}
                   </span>
                 </div>
               ))}
@@ -298,7 +305,7 @@ export function PlayResultsView({
                   <span>{totalHolds > 0 ? "Holds" : "Notes Hit"}</span>
                 </span>
                 {totalHolds > 0 ? (
-                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
                     {summary.holdOkCount} OK
                     {summary.holdNgCount > 0 && (
                       <span className="text-[#FF6B84] ml-1.5">
@@ -307,8 +314,12 @@ export function PlayResultsView({
                     )}
                   </span>
                 ) : (
-                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
-                    {hitNotes}/{totalNotesCount}
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
+                    {breakdown.notesHit}
+                    <span className="text-[#94A3B8] font-normal">
+                      {" "}
+                      / {breakdown.totalNotes}
+                    </span>
                   </span>
                 )}
               </div>
@@ -360,23 +371,48 @@ export function PlayResultsView({
                   <p className="text-[14px] text-[#CBD5E1]">
                     {timingSummary.description}
                   </p>
-                  <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
-                    <span>Early {summary.earlyCount}</span>
-                    <span>Audio Sync {formatSignedOffsetMs(audioOffsetMs)}</span>
-                    <span>Late {summary.lateCount}</span>
-                  </div>
-                  {totalOffCenter > 0 && (
-                    <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden flex">
+                  {breakdown.timingTotal > 0 && (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[12px] sc-mono tabular-nums">
+                        <span className="text-[#7DD3FC] whitespace-nowrap">
+                          Early {breakdown.earlyCount}
+                        </span>
+                        <span className="text-[#34D399] whitespace-nowrap">
+                          On beat {breakdown.onBeatCount}
+                        </span>
+                        <span className="text-[#FBBF24] whitespace-nowrap">
+                          Late {breakdown.lateCount}
+                        </span>
+                      </div>
                       <div
-                        className="h-full bg-[#38BDF8]"
-                        style={{ width: `${earlyPct}%` }}
-                      />
-                      <div
-                        className="h-full bg-[#F59E0B]"
-                        style={{ width: `${100 - earlyPct}%` }}
-                      />
-                    </div>
+                        aria-hidden="true"
+                        className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden flex"
+                      >
+                        {breakdown.earlyCount > 0 && (
+                          <div
+                            className="h-full bg-[#38BDF8]"
+                            style={{ width: `${breakdown.earlyPct}%` }}
+                          />
+                        )}
+                        {breakdown.onBeatCount > 0 && (
+                          <div
+                            className="h-full bg-[#10B981]"
+                            style={{ width: `${breakdown.onBeatPct}%` }}
+                          />
+                        )}
+                        {breakdown.lateCount > 0 && (
+                          <div
+                            className="h-full bg-[#F59E0B]"
+                            style={{ width: `${breakdown.latePct}%` }}
+                          />
+                        )}
+                      </div>
+                    </>
                   )}
+                  <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+                    <span>Audio Sync</span>
+                    <span>{formatSignedOffsetMs(audioOffsetMs)}</span>
+                  </div>
                 </div>
               )}
             </section>
