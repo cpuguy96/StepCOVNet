@@ -711,6 +711,50 @@ class SelectionDatasetsLoaderTest(unittest.TestCase):
                 )
             np.testing.assert_allclose(aud3, 7.0)
 
+            # Slow-mmap path skips mmap_mode="r" and preserves fp16/widens via fp16_ops.
+            song_ogg = root / "pack" / "song_train" / "song_train.ogg"
+            f16_file = song_ogg.with_suffix(".mert.npy")
+            f16_data = np.full((10, 4), 2.5, dtype=np.float16)
+            np.save(f16_file, f16_data)
+            load_calls: list[object] = []
+            real_np_load = loader.np.load
+
+            def _spy_load(path, *args, **kwargs):
+                load_calls.append(kwargs.get("mmap_mode"))
+                return real_np_load(path, *args, **kwargs)
+
+            with (
+                mock.patch.object(loader.os, "name", "posix"),
+                mock.patch.object(
+                    loader.fp16_ops,
+                    "is_slow_mmap_path",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    loader.np, "load", side_effect=_spy_load, autospec=True
+                ),
+            ):
+                loaded_f16 = loader._load_mert_array(
+                    song_ogg,
+                    features_dir="",
+                    data_root=root,
+                    suffix=".mert.npy",
+                    cache_dtype=np.float16,
+                )
+                loaded_f32 = loader._load_mert_array(
+                    song_ogg,
+                    features_dir="",
+                    data_root=root,
+                    suffix=".mert.npy",
+                    cache_dtype=np.float32,
+                )
+            self.assertEqual(load_calls, [None, None])
+            self.assertEqual(loaded_f16.dtype, np.float16)
+            self.assertEqual(loaded_f32.dtype, np.float32)
+            self.assertNotIsInstance(loaded_f16, np.memmap)
+            np.testing.assert_array_equal(loaded_f32, f16_data.astype(np.float32))
+
 
 if __name__ == "__main__":
     unittest.main()

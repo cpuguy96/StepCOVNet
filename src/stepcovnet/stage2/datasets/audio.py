@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.ssl import cache as ssl_cache
+from stepcovnet.ssl import fp16_ops
 from stepcovnet.stage2 import constants
 
 _SongAudioCache = ssl_cache.BoundedArrayLruCache
@@ -136,9 +137,7 @@ def gather_ddcl_mert_pooled_windows(
     if wins.shape[0] == 0:
         return np.zeros((0, 2, *wins.shape[2:]), dtype=out_dtype)
     mid = int(wins.shape[1]) // 2
-    pre = wins[:, : mid + 1, ...].mean(axis=1, dtype=np.float32)
-    post = wins[:, mid:, ...].mean(axis=1, dtype=np.float32)
-    return np.stack([pre, post], axis=1).astype(out_dtype, copy=False)
+    return fp16_ops.fast_fp16_pre_post_mean(wins, mid, out_dtype=out_dtype)
 
 
 def ddcl_mert_pooled_from_means(

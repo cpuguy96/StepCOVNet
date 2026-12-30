@@ -109,6 +109,15 @@ class SelectionDatasetsAudioTest(unittest.TestCase):
         np.testing.assert_allclose(pooled[:, 0], wins[:, :3].mean(axis=1), atol=1e-6)
         np.testing.assert_allclose(pooled[:, 1], wins[:, 2:].mean(axis=1), atol=1e-6)
 
+        song_f16 = song.astype(np.float16)
+        pooled_f16 = audio.gather_ddcl_mert_pooled_windows(
+            song_f16, times, radius=2, hop_sec=0.01
+        )
+        self.assertEqual(pooled_f16.dtype, np.float16)
+        np.testing.assert_allclose(
+            pooled_f16.astype(np.float32), pooled.astype(np.float16), atol=1e-3
+        )
+
     def test_corrupt_step_audio_modes_edge_cases_and_validation(self) -> None:
         x = np.arange(12, dtype=np.float16).reshape(4, 3)
         self.assertIs(audio.corrupt_step_audio(x, constants.GROUNDING_NONE), x)

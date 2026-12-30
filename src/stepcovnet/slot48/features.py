@@ -17,6 +17,7 @@ import numpy as np
 
 from stepcovnet.core import multiscale_logmel
 from stepcovnet.slot48 import constants
+from stepcovnet.ssl import fp16_ops
 
 SSL_STRIDE_ENV_VAR = "STEPCOVNET_SSL_STRIDE"
 
@@ -409,29 +410,14 @@ def validate_mert_features(
 
 
 def is_windows_drvfs_path(path: str | pathlib.Path) -> bool:
-    """Return True on POSIX/WSL when ``path`` sits on a Windows DrvFs/9P mount.
+    """Return True on POSIX/WSL when ``path`` sits on a slow 9P/DrvFs/network mount.
 
-    Windows DrvFs mounts under ``/mnt/<drive>/`` exhibit ~10x higher latency on
-    random ``mmap_mode="r"`` page faults than sequential ``np.load``.
+    Windows DrvFs/9P mounts exhibit ~8x higher latency on random
+    ``mmap_mode="r"`` page faults than sequential ``np.load``.
     """
     if os.name != "posix":
         return False
-    raw = str(path)
-    candidates = [raw]
-    with_resolved = str(pathlib.Path(raw).resolve(strict=False))
-    if with_resolved != raw:
-        candidates.append(with_resolved)
-    for cand in candidates:
-        parts = pathlib.PurePosixPath(cand).parts
-        if (
-            len(parts) >= 3
-            and parts[0] == "/"
-            and parts[1] == "mnt"
-            and len(parts[2]) == 1
-            and parts[2].isalpha()
-        ):
-            return True
-    return False
+    return fp16_ops.is_slow_mmap_path(path)
 
 
 def load_mert_features(
@@ -784,9 +770,10 @@ def fuse_beat_ssl_tensors(
                 int(prim.shape[2]) * int(prim.shape[3]),
             )
         elif prim.ndim == 4:
-            prim = prim.mean(axis=2, dtype=np.float32)
+            prim = fp16_ops.fast_fp16_mean_f32(prim, axis=2)
         rest = [
-            arr.mean(axis=2, dtype=np.float32) if arr.ndim == 4 else arr for arr in rest
+            fp16_ops.fast_fp16_mean_f32(arr, axis=2) if arr.ndim == 4 else arr
+            for arr in rest
         ]
     aligned = [prim, *rest]
     out_dtype = np.dtype(primary.dtype if dtype is None else dtype)
@@ -874,7 +861,7 @@ def beats_to_multi_ssl_tensor(
                 arr.reshape(int(arr.shape[0]), int(arr.shape[1]) * int(arr.shape[2]))
             )
         elif arr.ndim == 3:
-            prepared.append(arr.mean(axis=1, dtype=np.float32))
+            prepared.append(fp16_ops.fast_fp16_mean_f32(arr, axis=1))
         else:
             prepared.append(arr)
 

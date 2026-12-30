@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from stepcovnet.ssl import fp16_ops
 from stepcovnet.stage2 import constants, motif_local_sim
 
 MERT_ACCENT_DIM = constants.MERT_ACCENT_DIM
@@ -107,18 +108,11 @@ def compute_song_frame_norms(
             for start in range(0, int(u_idx.size), step):
                 end = min(int(u_idx.size), start + step)
                 sel = u_idx[start:end]
-                chunk = np.asarray(song_audio[sel], dtype=np.float32).reshape(
-                    end - start, -1
+                norms[sel] = fp16_ops.fast_fp16_frame_norms(
+                    song_audio[sel], chunk_frames=end - start
                 )
-                norms[sel] = np.linalg.norm(chunk, axis=-1)
             return norms
-    for start in range(0, n_frames, step):
-        end = min(n_frames, start + step)
-        chunk = np.asarray(song_audio[start:end], dtype=np.float32).reshape(
-            end - start, -1
-        )
-        norms[start:end] = np.linalg.norm(chunk, axis=-1)
-    return norms
+    return fp16_ops.fast_fp16_frame_norms(song_audio, chunk_frames=step)
 
 
 def compute_mert_accent_with_means(
@@ -213,10 +207,7 @@ def compute_mert_accent_with_means(
         norm_contrast_2s = norm_mid - pre2s_norms.mean(axis=1)
     else:
         u_pre2s, inv_pre2s = np.unique(pre2s_grid, return_inverse=True)
-        u_pre2s_flat = np.asarray(song_audio[u_pre2s], dtype=np.float32).reshape(
-            int(u_pre2s.shape[0]), -1
-        )
-        u_pre2s_norms = np.linalg.norm(u_pre2s_flat, axis=-1)
+        u_pre2s_norms = fp16_ops.fast_fp16_frame_norms(song_audio[u_pre2s])
         norm_contrast_2s = norm_mid - u_pre2s_norms[inv_pre2s].reshape(
             n_steps, len(pre2s_off)
         ).mean(axis=1)

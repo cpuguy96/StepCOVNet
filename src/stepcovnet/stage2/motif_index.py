@@ -6,6 +6,7 @@ import dataclasses
 
 import numpy as np
 
+from stepcovnet.ssl import fp16_ops
 from stepcovnet.stage2 import constants, motif_audio
 
 DEFAULT_MOTIF_MIN_LAG_BEATS = 4.0
@@ -112,6 +113,8 @@ def compute_song_motif_embeddings(
         feat_dim = int(np.prod(song_audio.shape[1:])) if song_audio.ndim > 1 else 1
         return np.zeros((0, feat_dim), dtype=np.float32)
     pad_half = 5
+    if song_audio.dtype == np.float16:
+        return fp16_ops.fast_fp16_boxcar_unit_embs(song_audio, pad_half=pad_half)
     win_len = 2 * pad_half + 1
     f32 = np.asarray(song_audio, dtype=np.float32)
     padded = np.empty((n_frames + 2 * pad_half, *f32.shape[1:]), dtype=np.float32)

@@ -17,6 +17,7 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.slot48 import placement_common as pc
 from stepcovnet.slot48 import slots as ddcl_slots
 from stepcovnet.ssl import features as ssl_features
+from stepcovnet.ssl import fp16_ops
 from stepcovnet.stage2 import config, constants, hold_state
 from stepcovnet.stage2.datasets import audio, chart
 
@@ -228,14 +229,16 @@ def _load_mert_array(
                 npy_path = str(cand)
         except ValueError:
             pass
-    if os.name == "posix":
+    if os.name == "posix" and not fp16_ops.is_slow_mmap_path(npy_path):
         mmap_arr = np.load(npy_path, mmap_mode="r")
         if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
             return mmap_arr
         del mmap_arr
-    arr = np.asarray(np.load(npy_path), dtype=np.float32)
+    arr = np.load(npy_path)
     if arr.ndim == 3:
-        arr = arr.mean(axis=1)
+        arr = fp16_ops.fast_fp16_mean_f32(arr, axis=1)
+    elif arr.dtype == np.float16 and cache_dtype == np.float32:
+        arr = fp16_ops.fast_fp16_to_f32(arr)
     return arr.astype(cache_dtype, copy=False)
 
 

@@ -111,6 +111,16 @@ class SelectionMotifAudioTest(unittest.TestCase):
             song, indices=np.array([0, 5], dtype=np.int64)
         )
         np.testing.assert_allclose(sparse_norms[[0, 5]], 2.0, atol=1e-6)
+        song_f16 = song.astype(np.float16)
+        np.testing.assert_allclose(
+            motif_audio.compute_song_frame_norms(song_f16, chunk_frames=8),
+            2.0,
+            atol=1e-5,
+        )
+        sparse_f16 = motif_audio.compute_song_frame_norms(
+            song_f16, indices=np.array([0, 5], dtype=np.int64)
+        )
+        np.testing.assert_allclose(sparse_f16[[0, 5]], 2.0, atol=1e-5)
 
         # n_steps == 1 and n_steps == 2 skip out[:-1, 3] / out[:-2, 4] slices.
         s2n_1 = motif_audio.compute_sustain_to_next_features(

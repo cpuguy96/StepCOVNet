@@ -22,6 +22,7 @@ from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.slot48 import structure as ddcl_structure
 from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.ssl import features as ssl_features
+from stepcovnet.ssl import fp16_ops
 from stepcovnet.stage1.inference import loaders, member_cache
 
 song_phase1_cache_scope = core_audio_cache.song_phase1_cache_scope
@@ -1284,7 +1285,7 @@ def prepare_beat_ssl_for_onset_model(
         if cached is not None:
             return cached
         if will_reduce:
-            prepped = raw.mean(axis=1, dtype=np.float32)
+            prepped = fp16_ops.fast_fp16_mean_f32(raw, axis=1)
             if eff_out_dtype == np.float16:
                 prepped = prepped.astype(np.float16)
         elif narrow_to_fp16:

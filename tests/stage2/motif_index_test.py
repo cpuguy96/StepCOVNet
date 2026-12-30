@@ -139,6 +139,22 @@ class SelectionMotifIndexTest(unittest.TestCase):
         )
         self.assertEqual(fb_skip.match_idx.shape, (len(beats),))
 
+    def test_compute_song_motif_embeddings_fp16_matches_fp32(self) -> None:
+        rng = np.random.default_rng(5)
+        song_f16 = rng.standard_normal((32, 8)).astype(np.float16)
+        embs_f16 = motif_index.compute_song_motif_embeddings(song_f16)
+        embs_f32 = motif_index.compute_song_motif_embeddings(
+            song_f16.astype(np.float32)
+        )
+        np.testing.assert_allclose(embs_f16, embs_f32, atol=1e-5)
+
+        song_3d_f16 = rng.standard_normal((16, 3, 6)).astype(np.float16)
+        embs_3d_f16 = motif_index.compute_song_motif_embeddings(song_3d_f16)
+        embs_3d_f32 = motif_index.compute_song_motif_embeddings(
+            song_3d_f16.astype(np.float32)
+        )
+        np.testing.assert_allclose(embs_3d_f16, embs_3d_f32, atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
