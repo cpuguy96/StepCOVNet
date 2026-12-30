@@ -13,6 +13,53 @@ from stepcovnet.stage2 import config, constants, datasets
 from stepcovnet.stage2.evaluation import eval_common
 
 
+def _as_contig_tensor(arr: np.ndarray, device: torch.device) -> torch.Tensor:
+    if arr.flags.c_contiguous and arr.flags.writeable:
+        return torch.from_numpy(arr).to(device)
+    return torch.from_numpy(np.array(arr, copy=True, order="C")).to(device)
+
+
+def _launch_itgpt_window_batch(
+    model: nn.Module,
+    prev_chunk: np.ndarray,
+    aux_chunk: np.ndarray,
+    aud_chunk: np.ndarray | None,
+    valid_chunk: np.ndarray | None,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    cf_chunk: np.ndarray | None = None,
+    ct_chunk: np.ndarray | None = None,
+    cv_chunk: np.ndarray | None = None,
+) -> torch.Tensor:
+    prev_t = _as_contig_tensor(prev_chunk, device)
+    aux_t = _as_contig_tensor(aux_chunk, device)
+    valid_t = (
+        _as_contig_tensor(valid_chunk, device) if valid_chunk is not None else None
+    )
+    aud_t = (
+        eval_common.to_audio_tensor(aud_chunk, device, amp_dtype)
+        if aud_chunk is not None
+        else None
+    )
+    cand_kw: dict[str, torch.Tensor] = {}
+    if cf_chunk is not None and ct_chunk is not None and cv_chunk is not None:
+        cand_kw["motif_cand_feats"] = _as_contig_tensor(cf_chunk, device)
+        cand_kw["motif_cand_targets"] = _as_contig_tensor(ct_chunk, device)
+        cand_kw["motif_cand_valid"] = _as_contig_tensor(cv_chunk, device)
+    with runtime.autocast_context(device, amp_dtype):
+        out = model(
+            prev_t,
+            aux_t,
+            step_audio=aud_t,
+            valid_mask=valid_t,
+            audio_valid_mask=valid_t,
+            return_future=False,
+            **cand_kw,
+        )
+    return out["logits"]
+
+
 def run_itgpt_windows_batched(
     model: nn.Module,
     prev_wins: np.ndarray,
@@ -27,7 +74,7 @@ def run_itgpt_windows_batched(
     cand_targets_wins: np.ndarray | None = None,
     cand_valid_wins: np.ndarray | None = None,
     batch_size: int = 16,
-    tpu_window_batch_size: int = 8,
+    tpu_window_batch_size: int = 32,
     valid_wins: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run a batch of ITGPT forward windows ``(W, win_len, ...)``."""
@@ -126,41 +173,20 @@ def run_itgpt_windows_batched(
                     cv_chunk, pad_b, constant_values=False
                 )
 
-        prev_t = torch.from_numpy(np.ascontiguousarray(prev_chunk)).to(device)
-        aux_t = torch.from_numpy(np.ascontiguousarray(aux_chunk)).to(device)
-        valid_t = (
-            torch.from_numpy(np.ascontiguousarray(valid_chunk)).to(device)
-            if valid_chunk is not None
-            else None
+        logits_dev = _launch_itgpt_window_batch(
+            model,
+            prev_chunk,
+            aux_chunk,
+            aud_chunk,
+            valid_chunk,
+            device=device,
+            amp_dtype=amp_dtype,
+            cf_chunk=cf_chunk,
+            ct_chunk=ct_chunk,
+            cv_chunk=cv_chunk,
         )
-        aud_t = (
-            eval_common.to_audio_tensor(aud_chunk, device, amp_dtype)
-            if aud_chunk is not None
-            else None
-        )
-        cand_kw: dict[str, torch.Tensor] = {}
-        if cf_chunk is not None and ct_chunk is not None and cv_chunk is not None:
-            cand_kw["motif_cand_feats"] = torch.from_numpy(
-                np.ascontiguousarray(cf_chunk)
-            ).to(device)
-            cand_kw["motif_cand_targets"] = torch.from_numpy(
-                np.ascontiguousarray(ct_chunk)
-            ).to(device)
-            cand_kw["motif_cand_valid"] = torch.from_numpy(
-                np.ascontiguousarray(cv_chunk)
-            ).to(device)
-        with runtime.autocast_context(device, amp_dtype):
-            out = model(
-                prev_t,
-                aux_t,
-                step_audio=aud_t,
-                valid_mask=valid_t,
-                audio_valid_mask=valid_t,
-                return_future=False,
-                **cand_kw,
-            )
         out_logits[start:end] = (
-            out["logits"][:actual, :win_len].float().detach().cpu().numpy()
+            logits_dev[:actual, :win_len].float().detach().cpu().numpy()
         )
     return out_logits
 
@@ -234,7 +260,7 @@ def predict_itgpt_chart_batch(
     cand_targets_seqs: np.ndarray | None = None,
     cand_valid_seqs: np.ndarray | None = None,
     window_batch_size: int = 16,
-    tpu_window_batch_size: int = 8,
+    tpu_window_batch_size: int = 32,
     full_left_context: bool = False,
 ) -> np.ndarray:
     """Run teacher-forced ITGPT inference on ``B`` aligned chart views ``(B, N, ...)``."""
@@ -372,63 +398,35 @@ def dispatch_itgpt_charts_window_batched(
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
 
-    prev_buf = np.empty((win_bs, ctx), dtype=np.int64)
-    aux_buf = np.empty((win_bs, ctx, ds.aux_dim), dtype=np.float32)
-    valid_buf = np.empty((win_bs, ctx), dtype=bool)
-    aud_buf: np.ndarray | None = None
-    cf_buf: np.ndarray | None = None
-    ct_buf: np.ndarray | None = None
-    cv_buf: np.ndarray | None = None
-
+    use_async_tpu = runtime.is_tpu_device(device)
+    n_bufs = 2 if use_async_tpu else 1
+    prev_bufs = [np.empty((win_bs, ctx), dtype=np.int64) for _ in range(n_bufs)]
+    aux_bufs = [
+        np.empty((win_bs, ctx, ds.aux_dim), dtype=np.float32) for _ in range(n_bufs)
+    ]
+    valid_bufs = [np.empty((win_bs, ctx), dtype=bool) for _ in range(n_bufs)]
+    aud_bufs: list[np.ndarray] | None = None
+    cand_bufs: tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]] | None = None
+    buf_idx = 0
     pending_meta: list[tuple[int, int, int, int, int, int]] = []
+    in_flight: tuple[torch.Tensor, list[tuple[int, int, int, int, int, int]]] | None = (
+        None
+    )
     active_logits: dict[int, tuple[int, datasets.SelectionChart, np.ndarray]] = {}
     rem_windows: dict[int, int] = {}
     next_finalize_pos = 0
 
-    def _flush_pending() -> None:
+    def _drain_logits(
+        logits_dev: torch.Tensor,
+        meta_list: list[tuple[int, int, int, int, int, int]],
+    ) -> None:
         nonlocal next_finalize_pos
-        cnt = len(pending_meta)
-        if cnt == 0:
-            return
-        if pad_to_ctx and cnt < win_bs:
-            prev_buf[cnt:] = constants.START_TOKEN_ID
-            aux_buf[cnt:] = 0.0
-            valid_buf[cnt:] = False
-            if aud_buf is not None:
-                aud_buf[cnt:] = 0.0
-            if cf_buf is not None and ct_buf is not None and cv_buf is not None:
-                cf_buf[cnt:] = 0.0
-                ct_buf[cnt:] = 0
-                cv_buf[cnt:] = False
-        batch_slice = slice(None) if pad_to_ctx else slice(0, cnt)
-        eff_pass_bs = win_bs if pad_to_ctx else cnt
-        pass_valid = (
-            None
-            if (not pad_to_ctx and bool(np.all(valid_buf[:cnt])))
-            else valid_buf[batch_slice]
-        )
-        win_logits = run_itgpt_windows_batched(
-            eval_model,
-            prev_buf[batch_slice],
-            aux_buf[batch_slice],
-            aud_buf[batch_slice] if aud_buf is not None else None,
-            ctx=ctx,
-            device=device,
-            pad_to_ctx=pad_to_ctx,
-            amp_dtype=eval_amp,
-            cand_feats_wins=cf_buf[batch_slice] if cf_buf is not None else None,
-            cand_targets_wins=ct_buf[batch_slice] if ct_buf is not None else None,
-            cand_valid_wins=cv_buf[batch_slice] if cv_buf is not None else None,
-            batch_size=eff_pass_bs,
-            tpu_window_batch_size=eff_pass_bs,
-            valid_wins=pass_valid,
-        )
-        for slot, (c_pos, m_i, s0, s1, write_from, win_len) in enumerate(pending_meta):
-            _, _, mode_arr = active_logits[c_pos]
-            mode_arr[m_i, s0 + write_from : s1] = win_logits[slot, write_from:win_len]
+        win_logits = logits_dev[: len(meta_list), :ctx].float().detach().cpu().numpy()
+        for slot, (c_pos, m_i, s0, s1, write_from, win_len) in enumerate(meta_list):
+            active_logits[c_pos][2][m_i, s0 + write_from : s1] = win_logits[
+                slot, write_from:win_len
+            ]
             rem_windows[c_pos] -= 1
-        pending_meta.clear()
-
         while (
             next_finalize_pos in active_logits and rem_windows[next_finalize_pos] == 0
         ):
@@ -444,100 +442,153 @@ def dispatch_itgpt_charts_window_batched(
             on_chart_logits(orig_idx_fin, chart_fin, final_logits, mode_arr[0])
             next_finalize_pos += 1
 
+    def _flush_pending() -> None:
+        nonlocal buf_idx, in_flight
+        cnt = len(pending_meta)
+        if cnt == 0:
+            return
+        p_b, a_b, v_b = prev_bufs[buf_idx], aux_bufs[buf_idx], valid_bufs[buf_idx]
+        aud_b = aud_bufs[buf_idx] if aud_bufs is not None else None
+        cf_b, ct_b, cv_b = (
+            (cand_bufs[0][buf_idx], cand_bufs[1][buf_idx], cand_bufs[2][buf_idx])
+            if cand_bufs is not None
+            else (None, None, None)
+        )
+        if pad_to_ctx and cnt < win_bs:
+            p_b[cnt:], a_b[cnt:], v_b[cnt:] = constants.START_TOKEN_ID, 0.0, False
+            if aud_b is not None:
+                aud_b[cnt:] = 0.0
+            if cf_b is not None and ct_b is not None and cv_b is not None:
+                cf_b[cnt:], ct_b[cnt:], cv_b[cnt:] = 0.0, 0, False
+        bsl = slice(None) if pad_to_ctx else slice(0, cnt)
+        pass_valid = None if (not pad_to_ctx and bool(np.all(v_b[:cnt]))) else v_b[bsl]
+        launched = _launch_itgpt_window_batch(
+            eval_model,
+            p_b[bsl],
+            a_b[bsl],
+            aud_b[bsl] if aud_b is not None else None,
+            pass_valid,
+            device=device,
+            amp_dtype=eval_amp,
+            cf_chunk=cf_b[bsl] if cf_b is not None else None,
+            ct_chunk=ct_b[bsl] if ct_b is not None else None,
+            cv_chunk=cv_b[bsl] if cv_b is not None else None,
+        )
+        meta_copy = list(pending_meta)
+        pending_meta.clear()
+        if use_async_tpu:
+            prev_in_flight, in_flight = in_flight, (launched, meta_copy)
+            buf_idx ^= 1
+            if prev_in_flight is not None:
+                _drain_logits(*prev_in_flight)
+        else:
+            _drain_logits(launched, meta_copy)
+
     eval_model.eval()
-    for c_pos, (c_idx, chart) in enumerate(non_empty):
-        n = int(chart.n_steps)
-        c_seed = int(seed) + int(c_idx)
-        windows = compute_itgpt_sliding_windows(
-            n, ctx, full_left_context=full_left_context
-        )
-        active_logits[c_pos] = (
-            c_idx,
-            chart,
-            np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32),
-        )
-        rem_windows[c_pos] = m_cnt * len(windows)
-        step_audio_full = eval_common.gather_itgpt_step_audio(
-            chart,
-            ds,
-            mc=mc,
-            audio_corruption=audio_corruption,
-            corruption_seed=c_seed,
-        )
-        if step_audio_full is not None and aud_buf is None:
-            aud_buf = np.empty(
-                (win_bs, ctx, *step_audio_full.shape[1:]), dtype=step_audio_full.dtype
+    try:
+        for c_pos, (c_idx, chart) in enumerate(non_empty):
+            n, c_seed = int(chart.n_steps), int(seed) + int(c_idx)
+            windows = compute_itgpt_sliding_windows(
+                n, ctx, full_left_context=full_left_context
             )
-        for m_i, mode_m in enumerate(modes):
-            codes_m = chart.get_mirrored_arrow_codes(mode_m)
-            prev_seq = np.empty((n,), dtype=np.int64)
-            prev_seq[0] = constants.START_TOKEN_ID
-            if n > 1:
-                prev_seq[1:] = codes_m[:-1]
-            aux_seq = datasets.build_aux_features(
+            active_logits[c_pos] = (
+                c_idx,
+                chart,
+                np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32),
+            )
+            rem_windows[c_pos] = m_cnt * len(windows)
+            aud_full = eval_common.gather_itgpt_step_audio(
                 chart,
                 ds,
-                mirror_mode=mode_m,
+                mc=mc,
                 audio_corruption=audio_corruption,
                 corruption_seed=c_seed,
             )
-            cf_full: np.ndarray | None = None
-            ct_full: np.ndarray | None = None
-            cv_full: np.ndarray | None = None
-            if include_motif_v3:
-                cf_full, ct_full, cv_full = chart.get_motif_v3_candidates(
+            if aud_full is not None and aud_bufs is None:
+                aud_bufs = [
+                    np.empty((win_bs, ctx, *aud_full.shape[1:]), dtype=aud_full.dtype)
+                    for _ in range(n_bufs)
+                ]
+            for m_i, mode_m in enumerate(modes):
+                codes_m = chart.get_mirrored_arrow_codes(mode_m)
+                prev_seq = np.empty((n,), dtype=np.int64)
+                prev_seq[0] = constants.START_TOKEN_ID
+                if n > 1:
+                    prev_seq[1:] = codes_m[:-1]
+                aux_seq = datasets.build_aux_features(
+                    chart,
                     ds,
                     mirror_mode=mode_m,
-                    top_k=motif_v3_k,
                     audio_corruption=audio_corruption,
                     corruption_seed=c_seed,
                 )
-                assert (
-                    cf_full is not None and ct_full is not None and cv_full is not None
-                )
-                if cf_buf is None:
-                    cf_buf = np.empty(
-                        (win_bs, ctx, *cf_full.shape[1:]), dtype=cf_full.dtype
+                cands: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+                if include_motif_v3:
+                    cf, ct, cv = chart.get_motif_v3_candidates(
+                        ds,
+                        mirror_mode=mode_m,
+                        top_k=motif_v3_k,
+                        audio_corruption=audio_corruption,
+                        corruption_seed=c_seed,
                     )
-                    ct_buf = np.empty(
-                        (win_bs, ctx, *ct_full.shape[1:]), dtype=ct_full.dtype
+                    assert cf is not None and ct is not None and cv is not None
+                    cands = (cf, ct, cv)
+                    if cand_bufs is None:
+                        cand_bufs = (
+                            [
+                                np.empty((win_bs, ctx, *cf.shape[1:]), dtype=cf.dtype)
+                                for _ in range(n_bufs)
+                            ],
+                            [
+                                np.empty((win_bs, ctx, *ct.shape[1:]), dtype=ct.dtype)
+                                for _ in range(n_bufs)
+                            ],
+                            [
+                                np.empty((win_bs, ctx, *cv.shape[1:]), dtype=bool)
+                                for _ in range(n_bufs)
+                            ],
+                        )
+                for s0, s1, write_from in windows:
+                    slot, win_len = len(pending_meta), s1 - s0
+                    p_b, a_b, v_b = (
+                        prev_bufs[buf_idx],
+                        aux_bufs[buf_idx],
+                        valid_bufs[buf_idx],
                     )
-                    cv_buf = np.empty((win_bs, ctx, *cv_full.shape[1:]), dtype=bool)
-
-            for s0, s1, write_from in windows:
-                slot = len(pending_meta)
-                win_len = s1 - s0
-                prev_buf[slot, :win_len] = prev_seq[s0:s1]
-                aux_buf[slot, :win_len] = aux_seq[s0:s1]
-                valid_buf[slot, :win_len] = True
-                if win_len < ctx:
-                    prev_buf[slot, win_len:] = constants.START_TOKEN_ID
-                    aux_buf[slot, win_len:] = 0.0
-                    valid_buf[slot, win_len:] = False
-                if step_audio_full is not None and aud_buf is not None:
-                    aud_buf[slot, :win_len] = step_audio_full[s0:s1]
+                    p_b[slot, :win_len], a_b[slot, :win_len], v_b[slot, :win_len] = (
+                        prev_seq[s0:s1],
+                        aux_seq[s0:s1],
+                        True,
+                    )
                     if win_len < ctx:
-                        aud_buf[slot, win_len:] = 0.0
-                if (
-                    cf_full is not None
-                    and ct_full is not None
-                    and cv_full is not None
-                    and cf_buf is not None
-                    and ct_buf is not None
-                    and cv_buf is not None
-                ):
-                    cf_buf[slot, :win_len] = cf_full[s0:s1]
-                    ct_buf[slot, :win_len] = ct_full[s0:s1]
-                    cv_buf[slot, :win_len] = cv_full[s0:s1]
-                    if win_len < ctx:
-                        cf_buf[slot, win_len:] = 0.0
-                        ct_buf[slot, win_len:] = 0
-                        cv_buf[slot, win_len:] = False
-                pending_meta.append((c_pos, m_i, s0, s1, write_from, win_len))
-                if len(pending_meta) == win_bs:
-                    _flush_pending()
-
-    _flush_pending()
+                        (
+                            p_b[slot, win_len:],
+                            a_b[slot, win_len:],
+                            v_b[slot, win_len:],
+                        ) = constants.START_TOKEN_ID, 0.0, False
+                    if aud_full is not None and aud_bufs is not None:
+                        aud_bufs[buf_idx][slot, :win_len] = aud_full[s0:s1]
+                        if win_len < ctx:
+                            aud_bufs[buf_idx][slot, win_len:] = 0.0
+                    if cands is not None and cand_bufs is not None:
+                        for c_arr_b, c_src, pad_val in zip(
+                            cand_bufs, cands, (0.0, 0, False), strict=True
+                        ):
+                            c_arr_b[buf_idx][slot, :win_len] = c_src[s0:s1]
+                            if win_len < ctx:
+                                c_arr_b[buf_idx][slot, win_len:] = pad_val
+                    pending_meta.append((c_pos, m_i, s0, s1, write_from, win_len))
+                    if len(pending_meta) == win_bs:
+                        _flush_pending()
+        _flush_pending()
+        if in_flight is not None:
+            last_pair, in_flight = in_flight, None
+            _drain_logits(*last_pair)
+    finally:
+        in_flight = None
+        pending_meta.clear()
+        active_logits.clear()
+        rem_windows.clear()
 
 
 __all__ = [

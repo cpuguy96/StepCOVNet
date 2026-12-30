@@ -34,7 +34,7 @@ def predict_chart_logits(
     ddcl_batch_size: int | None = None,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     full_left_context: bool = False,
 ) -> np.ndarray:
     """Run teacher-forced inference on one chart, returning ``(N, 256)`` float32 logits.
@@ -56,7 +56,7 @@ def predict_chart_logits(
             ``fp32`` elsewhere.
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
-            (default ``8``).
+            (default ``32``).
         full_left_context: When True, advance ITGPT sliding windows without
             overwriting earlier high-context step logits.
 
@@ -214,7 +214,7 @@ def predict_chart_logits_k4_with_m0(
     keep_step0: bool = False,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     full_left_context: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run K4-TTA on one chart and return ``(blended_logits, canonical_m0_logits)``."""
@@ -421,7 +421,7 @@ def predict_chart_logits_k4_tta(
     keep_step0: bool = False,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     full_left_context: bool = False,
 ) -> np.ndarray:
     """Run 4-way Klein-4 equivariant TTA averaging on one chart.
@@ -449,7 +449,7 @@ def predict_chart_logits_k4_tta(
             ``"fp16"``, ``"auto"``).
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
-            (default ``8``).
+            (default ``32``).
         full_left_context: When True, advance ITGPT sliding windows without
             overwriting earlier high-context step logits.
 

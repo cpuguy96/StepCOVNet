@@ -208,13 +208,22 @@ class EvalCommonTest(unittest.TestCase):
         )
         raw_aud = eval_common.gather_itgpt_step_audio(ch, ds_mert, mc=mc_nopool)
         self.assertIsNotNone(raw_aud)
-        # to_audio_tensor read-only array copy branch
+        # to_audio_tensor read-only array copy + non-contiguous + dtype branches
         ro = np.ones((2, 2), dtype=np.float32)
         ro.setflags(write=False)
         self.assertEqual(
             tuple(eval_common.to_audio_tensor(ro, torch.device("cpu"), None).shape),
             (2, 2),
         )
+        non_c = np.arange(12, dtype=np.float32).reshape(3, 4).T
+        self.assertFalse(non_c.flags.c_contiguous)
+        t_nc = eval_common.to_audio_tensor(non_c, torch.device("cpu"), None)
+        np.testing.assert_array_equal(t_nc.numpy(), non_c)
+        f16 = np.ones((2, 2), dtype=np.float16)
+        t_f16_fp32 = eval_common.to_audio_tensor(f16, torch.device("cpu"), None)
+        self.assertEqual(t_f16_fp32.dtype, torch.float32)
+        t_f16_amp = eval_common.to_audio_tensor(f16, torch.device("cpu"), torch.float16)
+        self.assertEqual(t_f16_amp.dtype, torch.float16)
         # resolve_dual_ema_cache_bytes missing/non-cuda + prefetch_iter empty wait
         self.assertEqual(list(eval_common.prefetch_iter([1], maxsize=1)), [1])
         # foreach_copy_pairs empty, single pair, multi-pair success, and RuntimeError fallback

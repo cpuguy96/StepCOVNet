@@ -402,7 +402,7 @@ def predict_charts_logits_batched(
     precision: str | None = None,
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     ddcl_target_steps: int = 1,
     full_left_context: bool = False,
 ) -> list[np.ndarray]:
@@ -490,7 +490,7 @@ def predict_charts_logits_single_and_k4_batched(
     precision: str | None = None,
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     ddcl_target_steps: int = 1,
     full_left_context: bool = False,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:

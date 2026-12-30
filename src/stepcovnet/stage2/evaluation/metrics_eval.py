@@ -177,7 +177,7 @@ def evaluate_selection_charts(
     k4_tta_keep_step0: bool = False,
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     ddcl_target_steps: int = 1,
     full_left_context: bool = False,
 ) -> dict[str, Any]:
@@ -211,7 +211,7 @@ def evaluate_selection_charts(
             values ``> 1`` pack steps into flat ``1024``-step chunks on CUDA
             (``128`` on TPU/CPU).
         tpu_itgpt_window_batch_size: Static TPU batch size for batched ITGPT
-            sliding-window evaluation (default ``8``).
+            sliding-window evaluation (default ``32``).
         ddcl_target_steps: Number of trailing steps scored per DDCL window
             (default ``1``).
         full_left_context: When True, advance ITGPT sliding windows without
@@ -257,7 +257,7 @@ def evaluate_selection_charts_k4_and_m0(
     k4_tta_keep_step0: bool = False,
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     capture_logits: bool = False,
     ddcl_target_steps: int = 1,
     full_left_context: bool = False,
@@ -357,7 +357,7 @@ def evaluate_selection_charts_with_ema(
     k4_tta_keep_step0: bool = False,
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
-    tpu_itgpt_window_batch_size: int = 8,
+    tpu_itgpt_window_batch_size: int = 32,
     ddcl_target_steps: int = 1,
     full_left_context: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -495,6 +495,356 @@ class ItgptEvalTest(unittest.TestCase):
         self.assertEqual(got_m[0].shape, (1, constants.N_ARROW_CLASSES))
         self.assertEqual(got_m[1].shape, (6, constants.N_ARROW_CLASSES))
 
+    def test_tpu_default_batch32_async_pipeline_order_parity_q8_and_cleanup(
+        self,
+    ) -> None:
+        import inspect
+        from typing import Any
+        from unittest import mock
+
+        from stepcovnet.stage2.datasets import aux_pooled_q8
+        from stepcovnet.stage2.evaluation import (
+            batch_dispatch,
+            chart_eval,
+            metrics_eval,
+        )
+
+        # Verify default TPU window batch size raised from 8 -> 32 everywhere.
+        for fn, param in (
+            (itgpt_eval.run_itgpt_windows_batched, "tpu_window_batch_size"),
+            (itgpt_eval.predict_itgpt_chart_batch, "tpu_window_batch_size"),
+            (metrics_eval.evaluate_selection_charts, "tpu_itgpt_window_batch_size"),
+            (
+                metrics_eval.evaluate_selection_charts_k4_and_m0,
+                "tpu_itgpt_window_batch_size",
+            ),
+            (
+                metrics_eval.evaluate_selection_charts_with_ema,
+                "tpu_itgpt_window_batch_size",
+            ),
+            (
+                batch_dispatch.predict_charts_logits_batched,
+                "tpu_itgpt_window_batch_size",
+            ),
+            (
+                batch_dispatch.predict_charts_logits_single_and_k4_batched,
+                "tpu_itgpt_window_batch_size",
+            ),
+            (chart_eval.predict_chart_logits, "tpu_itgpt_window_batch_size"),
+            (chart_eval.predict_chart_logits_k4_with_m0, "tpu_itgpt_window_batch_size"),
+            (chart_eval.predict_chart_logits_k4_tta, "tpu_itgpt_window_batch_size"),
+        ):
+            self.assertEqual(
+                inspect.signature(fn).parameters[param].default,
+                32,
+                f"{fn.__name__}.{param}",
+            )
+
+        # Build small ITGPT model with MERT attack/sustain pooled audio.
+        dev = torch.device("cpu")
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                context_len=4,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_ITGPT,
+                d_model=16,
+                n_heads=2,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=0,
+                n_post_cross_layers=1,
+                mert_dim=64,
+                use_mert_attack_sustain=True,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        torch.manual_seed(11)
+        mdl = models.build_selection_model(exp).eval()
+        rng = np.random.default_rng(7)
+        charts: list[tuple[int, datasets.SelectionChart]] = []
+        for idx, n_steps in enumerate((4, 4, 3, 6, 4)):
+            ch = _toy_chart(n_steps)
+            ch.song_key = f"song_{idx}"
+            raw = rng.normal(0.0, 0.5, size=(n_steps, 2, 64)).astype(np.float16)
+            q, sc = aux_pooled_q8.quantize_chunk_blockwise(raw, 64)
+            ch._ddcl_mert_pooled_cache = (
+                exp.dataset.audio_radius,
+                aux_pooled_q8.QuantizedPooledView(q, sc, 64),  # type: ignore[assignment]
+            )
+            charts.append((idx, ch))
+
+        # Verify sync bs=1 & sync same-bs vs async TPU mock (multi-chart + partial batch + QuantizedPooledView).
+        for use_k4 in (False, True):
+            bs_async = 2 if not use_k4 else 3
+            sync1_out: dict[int, np.ndarray] = {}
+            sync_same_out: dict[int, np.ndarray] = {}
+            for bs_ref, out_ref in ((1, sync1_out), (bs_async, sync_same_out)):
+                with mock.patch.object(
+                    itgpt_eval.runtime,
+                    "is_tpu_device",
+                    return_value=False,
+                    autospec=True,
+                ):
+                    itgpt_eval.dispatch_itgpt_charts_window_batched(
+                        mdl,
+                        charts,
+                        exp,
+                        device=dev,
+                        audio_corruption=constants.GROUNDING_NONE,
+                        seed=5,
+                        k4_tta=use_k4,
+                        k4_tta_blend_mode="probs",
+                        k4_tta_keep_step0=False,
+                        eval_amp=None,
+                        window_batch_size=bs_ref,
+                        pad_to_ctx=True,
+                        on_chart_logits=lambda i, _c, fin, _m0, _out=out_ref: (
+                            _out.__setitem__(i, fin.copy())
+                        ),
+                    )
+            async_out: dict[int, np.ndarray] = {}
+            events: list[str] = []
+            launch_idx = 0
+            orig_fwd = mdl.forward
+
+            def _spy_fwd(
+                *args: Any,
+                _ev: list[str] = events,
+                _orig: Any = orig_fwd,
+                **kwargs: Any,
+            ) -> Any:
+                nonlocal launch_idx
+                _ev.append(f"launch:{launch_idx}")
+                launch_idx += 1
+                return _orig(*args, **kwargs)
+
+            def _on_chart(
+                i: int,
+                _c: datasets.SelectionChart,
+                fin: np.ndarray,
+                _m0: np.ndarray,
+                _ev: list[str] = events,
+                _out: dict[int, np.ndarray] = async_out,
+            ) -> None:
+                _ev.append(f"emit:{i}")
+                _out[i] = fin.copy()
+
+            with (
+                mock.patch.object(
+                    itgpt_eval.runtime,
+                    "is_tpu_device",
+                    return_value=True,
+                    autospec=True,
+                ),
+                mock.patch.object(mdl, "forward", side_effect=_spy_fwd, autospec=True),
+            ):
+                itgpt_eval.dispatch_itgpt_charts_window_batched(
+                    mdl,
+                    charts,
+                    exp,
+                    device=dev,
+                    audio_corruption=constants.GROUNDING_NONE,
+                    seed=5,
+                    k4_tta=use_k4,
+                    k4_tta_blend_mode="probs",
+                    k4_tta_keep_step0=False,
+                    eval_amp=None,
+                    window_batch_size=bs_async,
+                    pad_to_ctx=True,
+                    on_chart_logits=_on_chart,
+                )
+            self.assertEqual(set(async_out.keys()), set(sync1_out.keys()))
+            for k in sync1_out:
+                # Mocking runtime.is_tpu_device switches itgpt_attention to manual
+                # matmul+softmax (matching XLA), so compare within 1e-5 fp32 tolerance.
+                # Exact 0.0 pipeline parity is verified directly below with isolated mock.
+                self.assertLessEqual(
+                    float(np.max(np.abs(async_out[k] - sync_same_out[k]))),
+                    1e-5,
+                    f"same-bs k4={use_k4} chart={k}",
+                )
+                self.assertLessEqual(
+                    float(np.max(np.abs(async_out[k] - sync1_out[k]))),
+                    1e-5,
+                    f"bs1 k4={use_k4} chart={k}",
+                )
+            # Strictly verify 1-deep async overlap: launch:1 occurs before emit:0.
+            self.assertLess(events.index("launch:1"), events.index("emit:0"))
+
+        # Isolate pipeline mock from model attention so async vs sync is bit-exact 0.0.
+        import types
+
+        fake_rt = types.SimpleNamespace(
+            is_tpu_device=lambda _d: True,
+            autocast_context=itgpt_eval.runtime.autocast_context,
+        )
+        iso_async: dict[int, np.ndarray] = {}
+        iso_sync: dict[int, np.ndarray] = {}
+        with mock.patch.object(itgpt_eval, "runtime", fake_rt):
+            itgpt_eval.dispatch_itgpt_charts_window_batched(
+                mdl,
+                charts,
+                exp,
+                device=dev,
+                audio_corruption=constants.GROUNDING_NONE,
+                seed=5,
+                k4_tta=False,
+                k4_tta_blend_mode="probs",
+                k4_tta_keep_step0=False,
+                eval_amp=None,
+                window_batch_size=2,
+                pad_to_ctx=True,
+                on_chart_logits=lambda i, _c, fin, _m0: iso_async.__setitem__(
+                    i, fin.copy()
+                ),
+            )
+        itgpt_eval.dispatch_itgpt_charts_window_batched(
+            mdl,
+            charts,
+            exp,
+            device=dev,
+            audio_corruption=constants.GROUNDING_NONE,
+            seed=5,
+            k4_tta=False,
+            k4_tta_blend_mode="probs",
+            k4_tta_keep_step0=False,
+            eval_amp=None,
+            window_batch_size=2,
+            pad_to_ctx=True,
+            on_chart_logits=lambda i, _c, fin, _m0: iso_sync.__setitem__(i, fin.copy()),
+        )
+        for k in iso_sync:
+            self.assertEqual(
+                float(np.max(np.abs(iso_async[k] - iso_sync[k]))),
+                0.0,
+                f"isolated async vs sync chart={k}",
+            )
+
+        # Single-batch async TPU path (1 launch, 1 final drain).
+        single_out: dict[int, np.ndarray] = {}
+        with mock.patch.object(
+            itgpt_eval.runtime, "is_tpu_device", return_value=True, autospec=True
+        ):
+            itgpt_eval.dispatch_itgpt_charts_window_batched(
+                mdl,
+                charts[:1],
+                exp,
+                device=dev,
+                audio_corruption=constants.GROUNDING_NONE,
+                seed=5,
+                k4_tta=False,
+                k4_tta_blend_mode="probs",
+                k4_tta_keep_step0=False,
+                eval_amp=None,
+                window_batch_size=4,
+                pad_to_ctx=True,
+                on_chart_logits=lambda i, _c, fin, _m0: single_out.__setitem__(
+                    i, fin.copy()
+                ),
+            )
+        self.assertEqual(single_out[0].shape, (4, constants.N_ARROW_CLASSES))
+
+        # QuantizedPooledView with GROUNDING_SHUFFLE corruption works cleanly.
+        shuf_out: dict[int, np.ndarray] = {}
+        with mock.patch.object(
+            itgpt_eval.runtime, "is_tpu_device", return_value=True, autospec=True
+        ):
+            itgpt_eval.dispatch_itgpt_charts_window_batched(
+                mdl,
+                charts[:2],
+                exp,
+                device=dev,
+                audio_corruption=constants.GROUNDING_SHUFFLE,
+                seed=9,
+                k4_tta=False,
+                k4_tta_blend_mode="probs",
+                k4_tta_keep_step0=False,
+                eval_amp=None,
+                window_batch_size=2,
+                pad_to_ctx=True,
+                on_chart_logits=lambda i, _c, fin, _m0: shuf_out.__setitem__(
+                    i, fin.copy()
+                ),
+            )
+        self.assertEqual(set(shuf_out.keys()), {0, 1})
+
+        # Exception on batch 1 launch while batch 0 is in flight propagates cleanly.
+        calls = 0
+        orig_fwd_exc = mdl.forward
+
+        def _boom_on_second(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("tpu launch boom")
+            return orig_fwd_exc(*args, **kwargs)
+
+        with (
+            mock.patch.object(
+                itgpt_eval.runtime, "is_tpu_device", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                mdl, "forward", side_effect=_boom_on_second, autospec=True
+            ),
+            self.assertRaisesRegex(RuntimeError, "tpu launch boom"),
+        ):
+            itgpt_eval.dispatch_itgpt_charts_window_batched(
+                mdl,
+                charts[:3],
+                exp,
+                device=dev,
+                audio_corruption=constants.GROUNDING_NONE,
+                seed=5,
+                k4_tta=False,
+                k4_tta_blend_mode="probs",
+                k4_tta_keep_step0=False,
+                eval_amp=None,
+                window_batch_size=1,
+                pad_to_ctx=True,
+                on_chart_logits=lambda *_a: None,
+            )
+
+        # Non-contiguous slice branch inside _as_contig_tensor.
+        nc_prev = np.zeros((2, 8), dtype=np.int64)[:, ::2]
+        nc_aux = np.zeros((2, 8, exp.dataset.aux_dim), dtype=np.float32)[:, ::2]
+        self.assertFalse(nc_prev.flags.c_contiguous)
+        t_nc = itgpt_eval._as_contig_tensor(nc_prev, dev)
+        self.assertTrue(t_nc.is_contiguous())
+        self.assertEqual(tuple(t_nc.shape), (2, 4))
+        self.assertEqual(
+            tuple(itgpt_eval._as_contig_tensor(nc_aux, dev).shape),
+            (2, 4, exp.dataset.aux_dim),
+        )
+
+        # Explicit valid_wins with pad_to_ctx=True branch (run_itgpt_windows_batched).
+        out_vm = itgpt_eval.run_itgpt_windows_batched(
+            mdl,
+            np.zeros((1, 4), dtype=np.int64),
+            np.zeros((1, 4, exp.dataset.aux_dim), dtype=np.float32),
+            np.zeros((1, 4, 2, 64), dtype=np.float16),
+            ctx=4,
+            device=dev,
+            pad_to_ctx=True,
+            amp_dtype=None,
+            valid_wins=np.ones((1, 4), dtype=bool),
+            tpu_window_batch_size=1,
+        )
+        self.assertEqual(out_vm.shape, (1, 4, constants.N_ARROW_CLASSES))
+
+    def test_as_contig_tensor_copies_readonly_array(self) -> None:
+        ro = np.arange(6, dtype=np.float32).reshape(2, 3)
+        ro.setflags(write=False)
+        t = itgpt_eval._as_contig_tensor(ro, torch.device("cpu"))
+        self.assertEqual(tuple(t.shape), (2, 3))
+        np.testing.assert_array_equal(t.numpy(), ro)
+        t[0, 0] = 99.0
+        self.assertEqual(float(ro[0, 0]), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

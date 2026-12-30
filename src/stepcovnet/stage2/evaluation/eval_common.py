@@ -39,16 +39,15 @@ def to_audio_tensor(
     amp_dtype: torch.dtype | None,
 ) -> torch.Tensor:
     """Move an audio numpy array to ``device`` matching the target eval dtype."""
-    arr_c = np.ascontiguousarray(arr)
+    arr_c = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
     if not arr_c.flags.writeable:
         arr_c = arr_c.copy()
     cpu_t = torch.from_numpy(arr_c)
     if amp_dtype == torch.bfloat16 and runtime.is_tpu_device(device):
-        cpu_t = cpu_t.to(dtype=torch.bfloat16)
-    dev_t = cpu_t.to(device)
-    if amp_dtype is None:
-        dev_t = dev_t.float()
-    return dev_t
+        return cpu_t.to(dtype=torch.bfloat16).to(device)
+    if amp_dtype is None and cpu_t.dtype != torch.float32:
+        return cpu_t.to(device=device, dtype=torch.float32)
+    return cpu_t.to(device)
 
 
 def should_pool_seq_mert(
