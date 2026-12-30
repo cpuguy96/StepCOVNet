@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-15](journal/2026-12-29/JRN-20261229-15.md) | 2026-12-29 22:55:30 | steering | Enforce Pause shortcut-badge restraint, centered 3-tier Pause stack, zero raw native <select> in dark chart UI, and Cloudflare KV/edge caching |
 | [JRN-20261229-14](journal/2026-12-29/JRN-20261229-14.md) | 2026-12-29 21:13:54 | steering | Enforce hands-on-keys Space Resume with 1.8s countdown, hugged song pill, calm inline Results, Full-Screen Next song continuity, honest Watch CTA, and plain-English restart copy |
 | [JRN-20261229-13](journal/2026-12-29/JRN-20261229-13.md) | 2026-12-29 19:14:00 | steering | Enforce Spatial Continuity across Inline Desktop Pause vs Full-Screen 2-Column Pause with zero control duplication |
 | [JRN-20261229-12](journal/2026-12-29/JRN-20261229-12.md) | 2026-12-29 18:49:00 | steering | Enforce borderless-first desktop chrome, 2-pane Studio sidebar, Spatial Continuity Results, Gestalt Common Region restart box, and online difficulty selection |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261228-07](journal/2026-12-28/JRN-20261228-07.md) | 2026-12-28 22:19:00 | steering | Enforce single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets |
 | [JRN-20261228-06](journal/2026-12-28/JRN-20261228-06.md) | 2026-12-28 22:06:35 | steering | Mandate dynamic progressive-disclosure live swarm dashboards delegated to a dedicated coder-dashboard worker with browser verification |
 | [JRN-20261228-05](journal/2026-12-28/JRN-20261228-05.md) | 2026-12-28 20:23:59 | steering | Block fake PR #N and bare #<digits> GitHub auto-links in commit messages via commit-msg hook, PreToolUse guard, and swarm playbook scrub |
-| [JRN-20261228-04](journal/2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

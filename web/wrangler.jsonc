@@ -12,12 +12,17 @@
   "vars": {
     "MS_STORE_PRODUCT_ID": "9PM43QZT7GFH",
     "UPLOAD_ENABLED": "true",
-    "TURNSTILE_HOSTNAMES": "stepcov.net,www.stepcov.net"
+    "TURNSTILE_HOSTNAMES": "stepcov.net,www.stepcov.net",
+    "CHART_CACHE_PRESET_VERSION": "2026.12.27-fast-drumsim"
   },
   "kv_namespaces": [
     {
       "binding": "RATE_LIMIT_KV",
       "id": "eb8c87ba0c664596b76bf2ac418e363d"
+    },
+    {
+      "binding": "CHART_CACHE_KV",
+      "id": "72fe07fad5e949a5b11b11b1b1e87727"
     }
   ],
   "assets": {

@@ -295,6 +295,7 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
         UPLOAD_ENABLED?: string;
         MODAL_INGRESS_URL?: string;
         TURNSTILE_HOSTNAMES?: string;
+        CHART_CACHE_PRESET_VERSION?: string;
       };
       kv_namespaces?: Array<{ binding?: string; id?: string }>;
       assets?: {
@@ -303,10 +304,17 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
         run_worker_first?: string[];
       };
     };
+    const fastPreset = JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), "..", "configs", "generation", "fast.json"),
+        "utf8",
+      ),
+    ) as { version?: string };
     expect(cfg.observability?.enabled).toBe(true);
     expect(cfg.observability?.traces?.enabled).toBe(true);
     expect(cfg.vars?.MS_STORE_PRODUCT_ID).toBe("9PM43QZT7GFH");
     expect(cfg.vars?.UPLOAD_ENABLED).toBe("true");
+    expect(cfg.vars?.CHART_CACHE_PRESET_VERSION).toBe(fastPreset.version);
     // MODAL_INGRESS_URL is secret-managed via Cloudflare Worker secrets (never committed in wrangler.jsonc)
     expect(cfg.vars?.MODAL_INGRESS_URL).toBeUndefined();
     expect(cfg.vars?.TURNSTILE_HOSTNAMES).toBe("stepcov.net,www.stepcov.net");
@@ -314,6 +322,10 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
       expect.arrayContaining([
         expect.objectContaining({
           binding: "RATE_LIMIT_KV",
+          id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        }),
+        expect.objectContaining({
+          binding: "CHART_CACHE_KV",
           id: expect.stringMatching(/^[0-9a-f]{32}$/),
         }),
       ]),

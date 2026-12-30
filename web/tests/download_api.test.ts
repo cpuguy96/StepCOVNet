@@ -306,4 +306,85 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
       "https://github.com/cpuguy96/StepCOVNet/releases/latest/download/StepCOVNet-linux-x64.AppImage",
     ]);
   });
+
+  it("caches resolved GitHub release candidate metadata in caches.default for HEAD hits and fast direct GET streaming", async () => {
+    const cacheMap = new Map<string, string>();
+    const fakeEdgeCache = {
+      async match(req: Request) {
+        const stored = cacheMap.get(req.url);
+        return stored
+          ? new Response(stored, {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheMap.set(req.url, await res.text());
+      },
+      async delete(req: Request) {
+        return cacheMap.delete(req.url);
+      },
+    };
+    vi.stubGlobal("caches", { default: fakeEdgeCache });
+
+    const dmgBytes = new Uint8Array([0x01, 0x02, 0x03, 0x04]);
+    const calls: string[] = [];
+    let failNightlyOnce = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes("/releases/latest/download/")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (failNightlyOnce) {
+          failNightlyOnce = false;
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response(dmgBytes, {
+          status: 200,
+          headers: { "Content-Length": String(dmgBytes.byteLength) },
+        });
+      }),
+    );
+
+    // 1. First GET misses edge cache, probes stable (404) -> nightly (200), caches resolved metadata
+    const missRes = await callDownload("macos");
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get("X-StepCOVNet-Cache")).toBe("MISS");
+    expect(calls).toHaveLength(2);
+
+    // 2. Subsequent HEAD (including arbitrary bogus query params) hits normalized edge cache with ZERO GitHub fetches
+    calls.length = 0;
+    const headHit = await callDownload("macos", {
+      method: "HEAD",
+      query: "channel=arbitrary&format=bogus",
+    });
+    expect(headHit.status).toBe(200);
+    expect(headHit.body).toBeNull();
+    expect(headHit.headers.get("X-StepCOVNet-Cache")).toBe("HIT");
+    expect(headHit.headers.get("Content-Length")).toBe("4");
+    expect(headHit.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="StepCOVNet-nightly-macos-arm64.dmg"',
+    );
+    expect(calls).toHaveLength(0);
+
+    // 3. Subsequent GET hits edge cache and streams directly from nightly URL (1 fetch, skipping 404 probe!)
+    const getHit = await callDownload("macos");
+    expect(getHit.status).toBe(200);
+    expect(getHit.headers.get("X-StepCOVNet-Cache")).toBe("HIT");
+    expect(calls).toEqual([
+      "https://github.com/cpuguy96/StepCOVNet/releases/download/nightly/StepCOVNet-nightly-macos-arm64.dmg",
+    ]);
+    expect(new Uint8Array(await getHit.arrayBuffer())).toEqual(dmgBytes);
+
+    // 4. If cached URL suddenly returns 404, evicts stale entry and recovers via full candidate loop
+    calls.length = 0;
+    failNightlyOnce = true;
+    const recovered = await callDownload("macos");
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get("X-StepCOVNet-Cache")).toBe("MISS");
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+  });
 });

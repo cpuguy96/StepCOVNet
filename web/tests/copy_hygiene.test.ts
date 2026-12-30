@@ -601,6 +601,24 @@ describe("Customer-facing website copy hygiene", () => {
     expect(launchBody).not.toContain("needsAudioReload");
   });
 
+  it("bans raw native <select> popups and chord <kbd>Shift+R</kbd> badges across chart overlays", () => {
+    const chartDir = path.resolve(WEB_SRC, "components", "chart");
+    for (const file of fs.readdirSync(chartDir)) {
+      if (!file.endsWith(".tsx")) continue;
+      const src = fs.readFileSync(path.join(chartDir, file), "utf8");
+      expect(src, `Native <select> found in ${file}`).not.toMatch(/<select[\s>]/);
+    }
+    const pauseSrc = fs.readFileSync(
+      path.join(chartDir, "ChartPauseOverlay.tsx"),
+      "utf8",
+    );
+    expect(pauseSrc).not.toMatch(/<kbd[^>]*>\s*Shift\+R\s*<\/kbd>/);
+    expect(pauseSrc).toContain('role="listbox"');
+    expect(pauseSrc).toContain('aria-keyshortcuts="Shift+R"');
+    // DesktopFullPauseOverlay outer 616px modal card must not use overflow-hidden (clips custom listbox)
+    expect(pauseSrc).not.toMatch(/max-w-\[616px\][^"]*overflow-hidden/);
+  });
+
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
     const figuresDir = path.resolve(WEB_SRC, "..", "..", "paper", "figures");
     const publicPaperDir = path.resolve(WEB_SRC, "..", "public", "paper");

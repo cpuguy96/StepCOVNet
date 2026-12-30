@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { DifficultyStepper } from "./DifficultyStepper";
 import { DifficultyStrip } from "./DifficultyStrip";
@@ -724,7 +724,7 @@ export function DesktopInlinePauseCard({
               if (e.detail > 0) e.currentTarget.blur();
               onResume();
             }}
-            className="btn-accent w-full h-10 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            className="btn-accent w-full h-10 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span>Resume</span>
             <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
@@ -737,28 +737,25 @@ export function DesktopInlinePauseCard({
               if (e.detail > 0) e.currentTarget.blur();
               onRestart();
             }}
-            className="w-full h-9 px-3 rounded-xl bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-between whitespace-nowrap cursor-pointer transition"
+            title="Restart song (Shift+R)"
+            aria-keyshortcuts="Shift+R"
+            className="w-full h-9 px-3 rounded-xl bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <polyline points="1 4 1 10 7 10" />
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-              </svg>
-              <span>Restart</span>
-            </span>
-            <kbd className="px-1.5 py-0.5 rounded bg-white/[0.08] text-xs sc-mono text-[#CBD5E1] leading-none shrink-0">
-              Shift+R
-            </kbd>
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="1 4 1 10 7 10" />
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+            <span>Restart</span>
           </button>
           <button
             type="button"
@@ -766,7 +763,7 @@ export function DesktopInlinePauseCard({
               if (e.detail > 0) e.currentTarget.blur();
               onEnterFullScreen();
             }}
-            className="w-full h-9 px-3 rounded-xl text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+            className="w-full h-9 px-3 rounded-xl text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="13"
@@ -847,13 +844,42 @@ export function DesktopFullPauseOverlay({
   const [stagedTrackId, setStagedTrackId] = useState<string | undefined>(
     activeTrackId,
   );
+  const [songMenuOpen, setSongMenuOpen] = useState(false);
+  const [activeSongIdx, setActiveSongIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const songMenuRef = useRef<HTMLDivElement>(null);
+  const songTriggerRef = useRef<HTMLButtonElement>(null);
+  const songOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const songListboxId = useId();
 
   useEffect(() => {
     setStagedDiff(activeDifficulty);
     setStagedTrackId(activeTrackId);
+    setSongMenuOpen(false);
   }, [activeDifficulty, activeTrackId]);
 
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!songMenuOpen) return;
+    songOptionRefs.current[activeSongIdx]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [songMenuOpen, activeSongIdx]);
+
   const hasTracks = Boolean(tracks && tracks.length > 1);
+  const selectedTrackIdx =
+    hasTracks && tracks
+      ? Math.max(
+          0,
+          tracks.findIndex(
+            (t) => t.id === (stagedTrackId ?? activeTrackId ?? tracks[0]?.id),
+          ),
+        )
+      : 0;
+  const selectedTrack = hasTracks && tracks ? tracks[selectedTrackIdx] : undefined;
   const diffChanged = stagedDiff !== activeDifficulty;
   const songChanged =
     Boolean(hasTracks && stagedTrackId && stagedTrackId !== activeTrackId);
@@ -861,8 +887,68 @@ export function DesktopFullPauseOverlay({
   const displayedVol = isMuted ? 0 : Math.round(volume * 100);
 
   useEffect(() => {
+    if (!songMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        songMenuRef.current &&
+        e.target instanceof Node &&
+        !songMenuRef.current.contains(e.target)
+      ) {
+        setSongMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [songMenuOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if (songMenuOpen && tracks && tracks.length > 0) {
+        if (e.code === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setSongMenuOpen(false);
+          songTriggerRef.current?.focus();
+          return;
+        }
+        if (e.code === "ArrowDown") {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveSongIdx((idx) => Math.min(tracks.length - 1, idx + 1));
+          return;
+        }
+        if (e.code === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveSongIdx((idx) => Math.max(0, idx - 1));
+          return;
+        }
+        if (e.code === "Home") {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveSongIdx(0);
+          return;
+        }
+        if (e.code === "End") {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveSongIdx(tracks.length - 1);
+          return;
+        }
+        if (e.code === "Enter" || e.code === "Space") {
+          e.preventDefault();
+          e.stopPropagation();
+          const chosen = tracks[activeSongIdx];
+          if (chosen) setStagedTrackId(chosen.id);
+          setSongMenuOpen(false);
+          songTriggerRef.current?.focus();
+          return;
+        }
+        if (e.code === "Tab") {
+          setSongMenuOpen(false);
+        }
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const isRangeInput =
@@ -872,6 +958,28 @@ export function DesktopFullPauseOverlay({
         tag === "SELECT" ||
         tag === "TEXTAREA";
       if (isFormField) return;
+      if (e.code === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement as HTMLElement | null;
+          if (e.shiftKey) {
+            if (!active || active === first || !dialogRef.current.contains(active)) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else if (!active || active === last || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
       if (e.code === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -907,11 +1015,14 @@ export function DesktopFullPauseOverlay({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
     activeDifficulty,
+    activeSongIdx,
     activeTrackId,
     onApplyRestart,
     onResume,
+    songMenuOpen,
     stagedDiff,
     stagedTrackId,
+    tracks,
     willRestart,
   ]);
 
@@ -922,9 +1033,13 @@ export function DesktopFullPauseOverlay({
       aria-label="Paused"
       className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-[#06080C]/75 backdrop-blur-[2px]"
     >
-      <div className="w-full max-w-[616px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] overflow-hidden shadow-2xl grid grid-cols-1 sm:grid-cols-[228px_1fr]">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-[616px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] shadow-2xl grid grid-cols-1 sm:grid-cols-[228px_1fr] focus:outline-none"
+      >
         {/* Left column: Context + Actions */}
-        <div className="p-5 flex flex-col justify-between gap-4 border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#06080C]/35">
+        <div className="p-5 flex flex-col justify-between gap-4 border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#06080C]/35 rounded-t-2xl sm:rounded-t-none sm:rounded-l-2xl">
           <div className="space-y-1.5">
             <div className="text-base font-bold text-[#F8FAFC]">Paused</div>
             <div className="text-sm font-medium text-[#CBD5E1] leading-snug [text-wrap:balance] line-clamp-2">
@@ -949,7 +1064,8 @@ export function DesktopFullPauseOverlay({
           <div className="space-y-2">
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
                 if (willRestart) {
                   onApplyRestart({
                     difficulty: stagedDiff,
@@ -959,7 +1075,7 @@ export function DesktopFullPauseOverlay({
                   onResume();
                 }
               }}
-              className="btn-accent w-full h-10 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              className="btn-accent w-full h-10 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <span>{willRestart ? "Apply & restart" : "Resume"}</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
@@ -969,35 +1085,38 @@ export function DesktopFullPauseOverlay({
 
             <button
               type="button"
-              onClick={onRestart}
-              className="w-full h-9 px-3 rounded-lg bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-between whitespace-nowrap cursor-pointer transition"
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                onRestart();
+              }}
+              title="Restart song (Shift+R)"
+              aria-keyshortcuts="Shift+R"
+              className="w-full h-9 px-3 rounded-lg bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
-              <span className="inline-flex items-center gap-1.5">
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="1 4 1 10 7 10" />
-                  <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-                </svg>
-                <span>Restart</span>
-              </span>
-              <kbd className="px-1.5 py-0.5 rounded bg-white/[0.08] text-xs sc-mono text-[#CBD5E1] leading-none shrink-0">
-                Shift+R
-              </kbd>
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+              </svg>
+              <span>Restart</span>
             </button>
 
             <button
               type="button"
-              onClick={onExitFullHeight}
-              className="w-full h-9 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer transition"
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                onExitFullHeight();
+              }}
+              className="w-full h-9 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="13"
@@ -1187,28 +1306,162 @@ export function DesktopFullPauseOverlay({
                   />
                 )}
 
-                {hasTracks && tracks && (
-                  <select
-                    aria-label="Song"
-                    value={stagedTrackId ?? activeTrackId ?? tracks[0]?.id ?? ""}
-                    onChange={(e) => setStagedTrackId(e.target.value)}
-                    className={`w-full h-9 px-3 rounded-lg bg-[#070A10] border text-xs font-medium text-[#F8FAFC] cursor-pointer focus:outline-none ${
-                      songChanged
-                        ? "border-[#F59E0B]/60"
-                        : "border-white/[0.14]"
-                    }`}
-                  >
-                    {tracks.map((t) => (
-                      <option
-                        key={t.id}
-                        value={t.id}
-                        className="bg-[#0C1019] text-[#F8FAFC]"
+                {hasTracks && tracks && selectedTrack && (
+                  <div ref={songMenuRef} className="relative">
+                    <button
+                      ref={songTriggerRef}
+                      type="button"
+                      aria-label={`Song: ${selectedTrack.title}`}
+                      aria-haspopup="listbox"
+                      aria-expanded={songMenuOpen}
+                      aria-controls={songMenuOpen ? songListboxId : undefined}
+                      aria-activedescendant={
+                        songMenuOpen
+                          ? `${songListboxId}-opt-${activeSongIdx}`
+                          : undefined
+                      }
+                      onClick={(e) => {
+                        if (e.detail > 0) e.currentTarget.blur();
+                        setActiveSongIdx(selectedTrackIdx);
+                        setSongMenuOpen((v) => !v);
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          !songMenuOpen &&
+                          (e.code === "ArrowDown" || e.code === "ArrowUp")
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setActiveSongIdx(selectedTrackIdx);
+                          setSongMenuOpen(true);
+                        }
+                      }}
+                      className={`w-full min-h-[36px] px-3 py-1.5 rounded-lg bg-[#070A10] border text-left text-xs font-medium text-[#F8FAFC] flex items-center justify-between gap-2 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+                        songChanged
+                          ? "border-[#F59E0B]/60 hover:border-[#F59E0B]/80"
+                          : songMenuOpen
+                            ? "border-white/[0.24] bg-[#0B101C]"
+                            : "border-white/[0.14] hover:border-white/[0.24]"
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 inline-flex items-center gap-2">
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#38BDF8"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className="shrink-0"
+                        >
+                          <path d="M9 18V5l12-2v13" />
+                          <circle cx="6" cy="18" r="3" />
+                          <circle cx="18" cy="16" r="3" />
+                        </svg>
+                        <span className="min-w-0 flex-1 leading-snug line-clamp-2 [text-wrap:balance]">
+                          {selectedTrack.title}
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        {selectedTrack.bpm ? (
+                          <span className="sc-mono tabular-nums text-xs text-[#94A3B8]">
+                            {Math.round(selectedTrack.bpm)} BPM
+                          </span>
+                        ) : null}
+                        <svg
+                          width="12"
+                          height="12"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className={`text-[#94A3B8] transition-transform duration-150 ${
+                            songMenuOpen ? "rotate-180 text-[#F8FAFC]" : ""
+                          }`}
+                        >
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                      </span>
+                    </button>
+
+                    {songMenuOpen && (
+                      <ul
+                        id={songListboxId}
+                        role="listbox"
+                        aria-label="Available songs"
+                        className="absolute left-0 right-0 bottom-full mb-1.5 z-50 max-h-52 overflow-y-auto rounded-xl bg-[#0B101C]/98 backdrop-blur-md border border-white/[0.16] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.85)] p-1.5 space-y-0.5"
                       >
-                        {t.title}
-                        {t.bpm ? ` (${Math.round(t.bpm)} BPM)` : ""}
-                      </option>
-                    ))}
-                  </select>
+                        {tracks.map((t, idx) => {
+                          const isSelected = t.id === selectedTrack.id;
+                          const isHighlighted = idx === activeSongIdx;
+                          return (
+                            <li key={t.id} role="none">
+                              <button
+                                ref={(el) => {
+                                  songOptionRefs.current[idx] = el;
+                                }}
+                                id={`${songListboxId}-opt-${idx}`}
+                                type="button"
+                                role="option"
+                                aria-selected={isSelected}
+                                onMouseEnter={() => setActiveSongIdx(idx)}
+                                onClick={(e) => {
+                                  if (e.detail > 0) e.currentTarget.blur();
+                                  setStagedTrackId(t.id);
+                                  setSongMenuOpen(false);
+                                  if (e.detail > 0) {
+                                    songTriggerRef.current?.blur();
+                                  } else {
+                                    songTriggerRef.current?.focus();
+                                  }
+                                }}
+                                className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                                  isSelected
+                                    ? "bg-[#1E293B] border border-white/[0.16] text-[#F8FAFC] font-semibold"
+                                    : isHighlighted
+                                      ? "bg-white/[0.08] border border-transparent text-[#F8FAFC] font-medium"
+                                      : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"
+                                }`}
+                              >
+                                <span className="min-w-0 flex-1 inline-flex items-center gap-2">
+                                  <svg
+                                    width="12"
+                                    height="12"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="#38BDF8"
+                                    strokeWidth="2.5"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                    className={`shrink-0 ${
+                                      isSelected ? "opacity-100" : "opacity-0"
+                                    }`}
+                                  >
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                  <span className="min-w-0 flex-1 leading-snug line-clamp-2 [text-wrap:balance]">
+                                    {t.title}
+                                  </span>
+                                </span>
+                                {t.bpm ? (
+                                  <span className="sc-mono tabular-nums text-xs text-[#94A3B8] shrink-0">
+                                    {Math.round(t.bpm)} BPM
+                                  </span>
+                                ) : null}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1245,10 +1498,14 @@ export function DesktopFullPauseOverlay({
                 </span>
                 <button
                   type="button"
+                  disabled={!willRestart}
+                  aria-hidden={!willRestart}
+                  tabIndex={willRestart ? 0 : -1}
                   onClick={(e) => {
                     if (e.detail > 0) e.currentTarget.blur();
                     setStagedDiff(activeDifficulty);
                     setStagedTrackId(activeTrackId);
+                    setSongMenuOpen(false);
                   }}
                   className={`text-xs font-medium text-[#7DD3FC] hover:text-[#BAE6FD] cursor-pointer shrink-0 ${
                     willRestart ? "" : "invisible pointer-events-none"

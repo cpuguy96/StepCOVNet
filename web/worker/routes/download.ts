@@ -1,3 +1,5 @@
+import { runBackgroundOrAwait } from "../lib/chartCache";
+
 export interface DownloadEnv {
   GITHUB_RELEASE_REPO?: string;
   MS_STORE_PRODUCT_ID?: string;
@@ -5,12 +7,77 @@ export interface DownloadEnv {
 
 const DEFAULT_REPO = "cpuguy96/StepCOVNet";
 const UPSTREAM_TIMEOUT_MS = 25_000;
+const DOWNLOAD_CACHE_TTL_SEC = 300;
 const MIME_EXE = "application/vnd.microsoft.portable-executable";
 const MIME_MSIX = "application/msix";
 const MIME_DMG = "application/x-apple-diskimage";
 const MIME_APPIMAGE = "application/x-executable";
 const MIME_ZIP = "application/zip";
 const SAFE_STORE_PRODUCT_ID_RE = /^[A-Za-z0-9]{12}$/;
+
+interface CachedDownloadMeta {
+  url: string;
+  filename: string;
+  channel: "stable" | "nightly";
+  contentType: string;
+  contentLength?: string;
+}
+
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === "undefined" || !caches) return null;
+  const candidate = (caches as unknown as { default?: Cache }).default;
+  return candidate && typeof candidate.match === "function" ? candidate : null;
+}
+
+function normalizeCacheChannel(channelParam: string | null): string {
+  return channelParam === "nightly" ? "nightly" : "default";
+}
+
+function normalizeCacheFormat(formatParam: string | null): string {
+  if (formatParam === "zip" || formatParam === "msix" || formatParam === "exe") {
+    return formatParam;
+  }
+  return "default";
+}
+
+function buildDownloadCacheRequest(
+  repo: string,
+  platform: string,
+  channelParam: string | null,
+  formatParam: string | null,
+): Request {
+  const normChannel = normalizeCacheChannel(channelParam);
+  const normFormat = normalizeCacheFormat(formatParam);
+  const key = `https://stepcov.net/__cache/download/v1/${encodeURIComponent(repo)}/${encodeURIComponent(platform)}/${normChannel}/${normFormat}`;
+  return new Request(key, { method: "GET" });
+}
+
+function buildDownloadResponseHeaders(
+  meta: {
+    contentType: string;
+    filename: string;
+    channel: "stable" | "nightly";
+    contentLength?: string | null;
+  },
+  cacheState?: "HIT" | "MISS",
+): Headers {
+  const headers = new Headers();
+  headers.set("Content-Type", meta.contentType);
+  headers.set(
+    "Content-Disposition",
+    `attachment; filename="${meta.filename}"`,
+  );
+  headers.set("Cache-Control", `public, max-age=${DOWNLOAD_CACHE_TTL_SEC}`);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-StepCOVNet-Channel", meta.channel);
+  if (cacheState) {
+    headers.set("X-StepCOVNet-Cache", cacheState);
+  }
+  if (meta.contentLength && /^\d+$/.test(meta.contentLength)) {
+    headers.set("Content-Length", meta.contentLength);
+  }
+  return headers;
+}
 
 interface AssetVariant {
   readonly stableAsset: string;
@@ -221,6 +288,7 @@ export async function handleDownload(
   request: Request,
   env: DownloadEnv,
   platform: string,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return errorResponse(request, "Method not allowed.", 405, {
@@ -278,6 +346,88 @@ export async function handleDownload(
 
   const candidates = buildCandidates(repo, spec, channelParam, formatParam);
   const method = request.method === "HEAD" ? "HEAD" : "GET";
+  const edgeCache = getDefaultEdgeCache();
+  const cacheReq = edgeCache
+    ? buildDownloadCacheRequest(repo, rawPlatform, channelParam, formatParam)
+    : null;
+
+  if (edgeCache && cacheReq) {
+    try {
+      const cachedRes = await edgeCache.match(cacheReq);
+      if (cachedRes) {
+        const cached = (await cachedRes.json()) as Partial<CachedDownloadMeta>;
+        if (
+          typeof cached.url === "string" &&
+          typeof cached.filename === "string" &&
+          (cached.channel === "stable" || cached.channel === "nightly") &&
+          typeof cached.contentType === "string"
+        ) {
+          if (method === "HEAD") {
+            return new Response(null, {
+              status: 200,
+              headers: buildDownloadResponseHeaders(
+                {
+                  contentType: cached.contentType,
+                  filename: cached.filename,
+                  channel: cached.channel,
+                  contentLength: cached.contentLength,
+                },
+                "HIT",
+              ),
+            });
+          }
+
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+          try {
+            const directUpstream = await fetch(cached.url, {
+              method: "GET",
+              redirect: "follow",
+              headers: {
+                "User-Agent": "StepCOVNet-Web/1.0 (+https://stepcov.net)",
+                Accept:
+                  "application/octet-stream, application/vnd.microsoft.portable-executable, application/zip, */*",
+              },
+              signal: controller.signal,
+            });
+            if (directUpstream.ok) {
+              return new Response(directUpstream.body, {
+                status: 200,
+                headers: buildDownloadResponseHeaders(
+                  {
+                    contentType: cached.contentType,
+                    filename: cached.filename,
+                    channel: cached.channel,
+                    contentLength:
+                      directUpstream.headers.get("Content-Length") ??
+                      cached.contentLength,
+                  },
+                  "HIT",
+                ),
+              });
+            }
+            try {
+              await directUpstream.body?.cancel();
+            } catch {
+              // Ignore stream cancellation error
+            }
+          } catch {
+            // Fall through to full candidate resolution if cached URL failed
+          } finally {
+            clearTimeout(timer);
+          }
+
+          await runBackgroundOrAwait(
+            ctx,
+            edgeCache.delete(cacheReq),
+            "download_edge_cache_delete_error",
+          );
+        }
+      }
+    } catch {
+      // Ignore edge cache read failures and proceed to upstream resolution
+    }
+  }
 
   for (const candidate of candidates) {
     // Bound upstream connect/header wait without aborting slow active body streaming
@@ -323,23 +473,45 @@ export async function handleDownload(
       );
     }
 
-    const headers = new Headers();
-    headers.set("Content-Type", candidate.contentType);
-    headers.set(
-      "Content-Disposition",
-      `attachment; filename="${candidate.filename}"`,
-    );
-    headers.set("Cache-Control", "public, max-age=300");
-    headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("X-StepCOVNet-Channel", candidate.channel);
-    const contentLength = upstream.headers.get("Content-Length");
-    if (contentLength && /^\d+$/.test(contentLength)) {
-      headers.set("Content-Length", contentLength);
+    const rawLength = upstream.headers.get("Content-Length");
+    const validLength =
+      rawLength && /^\d+$/.test(rawLength) ? rawLength : undefined;
+
+    if (edgeCache && cacheReq) {
+      const meta: CachedDownloadMeta = {
+        url: candidate.url,
+        filename: candidate.filename,
+        channel: candidate.channel,
+        contentType: candidate.contentType,
+        ...(validLength ? { contentLength: validLength } : {}),
+      };
+      await runBackgroundOrAwait(
+        ctx,
+        edgeCache.put(
+          cacheReq,
+          new Response(JSON.stringify(meta), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": `public, max-age=${DOWNLOAD_CACHE_TTL_SEC}`,
+            },
+          }),
+        ),
+        "download_edge_cache_write_error",
+      );
     }
 
     return new Response(method === "HEAD" ? null : upstream.body, {
       status: 200,
-      headers,
+      headers: buildDownloadResponseHeaders(
+        {
+          contentType: candidate.contentType,
+          filename: candidate.filename,
+          channel: candidate.channel,
+          contentLength: validLength,
+        },
+        edgeCache ? "MISS" : undefined,
+      ),
     });
   }
 

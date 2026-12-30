@@ -82,6 +82,7 @@ async function routeApiRequest(
   request: Request,
   env: WorkerEnv,
   pathname: string,
+  ctx: ExecutionContext,
 ): Promise<Response> {
   // Direct latest-release desktop bundle streaming: /api/download/:platform
   const downloadMatch = pathname.match(/^\/api\/download\/([^/]+)\/?$/);
@@ -92,12 +93,14 @@ async function routeApiRequest(
     } catch {
       return jsonError("Invalid platform encoding.", 400, request.method);
     }
-    return withSecurityHeaders(await handleDownload(request, env, platform));
+    return withSecurityHeaders(
+      await handleDownload(request, env, platform, ctx),
+    );
   }
 
   // Online upload job submission: /api/jobs
   if (pathname === "/api/jobs" || pathname === "/api/jobs/") {
-    return withSecurityHeaders(await handleJobCreate(request, env));
+    return withSecurityHeaders(await handleJobCreate(request, env, ctx));
   }
 
   // Online upload job status polling: /api/jobs/:id
@@ -109,12 +112,14 @@ async function routeApiRequest(
     } catch {
       return jsonError("Invalid job ID encoding.", 400, request.method);
     }
-    return withSecurityHeaders(await handleJobPoll(request, env, id));
+    return withSecurityHeaders(await handleJobPoll(request, env, id, ctx));
   }
 
   // Desktop Studio online job submission: /api/desktop/jobs
   if (pathname === "/api/desktop/jobs" || pathname === "/api/desktop/jobs/") {
-    return withSecurityHeaders(await handleDesktopJobCreate(request, env));
+    return withSecurityHeaders(
+      await handleDesktopJobCreate(request, env, ctx),
+    );
   }
 
   // Desktop Studio online job status polling: /api/desktop/jobs/:id
@@ -126,7 +131,9 @@ async function routeApiRequest(
     } catch {
       return jsonError("Invalid job ID encoding.", 400, request.method);
     }
-    return withSecurityHeaders(await handleDesktopJobPoll(request, env, id));
+    return withSecurityHeaders(
+      await handleDesktopJobPoll(request, env, id, ctx),
+    );
   }
 
   // Mobile app attestation challenge: /api/mobile/challenge
@@ -139,7 +146,9 @@ async function routeApiRequest(
 
   // Mobile app job submission: /api/mobile/jobs
   if (pathname === "/api/mobile/jobs" || pathname === "/api/mobile/jobs/") {
-    return withSecurityHeaders(await handleMobileJobCreate(request, env));
+    return withSecurityHeaders(
+      await handleMobileJobCreate(request, env, fetch, ctx),
+    );
   }
 
   // Mobile app job status polling: /api/mobile/jobs/:id
@@ -151,7 +160,9 @@ async function routeApiRequest(
     } catch {
       return jsonError("Invalid job ID encoding.", 400, request.method);
     }
-    return withSecurityHeaders(await handleMobileJobPoll(request, env, id));
+    return withSecurityHeaders(
+      await handleMobileJobPoll(request, env, id, fetch, ctx),
+    );
   }
 
   return jsonError("Not found.", 404, request.method);
@@ -161,13 +172,13 @@ export default {
   async fetch(
     request: Request,
     env: WorkerEnv,
-    _ctx: ExecutionContext,
+    ctx: ExecutionContext,
   ): Promise<Response> {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/api" || pathname.startsWith("/api/")) {
       try {
-        return await routeApiRequest(request, env, pathname);
+        return await routeApiRequest(request, env, pathname, ctx);
       } catch (err) {
         console.error(
           JSON.stringify({

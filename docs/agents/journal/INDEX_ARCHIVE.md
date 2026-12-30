@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-04](2026-12-28/JRN-20261228-04.md) | 2026-12-28 18:44:24 | convention | Lift Helium-only swarm guard to surgical Gemini Neon policy with PreToolUse enforcement and adaptive burn telemetry |
 | [JRN-20261228-03](2026-12-28/JRN-20261228-03.md) | 2026-12-28 17:59:00 | steering | Remove ending-screen global calibration mutators, decouple 3-2-1 prep countdown, and color-code mobile Play difficulty badges |
 | [JRN-20261228-02](2026-12-28/JRN-20261228-02.md) | 2026-12-28 11:25:00 | ui-ux | Overhaul Microsoft Store public copy pipeline, add release copy hygiene guards, and ship fast in-place desktop updates |
 | [JRN-20261228-01](2026-12-28/JRN-20261228-01.md) | 2026-12-28 09:45:00 | tooling | Close clean-checkout CI parity gap for gitignored web/public/paper assets and pre-push web triggers |

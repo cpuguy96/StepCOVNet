@@ -549,20 +549,23 @@ export default function LiveGenerator({
         );
       }
 
-      const { job_id: jobId } = (await createRes.json()) as {
+      const { job_id: jobId, cached } = (await createRes.json()) as {
         job_id?: string;
+        cached?: boolean;
       };
       if (!jobId) {
         throw new Error("Server did not return a job ID.");
       }
 
       let transientErrors = 0;
-      setStatusLabel("Generating…");
-      applyStageIndex(0);
+      setStatusLabel(cached ? "Loading cached chart…" : "Generating…");
+      applyStageIndex(cached ? 2 : 0);
 
       for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
         if (controller.signal.aborted) return;
-        await new Promise((r) => setTimeout(r, 2000));
+        if (!(cached && attempt === 0)) {
+          await new Promise((r) => setTimeout(r, 2000));
+        }
         if (controller.signal.aborted) return;
 
         let pollRes: Response;

@@ -459,7 +459,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       { difficulty: "Challenge" as const, meter: 10 },
     ];
 
-    // Desktop Inline Pause: compact canvas-scoped card with Resume [Space], Restart [Shift+R], Full screen
+    // Desktop Inline Pause: compact canvas-scoped card with centered Resume [Space], clean Restart (tooltip hotkey only), Full screen
     const inlinePauseHtml = renderToStaticMarkup(
       createElement(DesktopInlinePauseCard, {
         currentTime: 42,
@@ -475,11 +475,14 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(inlinePauseHtml).toContain(">Space<");
     expect(inlinePauseHtml).not.toContain(">Esc<");
     expect(inlinePauseHtml).toContain("Restart");
-    expect(inlinePauseHtml).toContain("Shift+R");
+    expect(inlinePauseHtml).not.toContain(">Shift+R<");
+    expect(inlinePauseHtml).toContain('title="Restart song (Shift+R)"');
+    expect(inlinePauseHtml).toContain('aria-keyshortcuts="Shift+R"');
+    expect(inlinePauseHtml).not.toContain("justify-between");
     expect(inlinePauseHtml).toContain("Full screen");
     expect(inlinePauseHtml).not.toContain("Scroll Speed");
 
-    // Desktop Full-Screen 2-Col Pause: Resume [Space] + Exit full height + live controls + plain-English Common Region
+    // Desktop Full-Screen 2-Col Pause: centered action stack + custom obsidian listbox Song picker (zero native <select>)
     const fullPauseHtml = renderToStaticMarkup(
       createElement(DesktopFullPauseOverlay, {
         title: "Fight for Better Future",
@@ -510,6 +513,12 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullPauseHtml).toContain("Scroll Speed");
     expect(fullPauseHtml).toContain("Volume");
     expect(fullPauseHtml).toContain(">Space<");
+    expect(fullPauseHtml).not.toContain(">Shift+R<");
+    expect(fullPauseHtml).toContain('title="Restart song (Shift+R)"');
+    expect(fullPauseHtml).toContain('aria-keyshortcuts="Shift+R"');
+    expect(fullPauseHtml).not.toContain("<select");
+    expect(fullPauseHtml).toContain('aria-haspopup="listbox"');
+    expect(fullPauseHtml).toContain("155 BPM");
     expect(fullPauseHtml).toContain("Switching difficulty or song starts over");
     expect(fullPauseHtml).not.toContain("Changes here restart from 0:00");
     expect(fullPauseHtml).not.toContain(">Playback<");

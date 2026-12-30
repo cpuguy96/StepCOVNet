@@ -1,4 +1,16 @@
 import {
+  cacheCompletedJobResult,
+  type ChartCacheEnv,
+  createCachedJobToken,
+  decodeRequestedTitle,
+  isCachedJobId,
+  lookupCachedChart,
+  readAudioForCacheLookup,
+  recordPendingJobHash,
+  resolveCachedJobPoll,
+  runBackgroundOrAwait,
+} from "../lib/chartCache";
+import {
   constantTimeEqual,
   generateMobileNonce,
   verifyPlayIntegrityToken,
@@ -9,7 +21,7 @@ import {
   MAX_AUDIO_BYTES,
 } from "../lib/rateLimit";
 
-export interface MobileJobsEnv {
+export interface MobileJobsEnv extends ChartCacheEnv {
   UPLOAD_ENABLED?: string;
   RATE_LIMIT_KV?: KVNamespace;
   MODAL_INGRESS_URL?: string;
@@ -341,6 +353,7 @@ export async function handleMobileJobCreate(
   request: Request,
   env: MobileJobsEnv,
   fetchImpl: typeof fetch = fetch,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const cors = checkMobileCors(request, env);
   if (!cors.allowed) {
@@ -387,6 +400,7 @@ export async function handleMobileJobCreate(
     );
   }
 
+  let declaredContentLength: number | null = null;
   const contentLengthHeader = request.headers.get("Content-Length");
   if (contentLengthHeader !== null) {
     const trimmed = contentLengthHeader.trim();
@@ -412,6 +426,7 @@ export async function handleMobileJobCreate(
         cors.headers,
       );
     }
+    declaredContentLength = contentLength;
   }
 
   if (!request.body) {
@@ -437,6 +452,73 @@ export async function handleMobileJobCreate(
   }
 
   const clientIp = request.headers.get("CF-Connecting-IP") || "";
+  const filename = request.headers.get("X-Audio-Filename");
+  const songTitle = request.headers.get("X-Song-Title");
+
+  let audioSha256: string | null = null;
+  let bufferedAudio: Uint8Array<ArrayBuffer> | null = null;
+  let passthroughStream: ReadableStream<Uint8Array> = request.body;
+  if (env.CHART_CACHE_KV) {
+    try {
+      const read = await readAudioForCacheLookup(
+        request.body,
+        declaredContentLength,
+      );
+      if (read.kind === "buffered") {
+        bufferedAudio = read.bytes;
+        audioSha256 = read.bytes.byteLength > 0 ? read.sha256 : null;
+      } else {
+        passthroughStream = read.stream;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "PAYLOAD_TOO_LARGE") {
+        return jsonResponse(
+          { error: "Audio file exceeds 25 MB limit." },
+          413,
+          cors.headers,
+        );
+      }
+      return jsonResponse(
+        { error: "Failed to read audio payload." },
+        400,
+        cors.headers,
+      );
+    }
+
+    if (audioSha256) {
+      const cached = await lookupCachedChart(env, audioSha256);
+      if (cached) {
+        const pollQuota = await checkPollIpRate(env.RATE_LIMIT_KV, clientIp);
+        if (!pollQuota.allowed) {
+          return jsonResponse(
+            {
+              error: "Too many requests. Please slow down.",
+              retry_after_sec: pollQuota.retryAfterSec,
+            },
+            429,
+            {
+              "Retry-After": String(pollQuota.retryAfterSec),
+              ...cors.headers,
+            },
+          );
+        }
+        const cachedJobId = await createCachedJobToken(
+          env,
+          audioSha256,
+          decodeRequestedTitle(songTitle, filename),
+          ctx,
+        );
+        if (cachedJobId) {
+          return jsonResponse(
+            { job_id: cachedJobId, status: "queued", cached: true },
+            200,
+            { ...cors.headers, "X-StepCOVNet-Cache": "HIT" },
+          );
+        }
+      }
+    }
+  }
+
   const quota = await checkAndIncrementIpQuota(env.RATE_LIMIT_KV, clientIp);
   if (!quota.allowed) {
     const errorMsg =
@@ -463,30 +545,28 @@ export async function handleMobileJobCreate(
     "Content-Type",
     request.headers.get("Content-Type") || "application/octet-stream",
   );
-  const filename = request.headers.get("X-Audio-Filename");
   if (filename) upstreamHeaders.set("X-Audio-Filename", filename);
-  const songTitle = request.headers.get("X-Song-Title");
   if (songTitle) upstreamHeaders.set("X-Song-Title", songTitle);
 
   let limitExceeded = false;
-  const boundedBody = createByteLimitedStream(
-    request.body,
-    MAX_AUDIO_BYTES,
-    () => {
-      limitExceeded = true;
-    },
-  );
+  const upstreamBody: BodyInit =
+    bufferedAudio !== null
+      ? bufferedAudio
+      : createByteLimitedStream(passthroughStream, MAX_AUDIO_BYTES, () => {
+          limitExceeded = true;
+        });
 
   let upstreamRes: Response;
   try {
     upstreamRes = await fetchImpl(targetUrl, {
       method: "POST",
       headers: upstreamHeaders,
-      body: boundedBody,
+      body: upstreamBody,
       redirect: "manual",
       signal: AbortSignal.timeout(POST_UPSTREAM_TIMEOUT_MS),
-      // Required by Fetch spec for ReadableStream request bodies in Node/Workers
-      ...({ duplex: "half" } as Record<string, unknown>),
+      ...(bufferedAudio === null
+        ? ({ duplex: "half" } as Record<string, unknown>)
+        : {}),
     });
   } catch (err) {
     const errCause =
@@ -519,6 +599,20 @@ export async function handleMobileJobCreate(
   const upstreamType = upstreamRes.headers.get("Content-Type") || "";
   if (upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
+    if (upstreamRes.ok && audioSha256 && env.CHART_CACHE_KV) {
+      try {
+        const created = JSON.parse(payload) as { job_id?: unknown };
+        if (typeof created.job_id === "string" && SAFE_JOB_ID_RE.test(created.job_id)) {
+          await runBackgroundOrAwait(
+            ctx,
+            recordPendingJobHash(env, created.job_id, audioSha256),
+            "chart_cache_meta_write_error",
+          );
+        }
+      } catch {
+        // Ignore non-parseable upstream JSON when recording cache metadata
+      }
+    }
     return new Response(payload, {
       status: upstreamRes.status,
       headers: {
@@ -526,6 +620,7 @@ export async function handleMobileJobCreate(
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         ...cors.headers,
+        ...(env.CHART_CACHE_KV ? { "X-StepCOVNet-Cache": "MISS" } : {}),
       },
     });
   }
@@ -556,6 +651,7 @@ export async function handleMobileJobPoll(
   env: MobileJobsEnv,
   rawId: string,
   fetchImpl: typeof fetch = fetch,
+  ctx?: ExecutionContext,
 ): Promise<Response> {
   const cors = checkMobileCors(request, env);
   if (!cors.allowed) {
@@ -611,6 +707,21 @@ export async function handleMobileJobPoll(
     );
   }
 
+  if (isCachedJobId(rawId)) {
+    const cachedPayload = await resolveCachedJobPoll(env, rawId);
+    if (!cachedPayload) {
+      return jsonResponse(
+        { error: "Cached chart job expired. Please upload again." },
+        404,
+        cors.headers,
+      );
+    }
+    return jsonResponse(cachedPayload, 200, {
+      ...cors.headers,
+      "X-StepCOVNet-Cache": "HIT",
+    });
+  }
+
   const targetUrl = `${env.MODAL_INGRESS_URL.replace(/\/+$/, "")}/jobs/${encodeURIComponent(rawId)}`;
 
   let upstreamRes: Response;
@@ -639,6 +750,13 @@ export async function handleMobileJobPoll(
   const upstreamType = upstreamRes.headers.get("Content-Type") || "";
   if (upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
+    if (upstreamRes.ok && env.CHART_CACHE_KV) {
+      await runBackgroundOrAwait(
+        ctx,
+        cacheCompletedJobResult(env, rawId, payload),
+        "chart_cache_write_error",
+      );
+    }
     return new Response(payload, {
       status: upstreamRes.status,
       headers: {
@@ -646,6 +764,7 @@ export async function handleMobileJobPoll(
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         ...cors.headers,
+        ...(env.CHART_CACHE_KV ? { "X-StepCOVNet-Cache": "MISS" } : {}),
       },
     });
   }
