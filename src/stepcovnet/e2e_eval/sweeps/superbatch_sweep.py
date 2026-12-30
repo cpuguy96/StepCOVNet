@@ -512,11 +512,18 @@ def evaluate_sweep_superbatch_impl(
             **hold_kw,
         )
         dt_s2 = time.monotonic() - t_s2
-        n_cand = float(len(decoding_configs))
-        per_cand_s2 = dt_s2 / n_cand
-        per_mode_s2 = per_cand_s2 / float(len(modes))
-        for tm in timings_list:
-            tm["stage2_s"] += per_cand_s2
+        cand_weights = [
+            float(
+                len(grouped_indices[c_idx])
+                * superbatch_sweep_rerank.effective_best_of_n(decoding_configs[c_idx])
+            )
+            for c_idx in range(len(decoding_configs))
+        ]
+        total_weight = sum(cand_weights)
+        for c_idx, tm in enumerate(timings_list):
+            share_s2 = dt_s2 * (cand_weights[c_idx] / total_weight)
+            tm["stage2_s"] += share_s2
+            per_mode_s2 = share_s2 / float(len(modes))
             for mode in modes:
                 tm[f"mode_elapsed:{mode}"] += per_mode_s2
         for c_idx, idxs in enumerate(grouped_indices):

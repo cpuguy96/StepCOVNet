@@ -221,25 +221,57 @@ def decode_sweep_pack_with_best_of_n(
         ``flat_specs``.
     """
     n_rows = len(flat_specs)
-    verifiers = [resolve_best_of_n_verifier(c) for c in decoding_configs]
-    eff_n_per_cand = [
-        1 if c.selection_greedy else v_cfg.best_of_n
-        for c, (v_cfg, _bt) in zip(decoding_configs, verifiers, strict=True)
-    ]
+    if len(flat_cand_idx) != n_rows:
+        raise ValueError(
+            f"flat_cand_idx length ({len(flat_cand_idx)}) must match "
+            f"flat_specs ({n_rows})"
+        )
+    for ci in flat_cand_idx:
+        if ci < 0 or ci >= len(decoding_configs):
+            raise ValueError(
+                f"flat_cand_idx entry {ci} out of range for "
+                f"{len(decoding_configs)} decoding_configs"
+            )
+    raw_seeds = pack_decode_kwargs.get("seeds")
+    if raw_seeds is not None and len(raw_seeds) != n_rows:
+        raise ValueError(
+            f"seeds length ({len(raw_seeds)}) must match flat_specs ({n_rows})"
+        )
+    for seq_key in _OPTIONAL_SEQ_KEYS:
+        seq_val = pack_decode_kwargs.get(seq_key)
+        if seq_val is not None and len(seq_val) != n_rows:
+            raise ValueError(
+                f"{seq_key} length ({len(seq_val)}) must match flat_specs ({n_rows})"
+            )
+    if n_rows == 0:
+        return []
+
     present_cands = set(flat_cand_idx)
-    if not present_cands or all(eff_n_per_cand[ci] <= 1 for ci in present_cands):
+    verifiers_by_cand = {
+        ci: resolve_best_of_n_verifier(decoding_configs[ci]) for ci in present_cands
+    }
+    eff_n_by_cand = {
+        ci: 1 if decoding_configs[ci].selection_greedy else v_cfg.best_of_n
+        for ci, (v_cfg, _bt) in verifiers_by_cand.items()
+    }
+    if all(eff_n_by_cand[ci] <= 1 for ci in present_cands):
         return generator.decode_pack_arrows_for_onsets(flat_specs, **pack_decode_kwargs)
-    if all(eff_n_per_cand[ci] > 1 for ci in present_cands):
-        unique_vcfgs = {verifiers[ci][0] for ci in present_cands}
+    if all(eff_n_by_cand[ci] > 1 for ci in present_cands):
+        unique_vcfgs = {verifiers_by_cand[ci][0] for ci in present_cands}
         if len(unique_vcfgs) == 1:
             c0 = next(iter(present_cands))
-            common_vcfg, common_bt = verifiers[c0]
+            common_vcfg, common_bt = verifiers_by_cand[c0]
             return musicality_rerank.decode_pack_with_best_of_n(
                 flat_specs,
                 verifier_config=common_vcfg,
                 learned_verifier=common_bt,
                 **pack_decode_kwargs,
             )
+
+    outer_logp = sampling.get_active_pack_logp_collector()
+    if outer_logp is not None:
+        outer_logp.clear()
+        outer_logp.extend([None] * n_rows)
 
     results: list[tuple[np.ndarray, np.ndarray]] = [
         (np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64))
@@ -251,13 +283,12 @@ def decode_sweep_pack_with_best_of_n(
     if not active_indices:
         return results
 
-    raw_seeds = pack_decode_kwargs.get("seeds")
     base_seed = int(pack_decode_kwargs.get("seed", 42))
     base_seeds = [
         int(raw_seeds[i]) if raw_seeds is not None else (base_seed + i)
         for i in range(n_rows)
     ]
-    counts_by_orig = [eff_n_per_cand[flat_cand_idx[i]] for i in range(n_rows)]
+    counts_by_orig = [eff_n_by_cand[flat_cand_idx[i]] for i in range(n_rows)]
     sorted_active = sorted(
         active_indices,
         key=lambda idx: (int(np.asarray(flat_specs[idx][0]).size), idx),
@@ -270,7 +301,7 @@ def decode_sweep_pack_with_best_of_n(
         spec = flat_specs[orig_idx]
         s0 = base_seeds[orig_idx]
         n_cands = counts_by_orig[orig_idx]
-        stride = int(verifiers[flat_cand_idx[orig_idx]][0].seed_stride)
+        stride = int(verifiers_by_cand[flat_cand_idx[orig_idx]][0].seed_stride)
         lo = len(exp_specs)
         for k in range(n_cands):
             exp_specs.append(spec)
@@ -303,9 +334,11 @@ def decode_sweep_pack_with_best_of_n(
         n_cands = counts_by_orig[orig_idx]
         if n_cands <= 1:
             results[orig_idx] = exp_decoded[lo]
+            if outer_logp is not None and len(exp_logps) == len(exp_decoded):
+                outer_logp[orig_idx] = exp_logps[lo]
             continue
         c_idx = flat_cand_idx[orig_idx]
-        vcfg_i, bt_i = verifiers[c_idx]
+        vcfg_i, bt_i = verifiers_by_cand[c_idx]
         cands = exp_decoded[lo:hi]
         cand_logps: list[sampling.CandidateLogpStats | None] | None = (
             exp_logps[lo:hi] if len(exp_logps) == len(exp_decoded) else None
@@ -334,6 +367,8 @@ def decode_sweep_pack_with_best_of_n(
             learned_verifier=bt_i,
         )
         results[orig_idx] = cands[win_idx]
+        if outer_logp is not None and cand_logps is not None:
+            outer_logp[orig_idx] = cand_logps[win_idx]
         if diag_buf is not None:
             _append_chart_diagnostic(
                 diag_buf, n_cands=n_cands, win_idx=win_idx, scores=scores

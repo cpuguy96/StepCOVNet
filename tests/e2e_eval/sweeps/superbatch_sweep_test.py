@@ -161,6 +161,11 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
     assert "accomp_hpss48" in mock_kp.call_args.kwargs
     assert "spectral48_44k" in mock_kp.call_args.kwargs
     assert res[1:] == (2, 2, 2, 0.1)
+    # Empty candidate arm (index 2) gets zero share of Stage-2 wall time.
+    assert timings2[2]["stage2_s"] == 0.0
+    assert timings2[2]["mode_elapsed:e2e"] == 0.0
+    assert timings2[0]["stage2_s"] >= 0.0
+    assert timings2[0]["stage2_s"] == timings2[1]["stage2_s"]
     # Candidate 0 (pool_weight=0.4) keeps Stage-1 priors; candidate 1 (legacy) uses Stage-2A priors.
     np.testing.assert_allclose(
         mock_decode.call_args.kwargs["s1_hold_start_probs"][0], p2

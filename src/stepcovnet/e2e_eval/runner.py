@@ -799,19 +799,23 @@ def evaluate_e2e_decoding_sweep(
         ]
         # Per-row decoding and Best-of-N overrides execute inside one fused
         # super-batch pass across all arms.
+        eff_bon_per_cand = [
+            superbatch_sweep_rerank.effective_best_of_n(cand_cfg)
+            for cand_cfg in decoding_configs
+        ]
         eff_repeats_per_cand = [
-            len(cand_seeds) * superbatch_sweep_rerank.effective_best_of_n(cand_cfg)
-            for cand_cfg, cand_seeds in zip(
-                decoding_configs, seeds_per_cand, strict=True
+            len(cand_seeds) * eff_bon
+            for cand_seeds, eff_bon in zip(
+                seeds_per_cand, eff_bon_per_cand, strict=True
             )
         ]
         superbatches = stage_helpers.group_phase2_superbatches(
             sorted_phase2,
             modes=modes,
-            n_seeds=max(eff_repeats_per_cand),
+            n_seeds=len(seeds_per_cand[0]),
             stage2_batch_size=stage2_batch_size,
             device=target_device,
-            n_variants=len(decoding_configs),
+            n_variants=sum(eff_bon_per_cand),
         )
         _run_phase2_superbatches(
             superbatches,
