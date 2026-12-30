@@ -227,12 +227,12 @@ class PerfInvariantsTest(unittest.TestCase):
     ) -> None:
         """All persistent StepCOVNet SSD caches must enforce max-size caps via disk_cache."""
         from stepcovnet.stage1.datasets import ssl_loading
-        from stepcovnet.stage2.datasets import aux_disk_cache
+        from stepcovnet.stage2.datasets import aux_disk_cache, aux_pooled_budget
 
         for fn in (
             dataset_cache.make_lazy_song_loader,
             ssl_loading._make_lazy_dual_ssl_loader,
-            aux_disk_cache.save_cached_aux,
+            aux_pooled_budget.check_pooled_write_budget,
         ):
             src = inspect.getsource(fn)
             self.assertIn(
@@ -240,6 +240,10 @@ class PerfInvariantsTest(unittest.TestCase):
                 src,
                 msg=f"{fn.__module__}.{fn.__name__} must bound disk writes via core.disk_cache",
             )
+        self.assertIn(
+            "check_pooled_write_budget",
+            inspect.getsource(aux_disk_cache.save_cached_aux),
+        )
         self.assertIn(
             "enforce_disk_cache_budget",
             inspect.getsource(dataset_cache.resolve_beat_mert_cache_dir),

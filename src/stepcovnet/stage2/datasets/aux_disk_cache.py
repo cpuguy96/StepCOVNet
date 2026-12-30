@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
-import gc
-import math
 import os
 import pathlib
-import shutil
 import threading
 import warnings
 from collections.abc import Sequence
@@ -20,6 +16,7 @@ from numpy.lib import format as np_format
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache_core as _core
+from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
@@ -28,9 +25,9 @@ DEFAULT_AUX_CACHE_MAX_GIB = disk_cache.DEFAULT_AUX_CACHE_MAX_GIB
 _AUX_CACHE_SUFFIXES = (".core.npz", ".pooled.npy")
 POOLED_MMAP_ENV_VAR = "STEPCOVNET_POOLED_MMAP"
 POOLED_MMAP_PREWARM_ENV_VAR = "STEPCOVNET_POOLED_MMAP_PREWARM"
-POOLED_RAM_HEADROOM_GIB_ENV_VAR = "STEPCOVNET_POOLED_RAM_HEADROOM_GIB"
+POOLED_RAM_HEADROOM_GIB_ENV_VAR = _budget.POOLED_RAM_HEADROOM_GIB_ENV_VAR
 MIN_POOLED_CACHE_FREE_BYTES = 8 * 1024 * 1024 * 1024
-_POOLED_RAM_HEADROOM_BYTES = 16 * 1024 * 1024 * 1024
+_POOLED_RAM_HEADROOM_BYTES = _budget._POOLED_RAM_HEADROOM_BYTES
 _POOLED_MMAP_MIN_BYTES = 2 * 1024 * 1024 * 1024
 _POOLED_MMAP_PREWARM_HEADROOM_BYTES = 8 * 1024 * 1024 * 1024
 POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES = 2 * 1024 * 1024 * 1024
@@ -52,73 +49,15 @@ _motif_cache_key = _core._motif_cache_key
 _resolve_chart_data_root = _core._resolve_chart_data_root
 _resolve_mert_sidecar_path = _core._resolve_mert_sidecar_path
 _stat_file = _core._stat_file
+_advise_dontneed = _budget._advise_dontneed
+_available_ram_bytes = _budget._available_ram_bytes
+_expected_pooled_dtype = _budget._expected_pooled_dtype
+_malloc_trim = _budget._malloc_trim
+_pooled_file_matches = _budget._pooled_file_matches
+_pooled_ram_headroom_bytes = _budget._pooled_ram_headroom_bytes
+gc = _budget.gc
+shutil = _budget.shutil
 build_cache_key = _core.build_cache_key
-
-
-def _available_ram_bytes() -> int | None:
-    """Return available host RAM in bytes, or ``None`` if unavailable."""
-    try:
-        with pathlib.Path("/proc/meminfo").open(encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("MemAvailable:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return int(parts[1]) * 1024
-    except OSError:
-        pass
-    try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        if pages > 0 and page_size > 0:
-            return int(pages) * int(page_size)
-    except (AttributeError, OSError, ValueError):
-        pass
-    return None
-
-
-def _pooled_ram_headroom_bytes() -> int:
-    """Return host RAM headroom floor for keeping ``.pooled.npy`` in RAM."""
-    raw = os.environ.get(POOLED_RAM_HEADROOM_GIB_ENV_VAR)
-    if raw is not None:
-        stripped = raw.strip()
-        if stripped:
-            try:
-                gib = float(stripped)
-            except ValueError:
-                gib = float("nan")
-            if math.isfinite(gib) and gib >= 0.0:
-                return int(gib * float(1024**3))
-            warnings.warn(
-                f"Ignoring invalid {POOLED_RAM_HEADROOM_GIB_ENV_VAR}={raw!r}; "
-                f"using default {_POOLED_RAM_HEADROOM_BYTES / float(1024**3):.1f} GiB.",
-                UserWarning,
-                stacklevel=2,
-            )
-    return _POOLED_RAM_HEADROOM_BYTES
-
-
-def _advise_dontneed(path: pathlib.Path) -> bool:
-    """Drop OS page-cache pages for ``path`` via ``POSIX_FADV_DONTNEED``."""
-    fadvise = getattr(os, "posix_fadvise", None)
-    advice = getattr(os, "POSIX_FADV_DONTNEED", None)
-    if fadvise is None or advice is None:
-        return False
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-        try:
-            fadvise(fd, 0, 0, int(advice))
-        finally:
-            os.close(fd)
-        return True
-    except OSError:
-        return False
-
-
-def _malloc_trim() -> None:
-    """Run Python GC and best-effort glibc ``malloc_trim(0)``."""
-    gc.collect()
-    with contextlib.suppress(OSError, AttributeError):
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
 def _should_prewarm_mmap_page_cache(
@@ -351,40 +290,6 @@ def resolve_cache_dir() -> pathlib.Path | None:
     return cache_dir
 
 
-def _expected_pooled_dtype(
-    dataset_config: config.SelectionDatasetConfig,
-) -> np.dtype[Any]:
-    return np.dtype(
-        np.float16 if dataset_config.audio_cache_dtype == "float16" else np.float32
-    )
-
-
-def _pooled_file_matches(
-    pooled_path: pathlib.Path,
-    *,
-    expected_shape: tuple[int, ...],
-    expected_dtype: np.dtype[Any],
-) -> bool:
-    """Check ``.pooled.npy`` header shape and dtype without reading array bytes."""
-    try:
-        with pooled_path.open("rb") as handle:
-            major, minor = np_format.read_magic(handle)
-            if (major, minor) == (1, 0):
-                shape, _, dtype = np_format.read_array_header_1_0(handle)
-            elif (major, minor) == (2, 0):
-                shape, _, dtype = np_format.read_array_header_2_0(handle)
-            else:
-                arr = np.load(pooled_path, mmap_mode="r", allow_pickle=False)
-                shape, dtype = arr.shape, arr.dtype
-                del arr
-    except (OSError, ValueError, EOFError):
-        return False
-    return (
-        tuple(int(d) for d in shape) == expected_shape
-        and np.dtype(dtype) == expected_dtype
-    )
-
-
 def _unlink_stale_pooled(pooled_path: pathlib.Path) -> None:
     resolved = pooled_path.resolve()
     with _ACTIVE_MMAP_LOCK:
@@ -593,30 +498,19 @@ def save_cached_aux(
                         total_rows * int(np.prod(tail_shape)) * out_dtype.itemsize
                     )
                     stale_bytes = disk_cache.safe_file_size(pooled_path) if stale else 0
-                    effective_max_bytes = max_cache_bytes + stale_bytes
-                    fits_budget = False
-                    if pooled_nbytes <= max_cache_bytes:
-                        disk_cache.enforce_disk_cache_budget(
-                            cache_dir,
-                            max_bytes=max(0, effective_max_bytes - pooled_nbytes),
-                            suffixes=_AUX_CACHE_SUFFIXES,
-                            protected_filenames=all_protected,
-                        )
-                        try:
-                            free_bytes = int(shutil.disk_usage(cache_dir).free)
-                        except OSError:
-                            free_bytes = 0
-                        has_free_floor = free_bytes > MIN_POOLED_CACHE_FREE_BYTES and (
-                            free_bytes > (pooled_nbytes + 1024 * 1024 * 1024)
-                        )
-                        fits_budget = has_free_floor and disk_cache.can_write_to_cache(
-                            cache_dir,
-                            pooled_nbytes,
-                            min_free_bytes=MIN_POOLED_CACHE_FREE_BYTES,
-                            max_bytes=effective_max_bytes,
-                            suffixes=_AUX_CACHE_SUFFIXES,
-                            free_bytes=free_bytes,
-                        )
+                    fits_budget = _budget.check_pooled_write_budget(
+                        cache_dir,
+                        pooled_nbytes=pooled_nbytes,
+                        stale_bytes=stale_bytes,
+                        max_cache_bytes=max_cache_bytes,
+                        min_free_bytes=MIN_POOLED_CACHE_FREE_BYTES,
+                        suffixes=_AUX_CACHE_SUFFIXES,
+                        protected_filenames=all_protected,
+                        action="Saving .pooled.npy",
+                        fallback="was skipped",
+                        remedy="persist this pooled cache",
+                        max_gib_env_var=AUX_CACHE_MAX_GIB_ENV_VAR,
+                    )
                     if fits_budget:
                         if stale:
                             _unlink_stale_pooled(pooled_path)

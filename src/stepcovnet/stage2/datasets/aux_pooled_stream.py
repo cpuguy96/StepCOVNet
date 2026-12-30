@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
-import shutil
 import tempfile
 import threading
 import warnings
@@ -18,9 +17,11 @@ from numpy.lib import format as np_format
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache
+from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 STREAM_FLUSH_INTERVAL_BYTES = 512 * 1024 * 1024
+shutil = _budget.shutil
 
 
 def should_stream_pooled_to_disk(
@@ -208,36 +209,23 @@ class StreamingPooledWriter:
             expected_dtype=self._out_dtype,
         )
         stale_bytes = disk_cache.safe_file_size(self._pooled_path) if stale else 0
-        effective_max_bytes = max_cache_bytes + stale_bytes
-        if pooled_nbytes > max_cache_bytes:
-            self._mode = "ram"
-            return
-        disk_cache.enforce_disk_cache_budget(
+        if not _budget.check_pooled_write_budget(
             self.cache_dir,
-            max_bytes=max(0, effective_max_bytes - pooled_nbytes),
+            pooled_nbytes=pooled_nbytes,
+            stale_bytes=stale_bytes,
+            max_cache_bytes=max_cache_bytes,
+            min_free_bytes=aux_disk_cache.MIN_POOLED_CACHE_FREE_BYTES,
             suffixes=aux_disk_cache._AUX_CACHE_SUFFIXES,
             protected_filenames=(
                 self._core_path,
                 self._pooled_path,
                 *self._protected_filenames,
             ),
-        )
-        try:
-            free_bytes = int(shutil.disk_usage(self.cache_dir).free)
-        except OSError:
-            free_bytes = 0
-        has_free_floor = free_bytes > aux_disk_cache.MIN_POOLED_CACHE_FREE_BYTES and (
-            free_bytes > (pooled_nbytes + 1024 * 1024 * 1024)
-        )
-        fits_budget = has_free_floor and disk_cache.can_write_to_cache(
-            self.cache_dir,
-            pooled_nbytes,
-            min_free_bytes=aux_disk_cache.MIN_POOLED_CACHE_FREE_BYTES,
-            max_bytes=effective_max_bytes,
-            suffixes=aux_disk_cache._AUX_CACHE_SUFFIXES,
-            free_bytes=free_bytes,
-        )
-        if not fits_budget:
+            action="Streaming .pooled.npy",
+            fallback="fell back to RAM",
+            remedy="stream to disk and avoid host OOM",
+            max_gib_env_var=aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+        ):
             self._mode = "ram"
             return
 

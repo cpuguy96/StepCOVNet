@@ -334,6 +334,7 @@ def test_streaming_pooled_writer_fallbacks_and_error_cleanup(
         mock.patch.dict(
             os.environ, {aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: "0.00000001"}
         ),
+        pytest.warns(UserWarning, match="STEPCOVNET_AUX_CACHE_MAX_GIB"),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "k_overmax", [c_small], ds_cfg, force_mmap_pooled=True
         ) as w_over,
@@ -349,6 +350,7 @@ def test_streaming_pooled_writer_fallbacks_and_error_cleanup(
             side_effect=OSError("statvfs failed"),
             autospec=True,
         ),
+        pytest.warns(UserWarning, match="insufficient disk space or cache budget"),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "k_lowdisk", [c_lowdisk], ds_cfg, force_mmap_pooled=True
         ) as w_ld,

@@ -31,6 +31,7 @@ class DiskCacheTest(unittest.TestCase):
             )
 
     def test_resolve_cache_max_bytes_valid_and_invalid_overrides(self) -> None:
+        self.assertEqual(disk_cache.DEFAULT_AUX_CACHE_MAX_GIB, 48.0)
         env_var = "STEPCOVNET_TEST_CACHE_MAX_GIB"
         with mock.patch.dict(os.environ, {env_var: ""}):
             self.assertEqual(
