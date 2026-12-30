@@ -1,9 +1,9 @@
-"""Tests for block-64 int8 quantized Stage-2 pooled mmap caches."""
-
 from __future__ import annotations
 
+import contextlib
 import importlib
 import pathlib
+from collections.abc import Iterator
 from unittest import mock
 
 import numpy as np
@@ -69,6 +69,25 @@ def _write_fp16_npy(path: pathlib.Path, arr: np.ndarray) -> None:
     np.save(path, arr.astype(np.float16), allow_pickle=False)
 
 
+@contextlib.contextmanager
+def _without_torch() -> Iterator[None]:
+    aux_pooled_q8._get_torch.cache_clear()
+    real_import = importlib.import_module
+
+    def _fake_import(name: str, package: str | None = None) -> object:
+        if name == "torch":
+            raise ImportError("no torch")
+        return real_import(name, package)
+
+    try:
+        with mock.patch.object(
+            importlib, "import_module", side_effect=_fake_import, autospec=True
+        ):
+            yield
+    finally:
+        aux_pooled_q8._get_torch.cache_clear()
+
+
 def test_lazy_torch_import_handles_missing_torch() -> None:
     aux_pooled_q8._get_torch.cache_clear()
     real_import = importlib.import_module
@@ -79,7 +98,9 @@ def test_lazy_torch_import_handles_missing_torch() -> None:
         return real_import(name, package)
 
     try:
-        with mock.patch.object(importlib, "import_module", side_effect=_fake_import):
+        with mock.patch.object(
+            importlib, "import_module", side_effect=_fake_import, autospec=True
+        ):
             assert aux_pooled_q8._get_torch() is None
     finally:
         aux_pooled_q8._get_torch.cache_clear()
@@ -226,7 +247,7 @@ def test_quantize_dequantize_torch_and_numpy_fallback() -> None:
     assert aux_pooled_q8._from_numpy_quiet(torch, ro).shape == q_t.shape
 
     # Pure-NumPy fallback when torch is absent
-    with mock.patch.object(aux_pooled_q8, "_get_torch", return_value=None):
+    with _without_torch():
         q_np, sc_np = aux_pooled_q8.quantize_chunk_blockwise(arr, 64)
         np_fb = aux_pooled_q8.dequantize_q8_to_numpy(q_np, sc_np, 64)
     assert np_fb.dtype == np.float16
@@ -483,7 +504,10 @@ def test_corrupt_step_audio_and_try_load_miss_branches(
     try:
         aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
         with mock.patch.object(
-            aux_pooled_q8, "should_quantize_pooled_mmap", return_value=False
+            aux_pooled_q8,
+            "should_quantize_pooled_mmap",
+            return_value=False,
+            autospec=True,
         ):
             ok = aux_disk_cache._load_pooled_bundle(
                 pooled_path,
@@ -519,7 +543,7 @@ def test_r1_nonfinite_inf_nan_and_fp16_scale_overflow() -> None:
             q, sc = aux_pooled_q8.quantize_chunk_blockwise(arr, 64)
             deq = aux_pooled_q8.dequantize_q8_to_numpy(q, sc, 64)
         else:
-            with mock.patch.object(aux_pooled_q8, "_get_torch", return_value=None):
+            with _without_torch():
                 q, sc = aux_pooled_q8.quantize_chunk_blockwise(arr, 64)
                 deq = aux_pooled_q8.dequantize_q8_to_numpy(q, sc, 64)
         assert np.all(np.isfinite(sc)), f"non-finite scale (torch={use_torch}): {sc}"
@@ -550,7 +574,7 @@ def test_r2_fp16_max_dequant_clamps_without_overflow_warning() -> None:
                 assert float(t16[0, 0, 0]) == 65504.0
                 assert float(t16[0, 1, 0]) == -65504.0
             else:
-                with mock.patch.object(aux_pooled_q8, "_get_torch", return_value=None):
+                with _without_torch():
                     q, sc = aux_pooled_q8.quantize_chunk_blockwise(arr, 64)
                     deq = aux_pooled_q8.dequantize_q8_to_numpy(q, sc, 64)
         rt_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]

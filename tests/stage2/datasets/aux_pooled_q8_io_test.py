@@ -1,5 +1,3 @@
-"""Tests for Stage-2 block-64 int8 pooled cache sidecar I/O and budgets."""
-
 from __future__ import annotations
 
 import os
@@ -57,12 +55,14 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
     corrupt_dir.mkdir()
     p2 = corrupt_dir / "p2.pooled.npy"
     _write_fp16_npy(p2, data)
-    with mock.patch.object(aux_pooled_io, "pread_into_all", side_effect=OSError("io")):
+    with mock.patch.object(
+        aux_pooled_io, "pread_into_all", side_effect=OSError("io"), autospec=True
+    ):
         assert aux_pooled_q8.ensure_quantized_pooled_cache(p2) is None
     assert not list(corrupt_dir.glob("*.tmp"))
 
     # OSError during os.open before q_fd/sc_fd created (fd-None finally branch)
-    with mock.patch("os.open", side_effect=OSError("open failed")):
+    with mock.patch("os.open", side_effect=OSError("open failed"), autospec=True):
         assert aux_pooled_q8.ensure_quantized_pooled_cache(p2) is None
 
     # _close_mmap handles None, normal, and raising mmap
@@ -79,7 +79,10 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
     ch1 = _make_chart(6, song_key="b")
     counts = np.array([4, 6], dtype=np.int64)
     with mock.patch.object(
-        aux_pooled_q8_io, "ensure_quantized_pooled_cache", return_value=None
+        aux_pooled_q8_io,
+        "ensure_quantized_pooled_cache",
+        return_value=None,
+        autospec=True,
     ):
         assert (
             aux_pooled_q8.attach_quantized_pooled_bundle(
@@ -87,7 +90,7 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
             )
             is None
         )
-    with mock.patch("numpy.load", side_effect=OSError("mmap fail")):
+    with mock.patch("numpy.load", side_effect=OSError("mmap fail"), autospec=True):
         assert (
             aux_pooled_q8.attach_quantized_pooled_bundle(
                 pooled_path, [ch0, ch1], expected_counts=counts, total_steps=10, r_key=1
@@ -146,7 +149,10 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
         )
         # try_attach_q8_pooled returns False when attach fails
         with mock.patch.object(
-            aux_pooled_q8_io, "attach_quantized_pooled_bundle", return_value=None
+            aux_pooled_q8_io,
+            "attach_quantized_pooled_bundle",
+            return_value=None,
+            autospec=True,
         ):
             assert (
                 aux_pooled_q8.try_attach_q8_pooled(
@@ -210,7 +216,7 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
         )
         # Fallback to fp16 when try_attach_q8_pooled returns False
         with mock.patch.object(
-            aux_pooled_q8_io, "try_attach_q8_pooled", return_value=False
+            aux_pooled_q8_io, "try_attach_q8_pooled", return_value=False, autospec=True
         ):
             assert (
                 aux_disk_cache._load_pooled_bundle(
@@ -227,7 +233,9 @@ def test_ensure_attach_and_load_pooled_bundle_q8(
         # unlink_quantized_sidecars removes sidecars cleanly (including missing case)
         aux_disk_cache._unlink_stale_pooled(pooled_path)
         assert not q_path.exists() and not sc_path.exists()
-        with mock.patch.object(pathlib.Path, "unlink", side_effect=OSError("nope")):
+        with mock.patch.object(
+            pathlib.Path, "unlink", side_effect=OSError("nope"), autospec=True
+        ):
             aux_pooled_q8.unlink_quantized_sidecars(pooled_path)
     finally:
         aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
@@ -241,22 +249,26 @@ def test_aux_pooled_budget_cache_dir_and_stream_helpers(
     env = "STEPCOVNET_TEST_AUX_DIR"
     dis = frozenset({"off", "0"})
     monkeypatch.delenv(env, raising=False)
-    with mock.patch.object(
-        aux_pooled_budget, "_default_cache_dir", return_value=tmp_path / "def"
-    ):
-        assert aux_pooled_budget._resolve_cache_dir(env, dis) == tmp_path / "def"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg1"))
+    assert (
+        aux_pooled_budget._resolve_cache_dir(env, dis)
+        == tmp_path / "xdg1" / "stepcovnet" / "selection_aux_cache" / "v1"
+    )
     monkeypatch.setenv(env, "off")
     assert aux_pooled_budget._resolve_cache_dir(env, dis) is None
     monkeypatch.setenv(env, "  ")
-    with mock.patch.object(
-        aux_pooled_budget, "_default_cache_dir", return_value=tmp_path / "def2"
-    ):
-        assert aux_pooled_budget._resolve_cache_dir(env, dis) == tmp_path / "def2"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg2"))
+    assert (
+        aux_pooled_budget._resolve_cache_dir(env, dis)
+        == tmp_path / "xdg2" / "stepcovnet" / "selection_aux_cache" / "v1"
+    )
     monkeypatch.setenv(env, str(tmp_path / "custom"))
     assert aux_pooled_budget._resolve_cache_dir(env, dis) == tmp_path / "custom"
-    with mock.patch.object(pathlib.Path, "mkdir", side_effect=OSError("ro")):
+    with mock.patch.object(
+        pathlib.Path, "mkdir", side_effect=OSError("ro"), autospec=True
+    ):
         assert aux_pooled_budget._resolve_cache_dir(env, dis) is None
-    with mock.patch.object(os, "access", return_value=False):
+    with mock.patch.object(os, "access", return_value=False, autospec=True):
         assert aux_pooled_budget._resolve_cache_dir(env, dis) is None
 
     out = tmp_path / "streamed.pooled.npy"
@@ -289,9 +301,12 @@ def test_r1_obinary_and_tmp_pid_tid_flags(tmp_path: pathlib.Path) -> None:
     fake_usage = type("U", (), {"free": 50 * 1024**3})()
     with (
         mock.patch.object(os, "O_BINARY", 0x8000, create=True),
-        mock.patch.object(os, "open", side_effect=_spy_open),
+        mock.patch.object(os, "open", side_effect=_spy_open, autospec=True),
         mock.patch.object(
-            aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
     ):
         res = aux_pooled_q8.ensure_quantized_pooled_cache(pooled_path)
@@ -312,7 +327,7 @@ def test_r1_stale_mtime_and_partial_second_replace_cleanup(
     _write_fp16_npy(pooled_path, data)
     fake_usage = type("U", (), {"free": 50 * 1024**3})()
     with mock.patch.object(
-        aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+        aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage, autospec=True
     ):
         res = aux_pooled_q8.ensure_quantized_pooled_cache(pooled_path)
         assert res is not None
@@ -395,7 +410,10 @@ def test_r1_budget_record_touch_and_save_protection(
     monkeypatch.setenv(aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR, "0.00000001")
     with (
         mock.patch.object(
-            aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         pytest.warns(UserWarning, match="STEPCOVNET_AUX_CACHE_MAX_GIB"),
     ):
@@ -406,17 +424,22 @@ def test_r1_budget_record_touch_and_save_protection(
     monkeypatch.delenv(aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR, raising=False)
     with (
         mock.patch.object(
-            aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         mock.patch.object(
             aux_pooled_budget,
             "check_pooled_write_budget",
             wraps=aux_pooled_budget.check_pooled_write_budget,
+            autospec=True,
         ) as spy_budget,
         mock.patch.object(
             disk_cache,
             "record_cache_write",
             wraps=disk_cache.record_cache_write,
+            autospec=True,
         ) as spy_record,
     ):
         res = aux_pooled_q8.ensure_quantized_pooled_cache(pooled_path)
@@ -434,12 +457,16 @@ def test_r1_budget_record_touch_and_save_protection(
     os.utime(q_path, ns=(base_ns - 5_000_000_000, base_ns - 5_000_000_000))
     with (
         mock.patch.object(
-            aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         mock.patch.object(
             disk_cache,
             "measure_dir_bytes",
             wraps=disk_cache.measure_dir_bytes,
+            autospec=True,
         ) as spy_measure,
     ):
         res2 = aux_pooled_q8.ensure_quantized_pooled_cache(pooled_path)
@@ -455,7 +482,7 @@ def test_r1_budget_record_touch_and_save_protection(
     monkeypatch.setenv(aux_pooled_q8.POOLED_QUANT_ENV_VAR, "q8")
     monkeypatch.setenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, "1")
     with mock.patch.object(
-        disk_cache, "touch_cache_hit", wraps=disk_cache.touch_cache_hit
+        disk_cache, "touch_cache_hit", wraps=disk_cache.touch_cache_hit, autospec=True
     ) as spy_touch:
         aux_pooled_q8_io.touch_pooled_with_sidecars(pooled_path)
     touched = {c.args[0] for c in spy_touch.call_args_list}
@@ -475,12 +502,16 @@ def test_r1_budget_record_touch_and_save_protection(
     monkeypatch.setenv(aux_pooled_q8.POOLED_QUANT_ENV_VAR, "off")
     with (
         mock.patch.object(
-            aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         mock.patch.object(
             aux_pooled_budget,
             "check_pooled_write_budget",
             wraps=aux_pooled_budget.check_pooled_write_budget,
+            autospec=True,
         ) as spy_sv_budget,
     ):
         aux_disk_cache.save_cached_aux(
@@ -502,7 +533,7 @@ def test_r2_try_load_cached_aux_double_hit_preserves_q8_freshness(
     monkeypatch.setenv(aux_pooled_q8.POOLED_QUANT_ENV_VAR, "q8")
     monkeypatch.setenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, "1")
     with mock.patch.object(
-        aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage
+        aux_pooled_budget.shutil, "disk_usage", return_value=fake_usage, autospec=True
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
             tmp_path, key, [ch], ds_cfg, motif_k=0, need_pooled=True
@@ -542,11 +573,13 @@ def test_r2_try_load_cached_aux_double_hit_preserves_q8_freshness(
                 aux_pooled_q8_io,
                 "ensure_quantized_pooled_cache",
                 wraps=aux_pooled_q8_io.ensure_quantized_pooled_cache,
+                autospec=True,
             ) as spy_ensure,
             mock.patch.object(
                 aux_pooled_q8,
                 "quantize_chunk_blockwise",
                 wraps=aux_pooled_q8.quantize_chunk_blockwise,
+                autospec=True,
             ) as spy_quant,
         ):
             _core_h2, pooled_h2 = aux_disk_cache.try_load_cached_aux(

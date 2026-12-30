@@ -865,7 +865,9 @@ def test_copy_from_pooled_npy_and_read_chart_edge_branches(
             return_value=fake_usage,
             autospec=True,
         ),
-        mock.patch.object(aux_pooled_stream.os, "open", side_effect=_deny_src_open),
+        mock.patch.object(
+            aux_pooled_stream.os, "open", side_effect=_deny_src_open, autospec=True
+        ),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "k_open_src_err", [c_oe], ds_cfg, force_mmap_pooled=True
         ) as w_oe,

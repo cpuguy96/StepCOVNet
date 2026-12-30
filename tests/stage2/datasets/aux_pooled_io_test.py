@@ -127,7 +127,7 @@ def test_pwrite_pread_and_copy_file_range_fallbacks(tmp_path: pathlib.Path) -> N
             mv = memoryview(buf)  # type: ignore[arg-type]
             return real_pwrite(f, mv[: min(100, len(mv))], off)
 
-        with mock.patch.object(os, "pwrite", side_effect=_short_pwrite):
+        with mock.patch.object(os, "pwrite", side_effect=_short_pwrite, autospec=True):
             aux_pooled_io.pwrite_all(fd, payload, 16)
         assert calls["n"] > 1
 
@@ -178,18 +178,14 @@ def test_pwrite_pread_and_copy_file_range_fallbacks(tmp_path: pathlib.Path) -> N
             os.pwrite(df, os.pread(sf, take, offset_src), offset_dst)
             return take
 
-        with mock.patch.object(
-            os, "copy_file_range", side_effect=_fake_cfr, create=True
-        ):
+        with mock.patch.object(os, "copy_file_range", _fake_cfr, create=True):
             assert aux_pooled_io.try_copy_file_range_chunk(sfd, dfd, 0, 0, len(payload))
         assert dst.read_bytes() == payload
 
-        with mock.patch.object(
-            os,
-            "copy_file_range",
-            side_effect=OSError(errno.EXDEV, "cross-device"),
-            create=True,
-        ):
+        def _raise_exdev(*_a: object, **_kw: object) -> int:
+            raise OSError(errno.EXDEV, "cross-device")
+
+        with mock.patch.object(os, "copy_file_range", _raise_exdev, create=True):
             assert not aux_pooled_io.try_copy_file_range_chunk(sfd, dfd, 0, 0, 16)
     finally:
         os.close(sfd)
@@ -217,7 +213,10 @@ def test_copy_from_pooled_npy_contiguous_straddle_and_mismatch(
 
     with (
         mock.patch.object(
-            aux_pooled_stream.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path,
@@ -278,9 +277,14 @@ def test_copy_from_pooled_npy_contiguous_straddle_and_mismatch(
 
     with (
         mock.patch.object(
-            aux_pooled_stream.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
-        mock.patch.object(aux_pooled_io, "stream_run_copy", side_effect=_tiny_chunks),
+        mock.patch.object(
+            aux_pooled_io, "stream_run_copy", side_effect=_tiny_chunks, autospec=True
+        ),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "straddle", straddle_charts, ds_cfg, force_mmap_pooled=True
         ) as w_st,
@@ -318,9 +322,11 @@ def test_copy_from_pooled_npy_contiguous_straddle_and_mismatch(
 
 
 def test_page_size_sync_advise_and_flush_guards(tmp_path: pathlib.Path) -> None:
-    with mock.patch.object(os, "sysconf", return_value=0):
+    with mock.patch.object(os, "sysconf", return_value=0, autospec=True):
         assert aux_pooled_io._page_size() == 4096
-    with mock.patch.object(os, "sysconf", side_effect=OSError("no sysconf")):
+    with mock.patch.object(
+        os, "sysconf", side_effect=OSError("no sysconf"), autospec=True
+    ):
         assert aux_pooled_io._page_size() == 4096
 
     p = tmp_path / "adv.bin"
@@ -329,7 +335,7 @@ def test_page_size_sync_advise_and_flush_guards(tmp_path: pathlib.Path) -> None:
     try:
         with (
             mock.patch.object(os, "fdatasync", None),
-            mock.patch.object(os, "fsync") as m_fsync,
+            mock.patch.object(os, "fsync", autospec=True) as m_fsync,
         ):
             aux_pooled_io.sync_fd(fd)
         m_fsync.assert_called_once_with(fd)
@@ -338,7 +344,7 @@ def test_page_size_sync_advise_and_flush_guards(tmp_path: pathlib.Path) -> None:
             aux_pooled_io.advise_sequential(fd)
             aux_pooled_io.advise_dontneed_range(fd, 0, aux_pooled_io._PAGE_SIZE)
 
-        with mock.patch.object(os, "posix_fadvise") as m_fadvise:
+        with mock.patch.object(os, "posix_fadvise", autospec=True) as m_fadvise:
             aux_pooled_io.advise_dontneed_range(fd, 4096, 0)
             m_fadvise.assert_not_called()
             aux_pooled_io.advise_dontneed_range(fd, 0, aux_pooled_io._PAGE_SIZE * 2)
@@ -349,7 +355,7 @@ def test_page_size_sync_advise_and_flush_guards(tmp_path: pathlib.Path) -> None:
                 aux_pooled_io._PAGE_SIZE * 2,
             )
 
-        with mock.patch.object(aux_pooled_io, "sync_fd") as m_sync:
+        with mock.patch.object(aux_pooled_io, "sync_fd", autospec=True) as m_sync:
             aux_pooled_io.flush_and_drop_ranges(fd, [])
             aux_pooled_io.flush_and_drop_ranges(fd, [(0, 0)])
         m_sync.assert_not_called()
@@ -367,14 +373,14 @@ def test_pwrite_pread_header_and_cfr_edge_cases(tmp_path: pathlib.Path) -> None:
         aux_pooled_io.pwrite_all(fd, b"", 0)
 
         with (
-            mock.patch.object(os, "pwrite", return_value=0),
+            mock.patch.object(os, "pwrite", return_value=0, autospec=True),
             pytest.raises(OSError, match="Short pwrite"),
         ):
             aux_pooled_io.pwrite_all(fd, b"abc", 0)
 
         with (
             mock.patch.object(os, "pwrite", None, create=True),
-            mock.patch.object(os, "write", return_value=0),
+            mock.patch.object(os, "write", return_value=0, autospec=True),
             pytest.raises(OSError, match="Short write"),
         ):
             aux_pooled_io.pwrite_all(fd, b"abc", 0)
@@ -384,9 +390,12 @@ def test_pwrite_pread_header_and_cfr_edge_cases(tmp_path: pathlib.Path) -> None:
         with pytest.raises(ValueError, match="Buffer too small"):
             aux_pooled_io.pread_into_all(fd, memoryview(bytearray(2)), 0, 4)
 
+        def _empty_pread(*_a: object, **_kw: object) -> bytes:
+            return b""
+
         with (
             mock.patch.object(os, "preadv", None, create=True),
-            mock.patch.object(os, "pread", return_value=b"", create=True),
+            mock.patch.object(os, "pread", _empty_pread, create=True),
             pytest.raises(EOFError),
         ):
             aux_pooled_io.pread_into_all(fd, memoryview(bytearray(4)), 0, 4)
@@ -394,7 +403,7 @@ def test_pwrite_pread_header_and_cfr_edge_cases(tmp_path: pathlib.Path) -> None:
         with (
             mock.patch.object(os, "preadv", None, create=True),
             mock.patch.object(os, "pread", None, create=True),
-            mock.patch.object(os, "read", return_value=b""),
+            mock.patch.object(os, "read", return_value=b"", autospec=True),
             pytest.raises(EOFError),
         ):
             aux_pooled_io.pread_into_all(fd, memoryview(bytearray(4)), 0, 4)
@@ -409,6 +418,7 @@ def test_pwrite_pread_header_and_cfr_edge_cases(tmp_path: pathlib.Path) -> None:
             aux_pooled_io.np_format,
             "write_array_header_1_0",
             side_effect=ValueError("header too large"),
+            autospec=True,
         ):
             off = aux_pooled_io.write_npy_header(v2_fd, (2, 2, 4), np.dtype(np.float16))
         os.ftruncate(v2_fd, off + 2 * 2 * 4 * 2)
@@ -426,17 +436,19 @@ def test_pwrite_pread_header_and_cfr_edge_cases(tmp_path: pathlib.Path) -> None:
     sfd = os.open(str(src), os.O_RDONLY)
     dfd = os.open(str(dst), os.O_RDWR)
     try:
+
+        def _zero_cfr(*_a: object, **_kw: object) -> int:
+            return 0
+
+        def _raise_eio(*_a: object, **_kw: object) -> int:
+            raise OSError(errno.EIO, "io failure")
+
         with mock.patch.object(os, "copy_file_range", None, create=True):
             assert not aux_pooled_io.try_copy_file_range_chunk(sfd, dfd, 0, 0, 16)
-        with mock.patch.object(os, "copy_file_range", return_value=0, create=True):
+        with mock.patch.object(os, "copy_file_range", _zero_cfr, create=True):
             assert not aux_pooled_io.try_copy_file_range_chunk(sfd, dfd, 0, 0, 16)
         with (
-            mock.patch.object(
-                os,
-                "copy_file_range",
-                side_effect=OSError(errno.EIO, "io failure"),
-                create=True,
-            ),
+            mock.patch.object(os, "copy_file_range", _raise_eio, create=True),
             pytest.raises(OSError, match="io failure"),
         ):
             aux_pooled_io.try_copy_file_range_chunk(sfd, dfd, 0, 0, 16)
@@ -496,7 +508,7 @@ def test_stream_run_copy_and_shard_error_branches(tmp_path: pathlib.Path) -> Non
         # 2) Pre-populated buf_state + allow_cfr=True where CFR succeeds.
         written_charts.clear()
         with mock.patch.object(
-            aux_pooled_io, "try_copy_file_range_chunk", return_value=True
+            aux_pooled_io, "try_copy_file_range_chunk", return_value=True, autospec=True
         ):
             res_cfr = aux_pooled_io.stream_run_copy(
                 sfd,
@@ -520,7 +532,10 @@ def test_stream_run_copy_and_shard_error_branches(tmp_path: pathlib.Path) -> Non
         # 3) buf_mv=None and buf_state=None with CFR returning False -> lazy alloc fallback.
         written_charts.clear()
         with mock.patch.object(
-            aux_pooled_io, "try_copy_file_range_chunk", return_value=False
+            aux_pooled_io,
+            "try_copy_file_range_chunk",
+            return_value=False,
+            autospec=True,
         ):
             res_lazy = aux_pooled_io.stream_run_copy(
                 sfd,
@@ -671,12 +686,17 @@ def test_stream_run_copy_buf_state_lazy_size_and_fallback_rejection(
     notified: list[int] = []
     with (
         mock.patch.object(
-            aux_pooled_stream.shutil, "disk_usage", return_value=fake_usage
+            aux_pooled_stream.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
         ),
         aux_pooled_stream.StreamingPooledWriter(
             tmp_path, "p2_2_fb", charts, ds_cfg, force_mmap_pooled=True
         ) as writer,
-        mock.patch.object(writer, "copy_from_pooled_npy", return_value=False),
+        mock.patch.object(
+            writer, "copy_from_pooled_npy", return_value=False, autospec=True
+        ),
     ):
         assert writer.is_streaming is False
         copied_mm = aux_pooled_io.copy_pooled_shard_to_target(
