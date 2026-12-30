@@ -17,8 +17,6 @@ from stepcovnet.e2e_eval import joint_rerank_scorer, scoring, types
 from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 from stepcovnet.generator import best_of_n_rerank as musicality_rerank
 from stepcovnet.musicality import audio as musicality_audio
-from stepcovnet.musicality import bt_verifier
-from stepcovnet.musicality import verifier as musicality_verifier
 from stepcovnet.stage2 import kind_planner
 from stepcovnet.stage2.evaluation import sampling
 from stepcovnet.stage2.kind_planner import batch as kind_planner_batch
@@ -44,35 +42,7 @@ def slot_probs_scope(
         _ACTIVE_SLOT_PROBS_BY_SONG.reset(token)
 
 
-def _resolve_best_of_n_verifier(
-    cfg: types.E2eDecodingConfig,
-) -> tuple[
-    musicality_verifier.MusicalityVerifierConfig,
-    bt_verifier.BTVerifierEnsemble | None,
-]:
-    """Build ``MusicalityVerifierConfig`` and preload cached BT ensemble once."""
-    verifier_kw: dict[str, Any] = {
-        "best_of_n": int(cfg.selection_best_of_n),
-        "learned_verifier_path": cfg.selection_learned_verifier_path,
-        "learned_verifier_mode": cfg.selection_learned_verifier_mode,
-        "learned_verifier_blend": float(cfg.selection_learned_verifier_blend),
-    }
-    if cfg.selection_best_of_n_logp_weight is not None:
-        verifier_kw["w_logp"] = float(cfg.selection_best_of_n_logp_weight)
-    verifier_cfg = musicality_verifier.MusicalityVerifierConfig(
-        **verifier_kw
-    ).validated()
-    active_bt: bt_verifier.BTVerifierEnsemble | None = None
-    if (
-        verifier_cfg.best_of_n > 1
-        and not cfg.selection_greedy
-        and float(verifier_cfg.learned_verifier_blend) > 0.0
-        and verifier_cfg.learned_verifier_path is not None
-    ):
-        active_bt, _ = bt_verifier.load_bt_verifier_cached(
-            verifier_cfg.learned_verifier_path
-        )
-    return verifier_cfg, active_bt
+_resolve_best_of_n_verifier = superbatch_sweep.resolve_best_of_n_verifier
 
 
 def _sm_quantization_stats_from_beats(

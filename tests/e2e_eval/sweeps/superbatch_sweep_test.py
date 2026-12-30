@@ -7,7 +7,7 @@ from unittest import mock
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.e2e_eval import types
+from stepcovnet.e2e_eval import scoring, types
 from stepcovnet.e2e_eval.sweeps import superbatch_sweep
 from stepcovnet.stage1 import inference as stage1_inference
 from stepcovnet.stage2 import kind_planner
@@ -109,10 +109,22 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         ),
         mock.patch.object(
             kind_planner,
+            "kind_planner_requires_accomp_hpss48",
+            return_value=True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            kind_planner,
+            "kind_planner_requires_spectral48_44k",
+            return_value=True,
+            autospec=True,
+        ),
+        mock.patch.object(
+            kind_planner,
             "predict_chart_kind_priors_and_posteriors",
             return_value=(s2a_p, s2a_p, s2a_p, s2a_post),
             autospec=True,
-        ),
+        ) as mock_kp,
         mock.patch.object(
             generator,
             "decode_pack_arrows_for_onsets",
@@ -138,8 +150,16 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
             hold_end_probs_by_song={"pack/s": {"e2e": [p2]}},
             jump_probs_by_song={"pack/s": {"e2e": [p2]}},
             slot_probs_by_song={"pack/s": {"e2e": [p2]}},
+            accomp_hpss48_by_song={
+                "pack/s": {"e2e": np.zeros((2, 4), dtype=np.float32)}
+            },
+            spectral48_44k_by_song={
+                "pack/s": {"e2e": np.zeros((2, 4), dtype=np.float32)}
+            },
             score_fn=lambda *_a, **_kw: (2, 0.1),
         )
+    assert "accomp_hpss48" in mock_kp.call_args.kwargs
+    assert "spectral48_44k" in mock_kp.call_args.kwargs
     assert res[1:] == (2, 2, 2, 0.1)
     # Candidate 0 (pool_weight=0.4) keeps Stage-1 priors; candidate 1 (legacy) uses Stage-2A priors.
     np.testing.assert_allclose(
@@ -161,21 +181,90 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
         mock_decode.call_args.kwargs["stage2a_posteriors"][1], s2a_post
     )
     assert "s1_slot_probs" in mock_decode.call_args.kwargs
+    assert (
+        mock_decode.call_args.kwargs["selection_s1_hold_prior_alpha"]
+        == cfg.selection_s1_hold_prior_alpha
+    )
+    assert (
+        mock_decode.call_args.kwargs["selection_s1_hold_prior_center"]
+        == cfg.selection_s1_hold_prior_center
+    )
     assert "selection_kind_planner_logodds_beta" in mock_decode.call_args.kwargs
     assert "selection_kind_planner_pool_weight" in mock_decode.call_args.kwargs
 
-    # Also cover plain E2eDecodingConfig (no planner, beta==0, pool_weight==0).
+    # Also cover plain E2eDecodingConfig (no planner, beta==0, pool_weight==0),
+    # plus non-default pool_mode, extreme_twist_penalty, stems48, oracle mode,
+    # planner kwargs when requires_* is False, and pre-active scoring caches.
     cfg_plain = types.E2eDecodingConfig()
-    with mock.patch.object(
-        generator,
-        "decode_pack_arrows_for_onsets",
-        return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
-        autospec=True,
-    ) as mock_plain:
+    cfg_extras = types.E2eDecodingConfig(
+        selection_kind_planner_path="fake_planner_no_aux.pt",
+        selection_kind_planner_pool_mode="override",
+        selection_extreme_twist_penalty=0.5,
+    )
+    with (
+        mock.patch.object(
+            generator,
+            "decode_pack_arrows_for_onsets",
+            return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+            autospec=True,
+        ) as mock_plain,
+        scoring.gt_stats_cache_scope(),
+        scoring.musicality_audio_cache_scope(),
+    ):
+        superbatch_sweep.evaluate_sweep_superbatch_impl(
+            [(song, {"oracle_onsets": grid}, {"oracle_onsets": [onsets]})],
+            modes=("oracle_onsets",),
+            decoding_configs=(cfg_plain,),
+            seeds_per_cand=((42,),),
+            preloaded_per_song=(preloaded,),
+            arrow_model=object(),
+            max_batch_size=8,
+            timings_list=[{"stage2_s": 0.0, "mode_elapsed:oracle_onsets": 0.0}],
+            records_list=[{"oracle_onsets": []}],  # type: ignore[arg-type]
+            counts_list=[{"oracle_onsets": {}}],
+            score_fn=lambda *_a, **_kw: (2, 0.1),
+        )
+    assert "selection_kind_planner_logodds_beta" not in mock_plain.call_args.kwargs
+    assert "selection_kind_planner_pool_weight" not in mock_plain.call_args.kwargs
+    assert "disallow_sibling_stems48_list" not in mock_plain.call_args.kwargs
+
+    stems_arr = np.zeros((2, 4), dtype=np.float32)
+    with (
+        mock.patch.object(
+            stage1_inference,
+            "load_or_extract_mert_for_audio",
+            return_value=np.zeros((10, 4), dtype=np.float16),
+            autospec=True,
+        ),
+        mock.patch.object(
+            kind_planner,
+            "kind_planner_requires_accomp_hpss48",
+            return_value=False,
+            autospec=True,
+        ),
+        mock.patch.object(
+            kind_planner,
+            "kind_planner_requires_spectral48_44k",
+            return_value=False,
+            autospec=True,
+        ),
+        mock.patch.object(
+            kind_planner,
+            "predict_chart_kind_priors_and_posteriors",
+            return_value=(s2a_p, s2a_p, s2a_p, s2a_post),
+            autospec=True,
+        ) as mock_kp_no_aux,
+        mock.patch.object(
+            generator,
+            "decode_pack_arrows_for_onsets",
+            return_value=[(onsets, np.array([1, 4], dtype=np.int64))],
+            autospec=True,
+        ) as mock_extras,
+    ):
         superbatch_sweep.evaluate_sweep_superbatch_impl(
             [(song, {"e2e": grid}, {"e2e": [onsets]})],
             modes=("e2e",),
-            decoding_configs=(cfg_plain,),
+            decoding_configs=(cfg_extras,),
             seeds_per_cand=((42,),),
             preloaded_per_song=(preloaded,),
             arrow_model=object(),
@@ -183,10 +272,23 @@ def test_evaluate_sweep_superbatch_empty_and_all_priors() -> None:
             timings_list=[{"stage2_s": 0.0, "mode_elapsed:e2e": 0.0}],
             records_list=[{"e2e": []}],  # type: ignore[arg-type]
             counts_list=[{"e2e": {}}],
+            stems48_44k_by_song={"pack/s": {"e2e": stems_arr}},
+            accomp_hpss48_by_song={
+                "pack/s": {"e2e": np.zeros((2, 4), dtype=np.float32)}
+            },
+            spectral48_44k_by_song={
+                "pack/s": {"e2e": np.zeros((2, 4), dtype=np.float32)}
+            },
             score_fn=lambda *_a, **_kw: (2, 0.1),
         )
-    assert "selection_kind_planner_logodds_beta" not in mock_plain.call_args.kwargs
-    assert "selection_kind_planner_pool_weight" not in mock_plain.call_args.kwargs
+    assert "accomp_hpss48" not in mock_kp_no_aux.call_args.kwargs
+    assert "spectral48_44k" not in mock_kp_no_aux.call_args.kwargs
+    assert "stems48_44k_list" in mock_extras.call_args.kwargs
+    assert "disallow_sibling_stems48_list" in mock_extras.call_args.kwargs
+    assert (
+        mock_extras.call_args.kwargs["selection_kind_planner_pool_mode"] == "override"
+    )
+    assert mock_extras.call_args.kwargs["selection_extreme_twist_penalty"] == 0.5
 
 
 def test_resolve_song_muq_for_kind_planner_all_paths(tmp_path: pathlib.Path) -> None:

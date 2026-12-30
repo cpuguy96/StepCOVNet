@@ -24,7 +24,7 @@ from stepcovnet.e2e_eval import (
     types,
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
-from stepcovnet.e2e_eval.sweeps import phase2_loop
+from stepcovnet.e2e_eval.sweeps import phase2_loop, superbatch_sweep_rerank
 from stepcovnet.generator import selection_audio
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage1 import inference as stage1_inference
@@ -401,9 +401,7 @@ def evaluate_e2e_pipeline(
                 phase1_items,
                 key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
             )
-            eff_best_of_n = (
-                1 if cfg.selection_greedy else max(1, int(cfg.selection_best_of_n))
-            )
+            eff_best_of_n = superbatch_sweep_rerank.effective_best_of_n(cfg)
             eff_repeats = len(seed_list) * eff_best_of_n
             superbatches = stage_helpers.group_phase2_superbatches(
                 sorted_phase2,
@@ -799,13 +797,18 @@ def evaluate_e2e_decoding_sweep(
             tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
             for cand_cfg in decoding_configs
         ]
-        # Per-row (fast_jack_penalty, fast_jump_overlap_penalty, fast_jack_max_ms)
-        # overrides execute inside one fused super-batch pass across all arms.
-        max_n_seeds = max(len(s) for s in seeds_per_cand)
+        # Per-row decoding and Best-of-N overrides execute inside one fused
+        # super-batch pass across all arms.
+        eff_repeats_per_cand = [
+            len(cand_seeds) * superbatch_sweep_rerank.effective_best_of_n(cand_cfg)
+            for cand_cfg, cand_seeds in zip(
+                decoding_configs, seeds_per_cand, strict=True
+            )
+        ]
         superbatches = stage_helpers.group_phase2_superbatches(
             sorted_phase2,
             modes=modes,
-            n_seeds=max_n_seeds,
+            n_seeds=max(eff_repeats_per_cand),
             stage2_batch_size=stage2_batch_size,
             device=target_device,
             n_variants=len(decoding_configs),
@@ -813,7 +816,7 @@ def evaluate_e2e_decoding_sweep(
         _run_phase2_superbatches(
             superbatches,
             modes=modes,
-            per_chart_repeats=sum(len(sc) for sc in seeds_per_cand),
+            per_chart_repeats=sum(eff_repeats_per_cand),
             arrow_model=arrow_model,
             base_cfg=decoding_configs[0],
             timings_targets=timings_list,
