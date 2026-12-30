@@ -36,7 +36,7 @@ export interface ChartControlsBarProps {
 }
 
 /**
- * Calm borderless-first inline stage toolbar (`h-8` on desktop, `>=40px` touch targets on mobile).
+ * Calm borderless-first inline stage toolbar (`h-8` on desktop, `>=44px` touch targets on mobile).
  * Continuous Volume slider lives in bottom `ChartTransportRail` so narrow inline widgets never overlap;
  * active mode toggles use neutral `#1E293B` so `#2563EB` stays strictly reserved for the primary Play CTA.
  */
@@ -64,95 +64,94 @@ export function ChartControlsBar({
   const scrollDirLabel = isDownscroll ? "Downscroll on" : "Upscroll on";
 
   return (
-    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2 text-xs">
-      {/* Left: Borderless Watch | Play toggle + hairline + fixed-width Difficulty dropdown */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0 w-full sm:w-auto">
-        <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto sm:h-8 items-center gap-0.5 rounded-lg bg-[#090C12] sm:bg-transparent p-0.5 sm:p-0 border border-white/[0.1] sm:border-0 shrink-0">
-          <button
-            type="button"
-            aria-pressed={mode === "watch"}
-            onClick={(e) => {
-              if (e.detail > 0) e.currentTarget.blur();
-              onSelectWatchMode();
-            }}
-            className={
-              mode === "watch"
-                ? "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-                : "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-            }
+    <div className="flex flex-wrap sm:flex-nowrap items-center sm:justify-start gap-2 text-xs">
+      {/* Watch | Play toggle: full-width Row 1 on <640px, compact inline left on >=640px */}
+      <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto sm:h-8 items-center gap-0.5 rounded-lg bg-[#090C12] sm:bg-transparent p-0.5 sm:p-0 border border-white/[0.1] sm:border-0 shrink-0">
+        <button
+          type="button"
+          aria-pressed={mode === "watch"}
+          onClick={(e) => {
+            if (e.detail > 0) e.currentTarget.blur();
+            onSelectWatchMode();
+          }}
+          className={
+            mode === "watch"
+              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+          }
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="sm:hidden shrink-0"
           >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className="sm:hidden shrink-0"
-            >
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-              <circle cx="12" cy="12" r="3" />
-            </svg>
-            <span>Watch</span>
-          </button>
-          <button
-            ref={playModeBtnRef}
-            type="button"
-            aria-label="Play Along"
-            aria-pressed={mode === "play"}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onSelectPlayMode();
-            }}
-            className={
-              mode === "play"
-                ? "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-                : "min-h-[40px] sm:min-h-0 sm:h-full px-2.5 sm:px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-            }
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span>Watch</span>
+        </button>
+        <button
+          ref={playModeBtnRef}
+          type="button"
+          aria-label="Play Along"
+          aria-pressed={mode === "play"}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onSelectPlayMode();
+          }}
+          className={
+            mode === "play"
+              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+          }
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+            className="sm:hidden shrink-0"
           >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
-              className="sm:hidden shrink-0"
-            >
-              <polygon points="12 2 16.5 7.5 7.5 7.5" />
-              <polygon points="12 22 16.5 16.5 7.5 16.5" />
-              <polygon points="2 12 7.5 7.5 7.5 16.5" />
-              <polygon points="22 12 16.5 7.5 16.5 16.5" />
-            </svg>
-            <span>Play</span>
-          </button>
-        </div>
+            <polygon points="12 2 16.5 7.5 7.5 7.5" />
+            <polygon points="12 22 16.5 16.5 7.5 16.5" />
+            <polygon points="2 12 7.5 7.5 7.5 16.5" />
+            <polygon points="22 12 16.5 7.5 16.5 16.5" />
+          </svg>
+          <span>Play</span>
+        </button>
+      </div>
 
-        <span
-          aria-hidden="true"
-          className="hidden sm:block w-px h-4 bg-white/[0.1] shrink-0"
+      <span
+        aria-hidden="true"
+        className="hidden sm:block w-px h-4 bg-white/[0.1] shrink-0"
+      />
+
+      {/* Row 2 left on <640px (shares row with Up/Down, no orphan 3rd row); fixed 156px on >=640px */}
+      <div className="flex-1 min-w-0 sm:flex-none sm:w-[156px]">
+        <DifficultySwitcherMenu
+          charts={charts}
+          activeDifficulty={activeDifficulty}
+          isPlaying={isPlaying}
+          midRun={midRun}
+          size="compact"
+          onSelectDifficulty={onSelectDifficulty}
         />
-
-        {/* Fixed-width color-coded Difficulty selector (0px shift across Beginner..Challenge) */}
-        <div className="w-full min-[480px]:w-auto min-w-[136px] min-[480px]:flex-1 sm:flex-initial sm:w-[156px] shrink-0 flex items-center gap-2 sm:block">
-          <span className="sm:hidden text-xs font-medium text-[#94A3B8] shrink-0">
-            Difficulty
-          </span>
-          <DifficultySwitcherMenu
-            charts={charts}
-            activeDifficulty={activeDifficulty}
-            isPlaying={isPlaying}
-            midRun={midRun}
-            size="compact"
-            onSelectDifficulty={onSelectDifficulty}
-          />
-        </div>
       </div>
 
       {/* Right: borderless h-8 Speed · fixed-width Down/Up · Pause or Expand/Collapse */}
-      <div className="flex items-center gap-1 shrink-0 ml-auto">
+      <div
+        className={`${
+          onToggleScrollDirection ? "flex" : "hidden sm:flex"
+        } items-center gap-1 shrink-0 sm:ml-auto`}
+      >
         <div
           className="hidden sm:inline-flex items-center h-8 sc-mono tabular-nums shrink-0"
           role="group"
@@ -231,7 +230,7 @@ export function ChartControlsBar({
               e.currentTarget.blur();
               onToggleScrollDirection();
             }}
-            className="w-[70px] sm:w-[64px] h-10 sm:h-8 min-h-[40px] sm:min-h-[32px] rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+            className="w-[74px] sm:w-[64px] h-11 sm:h-8 min-h-[44px] sm:min-h-[32px] rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
           >
             <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
             <span>{isDownscroll ? "Down" : "Up"}</span>

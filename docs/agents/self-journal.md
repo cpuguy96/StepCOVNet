@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-17](journal/2026-12-29/JRN-20261229-17.md) | 2026-12-30 00:25:00 | steering | Flatten inline ChartControlsBar to 2 balanced <640px rows with >=44px touch targets and zero orphan wrapped controls |
 | [JRN-20261229-16](journal/2026-12-29/JRN-20261229-16.md) | 2026-12-29 23:41:00 | steering | Enforce Results Notes Hit totalNotes denominator parity and 3-part Early/On beat/Late timing conservation across Web, Desktop Studio, and Mobile |
 | [JRN-20261229-15](journal/2026-12-29/JRN-20261229-15.md) | 2026-12-29 22:55:30 | steering | Enforce Pause shortcut-badge restraint, centered 3-tier Pause stack, zero raw native <select> in dark chart UI, and Cloudflare KV/edge caching |
 | [JRN-20261229-14](journal/2026-12-29/JRN-20261229-14.md) | 2026-12-29 21:13:54 | steering | Enforce hands-on-keys Space Resume with 1.8s countdown, hugged song pill, calm inline Results, Full-Screen Next song continuity, honest Watch CTA, and plain-English restart copy |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261228-09](journal/2026-12-28/JRN-20261228-09.md) | 2026-12-28 22:34:20 | steering | Enforce proactive overtraining detection and checked-in precision-telemetry dashboard with coordinator screenshot inspection |
 | [JRN-20261228-08](journal/2026-12-28/JRN-20261228-08.md) | 2026-12-28 23:23:00 | steering | Enforce autonomous monitoring of dispatched GitHub Actions workflows |
 | [JRN-20261228-07](journal/2026-12-28/JRN-20261228-07.md) | 2026-12-28 22:19:00 | steering | Enforce single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets |
-| [JRN-20261228-06](journal/2026-12-28/JRN-20261228-06.md) | 2026-12-28 22:06:35 | steering | Mandate dynamic progressive-disclosure live swarm dashboards delegated to a dedicated coder-dashboard worker with browser verification |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

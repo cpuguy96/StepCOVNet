@@ -80,10 +80,7 @@ export function DifficultySwitcherMenu({
   const activeStyle = DIFFICULTY_STYLES[activeChart.difficulty];
   const dotColor = DIFF_DOT_COLORS[activeChart.difficulty];
 
-  const heightCls =
-    size === "compact"
-      ? "h-10 sm:h-8 [@media(max-height:460px)]:h-8"
-      : "h-10 [@media(max-height:460px)]:h-8";
+  const heightCls = size === "compact" ? "h-11 sm:h-8" : "h-11";
   const textCls = "text-xs";
 
   return (
@@ -109,7 +106,7 @@ export function DifficultySwitcherMenu({
           />
           <span className="inline-flex items-baseline gap-1.5 min-w-0 overflow-hidden leading-none">
             <span className="truncate">{activeChart.difficulty}</span>
-            <span className="sc-mono text-xs text-[#F8FAFC] shrink-0">
+            <span className="sc-mono tabular-nums text-xs text-[#F8FAFC] shrink-0">
               Lv {activeChart.meter}
             </span>
           </span>
@@ -152,7 +149,7 @@ export function DifficultySwitcherMenu({
                     setOpen(false);
                     onSelectDifficulty(chart.difficulty);
                   }}
-                  className={`w-full min-h-[40px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                  className={`w-full min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                     selected
                       ? `${DIFFICULTY_STYLES[chart.difficulty].active} border font-semibold`
                       : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"

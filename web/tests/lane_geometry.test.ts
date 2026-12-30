@@ -454,7 +454,7 @@ describe("Scroll direction toggle SSR rendering", () => {
 0001
 ;`;
 
-  it("renders accessible toggle buttons with uniform 32px desktop and >=40px mobile hit targets", () => {
+  it("renders accessible toggle buttons with uniform 32px desktop and >=44px mobile hit targets", () => {
     const controlsUp = renderToStaticMarkup(
       createElement(ChartControlsBar, {
         charts: sampleCharts,
@@ -474,9 +474,9 @@ describe("Scroll direction toggle SSR rendering", () => {
     );
     expect(controlsUp).toContain('aria-pressed="false"');
     expect(controlsUp).toContain("Scroll direction: Upscroll. Switch to Downscroll");
-    expect(controlsUp).toContain("min-h-[40px]");
+    expect(controlsUp).toContain("min-h-[44px]");
     expect(controlsUp).toContain("sm:min-h-[32px]");
-    expect(controlsUp).toContain("sm:w-[64px]");
+    expect(controlsUp).toContain("w-[74px] sm:w-[64px]");
 
     const controlsDown = renderToStaticMarkup(
       createElement(ChartControlsBar, {

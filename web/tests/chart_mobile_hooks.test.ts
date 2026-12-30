@@ -946,6 +946,45 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     );
     expect(controlsHtml).toContain("Change difficulty: Hard level 8");
     expect(controlsHtml).toContain("Full screen");
+    // <640px 2-row zero-orphan invariants: >=44px mobile touch height on every button & trigger,
+    // fixed-width direction button directly adjacent to flex-1 Difficulty wrapper,
+    // zero redundant "Difficulty" prefix span, and right slot collapses via hidden sm:flex when direction toggle is omitted
+    expect(controlsHtml).toContain("min-h-[44px]");
+    expect(controlsHtml).toContain("h-11 sm:h-8");
+    expect(controlsHtml).toContain("flex-1 min-w-0 sm:flex-none sm:w-[156px]");
+    expect(controlsHtml).toContain("w-[74px] sm:w-[64px]");
+    expect(controlsHtml).not.toContain(">Difficulty<");
+    expect(controlsHtml).not.toContain("hidden sm:flex items-center gap-1 shrink-0 sm:ml-auto");
+
+    const controlsNoDirHtml = renderToStaticMarkup(
+      createElement(ChartControlsBar, {
+        mode: "watch",
+        isPlaying: false,
+        currentTime: 0,
+        charts: [
+          {
+            stepType: "dance-single",
+            difficulty: "Hard",
+            meter: 8,
+            notes: [],
+            description: "",
+            stepRows: 0,
+            durationSec: 60,
+          },
+        ],
+        activeDifficulty: "Hard",
+        speed: 1.0,
+        scrollDirection: "up",
+        onSelectWatchMode: () => {},
+        onSelectPlayMode: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onRestart: () => {},
+        onEnterFullStage: () => {},
+      }),
+    );
+    expect(controlsNoDirHtml).toContain("hidden sm:flex items-center gap-1 shrink-0 sm:ml-auto");
+    expect(controlsNoDirHtml).not.toContain("Scroll direction:");
 
     const baseProps: ChartPreviewerProps = {
       title: "Offset Test",

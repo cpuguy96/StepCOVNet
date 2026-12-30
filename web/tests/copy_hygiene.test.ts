@@ -430,7 +430,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(indexSrc).toMatch(/Play a live chart right here/i);
   });
 
-  it("enforces borderless-first single-row desktop toolbars, Zen Play HUD, direct-tap mobile playfield, and >=40px touch targets", () => {
+  it("enforces borderless-first single-row desktop toolbars, 2-row zero-orphan <640px toolbars, Zen Play HUD, direct-tap mobile playfield, and >=44px touch targets", () => {
     const controlsSrc = fs.readFileSync(
       path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
       "utf-8",
@@ -468,22 +468,32 @@ describe("Customer-facing website copy hygiene", () => {
       "utf-8",
     );
 
-    // Embedded ChartControlsBar stays single-row on desktop (sm:flex-nowrap) with uniform h-8 controls
-    // and fixed-width Difficulty, Speed & Direction slots for 0px shift
+    // Embedded ChartControlsBar stays single-row on desktop (sm:flex-nowrap) with uniform h-8 controls,
+    // strictly 2 balanced rows on <640px (no w-full Left wrapper stranding Up/Down on an orphan 3rd row,
+    // no redundant mobile "Difficulty" prefix, hidden sm:flex when direction toggle is omitted),
+    // >=44px mobile touch targets, and fixed-width Difficulty, Speed & Direction slots for 0px shift
     expect(controlsSrc).toContain("sm:flex-nowrap");
+    expect(controlsSrc).toContain("sm:justify-start");
+    expect(controlsSrc).toContain("sm:ml-auto");
+    expect(controlsSrc).toContain("hidden sm:flex");
     expect(controlsSrc).toContain("sm:w-[156px]");
-    expect(controlsSrc).toContain("min-h-[40px]");
+    expect(controlsSrc).toContain("flex-1 min-w-0 sm:flex-none sm:w-[156px]");
+    expect(controlsSrc).toContain("min-h-[44px]");
     expect(controlsSrc).toContain("w-11 text-center sc-mono");
-    expect(controlsSrc).toContain("sm:w-[64px]");
+    expect(controlsSrc).toContain("w-[74px] sm:w-[64px]");
     expect(controlsSrc).toContain("grid grid-cols-2 w-full sm:inline-flex sm:w-auto");
+    expect(controlsSrc).not.toMatch(/flex-wrap[^"]*w-full/);
+    expect(controlsSrc).not.toContain(">Difficulty<");
     expect(controlsSrc).not.toContain("h-9");
     expect(controlsSrc).not.toContain("<ControlsHelpButton");
 
-    // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-10 mobile touch height
+    // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-11/min-h-[44px] (44px) mobile touch heights
     // + plain-English mid-run restart footer (zero robotic "0:00" copy) and zero redundant eyebrow
     expect(diffMenuSrc).toContain("min-w-[124px]");
     expect(diffMenuSrc).toContain("overflow-hidden");
-    expect(diffMenuSrc).toContain("h-10 sm:h-8");
+    expect(diffMenuSrc).toContain("h-11 sm:h-8");
+    expect(diffMenuSrc).toContain("min-h-[44px] sm:min-h-0");
+    expect(diffMenuSrc).not.toContain("max-height:460px");
     expect(diffMenuSrc).toContain("Starts the song over");
     expect(diffMenuSrc).not.toContain("Restarts from 0:00");
     expect(diffMenuSrc).not.toContain("Select difficulty");
