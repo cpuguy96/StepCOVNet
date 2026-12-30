@@ -229,6 +229,10 @@ def test_streaming_pooled_writer_edge_cases(tmp_path: pathlib.Path) -> None:
 
     stale_path = tmp_path / "k_edge.pooled.npy"
     np.save(stale_path, np.zeros((1, 2, 4), dtype=np.float16))
+    stale_q8 = tmp_path / "k_edge.pooled_q8.npy"
+    stale_sc = tmp_path / "k_edge.pooled_q8_scale.npy"
+    stale_q8.write_bytes(b"stale-q8")
+    stale_sc.write_bytes(b"stale-sc")
 
     with (
         mock.patch.object(
@@ -256,10 +260,13 @@ def test_streaming_pooled_writer_edge_cases(tmp_path: pathlib.Path) -> None:
         assert writer.committed is True
         assert writer.is_streaming is False
         assert writer.finalize() is False
-    # Atomic POSIX replace must NOT pre-unlink the existing stale file when replace succeeds.
+    # Atomic POSIX replace must NOT pre-unlink the existing stale file when replace succeeds,
+    # and MUST unlink any stale q8 sidecars once the new .pooled.npy is committed.
     assert not any(
         call.args and call.args[0] == stale_path for call in spy_unlink.call_args_list
     )
+    assert not stale_q8.exists()
+    assert not stale_sc.exists()
 
     assert c0._ddcl_mert_pooled_cache is not None
     assert c1._ddcl_mert_pooled_cache is not None
@@ -806,8 +813,10 @@ def test_copy_from_pooled_npy_and_read_chart_edge_branches(
         assert empty_out is not None
         assert empty_out.shape == (0, 2, 4)
 
-        # Out-of-bounds pair flags _shape_mismatch and returns True with no runs.
-        assert w_zr.copy_from_pooled_npy(src_path, [(99, 0)], src_offsets) is True
+        # Out-of-bounds and row-count-mismatched pairs flag _shape_mismatch.
+        assert (
+            w_zr.copy_from_pooled_npy(src_path, [(99, 0), (0, 1)], src_offsets) is True
+        )
         assert w_zr.finalize() is False
 
     # 2) Corrupt/missing source layout returns False.

@@ -225,10 +225,10 @@ def corrupt_step_audio(
     if mode_norm == constants.GROUNDING_NONE:
         return step_audio
     if mode_norm == constants.GROUNDING_ZEROS:
-        return np.zeros_like(step_audio)
+        return np.zeros(step_audio.shape, dtype=step_audio.dtype)
     n_steps = int(step_audio.shape[0])
     if n_steps <= 1:
-        return step_audio.copy()
+        return np.array(step_audio, dtype=step_audio.dtype, copy=True)
     rng = np.random.default_rng(int(seed))
     perm = rng.permutation(n_steps)
     return step_audio[perm].copy()

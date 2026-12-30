@@ -15,7 +15,7 @@ import numpy as np
 
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
-from stepcovnet.stage2.datasets import aux_disk_cache, aux_pooled_io
+from stepcovnet.stage2.datasets import aux_disk_cache, aux_pooled_io, aux_pooled_q8
 from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
 from stepcovnet.stage2.datasets import chart as chart_mod
 
@@ -535,6 +535,7 @@ class StreamingPooledWriter:
                     raise
                 aux_disk_cache._unlink_stale_pooled(self._pooled_path)
                 tmp_path.replace(self._pooled_path)
+            aux_pooled_q8.unlink_quantized_sidecars(self._pooled_path)
             self._tmp_path = None
             self._committed = True
             with self._lock:

@@ -8,7 +8,13 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.stage2 import config, constants
-from stepcovnet.stage2.datasets import audio, aux_features, grid_drop_aug, teacher_kd
+from stepcovnet.stage2.datasets import (
+    audio,
+    aux_features,
+    aux_pooled_q8,
+    grid_drop_aug,
+    teacher_kd,
+)
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 
@@ -87,6 +93,7 @@ def sample_sequence_batch(
     stage1_grid_drop_prob: float = 0.0,
     include_hold_dur_targets: bool = False,
     include_roll_targets: bool = False,
+    defer_q8_audio: bool = False,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
@@ -193,6 +200,9 @@ def sample_sequence_batch(
     jitter_sigma = max(0.0, float(stage1_dt_jitter_sec))
     grid_drop_p = max(0.0, float(stage1_grid_drop_prob))
     step_audio_buf: np.ndarray | None = None
+    step_audio_q8_buf: np.ndarray | None = None
+    step_audio_q8_scale_buf: np.ndarray | None = None
+    step_audio_q8_block = 0
 
     for b_idx, c_idx in enumerate(indices):
         chart = charts[int(c_idx)]
@@ -470,6 +480,8 @@ def sample_sequence_batch(
             )
 
         if use_audio:
+            q8_view: aux_pooled_q8.QuantizedPooledView | None = None
+            idx_sel: Any = kept_abs if kept_abs is not None else slice(start, end)
             if (
                 pool_step_mert
                 and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
@@ -481,32 +493,65 @@ def sample_sequence_batch(
                 m_pooled = chart.get_ddcl_mert_pooled(
                     radius=dataset_config.audio_radius
                 )
-                step_aud = (
-                    m_pooled[kept_abs] if kept_abs is not None else m_pooled[start:end]
-                )
+                if defer_q8_audio and isinstance(
+                    m_pooled, aux_pooled_q8.QuantizedPooledView
+                ):
+                    q8_view = m_pooled
+                    step_aud = None
+                else:
+                    step_aud = m_pooled[idx_sel]
             else:
                 song_audio = chart.load_song_audio()
                 assert song_audio is not None
                 aud_times = (
                     jittered_times
                     if jittered_times is not None
-                    else (
-                        chart.times_sec[kept_abs]
-                        if kept_abs is not None
-                        else chart.times_sec[start:end]
-                    )
+                    else chart.times_sec[idx_sel]
                 )
                 step_aud = audio.gather_step_audio_windows(
                     song_audio, aud_times, radius=dataset_config.audio_radius
                 )
-            if step_audio_buf is None:
-                step_audio_buf = np.empty(
-                    (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype
-                )
-            assert step_audio_buf is not None
-            step_audio_buf[b_idx, :out_len] = step_aud
-            if out_len < ctx:
-                step_audio_buf[b_idx, out_len:] = 0
+            if q8_view is not None and step_audio_buf is None:
+                q_slc, sc_slc = q8_view.raw_pair(idx_sel)
+                if step_audio_q8_buf is None:
+                    step_audio_q8_buf = np.empty(
+                        (bs, ctx, *q_slc.shape[1:]), dtype=np.int8
+                    )
+                    step_audio_q8_scale_buf = np.empty(
+                        (bs, ctx, *sc_slc.shape[1:]), dtype=np.float16
+                    )
+                    step_audio_q8_block = q8_view.block_size
+                assert step_audio_q8_scale_buf is not None
+                step_audio_q8_buf[b_idx, :out_len] = q_slc
+                step_audio_q8_scale_buf[b_idx, :out_len] = sc_slc
+                if out_len < ctx:
+                    step_audio_q8_buf[b_idx, out_len:] = 0
+                    step_audio_q8_scale_buf[b_idx, out_len:] = 0
+            else:
+                if q8_view is not None:
+                    step_aud = q8_view[idx_sel]
+                assert step_aud is not None
+                if (
+                    step_audio_q8_buf is not None
+                    and step_audio_q8_scale_buf is not None
+                ):
+                    step_audio_buf = np.zeros(
+                        (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype
+                    )
+                    step_audio_buf[:b_idx] = aux_pooled_q8.dequantize_q8_to_numpy(
+                        step_audio_q8_buf[:b_idx],
+                        step_audio_q8_scale_buf[:b_idx],
+                        step_audio_q8_block,
+                    )
+                    step_audio_q8_buf = None
+                    step_audio_q8_scale_buf = None
+                if step_audio_buf is None:
+                    step_audio_buf = np.empty(
+                        (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype
+                    )
+                step_audio_buf[b_idx, :out_len] = step_aud
+                if out_len < ctx:
+                    step_audio_buf[b_idx, out_len:] = 0
 
     batch: dict[str, np.ndarray] = {
         "prev_tokens": prev_tokens,
@@ -514,7 +559,11 @@ def sample_sequence_batch(
         "targets": targets,
         "valid_mask": valid_mask,
     }
-    if step_audio_buf is not None:
+    if step_audio_q8_buf is not None and step_audio_q8_scale_buf is not None:
+        batch["step_audio_q8"] = step_audio_q8_buf
+        batch["step_audio_q8_scale"] = step_audio_q8_scale_buf
+        batch["step_audio_q8_block"] = np.asarray(step_audio_q8_block, dtype=np.int64)
+    elif step_audio_buf is not None:
         batch["step_audio"] = step_audio_buf
     if hold_dur_targets is not None:
         batch["hold_dur_targets"] = hold_dur_targets

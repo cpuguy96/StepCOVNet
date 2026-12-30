@@ -205,14 +205,71 @@ def check_pooled_write_budget(
     return fits_budget
 
 
+def _default_cache_dir() -> pathlib.Path:
+    """Return the default user cache directory for Stage-2 aux artifacts."""
+    return disk_cache.resolve_xdg_cache_dir("stepcovnet", "selection_aux_cache", "v1")
+
+
+def _resolve_cache_dir(
+    env_var: str,
+    disable_values: frozenset[str],
+) -> pathlib.Path | None:
+    """Resolve and verify a writable disk cache directory, or ``None`` if disabled."""
+    raw = os.environ.get(env_var)
+    if raw is not None:
+        stripped = raw.strip()
+        if stripped.lower() in disable_values:
+            return None
+        cache_dir = (
+            pathlib.Path(stripped).expanduser() if stripped else _default_cache_dir()
+        )
+    else:
+        cache_dir = _default_cache_dir()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    if not os.access(cache_dir, os.R_OK | os.W_OK | os.X_OK):
+        return None
+    return cache_dir
+
+
+def _stream_pooled_to_disk(
+    pooled_path: pathlib.Path,
+    pooled_parts: list[np.ndarray],
+    out_dtype: np.dtype[Any],
+    expected_shape: tuple[int, ...],
+    atomic_write: Any,
+) -> None:
+    """Atomically stream ``pooled_parts`` into a v2.0 ``.npy`` file."""
+
+    def _writer(f: Any) -> None:
+        np_format.write_array_header_2_0(
+            f,
+            {
+                "descr": np_format.dtype_to_descr(out_dtype),
+                "fortran_order": False,
+                "shape": expected_shape,
+            },
+        )
+        for arr in pooled_parts:
+            if arr.shape[0] > 0:
+                f.write(np.ascontiguousarray(arr, dtype=out_dtype).tobytes())
+
+    atomic_write(pooled_path, _writer)
+
+
 __all__ = [
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "_POOLED_RAM_HEADROOM_BYTES",
     "_advise_dontneed",
     "_available_ram_bytes",
+    "_default_cache_dir",
     "_expected_pooled_dtype",
     "_malloc_trim",
     "_pooled_file_matches",
     "_pooled_ram_headroom_bytes",
+    "_resolve_cache_dir",
+    "_stream_pooled_to_disk",
     "check_pooled_write_budget",
 ]

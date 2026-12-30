@@ -20,6 +20,7 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.core import ood_firewall
 from stepcovnet.stage2 import aleatoric_kd, config, constants, datasets, models
+from stepcovnet.stage2.datasets import aux_pooled_q8
 from stepcovnet.stage2.models import factory as model_factory
 
 
@@ -123,9 +124,20 @@ def iter_prefetched_batches(
                         stage1_grid_drop_prob=stage1_grid_drop_prob,
                         include_hold_dur_targets=include_hold_dur_targets,
                         include_roll_targets=include_roll_targets,
+                        defer_q8_audio=tpu_bf16_audio,
                     )
                 )
                 tensors: dict[str, torch.Tensor] = {}
+                if "step_audio_q8" in raw:
+                    q_arr = raw.pop("step_audio_q8")
+                    sc_arr = raw.pop("step_audio_q8_scale")
+                    blk = int(raw.pop("step_audio_q8_block").item())
+                    t_aud = aux_pooled_q8.dequantize_q8_to_tensor(
+                        q_arr, sc_arr, blk, dtype=torch.bfloat16
+                    )
+                    if pin_memory:
+                        t_aud = t_aud.pin_memory()
+                    tensors["step_audio"] = t_aud
                 for k, v in raw.items():
                     t = torch.from_numpy(v)
                     if (

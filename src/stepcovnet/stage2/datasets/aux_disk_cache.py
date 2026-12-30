@@ -8,21 +8,21 @@ import pathlib
 import threading
 import warnings
 from collections.abc import Sequence
-from typing import Any
 
 import numpy as np
-from numpy.lib import format as np_format
 
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache_core as _core
 from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
+from stepcovnet.stage2.datasets import aux_pooled_q8 as _q8
+from stepcovnet.stage2.datasets import aux_pooled_q8_io as _q8_io
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CACHE_ENV_VAR = "STEPCOVNET_AUX_CACHE_DIR"
 AUX_CACHE_MAX_GIB_ENV_VAR = disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR
 DEFAULT_AUX_CACHE_MAX_GIB = disk_cache.DEFAULT_AUX_CACHE_MAX_GIB
-_AUX_CACHE_SUFFIXES = (".core.npz", ".pooled.npy")
+_AUX_CACHE_SUFFIXES = _q8_io.AUX_CACHE_SUFFIXES
 POOLED_MMAP_ENV_VAR = "STEPCOVNET_POOLED_MMAP"
 POOLED_MMAP_PREWARM_ENV_VAR = "STEPCOVNET_POOLED_MMAP_PREWARM"
 POOLED_RAM_HEADROOM_GIB_ENV_VAR = _budget.POOLED_RAM_HEADROOM_GIB_ENV_VAR
@@ -55,6 +55,7 @@ _expected_pooled_dtype = _budget._expected_pooled_dtype
 _malloc_trim = _budget._malloc_trim
 _pooled_file_matches = _budget._pooled_file_matches
 _pooled_ram_headroom_bytes = _budget._pooled_ram_headroom_bytes
+np_format = _budget.np_format
 gc = _budget.gc
 shutil = _budget.shutil
 build_cache_key = _core.build_cache_key
@@ -264,36 +265,19 @@ def _should_mmap_pooled(
     return (avail - size_bytes) < headroom
 
 
-def _default_cache_dir() -> pathlib.Path:
-    """Return the default user cache directory for Stage-2 aux artifacts."""
-    return disk_cache.resolve_xdg_cache_dir("stepcovnet", "selection_aux_cache", "v1")
+_default_cache_dir = _budget._default_cache_dir
 
 
 def resolve_cache_dir() -> pathlib.Path | None:
     """Resolve and verify the writable disk cache directory, or ``None`` if disabled."""
-    raw = os.environ.get(AUX_CACHE_ENV_VAR)
-    if raw is not None:
-        stripped = raw.strip()
-        if stripped.lower() in _DISABLE_ENV_VALUES:
-            return None
-        cache_dir = (
-            pathlib.Path(stripped).expanduser() if stripped else _default_cache_dir()
-        )
-    else:
-        cache_dir = _default_cache_dir()
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-    if not os.access(cache_dir, os.R_OK | os.W_OK | os.X_OK):
-        return None
-    return cache_dir
+    return _budget._resolve_cache_dir(AUX_CACHE_ENV_VAR, _DISABLE_ENV_VALUES)
 
 
 def _unlink_stale_pooled(pooled_path: pathlib.Path) -> None:
-    resolved = pooled_path.resolve()
+    sidecars = _q8.unlink_quantized_sidecars(pooled_path)
     with _ACTIVE_MMAP_LOCK:
-        _ACTIVE_POOLED_MMAPS.pop(resolved, None)
+        for p in (pooled_path.resolve(), *sidecars):
+            _ACTIVE_POOLED_MMAPS.pop(p, None)
     with contextlib.suppress(OSError):
         pooled_path.unlink(missing_ok=True)
 
@@ -323,6 +307,30 @@ def _load_pooled_bundle(
     avail_before = _available_ram_bytes()
     headroom_bytes = _pooled_ram_headroom_bytes()
     use_mmap = _should_mmap_pooled(pooled_path, force_mmap=force_mmap)
+    if (
+        use_mmap
+        and expected_dtype == np.dtype(np.float16)
+        and _q8.should_quantize_pooled_mmap(
+            pooled_nbytes=size_bytes, avail_bytes=avail_before
+        )
+        and _q8_io.try_attach_q8_pooled(
+            pooled_path,
+            charts,
+            expected_counts=expected_counts,
+            total_steps=total_steps,
+            r_key=r_key,
+            size_bytes=size_bytes,
+            avail_before=avail_before,
+            headroom_bytes=headroom_bytes,
+            allow_prewarm=allow_prewarm,
+            register_active_mmap=register_active_mmap,
+            active_lock=_ACTIVE_MMAP_LOCK,
+            active_mmaps=_ACTIVE_POOLED_MMAPS,
+            spawn_prewarm=_spawn_mmap_page_cache_prewarm,
+            advise_dontneed=_advise_dontneed,
+        )
+    ):
+        return True
     try:
         pooled_all = np.load(
             pooled_path,
@@ -430,7 +438,7 @@ def try_load_cached_aux(
             register_active_mmap=register_active_mmap,
         )
         if pooled_hit:
-            disk_cache.touch_cache_hit(pooled_path)
+            _q8_io.touch_pooled_with_sidecars(pooled_path)
     return core_hit, pooled_hit
 
 
@@ -449,9 +457,11 @@ def save_cached_aux(
     r_key = int(dataset_config.audio_radius)
     step_counts = np.asarray([c.n_steps for c in charts], dtype=np.int64)
     core_path = cache_dir / f"{cache_key}.core.npz"
+    pooled_path = cache_dir / f"{cache_key}.pooled.npy"
     all_protected = (
         core_path,
-        cache_dir / f"{cache_key}.pooled.npy",
+        pooled_path,
+        *_q8.quantized_sidecar_paths(pooled_path),
         *protected_filenames,
     )
     max_cache_bytes = disk_cache.resolve_cache_max_bytes(
@@ -472,7 +482,6 @@ def save_cached_aux(
             suffixes=_AUX_CACHE_SUFFIXES,
         )
     pooled_saved = False
-    pooled_path = cache_dir / f"{cache_key}.pooled.npy"
     if need_pooled:
         pooled_parts = [
             c._ddcl_mert_pooled_cache[1]
@@ -515,25 +524,14 @@ def save_cached_aux(
                         if stale:
                             _unlink_stale_pooled(pooled_path)
                         try:
-
-                            def _stream_pooled(f: Any) -> None:
-                                np_format.write_array_header_2_0(
-                                    f,
-                                    {
-                                        "descr": np_format.dtype_to_descr(out_dtype),
-                                        "fortran_order": False,
-                                        "shape": expected_shape,
-                                    },
-                                )
-                                for arr in pooled_parts:
-                                    if arr.shape[0] > 0:
-                                        f.write(
-                                            np.ascontiguousarray(
-                                                arr, dtype=out_dtype
-                                            ).tobytes()
-                                        )
-
-                            _atomic_write(pooled_path, _stream_pooled)
+                            _budget._stream_pooled_to_disk(
+                                pooled_path,
+                                pooled_parts,
+                                out_dtype,
+                                expected_shape,
+                                _atomic_write,
+                            )
+                            _q8.unlink_quantized_sidecars(pooled_path)
                             if stale:
                                 disk_cache.measure_dir_bytes(
                                     cache_dir, suffixes=_AUX_CACHE_SUFFIXES

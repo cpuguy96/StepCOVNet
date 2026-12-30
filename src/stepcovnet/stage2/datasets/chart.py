@@ -293,7 +293,7 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
-    _ddcl_mert_pooled_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+    _ddcl_mert_pooled_cache: tuple[int, Any] | None = dataclasses.field(
         default=None,
         init=False,
         repr=False,

@@ -1299,10 +1299,10 @@ def test_save_cached_aux_prunes_stale_bundles_and_honors_xdg_cache_home(
         )
     assert fail_saved is False
     assert not fail_pooled.exists()
-    tracked_key = disk_cache._tracker_key(fail_dir, (".core.npz", ".pooled.npy"))
+    tracked_key = disk_cache._tracker_key(fail_dir, aux_disk_cache._AUX_CACHE_SUFFIXES)
     tracked_bytes, _ = disk_cache._DIR_SIZE_TRACKER[tracked_key]
     assert tracked_bytes == disk_cache.measure_dir_bytes(
-        fail_dir, suffixes=(".core.npz", ".pooled.npy")
+        fail_dir, suffixes=aux_disk_cache._AUX_CACHE_SUFFIXES
     )
 
 
