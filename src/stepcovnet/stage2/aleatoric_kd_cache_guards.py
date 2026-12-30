@@ -53,6 +53,23 @@ def _read_checkpoint_exp_meta(ckpt_path: str | pathlib.Path) -> dict[str, Any] |
         return None
 
 
+def peek_checkpoint_needs_ddcl_pooled(ckpt_path: str | pathlib.Path) -> bool:
+    """Return True if checkpoint may need pre-pooled ``(N, 2, D)`` MERT arrays."""
+    exp_d = _read_checkpoint_exp_meta(ckpt_path)
+    if exp_d is None:
+        return True
+    try:
+        m_d = exp_d.get("model", {})
+        mtype = str(m_d.get("model_type") or "").lower()
+        return (
+            (not mtype)
+            or ("ddcl" in mtype)
+            or bool(m_d.get("use_mert_attack_sustain", False))
+        )
+    except (TypeError, ValueError, AttributeError):
+        return True
+
+
 def _collect_dataset_config_targets(cfg_obj: Any) -> list[str]:
     """Return manifest/source paths extracted from a dataset JSON object."""
     ds = cfg_obj.get("dataset", cfg_obj) if isinstance(cfg_obj, dict) else None
@@ -247,6 +264,7 @@ __all__ = [
     "_collect_dataset_config_targets",
     "_is_valid_teacher_shard",
     "_validate_shard_metas",
+    "peek_checkpoint_needs_ddcl_pooled",
     "validate_checkpoint_eff_ds",
     "validate_distill_inputs",
 ]

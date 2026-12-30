@@ -374,3 +374,137 @@ def test_deduplicate_identical_charts_and_build_ref_meta(
     )
     with pytest.raises(ValueError, match="conflicting chart data"):
         ta.deduplicate_identical_charts([c1, c_bad_shape])
+
+
+def test_disable_aux_disk_cache_and_clear_song_audio_lru_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import types
+
+    # 1) Unset env -> temporarily "0", removed after exit (including on exception).
+    monkeypatch.delenv("STEPCOVNET_AUX_CACHE_DIR", raising=False)
+    with ta.disable_aux_disk_cache():
+        assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+    assert "STEPCOVNET_AUX_CACHE_DIR" not in os.environ
+
+    with (
+        pytest.raises(RuntimeError, match="env boom"),
+        ta.disable_aux_disk_cache(),
+    ):
+        assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+        raise RuntimeError("env boom")
+    assert "STEPCOVNET_AUX_CACHE_DIR" not in os.environ
+
+    # 2) Previously set env -> restored exactly after exit.
+    monkeypatch.setenv("STEPCOVNET_AUX_CACHE_DIR", "/custom/cache")
+    with ta.disable_aux_disk_cache():
+        assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+    assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "/custom/cache"
+
+    # 3) Clears both _song_audio_cache attribute (real _CachedSongAudioLoader)
+    #    and closure-captured caches, deduplicating shared cache instances.
+    class _FakeCache:
+        cached_song_count = 1
+
+        def __init__(self) -> None:
+            self.clear_count = 0
+
+        def clear(self) -> None:
+            self.clear_count += 1
+
+    attr_cache = _FakeCache()
+    closure_cache = _FakeCache()
+
+    class _AttrLoader:
+        def __init__(self) -> None:
+            self._song_audio_cache = attr_cache
+
+    def _make_closure_loader() -> object:
+        non_cache = 42
+        if False:
+            unbound = 1
+
+        def _inner() -> object:
+            return (closure_cache, non_cache, unbound)  # type: ignore[name-defined]
+
+        return _inner
+
+    c1 = types.SimpleNamespace(_song_audio_loader=_AttrLoader())
+    c2 = types.SimpleNamespace(_song_audio_loader=_AttrLoader())
+    c3 = types.SimpleNamespace(_song_audio_loader=_make_closure_loader())
+    c4 = types.SimpleNamespace(_song_audio_loader=object())
+    ta.clear_song_audio_lru_caches([c1, c2, c3, c4])
+    assert attr_cache.clear_count == 1
+    assert closure_cache.clear_count == 1
+
+    # 4) Nested & concurrent refcounted disable_aux_disk_cache restores original value.
+    import threading
+
+    monkeypatch.setenv("STEPCOVNET_AUX_CACHE_DIR", "/outer/cache")
+    with ta.disable_aux_disk_cache():
+        assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+        with ta.disable_aux_disk_cache():
+            assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+        assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "0"
+    assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "/outer/cache"
+
+    entered = threading.Barrier(2)
+    t1_done = threading.Event()
+    env_mid: list[str | None] = []
+
+    def _worker(idx: int) -> None:
+        with ta.disable_aux_disk_cache():
+            entered.wait(timeout=5.0)
+            if idx == 1:
+                t1_done.wait(timeout=5.0)
+                env_mid.append(os.environ.get("STEPCOVNET_AUX_CACHE_DIR"))
+        if idx == 0:
+            t1_done.set()
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert env_mid == ["0"]
+    assert os.environ["STEPCOVNET_AUX_CACHE_DIR"] == "/outer/cache"
+
+
+def test_split_shard_waves_headroom_and_fallback() -> None:
+    import shutil
+    import types
+
+    assert ta.split_shard_waves([], [10]) == []
+    assert ta.split_shard_waves(["a"], [10]) == [["a"]]
+    assert ta.split_shard_waves(
+        ["a", "b", "c"], [0, 0], n_classes=4, max_concurrent_cap=2
+    ) == [["a", "b"], ["c"]]
+
+    # 100 steps * 4 classes * 4 bytes = 1600 bytes per shard; *2 headroom = 3200 bytes.
+    # Free 7000 bytes -> max_concurrent = 2 -> waves [2, 1].
+    with mock.patch.object(
+        shutil,
+        "disk_usage",
+        return_value=types.SimpleNamespace(total=10000, used=3000, free=7000),
+        autospec=True,
+    ):
+        assert ta.split_shard_waves(["a", "b", "c"], [100], n_classes=4) == [
+            ["a", "b"],
+            ["c"],
+        ]
+
+    # Tiny free space floors at 1 shard per wave.
+    with mock.patch.object(
+        shutil,
+        "disk_usage",
+        return_value=types.SimpleNamespace(total=10000, used=9999, free=1),
+        autospec=True,
+    ):
+        assert ta.split_shard_waves(["a", "b"], [100], n_classes=4) == [["a"], ["b"]]
+
+    # OSError fallback uses 1 shard per wave safely.
+    with mock.patch.object(
+        shutil, "disk_usage", side_effect=OSError("no statvfs"), autospec=True
+    ):
+        assert ta.split_shard_waves(["a", "b"], [100], n_classes=4) == [["a"], ["b"]]

@@ -171,6 +171,32 @@ def test_teacher_bundle_io_write_merge_and_helpers(tmp_path: pathlib.Path) -> No
     torch.save({"experiment": {"dataset": "bad"}}, bad_ds_pt)
     assert tbio._peek_checkpoint_meta(bad_ds_pt) == ("", -1, "")
     assert tbio.peek_checkpoint_aux_sig(bad_ds_pt) == ("", "", -1, "", "", -1)
+    assert tbio.peek_checkpoint_needs_ddcl_pooled(bad_pt) is True
+    bad_model_pt = tmp_path / "bad_model.pt"
+    torch.save({"experiment": {"model": "bad"}}, bad_model_pt)
+    assert tbio.peek_checkpoint_needs_ddcl_pooled(bad_model_pt) is True
+    for name, model_d, expected in (
+        ("empty_mtype.pt", {"model_type": ""}, True),
+        (
+            "none_mtype.pt",
+            {"model_type": None, "use_mert_attack_sustain": False},
+            True,
+        ),
+        ("ddcl.pt", {"model_type": "ddcl_convlstm"}, True),
+        (
+            "itgpt_as.pt",
+            {"model_type": "k4_itgpt", "use_mert_attack_sustain": True},
+            True,
+        ),
+        (
+            "itgpt_no_as.pt",
+            {"model_type": "k4_itgpt", "use_mert_attack_sustain": False},
+            False,
+        ),
+    ):
+        ckpt_p = tmp_path / name
+        torch.save({"experiment": {"model": model_d}}, ckpt_p)
+        assert tbio.peek_checkpoint_needs_ddcl_pooled(ckpt_p) is expected
 
     # _partition_charts_by_song_budget empty, budget<=0, and multi-chunk.
     assert tbio._partition_charts_by_song_budget([], 2) == []

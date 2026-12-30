@@ -28,6 +28,7 @@ from stepcovnet.stage2 import (
 allocate_logits_accumulator = teacher_accumulator.allocate_logits_accumulator
 _CheckpointMetaUnpickler = _guards._CheckpointMetaUnpickler
 _read_checkpoint_exp_meta = _guards._read_checkpoint_exp_meta
+peek_checkpoint_needs_ddcl_pooled = _guards.peek_checkpoint_needs_ddcl_pooled
 
 
 def logits_to_probs(logits: np.ndarray, *, temperature: float = 1.0) -> np.ndarray:
@@ -581,5 +582,6 @@ __all__ = [
     "pack_chart_distribution",
     "peek_checkpoint_audio_radius",
     "peek_checkpoint_aux_sig",
+    "peek_checkpoint_needs_ddcl_pooled",
     "write_teacher_bundle",
 ]

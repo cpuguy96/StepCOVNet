@@ -536,12 +536,12 @@ def test_teacher_cache_skips_unused_accum_memmap_parity_and_cleanup(
             use_amp=False,
         )
     # Only 2 shard accumulators allocated (NO unused 3rd `accum`!).
-    # Shard 0 memmap is already unlinked before shard 1 packs!
+    # Both share ONE subgroup pass, and shard 0 memmap is unlinked before shard 1 packs!
     assert len(alloc_calls) == 2
     assert all(
         a.temp_path is not None and not a.temp_path.exists() for a in alloc_calls
     )
-    assert pack_snapshots == [[True], [False, True]]
+    assert pack_snapshots == [[True, True], [False, True]]
 
     # 3) Exception during inference cleans up temp memmap files immediately.
     err_allocs: list[teacher_accumulator.LogitsAccumulator] = []

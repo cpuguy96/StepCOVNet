@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
+import os
 import pathlib
+import shutil
 import tempfile
+import threading
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -16,6 +20,11 @@ from numpy.lib import format as np_format
 from stepcovnet.stage2 import constants
 
 MEMMAP_THRESHOLD_BYTES = 256 * 1024 * 1024
+MAX_CONCURRENT_LOW_RAM_SHARDS = 8
+_AUX_CACHE_ENV_KEY = "STEPCOVNET_AUX_CACHE_DIR"
+_AUX_DISABLE_LOCK = threading.Lock()
+_AUX_DISABLE_REFCOUNT = 0
+_AUX_DISABLE_PREV: str | None = None
 
 
 class LogitsAccumulator:
@@ -343,12 +352,99 @@ def build_ref_meta(
     return ref_meta
 
 
+def trim_host_memory() -> None:
+    """Ask glibc to return freed malloc arenas to the OS on Linux hosts."""
+    if os.name != "posix":
+        return
+    with contextlib.suppress(Exception):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+def split_shard_waves[T](
+    items: Sequence[T],
+    step_counts: Sequence[int],
+    *,
+    n_classes: int = constants.N_ARROW_CLASSES,
+    tmp_dir: str | pathlib.Path | None = None,
+    max_concurrent_cap: int = MAX_CONCURRENT_LOW_RAM_SHARDS,
+) -> list[list[T]]:
+    """Partition shard items into waves fitting available temp-disk headroom."""
+    if len(items) <= 1:
+        return [list(items)] if items else []
+    shard_bytes = sum(max(0, int(n)) for n in step_counts) * int(n_classes) * 4
+    cap = max(1, int(max_concurrent_cap))
+    if shard_bytes <= 0:
+        max_concurrent = min(cap, len(items))
+    else:
+        try:
+            free_bytes = int(shutil.disk_usage(tmp_dir or tempfile.gettempdir()).free)
+        except OSError:
+            max_concurrent = 1
+        else:
+            max_concurrent = min(cap, max(1, free_bytes // max(1, shard_bytes * 2)))
+    return [
+        list(items[i : i + max_concurrent])
+        for i in range(0, len(items), max_concurrent)
+    ]
+
+
+@contextlib.contextmanager
+def disable_aux_disk_cache() -> Iterator[None]:
+    """Thread-safely disable Stage-2 aux disk-cache probes/writes via refcount."""
+    global _AUX_DISABLE_REFCOUNT, _AUX_DISABLE_PREV
+    with _AUX_DISABLE_LOCK:
+        if _AUX_DISABLE_REFCOUNT == 0:
+            _AUX_DISABLE_PREV = os.environ.get(_AUX_CACHE_ENV_KEY)
+            os.environ[_AUX_CACHE_ENV_KEY] = "0"
+        _AUX_DISABLE_REFCOUNT += 1
+    try:
+        yield
+    finally:
+        with _AUX_DISABLE_LOCK:
+            _AUX_DISABLE_REFCOUNT -= 1
+            if _AUX_DISABLE_REFCOUNT == 0:
+                if _AUX_DISABLE_PREV is None:
+                    os.environ.pop(_AUX_CACHE_ENV_KEY, None)
+                else:
+                    os.environ[_AUX_CACHE_ENV_KEY] = _AUX_DISABLE_PREV
+                _AUX_DISABLE_PREV = None
+
+
+def clear_song_audio_lru_caches(charts: Sequence[Any]) -> None:
+    """Clear unique song-audio LRU caches attached to ``charts`` loaders."""
+    seen_caches: set[int] = set()
+    for ch in charts:
+        loader = ch._song_audio_loader
+        candidates: list[Any] = []
+        raw_cache = getattr(loader, "_song_audio_cache", None)
+        if raw_cache is not None:
+            candidates.append(raw_cache)
+        closure = getattr(loader, "__closure__", None)
+        if closure:
+            for cell in closure:
+                try:
+                    candidates.append(cell.cell_contents)
+                except ValueError:
+                    continue
+        for obj in candidates:
+            if hasattr(obj, "clear") and hasattr(obj, "cached_song_count"):
+                oid = id(obj)
+                if oid not in seen_caches:
+                    seen_caches.add(oid)
+                    obj.clear()
+
+
 __all__ = [
+    "MAX_CONCURRENT_LOW_RAM_SHARDS",
     "MEMMAP_THRESHOLD_BYTES",
     "LogitsAccumulator",
     "NpzBundleStreamWriter",
     "allocate_logits_accumulator",
     "build_ref_meta",
     "build_teacher_bundle_meta",
+    "clear_song_audio_lru_caches",
     "deduplicate_identical_charts",
+    "disable_aux_disk_cache",
+    "split_shard_waves",
+    "trim_host_memory",
 ]
