@@ -22,7 +22,9 @@ import re
 from typing import Any
 
 from tools import common
-from tools.agent import rsi_burn_policy, rsi_swarm_guard
+from tools.agent import rsi_burn_policy, rsi_swarm_guard, swarm_burn_discovery
+
+_discover_swarm_cids = swarm_burn_discovery.discover_swarm_cids
 
 DEFAULT_BRAIN_ROOT = pathlib.Path(
     os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
@@ -114,153 +116,6 @@ def _detect_coordinator_id(brain_root: pathlib.Path, explicit: str) -> str:
         )
     candidates.sort(reverse=True)
     return candidates[0][1]
-
-
-def _discover_swarm_cids(
-    brain_root: pathlib.Path,
-    coordinator_id: str,
-    since_dt: datetime.datetime,
-) -> tuple[dict[str, str], set[str]]:
-    """Map conversationId -> roster name and identify killed/completed worker CIDs."""
-    cid_map: dict[str, str] = {coordinator_id: "coordinator"}
-    swarm_added_cids: set[str] = set()
-    killed_names: set[str] = set()
-    subagent_active: dict[str, bool] = {}
-
-    for log_name in ("transcript.jsonl", "transcript_full.jsonl"):
-        p = brain_root / coordinator_id / ".system_generated/logs" / log_name
-        if not p.exists():
-            continue
-        pending_add_names: list[str] = []
-        for line in p.read_text(errors="ignore").splitlines():
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            for tc in obj.get("tool_calls") or []:
-                if not isinstance(tc, dict):
-                    continue
-                tname = tc.get("name")
-                args = rsi_burn_policy.extract_tool_args(tc)
-                if tname == "swarm":
-                    aname = str(args.get("name") or "")
-                    if args.get(
-                        "action"
-                    ) == "add" and rsi_burn_policy.is_valid_agent_name(aname):
-                        pending_add_names.append(aname)
-                        killed_names.discard(aname)
-                    elif args.get(
-                        "action"
-                    ) == "kill" and rsi_burn_policy.is_valid_agent_name(aname):
-                        killed_names.add(aname)
-                elif tname == "send_message":
-                    recip = rsi_burn_policy.unquote(args.get("Recipient"))
-                    if recip and recip in subagent_active:
-                        subagent_active[recip] = True
-            content = str(obj.get("content") or "")
-            if obj.get("type") == "SYSTEM_MESSAGE":
-                m_sender = re.search(r"\bsender=([0-9a-f-]{36})\b", content)
-                if m_sender:
-                    subagent_active[m_sender.group(1)] = False
-            if (
-                "Created the following subagent" in content
-                and "conversationId" in content
-            ):
-                for sm in re.finditer(
-                    r'"conversationId"\s*:\s*"([0-9a-f-]{36})"', content
-                ):
-                    subagent_active.setdefault(sm.group(1), True)
-            if '"status"' in content and '"killed"' in content:
-                for km in re.finditer(
-                    r'"status"\s*:\s*"killed"[^}]*?"name"\s*:\s*"([^"]+)"'
-                    r'|"name"\s*:\s*"([^"]+)"[^}]*?"status"\s*:\s*"killed"',
-                    content,
-                ):
-                    kname = km.group(1) or km.group(2)
-                    if rsi_burn_policy.is_valid_agent_name(kname):
-                        killed_names.add(kname)
-            if '"name"' in content and "conversationId" in content:
-                for mm in re.finditer(
-                    r'"name"\s*:\s*"([^"]+)"[^}]*?"conversationId"\s*:\s*"([0-9a-f-]{36})"',
-                    content,
-                ):
-                    cid_map[mm.group(2)] = (
-                        mm.group(1)
-                        if rsi_burn_policy.is_valid_agent_name(mm.group(1))
-                        else f"worker-{mm.group(2)[:8]}"
-                    )
-                    swarm_added_cids.add(mm.group(2))
-            if '"name"' in content and '"conversation_id"' in content:
-                for mm in re.finditer(
-                    r'"name"\s*:\s*"([^"]+)"[^}]*?"conversation_id"\s*:\s*"([0-9a-f-]{36})"',
-                    content,
-                ):
-                    cid_map[mm.group(2)] = (
-                        mm.group(1)
-                        if rsi_burn_policy.is_valid_agent_name(mm.group(1))
-                        else f"worker-{mm.group(2)[:8]}"
-                    )
-                    swarm_added_cids.add(mm.group(2))
-            for cid_m in re.finditer(
-                r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
-                content,
-            ):
-                cid = cid_m.group(1)
-                if cid not in cid_map and pending_add_names:
-                    low = content.lower()
-                    if (
-                        '"board"' in content
-                        or '"state"' in content
-                        or "added" in low
-                        or "member" in low
-                    ):
-                        cid_map[cid] = pending_add_names.pop(0)
-                        swarm_added_cids.add(cid)
-
-    margin = since_dt - datetime.timedelta(minutes=5)
-    for d in brain_root.iterdir():
-        if not d.is_dir() or len(d.name) != 36 or d.name in cid_map:
-            continue
-        tp = d / ".system_generated/logs/transcript.jsonl"
-        if not tp.exists():
-            continue
-        mtime = datetime.datetime.fromtimestamp(tp.stat().st_mtime, tz=datetime.UTC)
-        if mtime < margin:
-            continue
-        head_txt = "\n".join(tp.read_text(errors="ignore").splitlines()[:8])
-        # Never swallow unrelated top-level user chats or subagents of other sessions.
-        if '"type": "USER_INPUT"' in head_txt or '"type":"USER_INPUT"' in head_txt:
-            continue
-        m_sender = re.search(r"sender=([0-9a-f-]{36})", head_txt)
-        if m_sender and m_sender.group(1) not in cid_map:
-            continue
-        m_name = re.search(
-            r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)",
-            head_txt,
-        )
-        if m_name or (m_sender and m_sender.group(1) in cid_map):
-            raw_label = (
-                (m_name.group(1) or m_name.group(2) or m_name.group(3))
-                if m_name
-                else ""
-            )
-            label = (
-                raw_label
-                if rsi_burn_policy.is_valid_agent_name(raw_label)
-                else f"worker-{d.name[:8]}"
-            )
-            cid_map[d.name] = label
-
-    killed_cids = {
-        cid
-        for cid, name in cid_map.items()
-        if cid != coordinator_id
-        and (
-            name in killed_names
-            or (cid not in swarm_added_cids and subagent_active.get(cid) is False)
-        )
-    }
-    return cid_map, killed_cids
 
 
 def _eq(fi: int, cr: int, out: int) -> float:
