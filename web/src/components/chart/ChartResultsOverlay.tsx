@@ -1,8 +1,10 @@
+import { useEffect, useState } from "react";
+import { DifficultyStepper } from "./DifficultyStepper";
+import { DifficultyStrip } from "./DifficultyStrip";
 import {
   DIFF_DOT_COLORS,
-  DIFFICULTY_STYLES,
-  formatSignedOffsetMs,
-  pickSuggestedDifficulty,
+  DIFF_TONAL_TEXT,
+  formatPlainTimingSummary,
   type DifficultyChoice,
 } from "./chartConstants";
 import type { GameSummary, LetterGrade } from "./GameEngine";
@@ -15,11 +17,17 @@ export interface ChartResultsOverlayProps {
   resultsSummary: GameSummary;
   downloading: boolean;
   fullStage?: boolean;
+  /** True when rendered inline inside the compact homepage StudioWidget (~520px). */
+  compactInline?: boolean;
+  /** True on coarse/mobile viewports (<640px). */
+  isMobile?: boolean;
   exitLabel?: string;
   availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   nextDifficulty?: { difficulty: DifficultyName; meter: number } | null;
   nextTrackTitle?: string | null;
   onExit?: () => void;
+  onEnterFullScreen?: () => void;
+  onExitFullHeight?: () => void;
   onPlayAgain: () => void;
   onDownloadZip: () => void;
   onSelectNextDifficulty?: (difficulty: DifficultyName) => void;
@@ -37,17 +45,28 @@ const GRADE_THEME: Record<
   A: { stroke: "#10B981", text: "text-[#34D399]" },
   B: { stroke: "#60A5FA", text: "text-[#60A5FA]" },
   C: { stroke: "#F59E0B", text: "text-[#FBBF24]" },
-  D: { stroke: "#FF3B5C", text: "text-[#FF5C77]" },
+  D: { stroke: "#FF3B5C", text: "text-[#FF6B84]" },
 };
 
-const DIFF_TEXT_COLORS: Record<DifficultyName, string> = {
-  Beginner: "text-[#38BDF8]",
-  Easy: "text-[#4ADE80]",
-  Medium: "text-[#FBBF24]",
-  Hard: "text-[#FF5C77]",
-  Challenge: "text-[#C084FC]",
+const TIMING_TONE_CLS: Record<
+  "emerald" | "cyan" | "amber" | "muted",
+  string
+> = {
+  emerald: "text-[#34D399]",
+  cyan: "text-[#7DD3FC]",
+  amber: "text-[#FBBF24]",
+  muted: "text-[#94A3B8]",
 };
 
+/**
+ * Unified Cross-Platform Results Overlay respecting Spatial Continuity ("Stay Where You Played"):
+ * - Mobile: frameless vertical stack + expandable plain-English Timing details + silent DifficultyStepper.
+ * - Desktop Inline (StudioWidget): compact scroll-safe card inside StudioWidget (never hijacks homepage).
+ * - Desktop Full-Screen / Desktop Studio Right Stage: balanced 2-column landscape layout + 1-click DifficultyStrip.
+ *
+ * Uses monotonic tokens.css judgment ramp (Cyan -> Emerald -> Amber -> Slate -> Crimson),
+ * crisp neutral #F8FAFC counts, neutral outline ring Holds, and silent difficulty pickers.
+ */
 export function ChartResultsOverlay({
   title,
   difficulty,
@@ -55,16 +74,28 @@ export function ChartResultsOverlay({
   resultsSummary,
   downloading,
   fullStage = false,
-  exitLabel = "Exit Play Along",
+  compactInline = false,
+  isMobile = false,
+  exitLabel = "Back",
   availableDifficulties,
-  nextDifficulty,
   nextTrackTitle,
   onExit,
+  onEnterFullScreen,
+  onExitFullHeight,
   onPlayAgain,
   onDownloadZip,
   onSelectNextDifficulty,
   onSelectNextTrack,
 }: ChartResultsOverlayProps) {
+  const [pickedDiff, setPickedDiff] = useState<DifficultyName | undefined>(
+    difficulty,
+  );
+  const [timingOpen, setTimingOpen] = useState(false);
+
+  useEffect(() => {
+    setPickedDiff(difficulty);
+  }, [difficulty]);
+
   const { counts } = resultsSummary;
   const theme = GRADE_THEME[resultsSummary.grade];
 
@@ -77,20 +108,11 @@ export function ChartResultsOverlay({
     resultsSummary.fullCombo && counts.great === 0 && counts.good === 0;
 
   const clearBadge = allMarvelous
-    ? {
-        label: "All Marvelous",
-        cls: "bg-[#38BDF8]/15 text-[#7DD3FC]",
-      }
+    ? { label: "All Marvelous", cls: "bg-[#38BDF8]/15 text-[#7DD3FC]" }
     : allPerfect
-      ? {
-          label: "All Perfect",
-          cls: "bg-[#FACC15]/15 text-[#FDE047]",
-        }
+      ? { label: "All Perfect", cls: "bg-[#10B981]/15 text-[#34D399]" }
       : resultsSummary.fullCombo
-        ? {
-            label: "Full Combo",
-            cls: "bg-[#10B981]/15 text-[#34D399]",
-          }
+        ? { label: "Full Combo", cls: "bg-[#10B981]/15 text-[#34D399]" }
         : null;
 
   const ringRadius = 29;
@@ -112,93 +134,633 @@ export function ChartResultsOverlay({
   const earlyLateTotal = resultsSummary.earlyCount + resultsSummary.lateCount;
   const earlyPct =
     earlyLateTotal > 0
-      ? (resultsSummary.earlyCount / earlyLateTotal) * 100
+      ? Math.round((resultsSummary.earlyCount / earlyLateTotal) * 100)
       : 50;
 
-  const meanMs = resultsSummary.meanOffsetMs;
-  const timingReadout =
-    meanMs === null || !Number.isFinite(meanMs)
-      ? { label: "Avg Timing", value: "--", cls: "text-[#94A3B8]" }
-      : Math.abs(meanMs) < 1
-        ? { label: "Avg Timing", value: "On beat", cls: "text-[#34D399]" }
-        : {
-            label: "Avg Timing",
-            value: formatSignedOffsetMs(meanMs),
-            cls:
-              Math.abs(meanMs) <= 10
-                ? "text-[#34D399]"
-                : meanMs < 0
-                  ? "text-[#7DD3FC]"
-                  : "text-[#FBBF24]",
-          };
+  const timing = formatPlainTimingSummary(resultsSummary.meanOffsetMs);
+  const charts = availableDifficulties ?? [];
+  const activePick = pickedDiff ?? difficulty;
+  const isSameAsPlayed = !activePick || activePick === difficulty;
+  const showDiffSelector = Boolean(charts.length > 1 && onSelectNextDifficulty);
+  const showNextTrack = Boolean(nextTrackTitle && onSelectNextTrack);
 
+  // Monotonic tokens.css judgment ramp with crisp neutral #F8FAFC counts
   const judgmentRows = [
-    {
-      label: "Marvelous",
-      count: counts.marvelous,
-      dotColor: "bg-[#38BDF8]",
-      numColor: "text-[#38BDF8]",
-    },
-    {
-      label: "Perfect",
-      count: counts.perfect,
-      dotColor: "bg-[#FACC15]",
-      numColor: "text-[#FACC15]",
-    },
-    {
-      label: "Great",
-      count: counts.great,
-      dotColor: "bg-[#10B981]",
-      numColor: "text-[#34D399]",
-    },
-    {
-      label: "Good",
-      count: counts.good,
-      dotColor: "bg-[#60A5FA]",
-      numColor: "text-[#60A5FA]",
-    },
-    {
-      label: "Miss",
-      count: counts.miss,
-      dotColor: "bg-[#FF3B5C]",
-      numColor: counts.miss > 0 ? "text-[#FF5C77]" : "text-[#94A3B8]",
-    },
+    { label: "Marvelous", count: counts.marvelous, dotColor: "bg-[#38BDF8]" },
+    { label: "Perfect", count: counts.perfect, dotColor: "bg-[#10B981]" },
+    { label: "Great", count: counts.great, dotColor: "bg-[#F59E0B]" },
+    { label: "Good", count: counts.good, dotColor: "bg-[#64748B]" },
+    { label: "Miss", count: counts.miss, dotColor: "bg-[#FF3B5C]" },
   ] as const;
 
-  const otherDifficulties = (availableDifficulties ?? []).filter(
-    (c) => c.difficulty !== difficulty,
-  );
-  const suggestedDifficulty =
-    otherDifficulties.length > 0
-      ? pickSuggestedDifficulty(
-          availableDifficulties ?? [],
-          difficulty,
-          resultsSummary.accuracyPct,
-        )
-      : null;
-  const showDifficultyPicker = Boolean(
-    otherDifficulties.length > 0 && onSelectNextDifficulty,
-  );
-  const showNextDiff = Boolean(
-    !showDifficultyPicker && nextDifficulty && onSelectNextDifficulty,
-  );
-  const showNextTrack = Boolean(nextTrackTitle && onSelectNextTrack);
-  const showFullStageBar = Boolean(fullStage && onExit);
+  const handleLaunch = () => {
+    if (!isSameAsPlayed && activePick && onSelectNextDifficulty) {
+      onSelectNextDifficulty(activePick);
+      return;
+    }
+    onPlayAgain();
+  };
 
+  // Keyboard navigation on desktop Results: ArrowLeft/ArrowRight cycle difficulty, Space launches
+  useEffect(() => {
+    if (isMobile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      const onInteractive = Boolean(
+        (e.target as HTMLElement | null)?.closest?.("button, a, [role='button']"),
+      );
+      if (onInteractive) return;
+      if (
+        (e.code === "ArrowLeft" || e.code === "ArrowRight") &&
+        showDiffSelector &&
+        charts.length > 1
+      ) {
+        e.preventDefault();
+        const curIdx = Math.max(
+          0,
+          charts.findIndex((c) => c.difficulty === activePick),
+        );
+        const nextIdx = Math.max(
+          0,
+          Math.min(charts.length - 1, curIdx + (e.code === "ArrowRight" ? 1 : -1)),
+        );
+        setPickedDiff(charts[nextIdx].difficulty);
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isSameAsPlayed && activePick && onSelectNextDifficulty) {
+          onSelectNextDifficulty(activePick);
+        } else {
+          onPlayAgain();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    activePick,
+    charts,
+    isMobile,
+    isSameAsPlayed,
+    onPlayAgain,
+    onSelectNextDifficulty,
+    showDiffSelector,
+  ]);
+
+  const exportIcon = (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+
+  const judgmentBlock = (
+    <div className="space-y-3">
+      {tapTotal > 0 && (
+        <div
+          aria-hidden="true"
+          className="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden flex gap-[1px]"
+        >
+          {judgmentRows.map((row) =>
+            row.count > 0 ? (
+              <div
+                key={row.label}
+                className={`h-full ${row.dotColor}`}
+                style={{ width: `${(row.count / tapTotal) * 100}%` }}
+              />
+            ) : null,
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs">
+        {judgmentRows.map((row) => (
+          <div
+            key={row.label}
+            className="flex items-center justify-between gap-2"
+          >
+            <span className="flex items-center gap-2 text-[#CBD5E1]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.dotColor}`}
+                aria-hidden="true"
+              />
+              <span>{row.label}</span>
+            </span>
+            <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC]">
+              {row.count}
+            </span>
+          </div>
+        ))}
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 text-[#94A3B8]">
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0 border border-[#94A3B8]/60"
+              aria-hidden="true"
+            />
+            <span>{holdTotal > 0 ? "Holds" : "Notes Hit"}</span>
+          </span>
+          {holdTotal > 0 ? (
+            <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC] whitespace-nowrap">
+              {resultsSummary.holdOkCount} OK
+              {resultsSummary.holdNgCount > 0 && (
+                <span className="text-[#FF6B84] ml-1">
+                  {resultsSummary.holdNgCount} NG
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC] whitespace-nowrap">
+              {hitsTotal}
+              <span className="text-[#94A3B8] font-normal">/{tapTotal}</span>
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  const gradeRing = (sizePx: number, fontCls: string) => (
+    <div
+      role="img"
+      style={{ width: sizePx, height: sizePx }}
+      className="relative shrink-0 flex items-center justify-center"
+      aria-label={`Grade ${resultsSummary.grade}, ${clampedAcc.toFixed(1)} percent accuracy`}
+    >
+      <svg
+        viewBox="0 0 72 72"
+        className="w-full h-full -rotate-90"
+        aria-hidden="true"
+      >
+        <circle
+          cx="36"
+          cy="36"
+          r={ringRadius}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.1)"
+          strokeWidth="4.5"
+        />
+        <circle
+          cx="36"
+          cy="36"
+          r={ringRadius}
+          fill="none"
+          stroke={theme.stroke}
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={ringCircumference}
+          strokeDashoffset={ringOffset}
+        />
+      </svg>
+      <span
+        aria-hidden="true"
+        className={`absolute inset-0 flex items-center justify-center ${fontCls} font-black sc-mono leading-none ${theme.text}`}
+      >
+        {resultsSummary.grade}
+      </span>
+    </div>
+  );
+
+  // 1. COMPACT INLINE DESKTOP RESULTS (inside homepage StudioWidget — never hijacks homepage)
+  if (compactInline && !fullStage && !isMobile) {
+    return (
+      <div
+        role="region"
+        aria-label="Chart completion results"
+        className="absolute inset-0 z-20 bg-[#06080C] flex flex-col overflow-hidden"
+      >
+        <header className="shrink-0 h-10 px-3.5 bg-[#080B12] border-b border-white/[0.08] flex items-center justify-between gap-2">
+          {onExit ? (
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label={exitLabel}
+              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+              <span>Back</span>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={onDownloadZip}
+              title="Export this song & chart folder (.zip) for StepMania"
+              className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+            >
+              {exportIcon}
+              <span>{downloading ? "Exporting…" : "Export"}</span>
+            </button>
+            {onEnterFullScreen && (
+              <button
+                type="button"
+                onClick={onEnterFullScreen}
+                aria-label="Full screen results"
+                title="Full screen"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              {clearBadge && (
+                <span
+                  className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold leading-tight ${clearBadge.cls}`}
+                >
+                  {clearBadge.label}
+                </span>
+              )}
+              <h3 className="text-base font-bold text-[#F8FAFC] leading-snug [text-wrap:balance] line-clamp-2">
+                {title}
+              </h3>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {difficulty && (
+                  <span className="inline-flex items-center gap-1.5 text-xs">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[difficulty]}`}
+                      aria-hidden="true"
+                    />
+                    <span className={`font-semibold ${DIFF_TONAL_TEXT[difficulty]}`}>
+                      {difficulty}
+                    </span>
+                    {meter !== undefined && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/[0.08] sc-mono tabular-nums text-[#F8FAFC] leading-none">
+                        Lv {meter}
+                      </span>
+                    )}
+                  </span>
+                )}
+                <span className="text-xs sc-mono tabular-nums text-[#94A3B8]">
+                  {clampedAcc.toFixed(1)}% · Max {resultsSummary.maxCombo}
+                </span>
+              </div>
+            </div>
+            {gradeRing(52, "text-xl")}
+          </div>
+
+          <div className="pt-3 border-t border-white/[0.08] space-y-3">
+            {judgmentBlock}
+            {earlyLateTotal > 0 && (
+              <div className="flex items-center justify-between text-xs pt-2 border-t border-white/[0.06] gap-2">
+                <span className="text-[#94A3B8]">Timing</span>
+                <span
+                  className={`sc-mono tabular-nums font-medium ${TIMING_TONE_CLS[timing.tone]}`}
+                >
+                  {timing.label} ({resultsSummary.earlyCount} early ·{" "}
+                  {resultsSummary.lateCount} late)
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+            {showDiffSelector && activePick && (
+              <DifficultyStrip
+                charts={charts}
+                selected={activePick}
+                onSelect={setPickedDiff}
+              />
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleLaunch}
+                className="btn-accent flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>{isSameAsPlayed ? "Play again" : "Play"}</span>
+                <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono leading-none">
+                  Space
+                </kbd>
+              </button>
+              {showNextTrack && onSelectNextTrack && (
+                <button
+                  type="button"
+                  onClick={onSelectNextTrack}
+                  aria-label={`Next song: ${nextTrackTitle}`}
+                  className="h-9 px-3 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                >
+                  <span>Next song</span>
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. DESKTOP WIDE 2-COLUMN LANDSCAPE RESULTS (Full-Screen or Desktop Studio Right Stage)
+  if (!isMobile) {
+    return (
+      <div
+        role={fullStage ? "dialog" : "region"}
+        aria-modal={fullStage ? true : undefined}
+        aria-label="Chart completion results"
+        className="absolute inset-0 z-20 bg-[#06080C] flex flex-col overflow-hidden"
+      >
+        <header className="shrink-0 flex items-center justify-between px-5 pt-3 pb-1">
+          {onExit ? (
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label={exitLabel}
+              title="Back (Esc)"
+              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+              <span>Back</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] text-xs sc-mono text-[#94A3B8] leading-none">
+                Esc
+              </kbd>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={onDownloadZip}
+              title="Export this song & chart folder (.zip) for StepMania"
+              className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+            >
+              {exportIcon}
+              <span>{downloading ? "Exporting…" : "Export"}</span>
+            </button>
+            {fullStage && onExitFullHeight && (
+              <button
+                type="button"
+                onClick={onExitFullHeight}
+                aria-label="Exit full height"
+                title="Exit full height"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="4 14 10 14 10 20" />
+                  <polyline points="20 10 14 10 14 4" />
+                  <line x1="14" y1="10" x2="21" y2="3" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-6 pt-2 flex items-center justify-center">
+          <div className="w-full max-w-[740px] grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
+            {/* Left column: Hero + Accuracy/Max Combo + 1-click DifficultyStrip + Play again */}
+            <div className="space-y-5">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0 space-y-1.5">
+                  {clearBadge && (
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold leading-tight ${clearBadge.cls}`}
+                    >
+                      {clearBadge.label}
+                    </span>
+                  )}
+                  <h3 className="text-xl font-bold text-[#F8FAFC] leading-snug [text-wrap:balance] line-clamp-2">
+                    {title}
+                  </h3>
+                  {difficulty && (
+                    <div className="inline-flex items-center gap-1.5 text-xs">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[difficulty]}`}
+                        aria-hidden="true"
+                      />
+                      <span className={`font-semibold ${DIFF_TONAL_TEXT[difficulty]}`}>
+                        {difficulty}
+                      </span>
+                      {meter !== undefined && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/[0.08] sc-mono tabular-nums text-[#F8FAFC] leading-none">
+                          Lv {meter}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {gradeRing(64, "text-2xl")}
+              </div>
+
+              <div className="grid grid-cols-2 pt-1">
+                <div className="pr-4">
+                  <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
+                    {clampedAcc.toFixed(1)}%
+                  </div>
+                  <div className="text-xs text-[#94A3B8]">Accuracy</div>
+                </div>
+                <div className="pl-4 border-l border-white/[0.08]">
+                  <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
+                    {resultsSummary.maxCombo}
+                    {resultsSummary.totalNotes > 0 && (
+                      <span className="text-xs font-normal text-[#94A3B8]">
+                        {" "}
+                        / {resultsSummary.totalNotes}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[#94A3B8]">Max Combo</div>
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-3 border-t border-white/[0.08]">
+                {showDiffSelector && activePick && (
+                  <DifficultyStrip
+                    charts={charts}
+                    selected={activePick}
+                    onSelect={setPickedDiff}
+                  />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLaunch}
+                    className="btn-accent flex-1 h-10 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>{isSameAsPlayed ? "Play again" : "Play"}</span>
+                    <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono leading-none">
+                      Space
+                    </kbd>
+                  </button>
+                  {showNextTrack && onSelectNextTrack && (
+                    <button
+                      type="button"
+                      onClick={onSelectNextTrack}
+                      aria-label={`Next song: ${nextTrackTitle}`}
+                      className="h-10 px-3.5 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                    >
+                      <span>Next song</span>
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Right column: Monotonic Judgments + Plain-English Timing details */}
+            <div className="space-y-4 md:pl-8 md:border-l border-white/[0.08]">
+              {judgmentBlock}
+
+              <div className="pt-4 border-t border-white/[0.08] space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[#94A3B8]">
+                    Timing details
+                  </span>
+                  <span
+                    className={`sc-mono tabular-nums font-semibold ${TIMING_TONE_CLS[timing.tone]}`}
+                  >
+                    {timing.label}
+                  </span>
+                </div>
+                <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                  {timing.description}
+                </p>
+                {earlyLateTotal > 0 && (
+                  <>
+                    <div className="flex justify-between text-xs sc-mono tabular-nums">
+                      <span className="text-[#7DD3FC]">
+                        Early hits: {resultsSummary.earlyCount}
+                      </span>
+                      <span className="text-[#FBBF24]">
+                        Late hits: {resultsSummary.lateCount}
+                      </span>
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="h-[3px] rounded-full overflow-hidden flex bg-white/[0.08]"
+                    >
+                      <div
+                        className="h-full bg-[#38BDF8]"
+                        style={{ width: `${earlyPct}%` }}
+                      />
+                      <div
+                        className="h-full bg-[#F59E0B]"
+                        style={{ width: `${100 - earlyPct}%` }}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 3. MOBILE SINGLE-COLUMN FRAMELESS RESULTS (shared 1:1 with Mobile App)
   return (
     <div
-      role="region"
+      role={fullStage ? "dialog" : "region"}
+      aria-modal={fullStage ? true : undefined}
       aria-label="Chart completion results"
       className="absolute inset-0 z-20 bg-[#06080C] flex flex-col overflow-hidden"
     >
-      {/* Quiet full-stage header (replaces busy 2-row live playback chrome) */}
-      {showFullStageBar && onExit && (
-        <header className="shrink-0 flex items-center justify-between gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pb-1">
+      <header className="shrink-0 flex items-center justify-between gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pb-1">
+        {onExit ? (
           <button
             type="button"
             onClick={onExit}
             aria-label={exitLabel}
-            className="min-h-[44px] px-2.5 -ml-2 rounded-xl text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 text-sm font-medium cursor-pointer transition"
+            className="min-h-[44px] px-2.5 -ml-2 rounded-xl text-[#CBD5E1] active:bg-white/[0.08] inline-flex items-center gap-1 text-sm font-medium cursor-pointer transition"
           >
             <svg
               width="16"
@@ -215,52 +777,27 @@ export function ChartResultsOverlay({
             </svg>
             <span>Back</span>
           </button>
+        ) : (
+          <span />
+        )}
 
-          <button
-            type="button"
-            disabled={downloading}
-            onClick={onDownloadZip}
-            title="Export this song & chart folder (.zip) for StepMania"
-            className="min-h-[44px] px-3 -mr-1.5 rounded-xl text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <span>{downloading ? "Exporting…" : "Export"}</span>
-          </button>
-        </header>
-      )}
-
-      {/* Calm, frameless results body using whitespace + typography instead of nested boxes */}
-      <div
-        className={`flex-1 min-h-0 overflow-y-auto flex flex-col ${
-          fullStage
-            ? "pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1.25rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2"
-            : "px-4 py-3"
-        }`}
-      >
-        <div
-          className={`my-auto w-full mx-auto ${
-            fullStage
-              ? "max-w-[400px] sm:max-w-[432px] space-y-6"
-              : "max-w-[456px] space-y-3"
-          }`}
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={onDownloadZip}
+          title="Export this song & chart folder (.zip) for StepMania"
+          className="min-h-[44px] px-2.5 -mr-2 rounded-xl text-[#94A3B8] active:bg-white/[0.08] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
         >
-          {/* Hero: Song Title + Quiet Difficulty Label | Circular Grade Dial */}
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0 flex-1 space-y-1">
+          {exportIcon}
+          <span>{downloading ? "Exporting…" : "Export"}</span>
+        </button>
+      </header>
+
+      <div className="flex-1 min-h-0 overflow-y-auto pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-2 flex flex-col">
+        <div className="my-auto w-full max-w-[400px] mx-auto space-y-5">
+          {/* Hero: Wrapped Title + separated Difficulty/Lv N + Grade Dial */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
               {clearBadge && (
                 <span
                   className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold leading-tight ${clearBadge.cls}`}
@@ -268,397 +805,160 @@ export function ChartResultsOverlay({
                   {clearBadge.label}
                 </span>
               )}
-              <h3
-                className={`${
-                  fullStage ? "text-xl" : "text-base"
-                } font-bold tracking-tight text-[#F8FAFC] truncate`}
-              >
+              <h3 className="text-lg font-bold text-[#F8FAFC] leading-snug [text-wrap:balance] line-clamp-2">
                 {title}
               </h3>
               {difficulty && (
-                <div
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${DIFF_TEXT_COLORS[difficulty]}`}
-                >
+                <div className="inline-flex items-center gap-1.5 text-xs">
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[difficulty]}`}
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[difficulty]}`}
                     aria-hidden="true"
                   />
-                  <span>{difficulty}</span>
+                  <span className={`font-semibold ${DIFF_TONAL_TEXT[difficulty]}`}>
+                    {difficulty}
+                  </span>
                   {meter !== undefined && (
-                    <span className="sc-mono">Lv {meter}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.08] sc-mono tabular-nums text-[#F8FAFC] leading-none">
+                      Lv {meter}
+                    </span>
                   )}
                 </div>
               )}
             </div>
-
-            <div
-              role="img"
-              className={`relative ${
-                fullStage ? "w-[68px] h-[68px]" : "w-[56px] h-[56px]"
-              } shrink-0 flex items-center justify-center`}
-              aria-label={`Grade ${resultsSummary.grade}, ${clampedAcc.toFixed(1)} percent accuracy`}
-            >
-              <svg
-                viewBox="0 0 72 72"
-                className="w-full h-full -rotate-90"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="36"
-                  cy="36"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="rgba(255, 255, 255, 0.1)"
-                  strokeWidth="4.5"
-                />
-                <circle
-                  cx="36"
-                  cy="36"
-                  r={ringRadius}
-                  fill="none"
-                  stroke={theme.stroke}
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                />
-              </svg>
-              <span
-                aria-hidden="true"
-                className={`absolute inset-0 flex items-center justify-center ${
-                  fullStage ? "text-[28px]" : "text-2xl"
-                } font-black sc-mono leading-none ${theme.text}`}
-              >
-                {resultsSummary.grade}
-              </span>
-            </div>
+            {gradeRing(64, "text-2xl")}
           </div>
 
-          {/* Open 3-Column Headline Stats (no card box) */}
-          <div className="grid grid-cols-3 divide-x divide-white/[0.08]">
-            <div className="pr-2 min-[360px]:pr-3 min-w-0">
-              <div
-                className={`${
-                  fullStage
-                    ? "text-lg min-[360px]:text-2xl"
-                    : "text-base sm:text-lg"
-                } font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight whitespace-nowrap`}
-              >
+          {/* Clean 2-col Hero: Accuracy + Max Combo (never raw -15 ms in hero) */}
+          <div className="grid grid-cols-2">
+            <div className="pr-4">
+              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
                 {clampedAcc.toFixed(1)}%
               </div>
-              <div className="text-xs text-[#94A3B8] mt-0.5">Accuracy</div>
+              <div className="text-xs text-[#94A3B8]">Accuracy</div>
             </div>
-            <div className="px-2 min-[360px]:px-3 text-center min-w-0">
-              <div
-                className={`${
-                  fullStage
-                    ? "text-lg min-[360px]:text-2xl"
-                    : "text-base sm:text-lg"
-                } font-extrabold sc-mono tabular-nums text-[#F8FAFC] leading-tight whitespace-nowrap`}
-              >
+            <div className="pl-4 border-l border-white/[0.08]">
+              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
                 {resultsSummary.maxCombo}
                 {resultsSummary.totalNotes > 0 && (
-                  <span className="text-xs font-medium text-[#94A3B8]">
-                    /{resultsSummary.totalNotes}
+                  <span className="text-xs font-normal text-[#94A3B8]">
+                    {" "}
+                    / {resultsSummary.totalNotes}
                   </span>
                 )}
               </div>
-              <div className="text-xs text-[#94A3B8] mt-0.5">Max Combo</div>
-            </div>
-            <div className="pl-2 min-[360px]:pl-3 text-right min-w-0">
-              <div
-                className={`${
-                  fullStage
-                    ? "text-base min-[360px]:text-xl"
-                    : "text-sm sm:text-base"
-                } font-bold sc-mono tabular-nums leading-tight whitespace-nowrap ${timingReadout.cls}`}
-              >
-                {timingReadout.value}
-              </div>
-              <div className="text-xs text-[#94A3B8] mt-0.5">
-                {timingReadout.label}
-              </div>
+              <div className="text-xs text-[#94A3B8]">Max Combo</div>
             </div>
           </div>
 
-          {/* Flat Borderless Judgment Breakdown + Quiet Early/Late Balance */}
-          <div
-            className={`border-t border-white/[0.08] ${
-              fullStage ? "pt-5 space-y-3.5" : "pt-2.5 space-y-2"
-            }`}
-          >
-            {tapTotal > 0 && (
-              <div
-                aria-hidden="true"
-                className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden flex gap-[1px]"
-              >
-                {judgmentRows.map((row) =>
-                  row.count > 0 ? (
-                    <div
-                      key={row.label}
-                      className={`h-full ${row.dotColor}`}
-                      style={{ width: `${(row.count / tapTotal) * 100}%` }}
-                    />
-                  ) : null,
-                )}
-              </div>
-            )}
+          {/* Monotonic Judgments + Expandable plain-English Timing details */}
+          <div className="pt-4 border-t border-white/[0.08] space-y-3">
+            {judgmentBlock}
 
-            <div
-              className={`grid grid-cols-2 ${
-                fullStage
-                  ? "gap-x-4 min-[360px]:gap-x-7 gap-y-2 text-xs min-[360px]:text-[13px]"
-                  : "gap-x-5 sm:gap-x-6 gap-y-1 text-xs"
-              }`}
-            >
-              {judgmentRows.map((row) => (
-                <div
-                  key={row.label}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <span className="flex items-center gap-2 text-[#CBD5E1]">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.dotColor}`}
-                      aria-hidden="true"
-                    />
-                    <span>{row.label}</span>
-                  </span>
-                  <span
-                    className={`sc-mono tabular-nums font-semibold ${row.numColor}`}
-                  >
-                    {row.count}
-                  </span>
-                </div>
-              ))}
-
-              <div className="flex items-center justify-between gap-2">
-                {holdTotal > 0 ? (
-                  <>
-                    <span className="flex items-center gap-2 text-[#CBD5E1]">
-                      <span
-                        className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#34D399]"
-                        aria-hidden="true"
-                      />
-                      <span>Holds</span>
-                    </span>
-                    <span className="sc-mono tabular-nums font-semibold whitespace-nowrap">
-                      <span className="text-[#34D399]">
-                        {resultsSummary.holdOkCount} OK
-                      </span>
-                      {resultsSummary.holdNgCount > 0 && (
-                        <span className="text-[#FF5C77] ml-1">
-                          {resultsSummary.holdNgCount} NG
-                        </span>
-                      )}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="flex items-center gap-2 text-[#CBD5E1]">
-                      <span
-                        className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#94A3B8]"
-                        aria-hidden="true"
-                      />
-                      <span>Notes Hit</span>
-                    </span>
-                    <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC]">
-                      {hitsTotal}
-                      <span className="text-[#94A3B8] font-normal">
-                        /{tapTotal}
-                      </span>
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {earlyLateTotal > 0 && (
-              <div className="pt-1 space-y-1.5">
-                <div className="flex items-center justify-between text-xs sc-mono tabular-nums">
-                  <span className="text-[#7DD3FC]">
-                    Early {resultsSummary.earlyCount}
-                  </span>
-                  <span className="text-[#FBBF24]">
-                    Late {resultsSummary.lateCount}
-                  </span>
-                </div>
-                <div
-                  aria-hidden="true"
-                  className="relative h-[3px] w-full rounded-full bg-white/[0.08] overflow-hidden flex"
-                >
-                  <div
-                    className="h-full bg-[#38BDF8]"
-                    style={{ width: `${earlyPct}%` }}
-                  />
-                  <div
-                    className="h-full bg-[#F59E0B]"
-                    style={{ width: `${100 - earlyPct}%` }}
-                  />
-                  <div className="absolute left-1/2 top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#06080C]" />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Actions: One Clear Primary CTA + Unboxed Difficulty Picker + Quiet Links */}
-          <div className={fullStage ? "space-y-4 pt-1" : "space-y-2.5 pt-0.5"}>
-            <button
-              type="button"
-              onClick={onPlayAgain}
-              className={`btn-accent w-full ${
-                fullStage ? "h-12 text-[15px]" : "h-10 sm:h-9 text-[13px]"
-              } rounded-xl font-semibold inline-flex items-center justify-center gap-2 cursor-pointer`}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <polyline points="1 4 1 10 7 10" />
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-              </svg>
-              <span>Play Again</span>
-            </button>
-
-            {showDifficultyPicker && onSelectNextDifficulty && (
-              <div className={fullStage ? "space-y-2.5" : "space-y-1.5"}>
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[#94A3B8]">
-                  <span className="font-medium">Try a new difficulty</span>
-                  {suggestedDifficulty && (
-                    <span>Suggested: {suggestedDifficulty.difficulty}</span>
-                  )}
-                </div>
-                <div
-                  className={
-                    otherDifficulties.length > 1
-                      ? `grid grid-cols-1 min-[340px]:grid-cols-2 ${
-                          fullStage ? "gap-2" : "gap-1.5"
-                        }`
-                      : "grid grid-cols-1 gap-1.5"
-                  }
-                >
-                  {otherDifficulties.map((opt) => {
-                    const isSuggested =
-                      suggestedDifficulty?.difficulty === opt.difficulty;
-                    return (
-                      <button
-                        key={opt.difficulty}
-                        type="button"
-                        onClick={() => onSelectNextDifficulty(opt.difficulty)}
-                        className={`${
-                          fullStage
-                            ? "min-h-[44px] px-3"
-                            : "min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px] px-2.5"
-                        } rounded-xl border text-xs font-semibold inline-flex items-center justify-between gap-1.5 cursor-pointer transition ${
-                          isSuggested
-                            ? DIFFICULTY_STYLES[opt.difficulty].active
-                            : "border-white/[0.09] bg-transparent hover:bg-white/[0.05] hover:border-white/[0.18] text-[#CBD5E1] hover:text-[#F8FAFC]"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[opt.difficulty]}`}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate">{opt.difficulty}</span>
-                        </span>
-                        <span className="sc-mono text-xs shrink-0">
-                          Lv {opt.meter}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {showNextDiff && nextDifficulty && onSelectNextDifficulty && (
+            <div className="pt-2 border-t border-white/[0.06]">
               <button
                 type="button"
-                onClick={() =>
-                  onSelectNextDifficulty(nextDifficulty.difficulty)
-                }
-                className={`w-full ${
-                  fullStage
-                    ? "min-h-[44px]"
-                    : "min-h-[44px] sm:min-h-[34px] [@media(pointer:coarse)]:min-h-[44px]"
-                } px-3 rounded-xl border border-white/[0.1] bg-transparent hover:bg-white/[0.05] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 truncate cursor-pointer transition`}
+                aria-expanded={timingOpen}
+                onClick={() => setTimingOpen((v) => !v)}
+                className="w-full min-h-[44px] py-2 flex items-center justify-between text-xs text-[#94A3B8] cursor-pointer"
               >
+                <span>Timing details</span>
                 <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${DIFF_DOT_COLORS[nextDifficulty.difficulty]}`}
-                  aria-hidden="true"
-                />
-                <span className="truncate">
-                  Try {nextDifficulty.difficulty} Lv {nextDifficulty.meter}
+                  className={`inline-flex items-center gap-1.5 font-medium ${TIMING_TONE_CLS[timing.tone]}`}
+                >
+                  <span className="sc-mono tabular-nums">{timing.label}</span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className={`transition-transform ${timingOpen ? "rotate-180" : ""}`}
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
                 </span>
               </button>
+
+              {timingOpen && (
+                <div className="pt-1.5 pb-1 space-y-2">
+                  <p className="text-sm leading-relaxed text-[#CBD5E1]">
+                    {timing.description}
+                  </p>
+                  {earlyLateTotal > 0 && (
+                    <>
+                      <div className="flex justify-between text-xs sc-mono tabular-nums">
+                        <span className="text-[#7DD3FC]">
+                          Early hits: {resultsSummary.earlyCount}
+                        </span>
+                        <span className="text-[#FBBF24]">
+                          Late hits: {resultsSummary.lateCount}
+                        </span>
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="h-[3px] rounded-full overflow-hidden flex bg-white/[0.08]"
+                      >
+                        <div
+                          className="h-full bg-[#38BDF8]"
+                          style={{ width: `${earlyPct}%` }}
+                        />
+                        <div
+                          className="h-full bg-[#F59E0B]"
+                          style={{ width: `${100 - earlyPct}%` }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Silent DifficultyStepper + Primary Play again / Play CTA + Next song */}
+          <div className="pt-3 border-t border-white/[0.08] space-y-3">
+            {showDiffSelector && activePick && (
+              <DifficultyStepper
+                charts={charts}
+                selected={activePick}
+                onSelect={setPickedDiff}
+              />
             )}
 
-            {/* Quiet borderless secondary links */}
-            {(!showFullStageBar || showNextTrack) && (
-              <div className="flex items-center justify-center gap-4 pt-0.5">
-                {!showFullStageBar && (
-                  <button
-                    type="button"
-                    disabled={downloading}
-                    onClick={onDownloadZip}
-                    title="Export this song & chart folder (.zip) for StepMania"
-                    className="min-h-[40px] sm:min-h-[32px] px-3 rounded-lg text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.1"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                      <polyline points="7 10 12 15 17 10" />
-                      <line x1="12" y1="15" x2="12" y2="3" />
-                    </svg>
-                    <span>{downloading ? "Exporting…" : "Export Chart"}</span>
-                  </button>
-                )}
+            <button
+              type="button"
+              onClick={handleLaunch}
+              className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer"
+            >
+              {isSameAsPlayed ? "Play again" : "Play"}
+            </button>
 
-                {showNextTrack && nextTrackTitle && onSelectNextTrack && (
-                  <button
-                    type="button"
-                    onClick={onSelectNextTrack}
-                    aria-label={`Next song: ${nextTrackTitle}`}
-                    title={`Next song: ${nextTrackTitle}`}
-                    className={`${
-                      fullStage
-                        ? "min-h-[44px]"
-                        : "min-h-[44px] sm:min-h-[32px] [@media(pointer:coarse)]:min-h-[44px]"
-                    } px-3 rounded-lg text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition`}
+            {showNextTrack && onSelectNextTrack && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={onSelectNextTrack}
+                  aria-label={`Next song: ${nextTrackTitle}`}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-medium text-[#CBD5E1] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Next song</span>
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
                   >
-                    <span>Next Song</span>
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="shrink-0"
-                    >
-                      <polyline points="9 18 15 12 9 6" />
-                    </svg>
-                  </button>
-                )}
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
               </div>
             )}
           </div>

@@ -49,7 +49,7 @@ export function ChartTransportRail({
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center gap-1.5 sm:gap-2 px-2 py-1 rounded-lg bg-[#090D16]/75 border border-white/[0.06]">
+      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#080B12] border border-white/[0.08]">
         <button
           type="button"
           onClick={(e) => {
@@ -57,9 +57,8 @@ export function ChartTransportRail({
             onTogglePlayback();
           }}
           aria-label={isPlaying ? "Pause song" : "Play song"}
-          aria-keyshortcuts="Space"
-          title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-          className="btn-accent w-10 h-10 sm:w-8 sm:h-8 rounded-lg sm:rounded-md shrink-0 inline-flex items-center justify-center cursor-pointer"
+          title={isPlaying ? "Pause" : "Play"}
+          className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] hover:bg-[#273549] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition"
         >
           {isPlaying ? (
             <svg
@@ -87,7 +86,7 @@ export function ChartTransportRail({
         </button>
 
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
-          <span className="w-7 sm:w-8 text-right text-[11px] sc-mono tabular-nums text-[#CBD5E1] shrink-0">
+          <span className="w-9 text-right text-xs sc-mono tabular-nums text-[#CBD5E1] shrink-0">
             {formatSec(currentTime)}
           </span>
           {mode === "play" ? (
@@ -99,7 +98,7 @@ export function ChartTransportRail({
                 aria-valuemax={maxSec}
                 aria-valuenow={clampedNow}
                 aria-valuetext={`${formatSec(currentTime)} of ${formatSec(totalSec)}`}
-                className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
+                className="w-full h-1.5 rounded-full bg-white/[0.12] overflow-hidden pointer-events-none"
               >
                 <div
                   ref={progressFillRef}
@@ -111,7 +110,7 @@ export function ChartTransportRail({
             <div className="relative flex-1 min-w-0 h-10 sm:h-7 flex items-center">
               <div
                 aria-hidden="true"
-                className="w-full h-1.5 rounded-full bg-white/[0.14] overflow-hidden pointer-events-none"
+                className="w-full h-1.5 rounded-full bg-white/[0.12] overflow-hidden pointer-events-none"
               >
                 <div
                   ref={progressFillRef}
@@ -141,7 +140,7 @@ export function ChartTransportRail({
               />
             </div>
           )}
-          <span className="w-7 sm:w-8 text-left text-[11px] sc-mono tabular-nums text-[#94A3B8] shrink-0">
+          <span className="w-9 text-left text-xs sc-mono tabular-nums text-[#94A3B8] shrink-0">
             {formatSec(totalSec)}
           </span>
         </div>
@@ -164,8 +163,8 @@ export function ChartTransportRail({
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
-                ? "w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/12 text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
-                : "w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                ? "w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                : "w-10 h-10 sm:w-8 sm:h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
             }
           >
             {displayedVolume === 0 ? (

@@ -7,6 +7,8 @@ export type { GameResultsSummary, ScrollDirection };
 
 export type StudioPlayMode = "watch" | "play";
 
+export type StagePhase = "before" | "playing" | "paused" | "results";
+
 export const SCROLL_DIRECTION_STORAGE_KEY = "stepcovnet_scroll_dir";
 
 export function readStoredScrollDirection(
@@ -71,6 +73,14 @@ export interface ChartPreviewerProps {
   onTapHaptic?: () => void;
   onFinishResult?: (summary: GameResultsSummary, meta: FinishResultMeta) => void;
   onExportZip?: () => Promise<void> | void;
+  /** Inline container layout context: compact homepage widget vs wide Desktop Studio stage. */
+  inlineLayout?: "web" | "studio";
+  /** Yield primary #2563EB Play CTA when an adjacent Desktop Studio pane owns primary focus (e.g., dirty Generate). */
+  primaryCtaYields?: boolean;
+  /** Notify parent whenever inline/full-screen pause or results phase changes (for single-CTA coordination). */
+  onStagePhaseChange?: (phase: "before" | "playing" | "paused" | "results") => void;
+  /** Optional callback to open desktop full-screen state or read it externally. */
+  onFullStageChange?: (fullStage: boolean) => void;
 }
 
 export const MIN_SPEED = 0.5;
@@ -460,6 +470,49 @@ export function formatSignedOffsetMs(ms: number): string {
   return "0 ms";
 }
 
+export interface PlainTimingSummary {
+  label: string;
+  description: string;
+  tone: "emerald" | "cyan" | "amber" | "muted";
+}
+
+/**
+ * Convert raw signed average timing error (ms) into plain-English player feedback
+ * so players immediately understand whether they tapped ahead of or behind the beat.
+ */
+export function formatPlainTimingSummary(
+  meanOffsetMs: number | null,
+): PlainTimingSummary {
+  if (meanOffsetMs === null || !Number.isFinite(meanOffsetMs)) {
+    return {
+      label: "--",
+      description: "No timed hits recorded yet.",
+      tone: "muted",
+    };
+  }
+  const rounded = Math.round(meanOffsetMs);
+  if (Math.abs(rounded) < 5) {
+    return {
+      label: "On beat",
+      description: "Right on the beat with steady timing throughout.",
+      tone: "emerald",
+    };
+  }
+  const absMs = Math.abs(rounded);
+  if (rounded < 0) {
+    return {
+      label: `${absMs} ms early`,
+      description: `You tended to tap about ${absMs} ms ahead of the beat.`,
+      tone: "cyan",
+    };
+  }
+  return {
+    label: `${absMs} ms late`,
+    description: `You tended to tap about ${absMs} ms behind the beat.`,
+    tone: "amber",
+  };
+}
+
 export interface DifficultyChoice {
   difficulty: DifficultyName;
   meter: number;
@@ -544,10 +597,18 @@ export const MOBILE_DIFF_LABELS: Record<DifficultyName, string> = {
 
 export const DIFF_DOT_COLORS: Record<DifficultyName, string> = {
   Beginner: "bg-[#38BDF8]",
-  Easy: "bg-[#4ADE80]",
-  Medium: "bg-[#FBBF24]",
-  Hard: "bg-[#FF5C77]",
-  Challenge: "bg-[#C084FC]",
+  Easy: "bg-[#10B981]",
+  Medium: "bg-[#F59E0B]",
+  Hard: "bg-[#FF3B5C]",
+  Challenge: "bg-[#A855F7]",
+};
+
+export const DIFF_TONAL_TEXT: Record<DifficultyName, string> = {
+  Beginner: "text-[#7DD3FC]",
+  Easy: "text-[#34D399]",
+  Medium: "text-[#FBBF24]",
+  Hard: "text-[#FF6B84]",
+  Challenge: "text-[#C084FC]",
 };
 
 export const DIFFICULTY_STYLES: Record<
@@ -555,23 +616,23 @@ export const DIFFICULTY_STYLES: Record<
   { active: string; hover: string }
 > = {
   Beginner: {
-    active: "border-[#38BDF8] bg-[#38BDF8]/20 text-[#38BDF8]",
+    active: "border-[#38BDF8]/50 bg-[#38BDF8]/14 text-[#7DD3FC]",
     hover: "hover:border-[#38BDF8]/50 hover:text-[#BAE6FD]",
   },
   Easy: {
-    active: "border-[#22C55E] bg-[#22C55E]/20 text-[#4ADE80]",
-    hover: "hover:border-[#22C55E]/50 hover:text-[#BBF7D0]",
+    active: "border-[#10B981]/50 bg-[#10B981]/14 text-[#34D399]",
+    hover: "hover:border-[#10B981]/50 hover:text-[#A7F3D0]",
   },
   Medium: {
-    active: "border-[#F59E0B] bg-[#F59E0B]/20 text-[#FBBF24]",
+    active: "border-[#F59E0B]/50 bg-[#F59E0B]/14 text-[#FBBF24]",
     hover: "hover:border-[#F59E0B]/50 hover:text-[#FDE68A]",
   },
   Hard: {
-    active: "border-[#FF3B5C] bg-[#FF3B5C]/20 text-[#FF5C77]",
+    active: "border-[#FF3B5C]/50 bg-[#FF3B5C]/15 text-[#FF6B84]",
     hover: "hover:border-[#FF3B5C]/50 hover:text-[#FECDD3]",
   },
   Challenge: {
-    active: "border-[#A855F7] bg-[#A855F7]/20 text-[#C084FC]",
+    active: "border-[#A855F7]/50 bg-[#A855F7]/16 text-[#C084FC]",
     hover: "hover:border-[#A855F7]/50 hover:text-[#E9D5FF]",
   },
 };

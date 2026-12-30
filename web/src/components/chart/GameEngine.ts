@@ -34,9 +34,9 @@ export const JUDGMENT_META: Record<
   { label: string; color: string }
 > = {
   marvelous: { label: "MARVELOUS", color: "#38BDF8" },
-  perfect: { label: "PERFECT", color: "#FACC15" },
-  great: { label: "GREAT", color: "#10B981" },
-  good: { label: "GOOD", color: "#60A5FA" },
+  perfect: { label: "PERFECT", color: "#10B981" },
+  great: { label: "GREAT", color: "#F59E0B" },
+  good: { label: "GOOD", color: "#64748B" },
   miss: { label: "MISS", color: "#FF3B5C" },
 };
 

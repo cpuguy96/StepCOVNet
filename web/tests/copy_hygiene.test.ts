@@ -430,7 +430,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(indexSrc).toMatch(/Play a live chart right here/i);
   });
 
-  it("enforces single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets", () => {
+  it("enforces borderless-first single-row desktop toolbars, Zen Play HUD, direct-tap mobile playfield, and >=40px touch targets", () => {
     const controlsSrc = fs.readFileSync(
       path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
       "utf-8",
@@ -451,8 +451,8 @@ describe("Customer-facing website copy hygiene", () => {
       path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
       "utf-8",
     );
-    const helpBtnSrc = fs.readFileSync(
-      path.join(WEB_SRC, "components", "chart", "ControlsHelpButton.tsx"),
+    const pauseOverlaySrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
       "utf-8",
     );
     const trackMenuSrc = fs.readFileSync(
@@ -469,72 +469,64 @@ describe("Customer-facing website copy hygiene", () => {
     );
 
     // Embedded ChartControlsBar stays single-row on desktop (sm:flex-nowrap) with uniform h-8 controls
+    // and fixed-width Difficulty, Speed & Direction slots for 0px shift
     expect(controlsSrc).toContain("sm:flex-nowrap");
-    expect(controlsSrc).toContain("sm:h-full");
-    expect(controlsSrc).toContain("min-w-[136px]");
+    expect(controlsSrc).toContain("sm:w-[156px]");
     expect(controlsSrc).toContain("min-h-[40px]");
-    expect(controlsSrc).toContain("w-10 text-center sc-mono");
+    expect(controlsSrc).toContain("w-11 text-center sc-mono");
+    expect(controlsSrc).toContain("sm:w-[64px]");
     expect(controlsSrc).toContain("grid grid-cols-2 w-full sm:inline-flex sm:w-auto");
     expect(controlsSrc).not.toContain("h-9");
-    expect(helpBtnSrc).toContain("w-8 h-8 rounded-lg");
-    expect(helpBtnSrc).not.toContain("w-7 h-7");
+    expect(controlsSrc).not.toContain("<ControlsHelpButton");
 
     // DifficultySwitcherMenu keeps readable floor + overflow-hidden + h-10 mobile touch height
-    // + clean >=6px gap (no cramped sm:gap-0.5) and aligned difficulty/level baselines
+    // + mid-run "Restarts from 0:00" footer and zero redundant "Select difficulty" eyebrow
     expect(diffMenuSrc).toContain("min-w-[124px]");
     expect(diffMenuSrc).toContain("overflow-hidden");
     expect(diffMenuSrc).toContain("h-10 sm:h-8");
-    expect(diffMenuSrc).not.toContain("sm:gap-0.5");
-    expect(diffMenuSrc).not.toContain("sm:px-1.5");
-    expect(diffMenuSrc).toContain("items-baseline");
+    expect(diffMenuSrc).toContain("Restarts from 0:00");
+    expect(diffMenuSrc).not.toContain("Select difficulty");
 
-    // TrackSwitcherMenu & StudioWidget keep 40px mobile touch height and avoid crushing 640-768px titles
+    // TrackSwitcherMenu & StudioWidget keep 40px mobile touch height and honest sentence-case upload label
     expect(trackMenuSrc).toContain("h-10 sm:h-8");
-    expect(trackMenuSrc).toContain("hidden lg:inline-flex");
+    expect(trackMenuSrc).toContain("Restarts from 0:00");
     expect(studioSrc).toContain("h-10 sm:h-8");
+    expect(studioSrc).toContain("Your song:");
 
-    // Full-Stage desktop MobilePlayTopBar collapses onto one unified h-8 bar without Row 2 grid-cols-5,
-    // keeps Speed and Up/Down adjacent (ControlsHelpButton after Up/Down), and bans h-9 height mismatch
-    const desktopIdx = topBarSrc.indexOf("DESKTOP / TABLET LAYOUT");
-    expect(desktopIdx).toBeGreaterThan(-1);
-    const mobileSection = topBarSrc.slice(0, desktopIdx);
-    const desktopSection = topBarSrc.slice(desktopIdx);
-    expect(mobileSection).toContain("w-10 h-10");
-    expect(desktopSection).not.toContain("grid-cols-5");
-    expect(desktopSection).not.toContain("h-9");
-    expect(desktopSection).toContain("<DifficultySwitcherMenu");
-    expect(desktopSection.indexOf("onToggleScrollDirection")).toBeLessThan(
-      desktopSection.indexOf("<ControlsHelpButton"),
-    );
+    // Zen 1-Row MobilePlayTopBar: Top-Left Accuracy % only, Center Title + separated Difficulty / Lv N,
+    // Top-Right Pause (>=44px mobile, h-8 desktop), 2px cyan hairline; no Row 2 grid-cols-5
+    expect(topBarSrc).toContain("w-11 h-11");
+    expect(topBarSrc).toContain('aria-label="Pause"');
+    expect(topBarSrc).not.toContain("grid-cols-5");
+    expect(topBarSrc).not.toContain("h-9");
+    expect(topBarSrc).not.toContain("<ControlsHelpButton");
 
-    // Parked Start Play Along CTA uses layered primary btn-accent at >=48px inside a unified centered flex overlay
-    // (avoiding clipping with the parked Select difficulty bar), and layered .sc-seek-range uses height: 100%
+    // Pause & Options overlays enforce Gestalt Common Region & zero orphan Playback sub-headers
+    expect(pauseOverlaySrc).toContain("Changes here restart from 0:00");
+    expect(pauseOverlaySrc).toContain("Will restart from 0:00");
+    expect(pauseOverlaySrc).toContain("Apply & restart");
+    expect(pauseOverlaySrc).not.toContain(">Playback<");
+
+    // Layered .btn-accent and .sc-seek-range stay in @layer components; direct-tap playfield (no ChartTouchPads);
+    // zero emoji in Tap for sound
     expect(globalCss).toMatch(/@layer\s+components\s*\{[\s\S]*?\.btn-accent\s*\{/);
     expect(globalCss).toMatch(
       /@layer\s+components\s*\{[\s\S]*?input\[type="range"\]\.sc-seek-range\s*\{[^}]*height:\s*100%/,
     );
-    expect(previewerSrc).toContain(
-      '"btn-accent min-h-[48px] sm:min-h-[56px]',
-    );
-    expect(previewerSrc).toContain("[@media(max-height:520px)]:hidden");
-    expect(previewerSrc).toMatch(
-      /mode\s*===\s*"play"\s*&&\s*!resultsSummary\s*&&\s*\(\s*<ChartTouchPads\b/,
-    );
-    expect(previewerSrc).toMatch(
-      /!\(resultsSummary\s*&&\s*mode\s*===\s*"play"\)\s*&&\s*\(\s*<MobilePlayTopBar\b/,
-    );
+    expect(previewerSrc).not.toContain("<ChartTouchPads");
+    expect(previewerSrc).not.toContain("🔇");
     expect(previewerSrc).toContain('"Preview song"');
     expect(previewerSrc).not.toContain("bg-[#0A1122]/95");
     expect(previewerSrc).not.toContain("Tap to play");
 
-    // Mobile touch targets (>=40px on transport & mobile top bar; >=36px compact canvas stepper inside h-[38px], never 24px/28px)
+    // Mobile touch targets (>=40px on transport; >=36px compact canvas stepper inside h-[38px], never 24px/28px)
     expect(transportSrc).toContain("w-10 h-10 sm:w-8 sm:h-8");
     expect(transportSrc).not.toContain("w-7 h-7");
     expect(previewerSrc).not.toContain("min-w-[24px]");
     expect(previewerSrc).toContain("h-[38px]");
     expect(previewerSrc).toContain("min-w-[36px] min-h-[36px]");
 
-    // Compact transport Play/Pause buttons use distinct "Play song" aria-label so they never duplicate the center Start Play Along CTA
+    // Compact transport Play/Pause buttons use distinct "Play song" aria-label
     expect(transportSrc).not.toContain('"Start Play Along"');
     expect(topBarSrc).not.toContain('"Start Play Along"');
   });

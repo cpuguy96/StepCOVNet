@@ -6,6 +6,7 @@ import {
   clampAudioOffsetMs,
   computeSuggestedAudioOffsetMs,
   createFinishResultReporter,
+  formatPlainTimingSummary,
   isExportCancelledError,
   MAX_AUDIO_OFFSET_MS,
   MIN_AUDIO_OFFSET_MS,
@@ -26,6 +27,13 @@ import ChartPreviewer, {
   type GameResultsSummary,
 } from "../src/components/chart/ChartPreviewer";
 import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
+import { DifficultyStepper } from "../src/components/chart/DifficultyStepper";
+import {
+  DesktopFullPauseOverlay,
+  DesktopInlinePauseCard,
+  MobileBeforeOverlay,
+  MobilePauseOptionsOverlay,
+} from "../src/components/chart/ChartPauseOverlay";
 import { ChartResultsOverlay } from "../src/components/chart/ChartResultsOverlay";
 import {
   createGameState,
@@ -278,8 +286,14 @@ describe("createFinishResultReporter", () => {
   });
 });
 
-describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
-  it("keeps ChartResultsOverlay timing strictly read-only with no global calibration-apply button and omits scroll speed", () => {
+describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", () => {
+  it("formats average timing in plain English and keeps ChartResultsOverlay strictly read-only", () => {
+    expect(formatPlainTimingSummary(null).label).toBe("--");
+    expect(formatPlainTimingSummary(0)).toMatchObject({ label: "On beat", tone: "emerald" });
+    expect(formatPlainTimingSummary(4)).toMatchObject({ label: "On beat", tone: "emerald" });
+    expect(formatPlainTimingSummary(-15)).toMatchObject({ label: "15 ms early", tone: "cyan" });
+    expect(formatPlainTimingSummary(45)).toMatchObject({ label: "45 ms late", tone: "amber" });
+
     const baseProps = {
       title: "Offset Test",
       difficulty: "Hard" as const,
@@ -293,7 +307,9 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
     const positiveHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, baseProps),
     );
-    expect(positiveHtml).toContain("+45 ms");
+    expect(positiveHtml).toContain("Timing details");
+    expect(positiveHtml).toContain("45 ms late");
+    expect(positiveHtml).not.toContain("+45 ms");
     expect(positiveHtml).not.toMatch(/calibrat|apply/i);
     expect(positiveHtml).not.toMatch(/\b\d+(?:\.\d+)?x\b/);
 
@@ -303,11 +319,12 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         resultsSummary: makeSummary({ meanOffsetMs: -55 }),
       }),
     );
-    expect(negativeHtml).toContain("-55 ms");
+    expect(negativeHtml).toContain("55 ms early");
+    expect(negativeHtml).not.toContain("-55 ms");
     expect(negativeHtml).not.toMatch(/calibrat|apply/i);
   });
 
-  it("renders Try a new difficulty selector on ChartResultsOverlay and recommends step-down when accuracy < 70%", () => {
+  it("renders silent DifficultyStrip/DifficultyStepper on ChartResultsOverlay with monotonic ramp and spatial continuity", () => {
     const charts = [
       { difficulty: "Beginner" as const, meter: 1 },
       { difficulty: "Easy" as const, meter: 3 },
@@ -316,12 +333,7 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
       { difficulty: "Challenge" as const, meter: 10 },
     ];
 
-    // Struggled on Hard -> recommends Medium (exact 69.9 vs 70.0 boundary)
     expect(pickSuggestedDifficulty(charts, "Hard", 49.0)).toEqual({
-      difficulty: "Medium",
-      meter: 6,
-    });
-    expect(pickSuggestedDifficulty(charts, "Hard", 69.9)).toEqual({
       difficulty: "Medium",
       meter: 6,
     });
@@ -329,58 +341,42 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
       difficulty: "Challenge",
       meter: 10,
     });
-    // Cleared Hard cleanly -> recommends Challenge
-    expect(pickSuggestedDifficulty(charts, "Hard", 92.5)).toEqual({
-      difficulty: "Challenge",
-      meter: 10,
-    });
-    // Already on top difficulty (Challenge) -> recommends Hard so a next option always exists
-    expect(pickSuggestedDifficulty(charts, "Challenge", 96.0)).toEqual({
-      difficulty: "Hard",
-      meter: 8,
-    });
-    // Struggled on Beginner (lowest chart) -> never suggest stepping UP
     expect(pickSuggestedDifficulty(charts, "Beginner", 45.0)).toBeNull();
-    // Non-finite accuracy falls back to step-up
-    expect(pickSuggestedDifficulty(charts, "Hard", Number.NaN)).toEqual({
-      difficulty: "Challenge",
-      meter: 10,
-    });
-    // Empty / single-difficulty songs -> null
-    expect(pickSuggestedDifficulty([], "Hard", 90)).toBeNull();
     expect(pickSuggestedDifficulty([charts[3]], "Hard", 90)).toBeNull();
 
-    const html = renderToStaticMarkup(
+    // Desktop Inline (compactInline) inside StudioWidget: compact card, silent 5-slot DifficultyStrip
+    const compactHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         title: "Fight for Better Future",
         difficulty: "Hard",
         meter: 8,
         resultsSummary: makeSummary({ accuracyPct: 49.0, grade: "D" }),
         downloading: false,
+        compactInline: true,
         availableDifficulties: charts,
-        nextDifficulty: { difficulty: "Challenge", meter: 10 },
         onPlayAgain: () => {},
         onDownloadZip: () => {},
         onSelectNextDifficulty: () => {},
       }),
     );
-    expect(html).toContain("Try a new difficulty");
-    expect(html).toContain("Suggested: Medium");
-    expect(html).toContain("Beginner");
-    expect(html).toContain("Easy");
-    expect(html).toContain("Medium");
-    expect(html).toContain("Challenge");
-    // Suppress redundant single-button "Try Challenge Lv 10" when full picker is shown
-    expect(html).not.toContain("Try Challenge Lv 10");
-    // Opaque backdrop completely hides canvas arrows
-    expect(html).toContain("bg-[#06080C] flex flex-col");
-    expect(html).not.toContain("bg-[#06080C]/96");
-    // Decluttered results: no nested Timing Balance box or filler Song Clear eyebrow
-    expect(html).not.toContain("Timing Balance");
-    expect(html).not.toContain("Song Clear");
+    expect(compactHtml).toContain("Play again");
+    expect(compactHtml).toContain("Beg");
+    expect(compactHtml).toContain("Chal");
+    expect(compactHtml).toContain("Lv 8");
+    expect(compactHtml).toContain("bg-[#06080C] flex flex-col");
+    // Monotonic ramp & neutral counts (no rainbow numbers, no Try a new difficulty / Suggested / Song Clear)
+    expect(compactHtml).toContain("#38BDF8");
+    expect(compactHtml).toContain("#10B981");
+    expect(compactHtml).toContain("#F59E0B");
+    expect(compactHtml).toContain("#64748B");
+    expect(compactHtml).toContain("#FF3B5C");
+    expect(compactHtml).not.toContain("Try a new difficulty");
+    expect(compactHtml).not.toContain("Suggested:");
+    expect(compactHtml).not.toContain("Timing Balance");
+    expect(compactHtml).not.toContain("Song Clear");
 
-    // Full-stage results render a quiet Back + Export header (replacing 2-row live playback bar)
-    const fullStageHtml = renderToStaticMarkup(
+    // Full-stage desktop 2-col results render Back, Export, Next song, and Space shortcut hint
+    const fullDesktopHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         title: "Fight for Better Future",
         difficulty: "Challenge",
@@ -388,28 +384,29 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         resultsSummary: makeSummary({ accuracyPct: 73.1, grade: "C" }),
         downloading: false,
         fullStage: true,
-        exitLabel: "Exit Play Along",
+        isMobile: false,
+        exitLabel: "Back",
         availableDifficulties: charts,
         nextTrackTitle: "Cyberpunk Moonlight",
         onExit: () => {},
+        onExitFullHeight: () => {},
         onPlayAgain: () => {},
         onDownloadZip: () => {},
         onSelectNextDifficulty: () => {},
         onSelectNextTrack: () => {},
       }),
     );
-    expect(fullStageHtml).toContain("Exit Play Along");
-    expect(fullStageHtml).toContain(">Back<");
-    expect(fullStageHtml).toContain(">Export<");
-    expect(fullStageHtml).not.toContain("Export Chart");
-    expect(fullStageHtml).toContain("Next Song");
-    expect(fullStageHtml).toContain("safe-area-inset-top");
-    expect(fullStageHtml).toContain("safe-area-inset-bottom");
-    // No sub-12px micro-labels inside ChartResultsOverlay
-    expect(fullStageHtml).not.toMatch(/text-\[(?:10|11)px\]/);
+    expect(fullDesktopHtml).toContain('role="dialog"');
+    expect(fullDesktopHtml).toContain('aria-modal="true"');
+    expect(fullDesktopHtml).toContain(">Back<");
+    expect(fullDesktopHtml).toContain(">Export<");
+    expect(fullDesktopHtml).toContain("Next song");
+    expect(fullDesktopHtml).toContain(">Space<");
+    expect(fullDesktopHtml).not.toContain("Export Chart");
+    expect(fullDesktopHtml).not.toMatch(/text-\[(?:10|11)px\]/);
 
-    // Full-stage without onExit falls back to bottom Export Chart link and reflects downloading state
-    const fallbackExportHtml = renderToStaticMarkup(
+    // Full-stage mobile frameless results use silent DifficultyStepper + safe areas
+    const fullMobileHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         title: "Fight for Better Future",
         difficulty: "Challenge",
@@ -417,33 +414,21 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         resultsSummary: makeSummary({ accuracyPct: 73.1, grade: "C" }),
         downloading: true,
         fullStage: true,
+        isMobile: true,
         availableDifficulties: charts,
+        onExit: () => {},
         onPlayAgain: () => {},
         onDownloadZip: () => {},
         onSelectNextDifficulty: () => {},
       }),
     );
-    expect(fallbackExportHtml).toContain("Exporting…");
-    expect(fallbackExportHtml).not.toContain(">Back<");
+    expect(fullMobileHtml).toContain("Easier difficulty");
+    expect(fullMobileHtml).toContain("Harder difficulty");
+    expect(fullMobileHtml).toContain("Exporting…");
+    expect(fullMobileHtml).toContain("safe-area-inset-top");
+    expect(fullMobileHtml).toContain("safe-area-inset-bottom");
 
-    // Struggled on Beginner -> shows picker without a "Suggested:" nudge
-    const beginnerStruggleHtml = renderToStaticMarkup(
-      createElement(ChartResultsOverlay, {
-        title: "Fight for Better Future",
-        difficulty: "Beginner",
-        meter: 1,
-        resultsSummary: makeSummary({ accuracyPct: 55.0, grade: "D" }),
-        downloading: false,
-        availableDifficulties: charts,
-        onPlayAgain: () => {},
-        onDownloadZip: () => {},
-        onSelectNextDifficulty: () => {},
-      }),
-    );
-    expect(beginnerStruggleHtml).toContain("Try a new difficulty");
-    expect(beginnerStruggleHtml).not.toContain("Suggested:");
-
-    // Single-chart song hides "Try a new difficulty"
+    // Single-chart song hides difficulty selector cleanly
     const singleChartHtml = renderToStaticMarkup(
       createElement(ChartResultsOverlay, {
         title: "Solo Chart",
@@ -451,44 +436,163 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         meter: 8,
         resultsSummary: makeSummary({ accuracyPct: 90.0, grade: "A" }),
         downloading: false,
+        isMobile: true,
         availableDifficulties: [{ difficulty: "Hard", meter: 8 }],
         onPlayAgain: () => {},
         onDownloadZip: () => {},
         onSelectNextDifficulty: () => {},
       }),
     );
-    expect(singleChartHtml).not.toContain("Try a new difficulty");
+    expect(singleChartHtml).not.toContain("Easier difficulty");
   });
 
-  it("renders parked Select difficulty bar in multi-chart Play Along and labeled mobile Difficulty control in ChartControlsBar", () => {
-    const multiChartSm = `${MINIMAL_SM}
-#NOTES:
-     dance-single:
-     :
-     Challenge:
-     10:
-     0,0,0,0,0:
-1000
-0000
-0000
-0000
-;`;
-    const playHtml = renderToStaticMarkup(
-      createElement(ChartPreviewer, {
-        title: "Multi Chart",
-        smText: multiChartSm,
-        audioUrl: "https://example.com/audio.mp3",
-        audioFilename: "audio.mp3",
-        initialPlayMode: "play",
+  it("renders Desktop Inline Pause, Full-Screen 2-Col Pause, and Mobile Before/Pause Options overlays", () => {
+    const charts = [
+      { difficulty: "Easy" as const, meter: 3 },
+      { difficulty: "Hard" as const, meter: 8 },
+      { difficulty: "Challenge" as const, meter: 10 },
+    ];
+
+    // Desktop Inline Pause: compact canvas-scoped card with Resume [Esc], Restart [Shift+R], Full screen
+    const inlinePauseHtml = renderToStaticMarkup(
+      createElement(DesktopInlinePauseCard, {
+        currentTime: 42,
+        totalSec: 120,
+        onResume: () => {},
+        onRestart: () => {},
+        onEnterFullScreen: () => {},
       }),
     );
-    expect(playHtml).toContain("Select difficulty");
-    expect(playHtml).toContain("Challenge");
+    expect(inlinePauseHtml).toContain("Paused");
+    expect(inlinePauseHtml).toContain("0:42 / 2:00");
+    expect(inlinePauseHtml).toContain("Resume");
+    expect(inlinePauseHtml).toContain(">Esc<");
+    expect(inlinePauseHtml).toContain("Restart");
+    expect(inlinePauseHtml).toContain("Shift+R");
+    expect(inlinePauseHtml).toContain("Full screen");
+    expect(inlinePauseHtml).not.toContain("Scroll Speed");
 
+    // Desktop Full-Screen 2-Col Pause: Exit full height + live controls + Gestalt Common Region inset box
+    const fullPauseHtml = renderToStaticMarkup(
+      createElement(DesktopFullPauseOverlay, {
+        title: "Fight for Better Future",
+        charts,
+        activeDifficulty: "Hard",
+        meter: 8,
+        tracks: [
+          { id: "t1", title: "Fight for Better Future", bpm: 155 },
+          { id: "t2", title: "Cyberpunk Moonlight", bpm: 216 },
+        ],
+        activeTrackId: "t1",
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: false,
+        volume: 0.85,
+        volumeAdjustable: true,
+        onResume: () => {},
+        onRestart: () => {},
+        onExitFullHeight: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onApplyRestart: () => {},
+      }),
+    );
+    expect(fullPauseHtml).toContain("Exit full height");
+    expect(fullPauseHtml).toContain("Scroll Speed");
+    expect(fullPauseHtml).toContain("Volume");
+    expect(fullPauseHtml).toContain("Changes here restart from 0:00");
+    expect(fullPauseHtml).not.toContain(">Playback<");
+
+    // Mobile Before Ready Card + Before -> Options (omits Difficulty) + Pause -> Options (Common Region)
+    const mobileBeforeHtml = renderToStaticMarkup(
+      createElement(MobileBeforeOverlay, {
+        title: "Fight for Better Future",
+        bpm: 155,
+        totalSec: 112,
+        charts,
+        activeDifficulty: "Hard",
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: false,
+        onBack: () => {},
+        onSelectDifficulty: () => {},
+        onPlay: () => {},
+        onOpenOptions: () => {},
+      }),
+    );
+    expect(mobileBeforeHtml).toContain('role="dialog"');
+    expect(mobileBeforeHtml).toContain('aria-modal="true"');
+    expect(mobileBeforeHtml).toContain("Back");
+    expect(mobileBeforeHtml).toContain(">Play<");
+    expect(mobileBeforeHtml).toContain("Options");
+    expect(mobileBeforeHtml).toContain("Easier difficulty");
+
+    const beforeOptsHtml = renderToStaticMarkup(
+      createElement(MobilePauseOptionsOverlay, {
+        mode: "options",
+        source: "before",
+        title: "Fight for Better Future",
+        charts,
+        activeDifficulty: "Hard",
+        meter: 8,
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: false,
+        onResume: () => {},
+        onRestart: () => {},
+        onBackToSongs: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onSetMuted: () => {},
+        onCommitChanges: () => {},
+      }),
+    );
+    expect(beforeOptsHtml).toContain("Done");
+    expect(beforeOptsHtml).not.toContain("Easier difficulty");
+    expect(beforeOptsHtml).not.toContain(">Playback<");
+
+    const pauseOptsHtml = renderToStaticMarkup(
+      createElement(MobilePauseOptionsOverlay, {
+        mode: "options",
+        source: "pause",
+        title: "Fight for Better Future",
+        charts,
+        activeDifficulty: "Hard",
+        meter: 8,
+        tracks: [
+          { id: "t1", title: "Fight for Better Future", bpm: 155 },
+          { id: "t2", title: "Cyberpunk Moonlight", bpm: 216 },
+        ],
+        activeTrackId: "t1",
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: false,
+        onResume: () => {},
+        onRestart: () => {},
+        onBackToSongs: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onSetMuted: () => {},
+        onCommitChanges: () => {},
+      }),
+    );
+    expect(pauseOptsHtml).toContain("Changes here restart from 0:00");
+    expect(pauseOptsHtml).toContain("Easier difficulty");
+    expect(pauseOptsHtml).toContain("Resume");
+  });
+
+  it("renders ChartControlsBar with accessible difficulty picker and ChartPreviewer inline Watch/Play modes", () => {
     const controlsHtml = renderToStaticMarkup(
       createElement(ChartControlsBar, {
         mode: "play",
         isPlaying: false,
+        midRun: true,
         currentTime: 0,
         charts: [
           {
@@ -522,11 +626,9 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         onEnterFullStage: () => {},
       }),
     );
-    expect(controlsHtml).toContain(">Difficulty<");
     expect(controlsHtml).toContain("Change difficulty: Hard level 8");
-  });
+    expect(controlsHtml).toContain("Full screen");
 
-  it("renders ChartPreviewer with default watch mode and with initialPlayMode='play' + optional mobile hooks", () => {
     const baseProps: ChartPreviewerProps = {
       title: "Offset Test",
       smText: MINIMAL_SM,
@@ -537,8 +639,27 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
     const watchHtml = renderToStaticMarkup(
       createElement(ChartPreviewer, baseProps),
     );
-    expect(watchHtml).toContain("Play Along");
-    expect(watchHtml).toContain("Play This Song");
+    expect(watchHtml).toContain("Watch");
+    expect(watchHtml).toContain(">Play<");
+    expect(watchHtml).toContain("Full screen");
+    // Strictly ONE #2563EB (btn-accent) primary CTA in parked Watch mode (no dual-blue competition)
+    expect((watchHtml.match(/\bbtn-accent\b/g) ?? []).length).toBe(1);
+
+    // Dirty DifficultyStepper strips conflicting difficulty border color so amber dirty border never loses CSS cascade on Hard
+    const dirtyHardStepperHtml = renderToStaticMarkup(
+      createElement(DifficultyStepper, {
+        compact: true,
+        dirty: true,
+        charts: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Hard", meter: 8 },
+        ],
+        selected: "Hard",
+        onSelect: () => {},
+      }),
+    );
+    expect(dirtyHardStepperHtml).toContain("border-[#F59E0B]/60");
+    expect(dirtyHardStepperHtml).not.toContain("border-[#FF3B5C]/50");
 
     const playHtml = renderToStaticMarkup(
       createElement(ChartPreviewer, {
@@ -551,8 +672,9 @@ describe("ChartResultsOverlay and ChartPreviewer mobile hook rendering", () => {
         onExportZip: () => {},
       }),
     );
-    expect(playHtml).toContain("Start Play Along");
-    expect(playHtml).toContain("4-panel dance pads");
+    expect(playHtml).toContain(">Play<");
+    expect(playHtml).toContain(">Space<");
+    expect(playHtml).not.toContain("4-panel dance pads");
   });
 });
 

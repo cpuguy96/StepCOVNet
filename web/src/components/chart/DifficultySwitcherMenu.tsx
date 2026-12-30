@@ -6,6 +6,8 @@ export interface DifficultySwitcherMenuProps {
   charts: ReadonlyArray<ParsedChart>;
   activeDifficulty: DifficultyName | undefined;
   isPlaying: boolean;
+  /** True while mid-song (playing or inline-paused) so the open dropdown warns of 0:00 reset. */
+  midRun?: boolean;
   size?: "compact" | "default";
   onSelectDifficulty: (difficulty: DifficultyName) => void;
 }
@@ -14,6 +16,7 @@ export function DifficultySwitcherMenu({
   charts,
   activeDifficulty,
   isPlaying,
+  midRun = false,
   size = "default",
   onSelectDifficulty,
 }: DifficultySwitcherMenuProps) {
@@ -81,7 +84,7 @@ export function DifficultySwitcherMenu({
     size === "compact"
       ? "h-10 sm:h-8 [@media(max-height:460px)]:h-8"
       : "h-10 [@media(max-height:460px)]:h-8";
-  const textCls = size === "compact" ? "text-xs sm:text-[11px]" : "text-xs";
+  const textCls = "text-xs";
 
   return (
     <div ref={rootRef} className="relative min-w-[124px] flex-1">
@@ -106,7 +109,7 @@ export function DifficultySwitcherMenu({
           />
           <span className="inline-flex items-baseline gap-1.5 min-w-0 overflow-hidden leading-none">
             <span className="truncate">{activeChart.difficulty}</span>
-            <span className="sc-mono text-[11px] shrink-0">
+            <span className="sc-mono text-xs text-[#F8FAFC] shrink-0">
               Lv {activeChart.meter}
             </span>
           </span>
@@ -133,15 +136,9 @@ export function DifficultySwitcherMenu({
         <ul
           id={listId}
           role="listbox"
-          aria-label="Select difficulty"
-          className="absolute left-0 top-full mt-1.5 z-40 w-52 max-w-[calc(100vw-1.5rem)] max-h-[60vh] overflow-y-auto rounded-xl bg-[#0D121F]/98 backdrop-blur-md border border-white/[0.14] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.85)] p-1.5 space-y-0.5"
+          aria-label="Difficulty"
+          className="absolute left-0 top-full mt-1.5 z-40 w-48 max-w-[calc(100vw-1.5rem)] max-h-[60vh] overflow-y-auto rounded-xl bg-[#0B101C]/98 backdrop-blur-md border border-white/[0.14] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.85)] p-1.5 space-y-0.5"
         >
-          <li
-            role="presentation"
-            className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-[#94A3B8] border-b border-white/[0.07] mb-1"
-          >
-            Select difficulty
-          </li>
           {charts.map((chart) => {
             const selected = chart.difficulty === activeChart.difficulty;
             return (
@@ -170,13 +167,21 @@ export function DifficultySwitcherMenu({
                       {chart.difficulty}
                     </span>
                   </span>
-                  <span className="sc-mono text-[11px] shrink-0">
+                  <span className="sc-mono tabular-nums text-xs shrink-0">
                     Lv {chart.meter}
                   </span>
                 </button>
               </li>
             );
           })}
+          {midRun && (
+            <li
+              role="presentation"
+              className="mt-1 pt-1.5 pb-1 px-2.5 border-t border-white/[0.08] text-xs text-[#94A3B8]"
+            >
+              Restarts from 0:00
+            </li>
+          )}
         </ul>
       )}
     </div>

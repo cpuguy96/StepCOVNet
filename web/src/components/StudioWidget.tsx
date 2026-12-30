@@ -58,6 +58,7 @@ export default function StudioWidget({
   const [sampleIdx, setSampleIdx] = useState(0);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [isStudioPlaying, setIsStudioPlaying] = useState(false);
+  const [stagePhase, setStagePhase] = useState<"before" | "playing" | "paused" | "results">("before");
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [isGeneratingUpload, setIsGeneratingUpload] = useState(false);
   const [uploadedTrack, setUploadedTrack] =
@@ -136,7 +137,7 @@ export default function StudioWidget({
       ? [
           {
             id: "__uploaded__",
-            title: `Your Song: ${uploadedTrack.title}`,
+            title: `Your song: ${uploadedTrack.title}`,
             bpm: uploadedTrack.bpm,
           },
         ]
@@ -157,18 +158,19 @@ export default function StudioWidget({
 
   return (
     <div className="sc-instrument rounded-2xl overflow-hidden">
-      {/* Single Compact Studio Header: Song Switcher + Upload/Export (zero extra track grid row) */}
-      <div className="px-3.5 sm:px-4 py-2.5 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-2">
+      {/* Single Compact Studio Header: Borderless Song Switcher + Upload/Export */}
+      <div className="px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#080B12] flex items-center justify-between gap-2">
         {tab === "studio" ? (
           <>
             <TrackSwitcherMenu
               tracks={fullStageTracks}
               activeTrackId={activeTrackId}
               isPlaying={isStudioPlaying}
+              midRun={playMode === "play" && (stagePhase === "playing" || stagePhase === "paused")}
               onSelectTrack={handleSelectTrackById}
             />
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={(e) => {
@@ -176,12 +178,23 @@ export default function StudioWidget({
                   openUploadTab();
                 }}
                 title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
-                className={
-                  UPLOAD_ENABLED
-                    ? "h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg bg-[#2563EB]/15 border border-[#38BDF8]/40 text-xs font-semibold text-[#E0F2FE] hover:bg-[#2563EB]/25 hover:border-[#38BDF8]/70 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    : "h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg bg-white/[0.03] border border-white/[0.09] text-xs font-medium text-[#94A3B8] hover:text-[#CBD5E1] hover:border-white/[0.18] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                }
+                className="h-10 sm:h-8 px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
                 <span>Upload</span>
                 {UPLOAD_ENABLED && isGeneratingUpload && (
                   <>
@@ -193,7 +206,7 @@ export default function StudioWidget({
                   </>
                 )}
                 {!UPLOAD_ENABLED && (
-                  <span className="text-[10px] sc-mono px-1 py-0.5 rounded bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25 text-[#7DD3FC] leading-none shrink-0">
+                  <span className="text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">
                     Soon
                   </span>
                 )}
@@ -207,7 +220,7 @@ export default function StudioWidget({
                   downloadZipRef.current?.();
                 }}
                 title="Export this song & chart folder (.zip) for StepMania"
-                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white/[0.04] border border-white/[0.11] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 hover:text-[#F8FAFC] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <svg
                   width="13"
@@ -215,7 +228,7 @@ export default function StudioWidget({
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.2"
+                  strokeWidth="2.1"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
@@ -236,7 +249,7 @@ export default function StudioWidget({
                 if (e.detail > 0) e.currentTarget.blur();
                 setTab("studio");
               }}
-              className="h-10 sm:h-8 px-2.5 rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#E2E8F0] hover:bg-white/[0.08] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              className="h-10 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
             >
               <svg
                 width="13"
@@ -251,12 +264,12 @@ export default function StudioWidget({
               >
                 <polyline points="15 18 9 12 15 6" />
               </svg>
-              <span>Back to Playable Songs</span>
+              <span>Back to songs</span>
             </button>
             <span className="text-xs font-semibold text-[#CBD5E1] inline-flex items-center gap-1.5">
-              <span>Upload Your Song</span>
+              <span>Upload song</span>
               {!UPLOAD_ENABLED && (
-                <span className="text-[10px] sc-mono px-1.5 py-0.5 rounded bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25 text-[#7DD3FC] leading-none">
+                <span className="text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none">
                   Soon
                 </span>
               )}
@@ -295,7 +308,7 @@ export default function StudioWidget({
                     onClick={() => setViewingUploaded(true)}
                     className="text-[#38BDF8] hover:text-[#7DD3FC] font-semibold cursor-pointer"
                   >
-                    Play Your Song
+                    Play
                   </button>
                 )}
                 <button
@@ -345,10 +358,12 @@ export default function StudioWidget({
             playMode={playMode}
             onPlayModeChange={setPlayMode}
             onPlayingChange={setIsStudioPlaying}
+            onStagePhaseChange={setStagePhase}
             onStatusToast={showToast}
             downloadTriggerRef={downloadZipRef}
             onDownloadingChange={setIsDownloadingZip}
             hideDesktopExport
+            inlineLayout="web"
             tracks={fullStageTracks}
             activeTrackId={activeTrackId}
             onSelectTrack={handleSelectTrackById}

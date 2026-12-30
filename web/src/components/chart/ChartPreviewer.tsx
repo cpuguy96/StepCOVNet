@@ -14,8 +14,13 @@ import {
   type ScrollDirection,
 } from "./ChartCanvasRenderer";
 import { ChartControlsBar } from "./ChartControlsBar";
+import {
+  DesktopFullPauseOverlay,
+  DesktopInlinePauseCard,
+  MobileBeforeOverlay,
+  MobilePauseOptionsOverlay,
+} from "./ChartPauseOverlay";
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
-import { ChartTouchPads } from "./ChartTouchPads";
 import { ChartTransportRail } from "./ChartTransportRail";
 import { MobilePlayTopBar } from "./MobilePlayTopBar";
 import {
@@ -29,8 +34,6 @@ import {
   createFinishResultReporter,
   DEFAULT_SPEED,
   DEFAULT_VOLUME,
-  DIFF_DOT_COLORS,
-  DIFFICULTY_STYLES,
   formatSpeed,
   MAX_SPEED,
   MIN_SPEED,
@@ -51,6 +54,7 @@ import {
 } from "./chartConstants";
 import {
   advanceGameTime,
+  computeAccuracyPct,
   createGameState,
   finalizeGame,
   keyToLane,
@@ -60,7 +64,6 @@ import {
   summarizeGame,
   type GameState,
   type GameSummary,
-  type Judgment,
   type LaneIndex,
 } from "./GameEngine";
 import {
@@ -203,6 +206,10 @@ export default function ChartPreviewer({
   onTapHaptic,
   onFinishResult,
   onExportZip,
+  inlineLayout = "web",
+  primaryCtaYields = false,
+  onStagePhaseChange,
+  onFullStageChange,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
@@ -219,6 +226,11 @@ export default function ChartPreviewer({
   const scrollDirectionRef = useRef<ScrollDirection>(scrollDirection);
   scrollDirectionRef.current = scrollDirection;
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playPaused, setPlayPaused] = useState(false);
+  const [mobileOptionsSource, setMobileOptionsSource] = useState<
+    "before" | "pause" | null
+  >(null);
+  const [hudAccuracyPct, setHudAccuracyPct] = useState<number | null>(null);
   const [countdownStep, setCountdownStep] = useState<number | null>(null);
   const [isMuted, setIsMuted] = useState(initialMode === "watch");
   const [currentTime, setCurrentTime] = useState(0);
@@ -227,11 +239,21 @@ export default function ChartPreviewer({
   const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(
     null,
   );
+  const playPausedRef = useRef<boolean>(false);
+  playPausedRef.current = playPaused;
+  const mobileOptionsSourceRef = useRef<"before" | "pause" | null>(null);
+  mobileOptionsSourceRef.current = mobileOptionsSource;
+  const resultsSummaryRef = useRef<GameSummary | null>(null);
+  resultsSummaryRef.current = resultsSummary;
+  const desktopFullStageRef = useRef<boolean>(false);
+  const mobilePlayStageRef = useRef<boolean>(false);
+  const pendingAutoStartRef = useRef<{ expectedTrackId?: string } | null>(null);
   const [volume, setVolume] = useState<number>(DEFAULT_VOLUME);
   const [volumeAdjustable, setVolumeAdjustable] = useState<boolean>(true);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(false);
   const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(false);
   const [desktopFullStage, setDesktopFullStage] = useState<boolean>(false);
+  desktopFullStageRef.current = desktopFullStage;
   const fullStageActiveRef = useRef<boolean>(false);
   const isTouchStageRef = useRef<boolean>(false);
   const stageRootRef = useRef<HTMLDivElement | null>(null);
@@ -245,21 +267,9 @@ export default function ChartPreviewer({
   const progressFillRef = useRef<HTMLDivElement | null>(null);
   const seekInputRef = useRef<HTMLInputElement | null>(null);
   const totalSecRef = useRef<number>(0);
-  const padBtnRefs = useRef<
-    [
-      HTMLButtonElement | null,
-      HTMLButtonElement | null,
-      HTMLButtonElement | null,
-      HTMLButtonElement | null,
-    ]
-  >([null, null, null, null]);
-  const padJudgeTimersRef = useRef<
-    [number | null, number | null, number | null, number | null]
-  >([null, null, null, null]);
   const canvasPointersRef = useRef<Map<number, LaneIndex>>(new Map());
   const canvasTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
   const sawCanvasNativeTouchRef = useRef<boolean>(false);
-  const padTouchesRef = useRef<Map<number, LaneIndex>>(new Map());
   const audioGestureUnlockedRef = useRef<boolean>(false);
   const wantAudioPlayingRef = useRef<boolean>(false);
   const rafRef = useRef<number>(0);
@@ -477,13 +487,6 @@ export default function ChartPreviewer({
       scrubCleanupRef.current = null;
       scrubbingTimeRef.current = null;
       stopVolumeFade(false);
-      for (let c = 0; c < 4; c++) {
-        const timer = padJudgeTimersRef.current[c];
-        if (timer !== null) {
-          window.clearTimeout(timer);
-          padJudgeTimersRef.current[c] = null;
-        }
-      }
     };
   }, [stopVolumeFade]);
 
@@ -553,58 +556,15 @@ export default function ChartPreviewer({
     [onPlayModeChange, playMode],
   );
 
-  const setPadVisualActive = useCallback((col: LaneIndex, active: boolean) => {
-    const btn = padBtnRefs.current[col];
-    if (btn) {
-      btn.dataset.active = active ? "true" : "false";
-    }
-  }, []);
-
-  const clearPadJudgeFlash = useCallback((col: LaneIndex) => {
-    const timer = padJudgeTimersRef.current[col];
-    if (timer !== null) {
-      window.clearTimeout(timer);
-      padJudgeTimersRef.current[col] = null;
-    }
-    const btn = padBtnRefs.current[col];
-    if (btn) {
-      delete btn.dataset.judge;
-    }
-  }, []);
-
-  const flashPadJudgment = useCallback(
-    (col: LaneIndex, judgment: Judgment) => {
-      if (judgment === "miss") return;
-      const btn = padBtnRefs.current[col];
-      if (!btn) return;
-      const prevTimer = padJudgeTimersRef.current[col];
-      if (prevTimer !== null) {
-        window.clearTimeout(prevTimer);
-      }
-      btn.dataset.judge = judgment;
-      padJudgeTimersRef.current[col] = window.setTimeout(() => {
-        padJudgeTimersRef.current[col] = null;
-        const curBtn = padBtnRefs.current[col];
-        if (curBtn) {
-          delete curBtn.dataset.judge;
-        }
-      }, 170);
-    },
-    [],
-  );
-
   const releaseAllInputs = useCallback(() => {
     canvasPointersRef.current.clear();
     canvasTouchesRef.current.clear();
-    padTouchesRef.current.clear();
     for (let c = 0; c < 4; c++) {
       const col = c as LaneIndex;
       laneSourcesRef.current[col].clear();
       releaseLane(gameStateRef.current, col);
-      setPadVisualActive(col, false);
-      clearPadJudgeFlash(col);
     }
-  }, [clearPadJudgeFlash, setPadVisualActive]);
+  }, []);
 
   // Unlock media element for unmuted playback inside a user gesture so post-countdown
   // audio.play() succeeds on iOS Safari / WKWebView and desktop browsers without blips.
@@ -1154,10 +1114,16 @@ export default function ChartPreviewer({
   ]);
 
   const handleSelectDifficulty = useCallback(
-    (nextDiff: DifficultyName) => {
-      if (nextDiff === activeChart?.difficulty) return;
+    (nextDiff: DifficultyName, autoStart = false) => {
+      if (nextDiff === activeChart?.difficulty) {
+        if (autoStart && modeRef.current === "play") {
+          void startFromBeginningRef.current();
+        }
+        return;
+      }
       if (modeRef.current === "play") {
-        bumpPlayIntent();
+        const wasMidRun = isPlayingRef.current || playPausedRef.current;
+        const expectedIntent = bumpPlayIntent();
         wantAudioPlayingRef.current = false;
         primingIntentRef.current = 0;
         stopVolumeFade(true);
@@ -1174,12 +1140,28 @@ export default function ChartPreviewer({
           computeWebPlayPrepSec("play"),
         );
         isPlayingRef.current = false;
+        playPausedRef.current = false;
         setIsPlaying(false);
+        setPlayPaused(false);
+        setMobileOptionsSource(null);
+        setHudAccuracyPct(null);
         setCurrentTime(0);
         lastUiTimeRef.current = 0;
         finishReporterRef.current.reset();
         setResultsSummary(null);
         releaseAllInputs();
+        if (autoStart) {
+          configurePlaybackAudioSession();
+          if (audio) {
+            primeAudioInGesture(audio, expectedIntent);
+          }
+          pendingAutoStartRef.current = {};
+        } else {
+          pendingAutoStartRef.current = null;
+        }
+        if (!autoStart && wasMidRun) {
+          onStatusToastRef.current?.(`Switched to ${nextDiff} · reset to 0:00`);
+        }
       }
       setSelectedDiff(nextDiff);
     },
@@ -1188,6 +1170,7 @@ export default function ChartPreviewer({
       bumpPlayIntent,
       clearSilentClock,
       parkAtStart,
+      primeAudioInGesture,
       releaseAllInputs,
       simfile.charts,
       stopVolumeFade,
@@ -1225,7 +1208,11 @@ export default function ChartPreviewer({
     isMutedRef.current = mutedNow;
     resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
     isPlayingRef.current = false;
+    playPausedRef.current = false;
     setIsPlaying(false);
+    setPlayPaused(false);
+    setMobileOptionsSource(null);
+    setHudAccuracyPct(null);
     setIsMuted(mutedNow);
     setCurrentTime(0);
     const resolvedDur =
@@ -1243,12 +1230,22 @@ export default function ChartPreviewer({
     releaseAllInputs();
 
     if (audio && modeRef.current === "watch") {
+      pendingAutoStartRef.current = null;
       void attemptAutoplay(audio, expectedIntent, mutedNow);
+    } else if (
+      pendingAutoStartRef.current &&
+      (!pendingAutoStartRef.current.expectedTrackId ||
+        pendingAutoStartRef.current.expectedTrackId === activeTrackId)
+    ) {
+      pendingAutoStartRef.current = null;
+      parkAtStart(nextLeadIn);
+      void startFromBeginningRef.current();
     } else {
       parkAtStart(nextLeadIn);
     }
     renderFrameRef.current();
   }, [
+    activeTrackId,
     audioUrl,
     trackResetKey,
     attemptAutoplay,
@@ -1261,11 +1258,28 @@ export default function ChartPreviewer({
     stopVolumeFade,
   ]);
 
+  // Auto-start cleanly after an explicit Apply & restart / Results Play difficulty switch
+  // (never consume an intent waiting on an in-flight track switch).
+  useEffect(() => {
+    const pending = pendingAutoStartRef.current;
+    if (!pending || pending.expectedTrackId) return;
+    if (modeRef.current !== "play") {
+      pendingAutoStartRef.current = null;
+      return;
+    }
+    pendingAutoStartRef.current = null;
+    void startFromBeginningRef.current();
+  }, [activeChart]);
+
   // Reset scoring cleanly and reconcile mute preference when toggling Watch <-> Play Along
   useEffect(() => {
     releaseAllInputs();
     finishReporterRef.current.reset();
     setResultsSummary(null);
+    playPausedRef.current = false;
+    setPlayPaused(false);
+    setMobileOptionsSource(null);
+    setHudAccuracyPct(null);
     if (mode === "play") {
       applyMuted(userMutePrefRef.current ?? false);
       if (
@@ -1308,17 +1322,13 @@ export default function ChartPreviewer({
       const sources = laneSourcesRef.current[col];
       if (sources.has(sourceId)) return;
       sources.add(sourceId);
-      setPadVisualActive(col, true);
 
       const gs = gameStateRef.current;
       const nowMs = performance.now();
       if (isPlayingRef.current) {
         const rawTSec = peekPlaybackTimeSec(nowMs);
         const tSec = applyAudioOffsetSec(rawTSec, audioOffsetMsRef.current);
-        const hit = pressLane(gs, col, tSec, nowMs);
-        if (hit) {
-          flashPadJudgment(col, hit);
-        }
+        pressLane(gs, col, tSec, nowMs);
       } else {
         gs.pressedLanes[col] = true;
         gs.lanePressMs[col] = nowMs;
@@ -1326,7 +1336,7 @@ export default function ChartPreviewer({
       // Paint immediate visual response on the same input frame (zero rAF wait)
       renderFrameRef.current();
     },
-    [flashPadJudgment, peekPlaybackTimeSec, setPadVisualActive],
+    [peekPlaybackTimeSec],
   );
 
   const releaseInput = useCallback(
@@ -1336,10 +1346,9 @@ export default function ChartPreviewer({
       if (sources.size > 0) return;
 
       releaseLane(gameStateRef.current, col);
-      setPadVisualActive(col, false);
       renderFrameRef.current();
     },
-    [setPadVisualActive],
+    [],
   );
 
   const mapCanvasClientXToLane = useCallback((clientX: number): LaneIndex => {
@@ -1459,6 +1468,33 @@ export default function ChartPreviewer({
         return;
       }
 
+      if (e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat) return;
+        if (modeRef.current === "play") {
+          if (mobileOptionsSourceRef.current !== null) {
+            e.preventDefault();
+            setMobileOptionsSource(null);
+            return;
+          }
+          if (resultsSummaryRef.current) {
+            e.preventDefault();
+            exitResultsToStartRef.current(fullStageActiveRef.current);
+            return;
+          }
+          if (isPlayingRef.current) {
+            e.preventDefault();
+            void togglePlaybackRef.current();
+            return;
+          }
+          if (playPausedRef.current && !desktopFullStageRef.current) {
+            e.preventDefault();
+            void togglePlaybackRef.current();
+            return;
+          }
+        }
+        return;
+      }
+
       if (e.code === "Space") {
         if (
           e.target instanceof HTMLAnchorElement ||
@@ -1470,6 +1506,18 @@ export default function ChartPreviewer({
         }
         e.preventDefault();
         if (e.repeat) return;
+        if (modeRef.current === "play") {
+          // Symmetric keyboard mental model: Space starts from Before (and Play again on Results),
+          // and is strictly ignored during active Play & Pause so thumb brushes near D/F/J/K never pause.
+          if (
+            !isPlayingRef.current &&
+            !playPausedRef.current &&
+            !resultsSummaryRef.current
+          ) {
+            void togglePlaybackRef.current();
+          }
+          return;
+        }
         void togglePlaybackRef.current();
         return;
       }
@@ -1679,6 +1727,12 @@ export default function ChartPreviewer({
         ) {
           lastUiTimeRef.current = rawTSec;
           setCurrentTime(rawTSec);
+          if (modeRef.current === "play") {
+            const gs = gameStateRef.current;
+            setHudAccuracyPct(
+              gs.judgedCount > 0 ? computeAccuracyPct(gs) : null,
+            );
+          }
         }
       }
 
@@ -1747,6 +1801,10 @@ export default function ChartPreviewer({
     resetAudioToStart(audio);
     resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
     resetGameForSeek(gameStateRef.current, 0);
+    playPausedRef.current = false;
+    setPlayPaused(false);
+    setMobileOptionsSource(null);
+    setHudAccuracyPct(null);
     setCurrentTime(0);
     lastUiTimeRef.current = 0;
     finishReporterRef.current.reset();
@@ -1794,6 +1852,9 @@ export default function ChartPreviewer({
         document.activeElement.blur();
       }
       stopVolumeFade(true);
+      playPausedRef.current = false;
+      setPlayPaused(false);
+      setMobileOptionsSource(null);
       const targetMuted =
         userMutePrefRef.current ??
         (modeRef.current === "watch" ? isMutedRef.current : false);
@@ -1903,6 +1964,10 @@ export default function ChartPreviewer({
       audio.pause();
       isPlayingRef.current = false;
       setIsPlaying(false);
+      if (modeRef.current === "play") {
+        playPausedRef.current = true;
+        setPlayPaused(true);
+      }
       releaseAllInputs();
     }
   };
@@ -1917,10 +1982,9 @@ export default function ChartPreviewer({
 
   toggleMuteRef.current = toggleMute;
 
-  const handleVolumeChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const raw = Number.parseFloat(e.target.value);
-    if (!Number.isFinite(raw)) return;
-    const next = Math.min(1, Math.max(0, raw));
+  const handleVolumeValue = (nextRaw: number) => {
+    if (!Number.isFinite(nextRaw)) return;
+    const next = Math.min(1, Math.max(0, nextRaw));
     stopVolumeFade(false);
     volumeRef.current = next;
     setVolume(next);
@@ -1935,6 +1999,10 @@ export default function ChartPreviewer({
     } else if (isMutedRef.current) {
       applyMuted(false, true);
     }
+  };
+
+  const handleVolumeChange = (e: ChangeEvent<HTMLInputElement>) => {
+    handleVolumeValue(Number.parseFloat(e.target.value));
   };
 
   useEffect(() => {
@@ -2227,7 +2295,8 @@ export default function ChartPreviewer({
   totalSecRef.current = totalSec;
   const isTouchStage = isMobileViewport || isCoarsePointer;
   const mobilePlayStage = isTouchStage && mode === "play";
-  const fullStageActive = mobilePlayStage || (desktopFullStage && mode === "play");
+  mobilePlayStageRef.current = mobilePlayStage;
+  const fullStageActive = mobilePlayStage || desktopFullStage;
   isTouchStageRef.current = isTouchStage;
   fullStageActiveRef.current = fullStageActive;
 
@@ -2281,10 +2350,21 @@ export default function ChartPreviewer({
   }, [mobilePlayStage, releaseAllInputs]);
 
   useEffect(() => {
-    if (mode !== "play") {
-      setDesktopFullStage(false);
-    }
-  }, [mode]);
+    onFullStageChange?.(fullStageActive);
+  }, [fullStageActive, onFullStageChange]);
+
+  useEffect(() => {
+    if (!onStagePhaseChange) return;
+    const phase =
+      mode === "play" && resultsSummary
+        ? "results"
+        : isPlaying
+          ? "playing"
+          : mode === "play" && playPaused
+            ? "paused"
+            : "before";
+    onStagePhaseChange(phase);
+  }, [isPlaying, mode, onStagePhaseChange, playPaused, resultsSummary]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -2342,6 +2422,62 @@ export default function ChartPreviewer({
   const exitFullStageRef = useRef(exitFullStage);
   exitFullStageRef.current = exitFullStage;
 
+  const exitResultsToStart = useCallback(
+    (collapseFullStage = false) => {
+      bumpPlayIntent();
+      wantAudioPlayingRef.current = false;
+      primingIntentRef.current = 0;
+      stopVolumeFade(true);
+      clearPreRoll();
+      clearSilentClock();
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        resetAudioToStart(audio);
+      }
+      resetSmoothAudioClock(clockRef.current, 0, performance.now(), false);
+      resetGameForSeek(gameStateRef.current, 0);
+      parkAtStart(
+        computeWebPlayLeadInSec("play", activeLeadInRef.current),
+        computeWebPlayPrepSec("play"),
+      );
+      isPlayingRef.current = false;
+      playPausedRef.current = false;
+      setIsPlaying(false);
+      setPlayPaused(false);
+      setResultsSummary(null);
+      setHudAccuracyPct(null);
+      setCurrentTime(0);
+      lastUiTimeRef.current = 0;
+      finishReporterRef.current.reset();
+      if (progressFillRef.current) {
+        progressFillRef.current.style.transform = "scaleX(0)";
+      }
+      if (seekInputRef.current) {
+        seekInputRef.current.value = "0";
+      }
+      releaseAllInputs();
+      renderFrameRef.current();
+      if (collapseFullStage) {
+        if (mobilePlayStageRef.current) {
+          exitFullStageRef.current();
+        } else {
+          setDesktopFullStage(false);
+        }
+      }
+    },
+    [
+      bumpPlayIntent,
+      clearPreRoll,
+      clearSilentClock,
+      parkAtStart,
+      releaseAllInputs,
+      stopVolumeFade,
+    ],
+  );
+  const exitResultsToStartRef = useRef(exitResultsToStart);
+  exitResultsToStartRef.current = exitResultsToStart;
+
   useEffect(() => {
     if (!fullStageActive) {
       if (wasFullStageRef.current) {
@@ -2367,13 +2503,34 @@ export default function ChartPreviewer({
         if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
           return;
         }
-        e.preventDefault();
-        exitFullStageRef.current();
+        // Exit Full-Screen on Esc in Watch mode or when parked at Before (0:00);
+        // active Play / Pause / Results / Mobile Options handle Esc directly.
+        if (mobileOptionsSourceRef.current !== null) return;
+        if (modeRef.current === "watch" && desktopFullStageRef.current) {
+          e.preventDefault();
+          setDesktopFullStage(false);
+          return;
+        }
+        if (
+          !isPlayingRef.current &&
+          !playPausedRef.current &&
+          !resultsSummaryRef.current
+        ) {
+          e.preventDefault();
+          if (mobilePlayStageRef.current) {
+            exitFullStageRef.current();
+          } else {
+            setDesktopFullStage(false);
+          }
+        }
         return;
       }
       if (e.key === "Tab" && stageRootRef.current) {
+        const trapRoot =
+          stageRootRef.current.querySelector<HTMLElement>('[aria-modal="true"]') ??
+          stageRootRef.current;
         const focusables = Array.from(
-          stageRootRef.current.querySelectorAll<HTMLElement>(
+          trapRoot.querySelectorAll<HTMLElement>(
             'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
           ),
         ).filter((el) => el.offsetParent !== null);
@@ -2387,9 +2544,9 @@ export default function ChartPreviewer({
         if (e.shiftKey) {
           if (
             !active ||
-            active === stageRootRef.current ||
+            active === trapRoot ||
             active === first ||
-            !stageRootRef.current.contains(active)
+            !trapRoot.contains(active)
           ) {
             e.preventDefault();
             last.focus();
@@ -2397,7 +2554,7 @@ export default function ChartPreviewer({
         } else if (
           !active ||
           active === last ||
-          !stageRootRef.current.contains(active)
+          !trapRoot.contains(active)
         ) {
           e.preventDefault();
           first.focus();
@@ -2412,17 +2569,52 @@ export default function ChartPreviewer({
     };
   }, [fullStageActive]);
 
+  const showDesktopFullZen =
+    !mobilePlayStage &&
+    desktopFullStage &&
+    mode === "play" &&
+    (isPlaying || playPaused) &&
+    !resultsSummary;
+  const showDesktopFullChrome =
+    !mobilePlayStage &&
+    desktopFullStage &&
+    (mode === "watch" || (!isPlaying && !playPaused && !resultsSummary));
+  const showMobileBefore =
+    mobilePlayStage && !isPlaying && !playPaused && !resultsSummary;
+  const showMobileZenHud =
+    mobilePlayStage && (isPlaying || playPaused) && !resultsSummary;
+  const showZenHud = showMobileZenHud || showDesktopFullZen;
+  const hasInnerModal =
+    (showMobileBefore && mobileOptionsSource === null) ||
+    (mobilePlayStage &&
+      !resultsSummary &&
+      (mobileOptionsSource !== null || playPaused)) ||
+    (!mobilePlayStage &&
+      desktopFullStage &&
+      mode === "play" &&
+      playPaused &&
+      !resultsSummary) ||
+    Boolean(resultsSummary && mode === "play" && fullStageActive);
+  const diffChoices = useMemo(
+    () =>
+      simfile.charts.map((c) => ({
+        difficulty: c.difficulty,
+        meter: c.meter,
+      })),
+    [simfile.charts],
+  );
+
   return (
     <div
       ref={stageRootRef}
-      role={fullStageActive ? "dialog" : undefined}
-      aria-modal={fullStageActive ? true : undefined}
+      role={fullStageActive && !hasInnerModal ? "dialog" : undefined}
+      aria-modal={fullStageActive && !hasInnerModal ? true : undefined}
       aria-label={fullStageActive ? `${title} Play Along stage` : undefined}
       tabIndex={fullStageActive ? -1 : undefined}
       className={
         fullStageActive
           ? "fixed inset-0 z-50 flex flex-col bg-[#06080C] h-[100dvh] w-full overscroll-none select-none focus:outline-none"
-          : "space-y-2.5"
+          : "flex-1 min-h-0 flex flex-col gap-2.5"
       }
     >
       <audio
@@ -2431,6 +2623,7 @@ export default function ChartPreviewer({
         loop={mode === "watch"}
         preload="auto"
         playsInline
+        className="hidden"
         onLoadedMetadata={(e) => {
           if (volumeAdjustableRef.current) {
             e.currentTarget.volume = volumeRef.current;
@@ -2584,86 +2777,79 @@ export default function ChartPreviewer({
         }}
       />
 
-      {fullStageActive ? (
-        !(resultsSummary && mode === "play") && (
-          <MobilePlayTopBar
-            title={title}
-            tracks={tracks}
-            activeTrackId={activeTrackId}
-            onSelectTrack={onSelectTrack}
+      {showZenHud ? (
+        <MobilePlayTopBar
+          title={title}
+          activeDifficulty={activeChart?.difficulty}
+          meter={activeChart?.meter}
+          accuracyPct={hudAccuracyPct}
+          currentTime={currentTime}
+          totalSec={totalSec}
+          progressFillRef={progressFillRef}
+          isDesktop={!mobilePlayStage}
+          onPause={() => void togglePlayback()}
+        />
+      ) : !fullStageActive || showDesktopFullChrome ? (
+        <div className={showDesktopFullChrome ? "px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0" : ""}>
+          <ChartControlsBar
             charts={simfile.charts}
             activeDifficulty={activeChart?.difficulty}
             speed={speed}
             scrollDirection={scrollDirection}
+            mode={mode}
             isPlaying={isPlaying}
-            isMuted={isMuted}
-            volume={volume}
-            volumeAdjustable={volumeAdjustable}
+            midRun={mode === "play" && (isPlaying || playPaused)}
+            inFullStage={showDesktopFullChrome}
             currentTime={currentTime}
-            totalSec={totalSec}
-            progressFillRef={progressFillRef}
-            exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
-            onExit={exitFullStage}
-            onSelectDifficulty={handleSelectDifficulty}
+            playModeBtnRef={playModeBtnRef}
+            fullStageBtnRef={fullStageBtnRef}
+            onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
             onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
             onToggleScrollDirection={handleToggleScrollDirection}
-            onToggleMute={toggleMute}
-            onVolumeChange={handleVolumeChange}
+            onSelectWatchMode={handleSelectWatchMode}
+            onSelectPlayMode={handleSelectPlayMode}
+            onPauseInline={() => void togglePlayback()}
             onRestart={() => void startFromBeginning()}
-            onTogglePlayback={() => void togglePlayback()}
+            onEnterFullStage={() => setDesktopFullStage(true)}
+            onExitFullStage={() => setDesktopFullStage(false)}
           />
-        )
-      ) : (
-        <ChartControlsBar
-          charts={simfile.charts}
-          activeDifficulty={activeChart?.difficulty}
-          speed={speed}
-          scrollDirection={scrollDirection}
-          mode={mode}
-          isPlaying={isPlaying}
-          currentTime={currentTime}
-          playModeBtnRef={playModeBtnRef}
-          fullStageBtnRef={fullStageBtnRef}
-          onSelectDifficulty={handleSelectDifficulty}
-          onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-          onToggleScrollDirection={handleToggleScrollDirection}
-          onSelectWatchMode={handleSelectWatchMode}
-          onSelectPlayMode={handleSelectPlayMode}
-          onRestart={() => void startFromBeginning()}
-          onEnterFullStage={() => setDesktopFullStage(true)}
-        />
-      )}
+        </div>
+      ) : null}
 
-      {/* 4-Panel Scrolling Arrow Canvas + Optional Results Overlay */}
+      {/* 4-Panel Scrolling Arrow Canvas + Context-Native Overlays */}
       <div
         ref={canvasContainerRef}
         className={
           fullStageActive
-            ? "relative flex-1 min-h-0 overflow-hidden bg-[#070A10]"
-            : `relative rounded-xl overflow-hidden border border-[#1F293B] bg-[#070A10] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
-                mode === "play" ? "h-[340px] sm:h-[520px]" : "h-[340px]"
+            ? "relative flex-1 min-h-0 overflow-hidden bg-[#06080C]"
+            : `relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#06080C] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
+                inlineLayout === "studio"
+                  ? "flex-1 min-h-[420px]"
+                  : mode === "play"
+                    ? "h-[340px] sm:h-[500px]"
+                    : "h-[340px]"
               }`
         }
       >
-        <div className="pointer-events-none absolute inset-x-2.5 sm:inset-x-3 top-2 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-1.5 text-[11px] sc-mono text-[#94A3B8] py-0.5">
-            <span className="text-[#CBD5E1] font-medium whitespace-nowrap">
-              {Math.round(bpm)} BPM
-            </span>
-            {activeChart && (
-              <>
-                <span aria-hidden="true" className="text-[#475569]">
-                  ·
-                </span>
-                <span className="text-[#94A3B8] whitespace-nowrap">
-                  Lv {activeChart.meter}
-                </span>
-              </>
-            )}
-          </div>
-          {!fullStageActive && (
+        {!fullStageActive && (
+          <div className="pointer-events-none absolute inset-x-3 sm:inset-x-3.5 top-2 z-10 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 text-xs sc-mono text-[#94A3B8] px-2 py-0.5 rounded-md bg-[#06080C]/75">
+              <span className="text-[#CBD5E1] font-medium whitespace-nowrap">
+                {Math.round(bpm)} BPM
+              </span>
+              {activeChart && (
+                <>
+                  <span aria-hidden="true" className="text-[#475569]">
+                    ·
+                  </span>
+                  <span className="text-[#94A3B8] whitespace-nowrap">
+                    Lv {activeChart.meter}
+                  </span>
+                </>
+              )}
+            </div>
             <div
-              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center h-[38px] rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/50 text-xs sc-mono overflow-hidden shrink-0"
+              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center h-[38px] rounded-lg bg-[#090C12]/90 border border-white/[0.14] text-xs sc-mono overflow-hidden shrink-0"
               role="group"
               aria-label="Scroll speed"
             >
@@ -2678,7 +2864,7 @@ export default function ChartPreviewer({
               </button>
               <span
                 aria-live="polite"
-                className="w-10 text-center text-[#60A5FA] font-semibold select-none"
+                className="w-10 text-center text-[#F8FAFC] font-semibold select-none"
               >
                 {formatSpeed(speed)}
               </span>
@@ -2692,8 +2878,8 @@ export default function ChartPreviewer({
                 +
               </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
         <canvas
           ref={canvasRef}
           onContextMenu={(e) => {
@@ -2773,9 +2959,23 @@ export default function ChartPreviewer({
                   e.currentTarget.blur();
                   applyMuted(false, true);
                 }}
-                className="pointer-events-auto max-w-full min-h-[40px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-[#3B82F6]/70 text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="pointer-events-auto max-w-full min-h-[40px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-white/[0.16] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <span aria-hidden="true">🔇</span>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
                 <span className="hidden min-[340px]:inline">Tap for sound</span>
                 <span className="min-[340px]:hidden">Sound</span>
               </button>
@@ -2787,7 +2987,11 @@ export default function ChartPreviewer({
                 e.currentTarget.blur();
                 handleSelectPlayMode();
               }}
-              className="btn-accent pointer-events-auto ml-auto max-w-full min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-[0_8px_24px_rgba(37,99,235,0.4)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className={`pointer-events-auto ml-auto max-w-full min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                (primaryCtaYields && !desktopFullStage) || !isPlaying
+                  ? "bg-[#1E293B] border border-white/[0.2] text-[#F8FAFC] hover:bg-[#26354D]"
+                  : "btn-accent shadow-[0_8px_24px_rgba(37,99,235,0.4)]"
+              }`}
             >
               <svg
                 width="13"
@@ -2796,13 +3000,10 @@ export default function ChartPreviewer({
                 fill="currentColor"
                 aria-hidden="true"
               >
-                <polygon points="12 2 16.5 7.5 7.5 7.5" />
-                <polygon points="12 22 16.5 16.5 7.5 16.5" />
-                <polygon points="2 12 7.5 7.5 7.5 16.5" />
-                <polygon points="22 12 16.5 7.5 16.5 16.5" />
+                <polygon points="6 4 20 12 6 20 6 4" />
               </svg>
-              <span>Play This Song</span>
-              <kbd className="hidden sm:inline-block ml-0.5 px-1.5 py-0.5 rounded bg-black/25 border border-white/20 text-[10px] sc-mono text-white/95 leading-none">
+              <span>Play</span>
+              <kbd className="hidden sm:inline-block ml-0.5 px-1.5 py-0.5 rounded bg-black/25 border border-white/20 text-xs sc-mono text-white/95 leading-none">
                 D F J K
               </kbd>
             </button>
@@ -2817,7 +3018,7 @@ export default function ChartPreviewer({
               aria-live="assertive"
               className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#06080C]/35"
             >
-              <span className="text-[13px] font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
+              <span className="text-sm font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
                 Get ready
               </span>
               <span className="mt-1 text-[72px] sm:text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.8)]">
@@ -2826,13 +3027,16 @@ export default function ChartPreviewer({
             </div>
           )}
 
-        {!isPlaying && !resultsSummary && (
-          <div
-            className={`pointer-events-none absolute inset-x-0 top-9 ${
-              mode === "watch" ? "bottom-14" : "bottom-2"
-            } z-10 flex flex-col items-center justify-center px-3 overflow-y-auto`}
-          >
-            <div className="pointer-events-auto my-auto flex flex-col items-center gap-3 w-full max-w-[468px] py-1">
+        {/* Desktop Before Start (compact centered Play [Space] over empty 0:00 track — no Ready Card or difficulty wall) */}
+        {!isPlaying &&
+          !playPaused &&
+          !resultsSummary &&
+          !showMobileBefore && (
+            <div
+              className={`pointer-events-none absolute inset-x-0 top-9 ${
+                mode === "watch" ? "bottom-14" : "bottom-2"
+              } z-10 flex items-center justify-center px-3`}
+            >
               <button
                 type="button"
                 onClick={(e) => {
@@ -2840,21 +3044,21 @@ export default function ChartPreviewer({
                   void togglePlayback();
                 }}
                 aria-label={
-                  mode === "play" && currentTime <= 0.25
-                    ? "Start Play Along"
+                  mode === "play"
+                    ? "Play"
                     : currentTime <= 0.25
                       ? "Preview song"
                       : "Resume song"
                 }
-                className={
-                  mode === "play" && currentTime <= 0.25
-                    ? "btn-accent min-h-[48px] sm:min-h-[56px] px-6 sm:px-8 py-3 rounded-2xl ring-1 ring-[#7DD3FC]/45 shadow-[0_14px_38px_rgba(37,99,235,0.55)] text-white text-sm sm:text-base font-bold inline-flex items-center gap-2.5 sm:gap-3 cursor-pointer whitespace-nowrap transition shrink-0"
-                    : "btn-accent min-h-[44px] sm:min-h-[48px] px-5 sm:px-6 py-2.5 rounded-full ring-1 ring-[#7DD3FC]/40 shadow-[0_10px_30px_rgba(37,99,235,0.45)] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap transition shrink-0"
-                }
+                className={`pointer-events-auto min-h-[48px] px-7 py-3 rounded-2xl text-sm font-bold inline-flex items-center gap-2.5 cursor-pointer whitespace-nowrap transition shrink-0 ${
+                  primaryCtaYields && !desktopFullStage
+                    ? "bg-[#1E293B] border border-white/[0.22] text-[#F8FAFC]"
+                    : "btn-accent ring-1 ring-[#7DD3FC]/35 shadow-[0_12px_32px_rgba(37,99,235,0.48)] text-white"
+                }`}
               >
                 <svg
-                  width={mode === "play" && currentTime <= 0.25 ? 16 : 14}
-                  height={mode === "play" && currentTime <= 0.25 ? 16 : 14}
+                  width="15"
+                  height="15"
                   viewBox="0 0 24 24"
                   fill="currentColor"
                   aria-hidden="true"
@@ -2863,86 +3067,53 @@ export default function ChartPreviewer({
                   <polygon points="6 4 20 12 6 20 6 4" />
                 </svg>
                 <span>
-                  {mode === "play" && currentTime <= 0.25
-                    ? "Start Play Along"
+                  {mode === "play"
+                    ? "Play"
                     : currentTime <= 0.25
-                      ? "Preview"
+                      ? "Watch"
                       : "Resume"}
                 </span>
-                <kbd className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-black/25 border border-white/25 text-[11px] sc-mono text-white/95 font-semibold leading-none">
+                <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#E2E8F0] font-semibold leading-none">
                   Space
                 </kbd>
               </button>
-
-              {mode === "play" &&
-                currentTime <= 0.25 &&
-                simfile.charts.length > 1 && (
-                  <div
-                    role="group"
-                    aria-label="Select difficulty"
-                    className={`${
-                      fullStageActive ? "block" : "hidden sm:block"
-                    } [@media(max-height:520px)]:hidden w-full rounded-xl bg-[#090D16]/94 backdrop-blur-md border border-white/[0.12] px-2.5 py-2 space-y-1.5 shadow-xl`}
-                  >
-                    <div className="text-xs font-medium text-[#94A3B8] text-center leading-tight">
-                      Select difficulty
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      {simfile.charts.map((chart) => {
-                        const active =
-                          chart.difficulty === activeChart?.difficulty;
-                        return (
-                          <button
-                            key={chart.difficulty}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={(e) => {
-                              e.currentTarget.blur();
-                              handleSelectDifficulty(chart.difficulty);
-                            }}
-                            className={`min-h-[44px] sm:min-h-[36px] [@media(pointer:coarse)]:min-h-[44px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
-                              active
-                                ? DIFFICULTY_STYLES[chart.difficulty].active
-                                : "border-white/[0.1] bg-white/[0.03] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/[0.2]"
-                            }`}
-                          >
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[chart.difficulty]}`}
-                              aria-hidden="true"
-                            />
-                            <span>{chart.difficulty}</span>
-                            <span className="sc-mono text-xs">
-                              {chart.meter}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
             </div>
-          </div>
-        )}
+          )}
 
-        {resultsSummary && mode === "play" && (
+        {/* Desktop Inline Pause: canvas-scoped scrim + compact Paused card (live top bar & bottom Volume stay clickable!) */}
+        {mode === "play" &&
+          playPaused &&
+          !resultsSummary &&
+          !fullStageActive && (
+            <DesktopInlinePauseCard
+              currentTime={currentTime}
+              totalSec={totalSec}
+              onResume={() => void togglePlayback()}
+              onRestart={() => void startFromBeginning()}
+              onEnterFullScreen={() => setDesktopFullStage(true)}
+            />
+          )}
+
+        {/* Inline Results (Desktop Web inside StudioWidget / Desktop Studio inside Right Stage) */}
+        {resultsSummary && mode === "play" && !fullStageActive && (
           <ChartResultsOverlay
             title={title}
             difficulty={activeChart?.difficulty}
             meter={activeChart?.meter}
             resultsSummary={resultsSummary}
             downloading={downloading}
-            fullStage={fullStageActive}
-            exitLabel={mobilePlayStage ? "Exit Play Along" : "Exit full height"}
-            availableDifficulties={simfile.charts.map((c) => ({
-              difficulty: c.difficulty,
-              meter: c.meter,
-            }))}
+            fullStage={false}
+            compactInline={inlineLayout === "web"}
+            isMobile={isTouchStage}
+            exitLabel="Back"
+            availableDifficulties={diffChoices}
             nextDifficulty={nextHigherChart}
             nextTrackTitle={nextTrackOption?.title ?? null}
-            onExit={exitFullStage}
+            onExit={() => exitResultsToStart(false)}
+            onEnterFullScreen={() => setDesktopFullStage(true)}
             onPlayAgain={() => void startFromBeginning()}
             onDownloadZip={handleDownloadZip}
-            onSelectNextDifficulty={handleSelectDifficulty}
+            onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
             onSelectNextTrack={
               nextTrackOption && onSelectTrack
                 ? () => onSelectTrack(nextTrackOption.id)
@@ -2952,38 +3123,194 @@ export default function ChartPreviewer({
         )}
       </div>
 
-      {mode === "play" && !resultsSummary && (
-        <ChartTouchPads
-          padBtnRefs={padBtnRefs}
-          padTouchesRef={padTouchesRef}
-          fullStage={mobilePlayStage}
-          onTapHaptic={onTapHaptic}
-          onPressInput={pressInput}
-          onReleaseInput={releaseInput}
+      {/* Full-Viewport Overlays for Mobile Web & Desktop Full-Screen (cover Zen HUD cleanly) */}
+      {showMobileBefore && activeChart && mobileOptionsSource === null && (
+        <MobileBeforeOverlay
+          title={title}
+          bpm={bpm}
+          totalSec={totalSec}
+          charts={diffChoices}
+          activeDifficulty={activeChart.difficulty}
+          speed={speed}
+          scrollDirection={scrollDirection}
+          isMuted={isMuted}
+          onBack={exitFullStage}
+          onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
+          onPlay={() => void togglePlayback()}
+          onOpenOptions={() => setMobileOptionsSource("before")}
         />
       )}
 
-      {!fullStageActive && (
-        <ChartTransportRail
-          mode={mode}
-          isPlaying={isPlaying}
-          isMuted={isMuted}
-          volume={volume}
-          volumeAdjustable={volumeAdjustable}
-          currentTime={currentTime}
-          totalSec={totalSec}
-          progressFillRef={progressFillRef}
-          seekInputRef={seekInputRef}
+      {mobilePlayStage &&
+        activeChart &&
+        !resultsSummary &&
+        (mobileOptionsSource !== null || playPaused) && (
+          <MobilePauseOptionsOverlay
+            mode={mobileOptionsSource !== null ? "options" : "pause"}
+            source={mobileOptionsSource ?? "pause"}
+            title={title}
+            charts={diffChoices}
+            activeDifficulty={activeChart.difficulty}
+            meter={activeChart.meter}
+            tracks={tracks}
+            activeTrackId={activeTrackId}
+            speed={speed}
+            scrollDirection={scrollDirection}
+            isMuted={isMuted}
+            onResume={() => void togglePlayback()}
+            onRestart={() => void startFromBeginning()}
+            onBackToSongs={exitFullStage}
+            onOpenOptions={() => setMobileOptionsSource("pause")}
+            onCloseOptions={() => setMobileOptionsSource(null)}
+            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+            onSetDirection={(dir) => {
+              scrollDirectionRef.current = dir;
+              writeStoredScrollDirection(dir);
+              setScrollDirection(dir);
+            }}
+            onSetMuted={(m) => applyMuted(m, true)}
+            onCommitChanges={({ difficulty: nextDiff, trackId, shouldRestartPlay }) => {
+              setMobileOptionsSource(null);
+              const songChanged = Boolean(
+                trackId && trackId !== activeTrackId && onSelectTrack,
+              );
+              const diffChanged = nextDiff !== activeChart.difficulty;
+              if (songChanged && trackId && onSelectTrack) {
+                configurePlaybackAudioSession();
+                // On strict iOS Safari (!volumeAdjustable), changing <audio src> in useEffect
+                // drops gesture unlock, so park cleanly at 0:00 Ready Card instead of failing play().
+                pendingAutoStartRef.current =
+                  shouldRestartPlay && volumeAdjustableRef.current
+                    ? { expectedTrackId: trackId }
+                    : null;
+                if (diffChanged) {
+                  setSelectedDiff(nextDiff);
+                }
+                onSelectTrack(trackId);
+                return;
+              }
+              if (diffChanged) {
+                handleSelectDifficulty(nextDiff, shouldRestartPlay);
+                return;
+              }
+              if (mobileOptionsSource === "pause") {
+                void togglePlayback();
+              }
+            }}
+          />
+        )}
+
+      {/* Full-Screen Desktop 2-Column Landscape Pause & settings */}
+      {!mobilePlayStage &&
+        desktopFullStage &&
+        mode === "play" &&
+        playPaused &&
+        !resultsSummary &&
+        activeChart && (
+          <DesktopFullPauseOverlay
+            title={title}
+            charts={diffChoices}
+            activeDifficulty={activeChart.difficulty}
+            meter={activeChart.meter}
+            tracks={tracks}
+            activeTrackId={activeTrackId}
+            speed={speed}
+            scrollDirection={scrollDirection}
+            isMuted={isMuted}
+            volume={volume}
+            volumeAdjustable={volumeAdjustable}
+            onResume={() => void togglePlayback()}
+            onRestart={() => void startFromBeginning()}
+            onExitFullHeight={() => setDesktopFullStage(false)}
+            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+            onSetDirection={(dir) => {
+              scrollDirectionRef.current = dir;
+              writeStoredScrollDirection(dir);
+              setScrollDirection(dir);
+            }}
+            onToggleMute={toggleMute}
+            onVolumeChange={handleVolumeValue}
+            onApplyRestart={({ difficulty: nextDiff, trackId }) => {
+              const songChanged = Boolean(
+                trackId && trackId !== activeTrackId && onSelectTrack,
+              );
+              const diffChanged = nextDiff !== activeChart.difficulty;
+              if (songChanged && trackId && onSelectTrack) {
+                configurePlaybackAudioSession();
+                pendingAutoStartRef.current = volumeAdjustableRef.current
+                  ? { expectedTrackId: trackId }
+                  : null;
+                if (diffChanged) {
+                  setSelectedDiff(nextDiff);
+                }
+                onSelectTrack(trackId);
+                return;
+              }
+              if (diffChanged) {
+                handleSelectDifficulty(nextDiff, true);
+                return;
+              }
+              void startFromBeginning();
+            }}
+          />
+        )}
+
+      {/* Full-Screen Results (Mobile Web Play Along & Desktop Full-Screen) */}
+      {resultsSummary && mode === "play" && fullStageActive && (
+        <ChartResultsOverlay
+          title={title}
+          difficulty={activeChart?.difficulty}
+          meter={activeChart?.meter}
+          resultsSummary={resultsSummary}
           downloading={downloading}
-          hideDesktopExport={hideDesktopExport}
-          onTogglePlayback={() => void togglePlayback()}
-          onSeekStart={handleSeekStart}
-          onSeek={handleSeek}
-          onSeekEnd={finishScrub}
-          onToggleMute={toggleMute}
-          onVolumeChange={handleVolumeChange}
+          fullStage={true}
+          compactInline={false}
+          isMobile={mobilePlayStage}
+          exitLabel={mobilePlayStage ? "Exit Play Along" : "Back"}
+          availableDifficulties={diffChoices}
+          nextDifficulty={nextHigherChart}
+          nextTrackTitle={nextTrackOption?.title ?? null}
+          onExit={() => exitResultsToStart(true)}
+          onExitFullHeight={
+            !mobilePlayStage ? () => setDesktopFullStage(false) : undefined
+          }
+          onPlayAgain={() => void startFromBeginning()}
           onDownloadZip={handleDownloadZip}
+          onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
+          onSelectNextTrack={
+            nextTrackOption && onSelectTrack
+              ? () => {
+                  setDesktopFullStage(false);
+                  onSelectTrack(nextTrackOption.id);
+                }
+              : undefined
+          }
         />
+      )}
+
+      {(!fullStageActive || showDesktopFullChrome) && (
+        <div className={showDesktopFullChrome ? "px-4 py-2 border-t border-white/[0.08] bg-[#080B12] shrink-0" : ""}>
+          <ChartTransportRail
+            mode={mode}
+            isPlaying={isPlaying}
+            isMuted={isMuted}
+            volume={volume}
+            volumeAdjustable={volumeAdjustable}
+            currentTime={currentTime}
+            totalSec={totalSec}
+            progressFillRef={progressFillRef}
+            seekInputRef={seekInputRef}
+            downloading={downloading}
+            hideDesktopExport={hideDesktopExport || showDesktopFullChrome}
+            onTogglePlayback={() => void togglePlayback()}
+            onSeekStart={handleSeekStart}
+            onSeek={handleSeek}
+            onSeekEnd={finishScrub}
+            onToggleMute={toggleMute}
+            onVolumeChange={handleVolumeChange}
+            onDownloadZip={handleDownloadZip}
+          />
+        </div>
       )}
     </div>
   );

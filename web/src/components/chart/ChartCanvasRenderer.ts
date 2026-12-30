@@ -576,12 +576,30 @@ export function computeReceptorY(
   scrollDirection: ScrollDirection = "up",
   mode: "watch" | "play" = "play",
 ): number {
+  if (!isDesktop && fullStage) {
+    // Mobile direct-tap playfield ergonomics (no separate pad bar):
+    // Downscroll: Hoober thumb zone ~79-80% (bottom clearance 76..144px, clear of 34px gesture guard)
+    // Upscroll: mirrored ~19% upper sightline cleanly below the Zen Play HUD
+    if (scrollDirection === "down") {
+      if (height < 240) return Math.round(height * 0.78);
+      const bottomPad = Math.max(76, Math.min(144, Math.round(height * 0.19)));
+      return Math.max(
+        Math.round(height * 0.55),
+        Math.min(Math.round(height - arrowSize * 0.78 - 18), height - bottomPad),
+      );
+    }
+    if (height < 240) return Math.max(44, Math.round(height * 0.22));
+    return Math.round(
+      Math.max(Math.round(arrowSize * 0.78 + 18), Math.min(168, height * 0.19)),
+    );
+  }
+
   const upY =
     height < 240
       ? Math.max(44, Math.round(height * 0.25))
       : Math.max(
           Math.round(arrowSize * 0.78 + (isDesktop || fullStage ? 18 : 44)),
-          isDesktop ? Math.round(height * 0.115) : 90,
+          isDesktop ? Math.round(height * (fullStage ? 0.135 : 0.115)) : 90,
         );
   if (scrollDirection !== "down") {
     return upY;
@@ -626,6 +644,7 @@ interface CachedHorizonGradients {
   bottomFadeH: number;
   bottomFade: CanvasGradient;
   laneBeam: CanvasGradient;
+  hitGlow: CanvasGradient;
 }
 
 const horizonGradientCache = new WeakMap<
@@ -680,6 +699,11 @@ function getHorizonGradients(
   laneBeam.addColorStop(0.55, "rgba(59, 130, 246, 0.08)");
   laneBeam.addColorStop(1, "rgba(59, 130, 246, 0)");
 
+  const hitGlow = ctx.createLinearGradient(0, receptorY - 10, 0, receptorY + 10);
+  hitGlow.addColorStop(0, "rgba(56, 189, 248, 0)");
+  hitGlow.addColorStop(0.5, "rgba(56, 189, 248, 0.16)");
+  hitGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+
   const next: CachedHorizonGradients = {
     H,
     receptorY,
@@ -689,6 +713,7 @@ function getHorizonGradients(
     bottomFadeH,
     bottomFade,
     laneBeam,
+    hitGlow,
   };
   horizonGradientCache.set(ctx, next);
   return next;
@@ -832,6 +857,20 @@ export function drawChartCanvas({
         );
       }
     }
+  }
+
+  // Subtle glowing hit-line bar anchoring the receptor row in Play Along (silent direct-tap signifier)
+  if (mode === "play") {
+    ctx.save();
+    ctx.fillStyle = grads.hitGlow;
+    ctx.fillRect(startX, receptorY - 10, laneW * 4, 20);
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.24)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(startX, receptorY);
+    ctx.lineTo(startX + laneW * 4, receptorY);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Steady receptor arrows with tactile press bounce, smoothly decaying hit rings, and active hold sparks
@@ -1061,6 +1100,28 @@ export function drawChartCanvas({
         ctx.fillStyle = pressed ? "#F8FAFC" : "#E2E8F0";
         ctx.fillText(keyLabel, cx, cy + 0.5);
         ctx.restore();
+      }
+    } else if (fullStage && !isDown) {
+      // Mobile Full-Stage Upscroll: faint directional thumb guide chevrons anchored at ~80%
+      // thumb arc (clear of 34px bottom gesture guard — never H - 56)
+      const thumbPad = Math.max(76, Math.min(144, Math.round(H * 0.19)));
+      const guideY = Math.max(receptorY + 48, H - thumbPad);
+      if (guideY > receptorY + 32 && guideY < H - 40) {
+        for (let c = 0; c < 4; c++) {
+          const cx = startX + (c + 0.5) * laneW;
+          const lit = Boolean(gameState.pressedLanes[c]);
+          drawArrow(
+            ctx,
+            cx,
+            guideY,
+            Math.min(34, arrowSize * 0.46),
+            c as 0 | 1 | 2 | 3,
+            lit ? "rgba(56, 189, 248, 0.28)" : null,
+            lit ? "rgba(125, 211, 252, 0.65)" : "rgba(148, 163, 184, 0.24)",
+            lit ? 0.95 : 0.72,
+            dpr,
+          );
+        }
       }
     }
   } else {
@@ -1494,15 +1555,20 @@ function drawPlayHud(
       const popScale = age < 85 ? 1.18 - (age / 85) * 0.18 : 1.0;
 
       ctx.save();
-      const playJudgeY = computeJudgeY(
-        H,
-        receptorY,
-        arrowSize,
-        uiScale,
-        scrollDirection,
-        0.44,
-        168,
-      );
+      const mobileFullStage = !isDesktop && fullStage;
+      const playJudgeY = mobileFullStage
+        ? isDown
+          ? Math.round(Math.min(receptorY - 96, Math.max(88, H * 0.36)))
+          : Math.round(Math.min(H - 140, Math.max(receptorY + 96, H * 0.6)))
+        : computeJudgeY(
+            H,
+            receptorY,
+            arrowSize,
+            uiScale,
+            scrollDirection,
+            0.44,
+            168,
+          );
       ctx.translate(W / 2, playJudgeY);
       ctx.scale(popScale, popScale);
       ctx.globalAlpha = alpha;
@@ -1526,11 +1592,11 @@ function drawPlayHud(
           ? 1 + 0.14 * (1 - milestoneAge / 650)
           : 1;
         const comboColor = milestoneActive
-          ? "#FACC15"
+          ? "#FBBF24"
           : activeFc
             ? gameState.counts.great === 0 && gameState.counts.good === 0
-              ? "#FDE047"
-              : "#7DD3FC"
+              ? "#7DD3FC"
+              : "#34D399"
             : "#F8FAFC";
 
         ctx.save();
@@ -1546,7 +1612,7 @@ function drawPlayHud(
         if (playJudgeY + labelY + 6 <= H) {
           ctx.font = `700 ${Math.round(9 * uiScale)}px monospace`;
           ctx.fillStyle = milestoneActive
-            ? "#FDE047"
+            ? "#FBBF24"
             : activeFc
               ? "#7DD3FC"
               : "#94A3B8";
@@ -1557,14 +1623,15 @@ function drawPlayHud(
     }
   }
 
-  // Quiet borderless live accuracy readout (top-right on desktop or full stage where no canvas speed pill exists; under top-left BPM/Lv on mobile inline)
-  if (gameState.judgedCount > 0) {
+  // Quiet borderless live accuracy readout on inline Play Along only
+  // (Full-Stage Zen HUD owns Top-Left Accuracy % so it is never duplicated on canvas)
+  if (!fullStage && gameState.judgedCount > 0) {
     const acc = `${computeAccuracyPct(gameState).toFixed(1)}%`;
     ctx.save();
-    ctx.font = "600 11px monospace";
+    ctx.font = "600 12px monospace";
     ctx.fillStyle = "#CBD5E1";
     ctx.textBaseline = "top";
-    if (isDesktop || fullStage) {
+    if (isDesktop) {
       ctx.textAlign = "right";
       ctx.fillText(acc, W - 12, 11);
     } else {

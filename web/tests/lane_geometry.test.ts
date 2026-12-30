@@ -305,10 +305,29 @@ describe("Downscroll geometry & rendering", () => {
       fullStage: false,
       scrollDirection: "up",
     });
-    // 3 gradients created initially: topFade, bottomFade, laneBeam
-    expect(linearGradients.length).toBe(3);
+    // 4 cached gradients created initially: topFade, bottomFade, laneBeam, hitGlow
+    expect(linearGradients.length).toBe(4);
     const upLaneBeam = linearGradients[2];
     expect(upLaneBeam[3]).toBe(520); // radiates downward to bottom
+
+    // Drawing a second frame with identical dimensions reuses cached gradients (0 allocations)
+    drawChartCanvas({
+      ctx,
+      width: 640,
+      height: 520,
+      timeSec: 1.016,
+      beatPos: 2.54,
+      bpm: 150,
+      speed: 1.0,
+      notes,
+      mode: "play",
+      gameState: gs,
+      nowMs: 1066,
+      isDesktopViewport: true,
+      fullStage: false,
+      scrollDirection: "up",
+    });
+    expect(linearGradients.length).toBe(4);
 
     // Switching to downscroll must invalidate the cache and flip the lane beam upward
     fillTexts.length = 0;
@@ -328,8 +347,8 @@ describe("Downscroll geometry & rendering", () => {
       fullStage: false,
       scrollDirection: "down",
     });
-    expect(linearGradients.length).toBe(6);
-    const downLaneBeam = linearGradients[5];
+    expect(linearGradients.length).toBe(8);
+    const downLaneBeam = linearGradients[6];
     expect(downLaneBeam[3]).toBe(0); // radiates upward from bottom receptors
 
     const { arrowSize } = computeLaneGeometry(640, true, false, 520);
@@ -457,7 +476,7 @@ describe("Scroll direction toggle SSR rendering", () => {
     expect(controlsUp).toContain("Scroll direction: Upscroll. Switch to Downscroll");
     expect(controlsUp).toContain("min-h-[40px]");
     expect(controlsUp).toContain("sm:min-h-[32px]");
-    expect(controlsUp).toContain("sm:w-[58px]");
+    expect(controlsUp).toContain("sm:w-[64px]");
 
     const controlsDown = renderToStaticMarkup(
       createElement(ChartControlsBar, {
@@ -479,62 +498,45 @@ describe("Scroll direction toggle SSR rendering", () => {
     expect(controlsDown).toContain('aria-pressed="true"');
     expect(controlsDown).toContain("Scroll direction: Downscroll. Switch to Upscroll");
     expect(controlsDown).toContain("Down");
-    expect(controlsDown).toContain("sm:w-[58px]");
+    expect(controlsDown).toContain("sm:w-[64px]");
 
-    const topBarDown = renderToStaticMarkup(
+    // Zen 1-Row Play HUD (Mobile & Desktop Full-Screen): Accuracy % Top-Left, Title + separated
+    // Difficulty / Lv N Center, Pause Top-Right (44x44px mobile, h-8 + Esc desktop)
+    const zenMobile = renderToStaticMarkup(
       createElement(MobilePlayTopBar, {
         title: "Scroll Test",
-        charts: sampleCharts,
         activeDifficulty: "Hard",
-        speed: 1,
-        scrollDirection: "down",
-        isPlaying: false,
-        isMuted: false,
-        volume: 0.75,
-        volumeAdjustable: true,
-        currentTime: 0,
+        meter: 7,
+        accuracyPct: 94.2,
+        currentTime: 12,
         totalSec: 60,
-        onExit: () => {},
-        onSelectDifficulty: () => {},
-        onStepSpeed: () => {},
-        onToggleScrollDirection: () => {},
-        onToggleMute: () => {},
-        onVolumeChange: () => {},
-        onRestart: () => {},
-        onTogglePlayback: () => {},
+        isDesktop: false,
+        onPause: () => {},
       }),
     );
-    expect(topBarDown).toContain('aria-pressed="true"');
-    expect(topBarDown).toContain("min-h-[40px]");
-    expect(topBarDown).toContain("min-h-[32px]");
-    expect(topBarDown).toContain("w-[64px]");
-    expect(topBarDown).toContain('aria-label="Audio volume"');
-    expect(topBarDown).toContain('aria-valuetext="75%"');
+    expect(zenMobile).toContain("94.2%");
+    expect(zenMobile).toContain("Scroll Test");
+    expect(zenMobile).toContain(">Hard<");
+    expect(zenMobile).toContain("Lv 7");
+    expect(zenMobile).toContain("w-11 h-11");
+    expect(zenMobile).toContain('aria-label="Pause"');
+    expect(zenMobile.indexOf("94.2%")).toBeLessThan(zenMobile.indexOf('aria-label="Pause"'));
 
-    const topBarUp = renderToStaticMarkup(
+    const zenDesktop = renderToStaticMarkup(
       createElement(MobilePlayTopBar, {
         title: "Scroll Test",
-        charts: sampleCharts,
         activeDifficulty: "Hard",
-        speed: 1,
-        scrollDirection: "up",
-        isPlaying: false,
-        isMuted: false,
-        volume: 0.75,
-        volumeAdjustable: false,
+        meter: 7,
+        accuracyPct: null,
         currentTime: 0,
         totalSec: 60,
-        onExit: () => {},
-        onSelectDifficulty: () => {},
-        onStepSpeed: () => {},
-        onToggleScrollDirection: () => {},
-        onToggleMute: () => {},
-        onRestart: () => {},
-        onTogglePlayback: () => {},
+        isDesktop: true,
+        onPause: () => {},
       }),
     );
-    expect(topBarUp).toContain("w-[64px]");
-    expect(topBarUp).not.toContain('aria-label="Audio volume"');
+    expect(zenDesktop).toContain("--.-%");
+    expect(zenDesktop).toContain(">Esc<");
+    expect(zenDesktop).toContain("h-8");
 
     const previewerDown = renderToStaticMarkup(
       createElement(ChartPreviewer, {
@@ -577,7 +579,8 @@ describe("Scroll direction toggle SSR rendering", () => {
     );
     expect(desktopWatchDownY + desktopGeo.arrowSize / 2).toBeLessThanOrEqual(280);
 
-    // Full-stage Play Along Downscroll has no Watch CTA overlay and keeps full runway near bottom
+    // Full-stage Play Along Downscroll places receptors in the ~79-80% Hoober thumb zone
+    // (bottom clearance clamped to 76..144px, strictly clear of the 34px bottom gesture guard)
     const fullPlayGeo = computeLaneGeometry(390, false, true, 617);
     const fullPlayDownY = computeReceptorY(
       617,
@@ -587,6 +590,8 @@ describe("Scroll direction toggle SSR rendering", () => {
       "down",
       "play",
     );
-    expect(fullPlayDownY).toBeGreaterThan(500);
+    expect(fullPlayDownY).toBe(617 - Math.round(617 * 0.19));
+    expect(fullPlayDownY).toBeGreaterThanOrEqual(500);
+    expect(617 - fullPlayDownY).toBeGreaterThanOrEqual(76);
   });
 });
