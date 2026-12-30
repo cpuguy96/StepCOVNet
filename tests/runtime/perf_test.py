@@ -500,3 +500,54 @@ def test_collect_epoch_perf_warnings_host_ram_and_cuda_spike() -> None:
             warned_flags=set(),
         )
     assert msgs_none == []
+
+
+def test_load_mono_audio_cached_falls_back_to_ffmpeg_on_m4a_without_warnings(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Unmocked ``librosa.load`` delegates through ``audio_io.load_audio`` cleanly."""
+    import warnings
+
+    import librosa
+    import pytest
+
+    from stepcovnet.core import audio_io
+
+    perf.AUDIO_LOAD_CACHE.clear()
+    try:
+        m4a = tmp_path / "voice.m4a"
+        m4a.write_bytes(b"\x00\x00\x00\x18ftypM4A ")
+        expected = np.array([0.25, -0.5, 0.75], dtype=np.float32)
+
+        with (
+            warnings.catch_warnings(record=True) as caught,
+            mock.patch.object(
+                audio_io,
+                "decode_audio_ffmpeg",
+                return_value=(expected, 22050),
+                autospec=True,
+            ) as m_ffmpeg,
+        ):
+            warnings.simplefilter("always")
+            y1, sr1 = perf.load_mono_audio_cached(m4a, sr=22050, load_fn=librosa.load)
+            y2, sr2 = perf.load_mono_audio_cached(m4a, sr=22050, load_fn=librosa.load)
+
+        assert caught == []
+        assert sr1 == 22050 and sr2 == 22050
+        np.testing.assert_allclose(y1, expected)
+        np.testing.assert_allclose(y2, expected)
+        m_ffmpeg.assert_called_once_with(
+            str(m4a), sr=22050, mono=True, offset=0.0, duration=None
+        )
+
+        # Custom non-librosa load_fn exceptions still propagate directly.
+        def _broken_loader(
+            _p: object, *, sr: int, mono: bool
+        ) -> tuple[np.ndarray, int]:
+            del sr, mono
+            raise RuntimeError("custom loader boom")
+
+        with pytest.raises(RuntimeError, match="custom loader boom"):
+            perf.load_mono_audio_cached(m4a, sr=16000, load_fn=_broken_loader)
+    finally:
+        perf.AUDIO_LOAD_CACHE.clear()

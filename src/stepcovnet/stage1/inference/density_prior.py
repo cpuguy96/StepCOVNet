@@ -374,7 +374,7 @@ def extract_song_audio_features(
             always_2d=True,
         )
         mono = y.mean(axis=1)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, sf.SoundFileError):
         # Fallback for formats soundfile cannot decode (e.g. .m4a/.aac).
         try:
             full_mono, loaded_sr = beat_grid.load_mono_audio_cached(

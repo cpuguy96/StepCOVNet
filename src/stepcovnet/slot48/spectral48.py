@@ -19,6 +19,8 @@ import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
+from stepcovnet.core import audio_io
+
 _LOGGER = logging.getLogger(__name__)
 _CUDA_OOM_SUBSTRINGS: tuple[str, ...] = (
     "cuda out of memory",
@@ -251,7 +253,9 @@ def extract_spectral48_frame_features(
     feat_dim = SPECTRAL48_44K_FEATURE_DIM if use_44k else SPECTRAL48_FEATURE_DIM
     actual_sr = int(sr)
     if y is None:
-        y_arr, loaded_sr = librosa.load(os.fspath(audio_path), sr=actual_sr, mono=True)
+        y_arr, loaded_sr = audio_io.load_audio(
+            os.fspath(audio_path), sr=actual_sr, mono=True
+        )
         actual_sr = int(loaded_sr)
         y_arr = np.asarray(y_arr, dtype=np.float32).reshape(-1)
     else:

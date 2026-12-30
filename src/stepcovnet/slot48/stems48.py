@@ -21,6 +21,7 @@ import soundfile as sf
 import torch
 from torch.nn import functional as nn_func
 
+from stepcovnet.core import audio_io
 from stepcovnet.slot48 import spectral48
 from stepcovnet.ssl import cache as ssl_cache
 
@@ -167,8 +168,8 @@ def _load_stereo_44k(audio_path: str | os.PathLike[str]) -> np.ndarray:
         data, loaded_sr = sf.read(path_str, dtype="float32", always_2d=True)
         stereo = data.T  # (C, N)
         src_sr = int(loaded_sr)
-    except (OSError, RuntimeError, ValueError):
-        y_arr, loaded_sr = librosa.load(path_str, sr=STEMS48_SEP_SR, mono=False)
+    except (sf.SoundFileError, OSError, RuntimeError, ValueError):
+        y_arr, loaded_sr = audio_io.load_audio(path_str, sr=STEMS48_SEP_SR, mono=False)
         stereo = np.asarray(y_arr, dtype=np.float32)
         if stereo.ndim == 1:
             stereo = stereo[None, :]

@@ -8,10 +8,9 @@ import os
 import pathlib
 import typing
 
-import librosa
 import numpy as np
 
-from stepcovnet.core import constants, disk_cache, mel_onset
+from stepcovnet.core import audio_io, constants, disk_cache, mel_onset
 from stepcovnet.ssl import cache as ssl_cache
 
 
@@ -233,7 +232,9 @@ def extract_mert_features_from_audio(
     Raises:
         ValueError: If the audio file is empty.
     """
-    waveform, _ = librosa.load(audio_path, sr=ssl_cache.MERT_SAMPLE_RATE, mono=True)
+    waveform, _ = audio_io.load_audio(
+        audio_path, sr=ssl_cache.MERT_SAMPLE_RATE, mono=True
+    )
     if waveform.size == 0:
         raise ValueError(f"Audio file is empty: {audio_path!r}")
     peak = np.max(np.abs(waveform))

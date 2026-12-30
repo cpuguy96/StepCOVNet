@@ -10,6 +10,7 @@ import numpy as np
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import onset_envelope
+from stepcovnet.core import audio_io
 from stepcovnet.generator import intro_holds
 
 DEFAULT_INTRO_MIN_EMPTY_BEATS: float = 6.0
@@ -40,7 +41,7 @@ def _load_intro_onset_envelope(
     """Compute acoustic onset strength envelope for the leading intro segment."""
     sr = 22050
     hop_length = 512
-    y, _sr = librosa.load(
+    y, _sr = audio_io.load_audio(
         audio_path, sr=sr, mono=True, duration=max(float(duration_sec), 1.0)
     )
     if y.size == 0:

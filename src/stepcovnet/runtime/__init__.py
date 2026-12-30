@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util  # noqa: F401 - preserved for mock.patch.object(runtime.importlib.util, ...)
 
+from stepcovnet.core import audio_io
 from stepcovnet.runtime import compile as compile_mod
 from stepcovnet.runtime import device, ema, facade, perf, tpu
 
@@ -57,6 +58,10 @@ collect_epoch_perf_warnings = perf.collect_epoch_perf_warnings
 format_amp_name = perf.format_amp_name
 format_perf_meta_line = perf.format_perf_meta_line
 format_steady_perf_line = perf.format_steady_perf_line
+load_audio = audio_io.load_audio
+decode_audio_ffmpeg = audio_io.decode_audio_ffmpeg
+probe_audio_duration = audio_io.probe_audio_duration
+transcode_to_wav_if_needed = audio_io.transcode_to_wav_if_needed
 load_mono_audio_cached = perf.load_mono_audio_cached
 query_cuda_utilization = perf.query_cuda_utilization
 
@@ -93,6 +98,7 @@ __all__ = [
     "configure_inductor_cache_env",
     "configure_inductor_for_host",
     "create_summary_writer",
+    "decode_audio_ffmpeg",
     "default_inductor_cache_dir",
     "eager_compile_scope",
     "ema_update_kernel",
@@ -106,11 +112,13 @@ __all__ = [
     "is_tpu_device",
     "is_xla_available",
     "is_xla_device",
+    "load_audio",
     "load_mono_audio_cached",
     "mark_dynamic_dims",
     "mark_step",
     "optimizer_step",
     "prepare_model_for_tpu",
+    "probe_audio_duration",
     "query_cuda_utilization",
     "resolve_amp_dtype",
     "resolve_device",
@@ -120,5 +128,6 @@ __all__ = [
     "supports_fused_adam",
     "synchronize",
     "to_cpu_state",
+    "transcode_to_wav_if_needed",
     "try_tpu_compiled_adam_step",
 ]

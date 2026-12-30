@@ -7,10 +7,9 @@ import os
 import pathlib
 import typing
 
-import librosa
 import numpy as np
 
-from stepcovnet.core import disk_cache, mel_onset
+from stepcovnet.core import audio_io, disk_cache, mel_onset
 from stepcovnet.ssl import cache as ssl_cache
 from stepcovnet.ssl import mert as ssl_mert
 
@@ -117,7 +116,7 @@ def load_normalized_mono_audio(audio_path: str, sample_rate: int) -> np.ndarray:
     Raises:
         ValueError: If the loaded audio file contains zero samples.
     """
-    waveform, _ = librosa.load(audio_path, sr=int(sample_rate), mono=True)
+    waveform, _ = audio_io.load_audio(audio_path, sr=int(sample_rate), mono=True)
     if waveform.size == 0:
         raise ValueError(f"Audio file is empty: {audio_path!r}")
     peak = float(np.max(np.abs(waveform)))

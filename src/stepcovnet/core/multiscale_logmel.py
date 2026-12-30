@@ -7,6 +7,8 @@ import pathlib
 import librosa
 import numpy as np
 
+from stepcovnet.core import audio_io
+
 SAMPLE_RATE = 44100
 FRAME_RATE = 100
 HOP_LENGTH = SAMPLE_RATE // FRAME_RATE
@@ -42,7 +44,7 @@ def load_mono_audio(audio_path: str | pathlib.Path) -> np.ndarray:
     Returns:
         Float32 waveform with shape ``(num_samples,)``.
     """
-    y, _sr = librosa.load(str(audio_path), sr=SAMPLE_RATE, mono=True)
+    y, _sr = audio_io.load_audio(str(audio_path), sr=SAMPLE_RATE, mono=True)
     return np.asarray(y, dtype=np.float32)
 
 

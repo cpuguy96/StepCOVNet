@@ -9,15 +9,28 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+import librosa
 import numpy as np
 import torch
 
-from stepcovnet.core import subprocess_utils
+from stepcovnet.core import audio_io, subprocess_utils
 from stepcovnet.runtime import device as device_mod
 
 AUDIO_LOAD_LOCK = threading.Lock()
 AUDIO_LOAD_CACHE: dict[tuple[str, int, int, int, int], tuple[np.ndarray, int]] = {}
 MAX_AUDIO_LOAD_CACHE = 4
+
+
+def _invoke_mono_loader(
+    audio_path: str | pathlib.Path,
+    *,
+    sr: int,
+    load_fn: Callable[..., tuple[Any, Any]],
+) -> tuple[Any, Any]:
+    """Call ``load_fn``, delegating ``librosa.load`` to ``audio_io.load_audio``."""
+    if load_fn is librosa.load:
+        return audio_io.load_audio(audio_path, sr=int(sr), mono=True)
+    return load_fn(audio_path, sr=int(sr), mono=True)
 
 
 def load_mono_audio_cached(
@@ -29,7 +42,7 @@ def load_mono_audio_cached(
     """Decode mono audio with bounded LRU reuse across pipeline stages."""
     path = pathlib.Path(audio_path)
     if not path.is_file():
-        y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+        y, loaded_sr = _invoke_mono_loader(audio_path, sr=int(sr), load_fn=load_fn)
         return np.asarray(y, dtype=np.float32), int(loaded_sr)
     try:
         st = path.stat()
@@ -41,7 +54,7 @@ def load_mono_audio_cached(
             id(load_fn),
         )
     except OSError:
-        y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+        y, loaded_sr = _invoke_mono_loader(audio_path, sr=int(sr), load_fn=load_fn)
         return np.asarray(y, dtype=np.float32), int(loaded_sr)
 
     with AUDIO_LOAD_LOCK:
@@ -49,7 +62,7 @@ def load_mono_audio_cached(
         if cached is not None:
             AUDIO_LOAD_CACHE[key] = cached
             return cached
-    y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+    y, loaded_sr = _invoke_mono_loader(audio_path, sr=int(sr), load_fn=load_fn)
     result = (np.asarray(y, dtype=np.float32), int(loaded_sr))
     with AUDIO_LOAD_LOCK:
         while len(AUDIO_LOAD_CACHE) >= MAX_AUDIO_LOAD_CACHE:

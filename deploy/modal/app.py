@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import http.client
 import importlib
 import logging
@@ -445,6 +446,87 @@ def _resolve_upload_audio_path(
     return resolved
 
 
+def _backfill_output_metadata(
+    output_data: Any,
+    meta: Any,
+    *,
+    song_title: str,
+    fallback_title: str = "",
+) -> Any:
+    """Restore source tags and cover art onto ``output_data`` after WAV transcode."""
+    updates: dict[str, Any] = {}
+    meta_title = (
+        str(getattr(meta, "title", "") or "").strip() if meta is not None else ""
+    )
+    if not song_title.strip():
+        if meta_title:
+            updates["title"] = meta_title
+        elif fallback_title.strip():
+            updates["title"] = fallback_title.strip()
+    if meta is not None:
+        for attr in ("subtitle", "artist", "genre"):
+            val = str(getattr(meta, attr, "") or "").strip()
+            if val and not getattr(output_data, attr, ""):
+                updates[attr] = val
+        cover_bytes = getattr(meta, "cover_art_bytes", None)
+        cover_ext = str(getattr(meta, "cover_art_ext", "") or "").strip()
+        if (
+            cover_bytes
+            and cover_ext
+            and not getattr(output_data, "cover_art_bytes", None)
+        ):
+            updates["cover_art_bytes"] = cover_bytes
+            updates["cover_art_ext"] = cover_ext
+    if not updates:
+        return output_data
+    if dataclasses.is_dataclass(output_data) and not isinstance(output_data, type):
+        return dataclasses.replace(output_data, **updates)
+    for key, val in updates.items():
+        setattr(output_data, key, val)
+    return output_data
+
+
+def _classify_generation_error(exc: Exception) -> Exception:
+    """Map worker exceptions to picklable ``UserValidationError`` or stdlib ``RuntimeError``.
+
+    Modal's lightweight CPU ``web_ingress`` image intentionally omits GPU/audio
+    libraries such as ``soundfile`` and ``torch``, so re-raising third-party
+    exception types directly across the RPC boundary triggers
+    ``ModuleNotFoundError`` during unpickling. Converting here preserves clean
+    user-facing validation messages and guarantees stdlib picklability.
+    """
+    if isinstance(exc, validation.UserValidationError):
+        return validation.UserValidationError(str(exc))
+    msg = str(exc)
+    lower = msg.lower()
+    if "audio is too short" in lower:
+        return validation.UserValidationError(
+            "Audio clip is too short to chart. Upload a longer audio clip."
+        )
+    if "audio file is empty" in lower or "empty decoded audio" in lower:
+        return validation.UserValidationError(
+            "Uploaded audio file contains no playable sound."
+        )
+    if "failed to predict any onsets" in lower:
+        return validation.UserValidationError(
+            "Could not detect enough rhythmic notes in this audio clip. "
+            "Try a louder or longer recording."
+        )
+    exc_mod = type(exc).__module__.lower()
+    if (
+        "format not recognised" in lower
+        or "unable to decode audio" in lower
+        or "ffmpeg failed to decode" in lower
+        or "soundfile" in exc_mod
+        or "audioread" in exc_mod
+    ):
+        return validation.UserValidationError(
+            "Unable to decode this audio file. Try converting it to MP3 or WAV "
+            "and uploading again."
+        )
+    return RuntimeError(f"{type(exc).__name__}: {msg}")
+
+
 def _count_files(root: pathlib.Path) -> int:
     if not root.is_dir():
         return 0
@@ -657,10 +739,14 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
             song_title: str,
             original_filename: str,
         ) -> dict[str, Any]:
+            audio_io = importlib.import_module("stepcovnet.core.audio_io")
+            audio_metadata = importlib.import_module("stepcovnet.core.audio_metadata")
             generator = importlib.import_module("stepcovnet.generator")
 
             audio_path = _resolve_upload_audio_path(audio_rel_path)
             reloaded = False
+            mapped_exc: Exception | None = None
+            payload: dict[str, Any] | None = None
             try:
                 uploads_vol.reload()
                 reloaded = True
@@ -671,30 +757,45 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                 try:
                     duration_sec = validation.probe_audio_duration(audio_path)
                 except ValueError as exc:
-                    raise validation.UserValidationError(str(exc)) from exc
+                    raise validation.UserValidationError(str(exc)) from None
                 if duration_sec > validation.MAX_DURATION_SECONDS:
                     raise validation.UserValidationError(
                         f"Song duration ({duration_sec:.1f}s) exceeds "
                         f"{int(validation.MAX_DURATION_SECONDS)}s limit."
                     )
 
-                output_data = generator.generate_output_data(
-                    audio_path=str(audio_path),
-                    song_title=song_title,
-                    onset_model=self.onset_model,
-                    arrow_model=self.arrow_model,
-                    all_difficulties=True,
-                    use_mert_cache=False,
-                    **self.gen_kwargs,
-                )
-                payload = _export_web_payload(
-                    output_data=output_data,
-                    audio_path=audio_path,
-                    song_title=song_title,
-                    original_filename=original_filename,
-                    duration_sec=float(duration_sec),
-                    preset_version=self.preset.version,
-                )
+                with tempfile.TemporaryDirectory(
+                    prefix="stepcovnet_decode_"
+                ) as decode_tmp:
+                    work_audio_path = audio_io.transcode_to_wav_if_needed(
+                        audio_path,
+                        pathlib.Path(decode_tmp) / "decoded.wav",
+                    )
+                    output_data = generator.generate_output_data(
+                        audio_path=str(work_audio_path),
+                        song_title=song_title,
+                        onset_model=self.onset_model,
+                        arrow_model=self.arrow_model,
+                        all_difficulties=True,
+                        use_mert_cache=False,
+                        **self.gen_kwargs,
+                    )
+                    if work_audio_path != audio_path:
+                        source_meta = audio_metadata.read_audio_metadata(audio_path)
+                        output_data = _backfill_output_metadata(
+                            output_data,
+                            source_meta,
+                            song_title=song_title,
+                            fallback_title=pathlib.Path(original_filename).stem,
+                        )
+                    payload = _export_web_payload(
+                        output_data=output_data,
+                        audio_path=work_audio_path,
+                        song_title=song_title,
+                        original_filename=original_filename,
+                        duration_sec=float(duration_sec),
+                        preset_version=self.preset.version,
+                    )
                 if not self._triton_cache_committed:
                     self._triton_cache_committed = True
                     try:
@@ -706,7 +807,11 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                         LOGGER.warning(
                             "Failed to commit Triton kernel cache: %s", cache_exc
                         )
-                return payload
+            except validation.UserValidationError as exc:
+                mapped_exc = validation.UserValidationError(str(exc))
+            except Exception as exc:
+                LOGGER.exception("Chart generation error for %s", original_filename)
+                mapped_exc = _classify_generation_error(exc)
             finally:
                 if reloaded:
                     try:
@@ -719,6 +824,12 @@ if _MODAL_OBJECTS is not None and _MODAL is not None:
                             audio_path.name,
                             cleanup_exc,
                         )
+            if mapped_exc is not None:
+                mapped_exc.__cause__ = None
+                mapped_exc.__context__ = None
+                raise mapped_exc
+            assert payload is not None
+            return payload
 
     @app.function(
         image=cpu_image,

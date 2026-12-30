@@ -5,7 +5,7 @@ from __future__ import annotations
 import librosa
 import numpy as np
 
-from stepcovnet.core import constants
+from stepcovnet.core import audio_io, constants
 
 _TARGET_SR = constants.TARGET_SR
 _HOP_COEFF = constants.HOP_COEFF
@@ -25,7 +25,7 @@ def audio_to_spectrogram(audio_path: str) -> np.ndarray:
         A 2D numpy array representing the mel-spectrogram in decibels,
         with shape (n_mels, time_steps).
     """
-    y, sr = librosa.load(audio_path, sr=_TARGET_SR)
+    y, sr = audio_io.load_audio(audio_path, sr=_TARGET_SR, mono=True)
 
     if sr != _TARGET_SR:
         y = librosa.resample(y, orig_sr=sr, target_sr=_TARGET_SR)
@@ -62,7 +62,7 @@ def onset_frame_count(audio_path: str) -> int:
     Returns:
         Number of time steps along the onset detection grid for this file.
     """
-    y, sr = librosa.load(audio_path, sr=_TARGET_SR)
+    y, sr = audio_io.load_audio(audio_path, sr=_TARGET_SR, mono=True)
     if sr != _TARGET_SR:
         y = librosa.resample(y, orig_sr=sr, target_sr=_TARGET_SR)
     if y.size == 0:

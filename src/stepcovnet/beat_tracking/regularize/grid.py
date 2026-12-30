@@ -13,6 +13,7 @@ from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import lattice, lattice_intro
 from stepcovnet.beat_tracking.beat_this import model as beat_this_model
 from stepcovnet.beat_tracking.regularize import backends, drift, lattice_fit
+from stepcovnet.core import audio_io
 
 SUSTAINED_DRIFT_TOL_SEC = drift.SUSTAINED_DRIFT_TOL_SEC
 SUSTAINED_DRIFT_MIN_BEATS = drift.SUSTAINED_DRIFT_MIN_BEATS
@@ -687,10 +688,13 @@ def estimate_beats(
     if regularize_tempo and grid.tracker != beat_grid_mod.TRACKER_FALLBACK:
         duration_sec: float | None = None
         if pathlib.Path(audio_path).is_file():
-            try:
-                duration_sec = float(librosa.get_duration(path=audio_path))
-            except Exception:  # noqa: BLE001
-                duration_sec = None
+            if getattr(librosa.get_duration, "__module__", "") == "librosa.core.audio":
+                duration_sec = audio_io.probe_audio_duration(audio_path)
+            else:
+                try:
+                    duration_sec = float(librosa.get_duration(path=audio_path))
+                except Exception:  # noqa: BLE001
+                    duration_sec = audio_io.probe_audio_duration(audio_path)
         grid = regularize_beat_grid(grid, audio_duration_sec=duration_sec)
 
     if snap_to_onsets and grid.tracker != beat_grid_mod.TRACKER_FALLBACK:

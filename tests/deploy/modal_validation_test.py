@@ -643,3 +643,127 @@ def test_modal_upload_path_containment_and_ingress_error_paths(
         with pytest.raises(_FakeHTTPError) as exc_400:
             asyncio.run(poll_job(bad_job_id, _FakeReq()))  # type: ignore[operator]
         assert exc_400.value.status_code == 400
+
+
+def test_classify_generation_error_and_metadata_backfill() -> None:
+    import pickle
+    import types
+
+    import soundfile as sf
+
+    # UserValidationError returns a clean picklable instance with same message.
+    existing = validation.UserValidationError("Already clean")
+    mapped_existing = modal_app._classify_generation_error(existing)
+    assert isinstance(mapped_existing, validation.UserValidationError)
+    assert str(mapped_existing) == "Already clean"
+
+    # Third-party LibsndfileError becomes UserValidationError (no soundfile import on CPU ingress).
+    sf_err = sf.LibsndfileError(1, "Error opening 'clip.m4a': Format not recognised.")
+    mapped_sf = modal_app._classify_generation_error(sf_err)
+    assert isinstance(mapped_sf, validation.UserValidationError)
+    assert "Unable to decode" in str(mapped_sf)
+    assert type(mapped_sf).__module__ == "deploy.modal.validation"
+    pickle.loads(pickle.dumps(mapped_sf))
+
+    # ffmpeg decode error & empty decoded audio map cleanly to UserValidationError.
+    ff_err = modal_app._classify_generation_error(
+        RuntimeError("ffmpeg failed to decode 'clip.m4a': moov atom not found")
+    )
+    assert isinstance(ff_err, validation.UserValidationError)
+    assert "Unable to decode" in str(ff_err)
+
+    empty_ff = modal_app._classify_generation_error(
+        RuntimeError("ffmpeg produced an empty decoded audio file for 'clip.m4a'.")
+    )
+    assert isinstance(empty_ff, validation.UserValidationError)
+    assert "no playable sound" in str(empty_ff)
+
+    # User-actionable audio issues (too short / empty / no onsets) become UserValidationError.
+    short_err = modal_app._classify_generation_error(
+        ValueError("Audio is too short (0.10s) to build a beat grid.")
+    )
+    assert isinstance(short_err, validation.UserValidationError)
+    assert "too short" in str(short_err)
+
+    # Unrelated internal "too short" errors are NOT misclassified as audio upload errors.
+    internal_err = modal_app._classify_generation_error(
+        ValueError("internal tensor too short")
+    )
+    assert type(internal_err) is RuntimeError
+    assert "ValueError: internal tensor too short" in str(internal_err)
+
+    empty_err = modal_app._classify_generation_error(
+        ValueError("Audio file is empty: 'clip.m4a'")
+    )
+    assert isinstance(empty_err, validation.UserValidationError)
+    assert "no playable sound" in str(empty_err)
+
+    no_onset_err = modal_app._classify_generation_error(
+        ValueError("Failed to predict any onsets for the audio file.")
+    )
+    assert isinstance(no_onset_err, validation.UserValidationError)
+    assert "rhythmic notes" in str(no_onset_err)
+
+    # Arbitrary non-stdlib GPU exception wraps into stdlib RuntimeError for safe unpickling.
+    class _CustomGpuError(Exception):
+        pass
+
+    _CustomGpuError.__module__ = "torch.cuda"
+    wrapped = modal_app._classify_generation_error(_CustomGpuError("oom"))
+    assert type(wrapped) is RuntimeError
+    assert "_CustomGpuError: oom" in str(wrapped)
+    pickle.loads(pickle.dumps(wrapped))
+
+    # Builtin exceptions holding non-stdlib objects inside containers or custom attributes
+    # are also flattened into clean stdlib RuntimeError so CPU ingress never fails unpickling.
+    class _NonStdlibObj:
+        pass
+
+    _NonStdlibObj.__module__ = "torch.cuda"
+    container_err = modal_app._classify_generation_error(ValueError([_NonStdlibObj()]))
+    assert type(container_err) is RuntimeError
+    assert container_err.__dict__ == {}
+    pickle.loads(pickle.dumps(container_err))
+
+    attr_err = ValueError("shape mismatch")
+    attr_err.extra = _NonStdlibObj()  # type: ignore[attr-defined]
+    flattened_attr = modal_app._classify_generation_error(attr_err)
+    assert type(flattened_attr) is RuntimeError
+    assert flattened_attr.__dict__ == {}
+    assert "ValueError: shape mismatch" in str(flattened_attr)
+    pickle.loads(pickle.dumps(flattened_attr))
+
+    # Metadata backfill restores embedded M4A tags & jacket art lost during WAV transcoding.
+    out = sm_format.OutputData(title="decoded", bpm=120, notes={})
+    meta = types.SimpleNamespace(
+        title="Voice Memo",
+        artist="Tester",
+        genre="Speech",
+        cover_art_bytes=b"\x89PNGfake",
+        cover_art_ext=".png",
+    )
+    updated = modal_app._backfill_output_metadata(out, meta, song_title="")
+    assert updated.title == "Voice Memo"
+    assert updated.artist == "Tester"
+    assert updated.genre == "Speech"
+    assert updated.cover_art_bytes == b"\x89PNGfake"
+    assert updated.cover_art_ext == ".png"
+
+    # Existing OutputData metadata and explicit song_title are preserved untouched.
+    populated = sm_format.OutputData(
+        title="User Title",
+        bpm=120,
+        notes={},
+        artist="Existing Artist",
+        genre="Pop",
+        cover_art_bytes=b"\xff\xd8\xff",
+        cover_art_ext=".jpg",
+    )
+    kept = modal_app._backfill_output_metadata(populated, meta, song_title="User Title")
+    assert kept is populated
+
+    # Without embedded title or explicit song_title, fallback_title avoids "decoded".
+    untagged = modal_app._backfill_output_metadata(
+        out, None, song_title="", fallback_title="my_voice_clip"
+    )
+    assert untagged.title == "my_voice_clip"

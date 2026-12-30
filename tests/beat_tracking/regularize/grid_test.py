@@ -587,6 +587,26 @@ def test_estimate_beats_duration_error_no_regularize_and_snap(
         )
         assert res_noreg is sample_grid
 
+    # With unmocked librosa.get_duration, estimate_beats routes directly to audio_io.probe_audio_duration.
+    from stepcovnet.core import audio_io
+
+    with (
+        mock.patch.object(
+            backends, "estimate_beats_librosa", return_value=sample_grid, autospec=True
+        ),
+        mock.patch.object(
+            audio_io, "probe_audio_duration", return_value=4.0, autospec=True
+        ) as probe_mock,
+    ):
+        res_direct = grid.estimate_beats(
+            str(audio),
+            tracker=beat_grid.TRACKER_LIBROSA,
+            regularize_tempo=True,
+            snap_to_onsets=False,
+        )
+        assert res_direct.n_beats >= 2
+        probe_mock.assert_called_once_with(str(audio))
+
 
 def test_regularize_beat_grid_trims_leading_non_inliers_after_chaotic_intro() -> None:
     # Section 1: unregularized chaotic intro with >250 BPM bursts + jitter

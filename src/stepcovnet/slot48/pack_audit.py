@@ -16,6 +16,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
+from stepcovnet.core import audio_io
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import feature_extract, models, training_index
 from stepcovnet.slot48 import (
@@ -144,14 +145,14 @@ def audit_audio_bandwidth(
         info = sf.info(str(audio_path))
         src_sr = int(info.samplerate)
         total_dur = float(info.duration)
-    except (OSError, RuntimeError, ValueError):
+    except (sf.SoundFileError, OSError, RuntimeError, ValueError):
         pass
 
     offset = (
         max(0.0, 0.5 * total_dur - 0.5 * probe_duration_sec) if total_dur > 0 else 0.0
     )
     try:
-        y, loaded_sr = librosa.load(
+        y, loaded_sr = audio_io.load_audio(
             str(audio_path),
             sr=None,
             mono=True,

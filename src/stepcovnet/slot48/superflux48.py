@@ -23,6 +23,7 @@ import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
+from stepcovnet.core import audio_io
 from stepcovnet.slot48 import spectral48
 
 _LOGGER = logging.getLogger(__name__)
@@ -231,7 +232,9 @@ def extract_superflux48_frame_features(
     """Load mono audio (if needed) and compute 4-ch SuperFlux frame features."""
     actual_sr = int(sr)
     if y is None:
-        y_arr, loaded_sr = librosa.load(os.fspath(audio_path), sr=actual_sr, mono=True)
+        y_arr, loaded_sr = audio_io.load_audio(
+            os.fspath(audio_path), sr=actual_sr, mono=True
+        )
         actual_sr = int(loaded_sr)
         y_arr = np.asarray(y_arr, dtype=np.float32).reshape(-1)
     else:

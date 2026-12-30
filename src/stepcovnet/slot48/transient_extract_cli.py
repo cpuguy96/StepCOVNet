@@ -12,6 +12,7 @@ from collections.abc import Sequence
 import librosa
 import numpy as np
 
+from stepcovnet.core import audio_io
 from stepcovnet.core import serde as _serde
 from stepcovnet.dataset_prep import feature_extract, training_index
 from stepcovnet.dataset_prep import models as prep_models
@@ -236,7 +237,7 @@ def extract_transient_frame_features(
         ``(n_stft_frames, 32)`` (float32) and ``frame_times`` has shape
         ``(n_stft_frames,)`` (float64 seconds).
     """
-    y, actual_sr = librosa.load(os.fspath(audio_path), sr=int(sr), mono=True)
+    y, actual_sr = audio_io.load_audio(os.fspath(audio_path), sr=int(sr), mono=True)
     y = np.asarray(y, dtype=np.float32)
     if y.size == 0 or float(np.max(np.abs(y))) <= 1e-9:
         empty_t = np.zeros(1, dtype=np.float64)

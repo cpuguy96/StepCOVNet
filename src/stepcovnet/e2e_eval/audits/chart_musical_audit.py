@@ -22,7 +22,7 @@ import librosa
 import numpy as np
 
 from stepcovnet.beat_tracking import lattice_halftime, onset_envelope
-from stepcovnet.core import sm_media_utils
+from stepcovnet.core import audio_io, sm_media_utils
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.e2e_eval.audits import pack_feel_audit
 from stepcovnet.musicality import audio as musicality_audio
@@ -332,7 +332,7 @@ def _audit_audio_alignment(
         raise ValueError(
             f"min_high_energy_frac must be finite in [0.0, 1.0], got {min_high_energy_frac!r}"
         )
-    y, sr_raw = librosa.load(str(audio_path), sr=22050, mono=True)
+    y, sr_raw = audio_io.load_audio(str(audio_path), sr=22050, mono=True)
     sr = int(sr_raw)
     hop = 220
     if y.size == 0 or sr <= 0:
@@ -411,7 +411,7 @@ def _audit_audio_alignment(
         else:
             # Match lattice.py 44.1 kHz sample rate for onset_envelope fixed windows
             # and full-bandwidth > 2 kHz backbeat symmetry.
-            y_ht, sr_ht_raw = librosa.load(str(audio_path), sr=44100, mono=True)
+            y_ht, sr_ht_raw = audio_io.load_audio(str(audio_path), sr=44100, mono=True)
             sr_ht = int(sr_ht_raw)
             if y_ht.size > 0 and sr_ht > 0:
                 env, env_times = onset_envelope.compute_attack_onset_envelope(
