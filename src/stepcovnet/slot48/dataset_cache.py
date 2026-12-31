@@ -682,6 +682,13 @@ def resolve_transient_lazy_cache_budget(
     if mem_gib <= CONSTRAINED_RAM_GIB:
         cap = 2 if split_l == "val" else 8
         return min(req, cap), 128 * 1024 * 1024, 2 * 1024 * 1024 * 1024
+    if mem_gib >= HIGH_RAM_RESIDENT_GIB:
+        # Hold full multi-corpus val transient sets (~1.5 GiB at 88ch) without
+        # LRU thrash on >=40 GiB Colab/TPU hosts while keeping 6 GiB headroom.
+        # Decoupled from val_lazy_cache_cap (72) which sizes the 10x heavier SSL cache.
+        if split_l == "val":
+            return min(req, 512), 2560 * 1024 * 1024, 6 * 1024 * 1024 * 1024
+        return min(req, 256), 1024 * 1024 * 1024, 6 * 1024 * 1024 * 1024
     cap = val_lazy_cache_cap(mem_gib) if split_l == "val" else 128
     return min(req, cap), 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024
 

@@ -548,6 +548,12 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 "STEPCOVNET_BEAT_MERT_CACHE_DIR": "",
                 "STEPCOVNET_EXT4_MERT_CACHE_DIR": "",
             }
+            with mock.patch.dict(
+                os.environ,
+                {**base_env, "STEPCOVNET_BEAT_MERT_CACHE": "0"},
+                clear=False,
+            ):
+                self.assertIsNone(dataset_cache.resolve_beat_mert_cache_dir())
             with (
                 mock.patch.dict(os.environ, base_env, clear=False),
                 mock.patch.object(dataset_cache.os, "name", "nt"),
@@ -777,6 +783,19 @@ class DatasetCacheModuleTest(unittest.TestCase):
             )
             with mock.patch("shutil.disk_usage", return_value=high, autospec=True):
                 self.assertEqual(loader2c(2).dtype, np.float16)
+            # Re-read float16 SSD hit with keep_in_ram=False (memmap, no dontneed).
+            loader2c_hit = dataset_cache.make_lazy_song_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="s_f16",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=cache_dir,
+                keep_in_ram=False,
+            )
+            self.assertEqual(loader2c_hit(2).dtype, np.float16)
             # Object without _beat_audio_loader exercises AttributeError branch;
             # plain lambda without __defaults__ exercises defaults-empty branch;
             # wrapper with default arg pointing to loader1 exercises defaults branch.
@@ -1054,6 +1073,21 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertEqual(len(sources), 1)
             self.assertEqual(sources[0][1][0].normalized_id, "s1")
 
+            cfg_uncapped = dataset_config.DdclDatasetConfig(
+                training_index_path=str(p1),
+                data_root=str(root),
+                extra_sources=[[str(p2), str(root)]],
+                max_train_songs=-1,
+            )
+            self.assertEqual(
+                len(dataset_cache.list_split_sources(cfg_uncapped, "train")), 2
+            )
+            self.assertEqual(
+                len(dataset_cache.list_split_entries(cfg_uncapped, "train")), 1
+            )
+            with self.assertRaises(ValueError):
+                dataset_cache.list_split_entries(cfg_uncapped, "val")
+
             cfg_none = dataset_config.DdclDatasetConfig(
                 training_index_path=str(p1),
                 data_root=str(root),
@@ -1270,7 +1304,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 (2, 128 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
             )
         with mock.patch.object(
-            datasets, "read_system_ram_gib", return_value=52.0, autospec=True
+            datasets, "read_system_ram_gib", return_value=32.0, autospec=True
         ):
             self.assertEqual(
                 dataset_cache.resolve_transient_lazy_cache_budget(512, split="train"),
@@ -1278,7 +1312,29 @@ class DatasetCacheModuleTest(unittest.TestCase):
             )
             self.assertEqual(
                 dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
-                (72, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+                (8, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+            )
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=40.0, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="train"),
+                (256, 1024 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
+            )
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
+                (512, 2560 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
+            )
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=52.0, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="train"),
+                (256, 1024 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
+            )
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
+                (512, 2560 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
             )
             with mock.patch.dict(
                 os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": "5"}, clear=False
@@ -1287,7 +1343,11 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     dataset_cache.resolve_transient_lazy_cache_budget(
                         512, split="train"
                     ),
-                    (5, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+                    (5, 1024 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
+                )
+                self.assertEqual(
+                    dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
+                    (5, 2560 * 1024 * 1024, 6 * 1024 * 1024 * 1024),
                 )
 
         # 4) DdclChart lazy transient, explicit None, override, replace, and helpers.
