@@ -301,6 +301,15 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
     with pytest.raises(ValueError, match="must be a list of path strings"):
         eval_cli_helpers.load_sweep_configs(str(bad_sweep_1), cfg)
 
+    for bad_item in (None, 123, "   "):
+        bad_sweep_entry = tmp_path / "bad_sweep_entry.json"
+        bad_sweep_entry.write_text(
+            json.dumps([{"selection_kind_planner_paths": [str(m1), bad_item]}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="must be a non-empty string"):
+            eval_cli_helpers.load_sweep_configs(str(bad_sweep_entry), cfg)
+
     bad_sweep_2 = tmp_path / "bad_sweep_2.json"
     bad_sweep_2.write_text(
         json.dumps([{"selection_kind_planner_weights": "bad"}]), encoding="utf-8"
@@ -343,7 +352,14 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
         "e2e": collections.defaultdict(list)
     }
 
-    def _fake_decode(specs, **_kw):
+    seen_posteriors: list[np.ndarray] = []
+
+    def _fake_decode(specs, **kw):
+        raw_posts = kw.get("stage2a_posteriors")
+        if raw_posts is not None:
+            for p in raw_posts:
+                if p is not None:
+                    seen_posteriors.append(np.asarray(p, dtype=np.float32).copy())
         return [(np.asarray(s[0]), np.ones(len(s[0]), dtype=np.int64)) for s in specs]
 
     with (
@@ -382,6 +398,7 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
             spectral48_44k_by_song={"pack/song": {"e2e": spec}},
         )
         assert len(records["e2e"]) == 2
+        seen_posteriors.clear()
 
         t_list = [dict(timings), dict(timings)]
         r_list = [{"e2e": []}, {"e2e": []}]
@@ -411,6 +428,8 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
                 score_fn=superbatch.score_decoded_chart_batch,
             )
         assert len(r_list[0]["e2e"]) == 1 and len(r_list[1]["e2e"]) == 1
+        assert len(seen_posteriors) == 2
+        assert not np.allclose(seen_posteriors[0], seen_posteriors[1])
 
     with pytest.raises(ValueError, match="at least one"):
         kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
@@ -729,6 +748,10 @@ def test_presets_downloads_pipeline_and_desktop_wiring(tmp_path: pathlib.Path) -
             np.array([0.25, 0.75, 1.25, 1.75]),
             grid,
         ),
+        predict_itgpt_pack_from_audio=lambda *_a, difficulties=(), **_kw: (
+            {d.name: np.array([0.25, 0.75, 1.25, 1.75]) for d in difficulties},
+            grid,
+        ),
     )
     fake_pre = py_types.SimpleNamespace(
         sel_ens=None,
@@ -797,5 +820,42 @@ def test_presets_downloads_pipeline_and_desktop_wiring(tmp_path: pathlib.Path) -
             selection_kind_planner_paths=(str(kp1), str(kp2)),
             selection_kind_planner_weights=(0.4, 0.6),
         )
+        assert m_s2a.call_args.args[0] == (str(kp1), str(kp2))
+        assert m_s2a.call_args.kwargs["weights"] == pytest.approx((0.4, 0.6))
+
+        m_s2a.reset_mock()
+        with (
+            mock.patch.object(
+                pipeline_pack.selection_audio,
+                "build_selection_chart_for_onsets",
+                return_value=py_types.SimpleNamespace(
+                    times_sec=np.array([0.25, 0.75, 1.25, 1.75])
+                ),
+                autospec=True,
+            ),
+            mock.patch.object(
+                pipeline_pack.selection_eval,
+                "generate_charts_autoregressive_batched",
+                side_effect=lambda _model, charts, *_a, **_kw: [
+                    np.zeros(4, dtype=np.int64) for _ in charts
+                ],
+                autospec=True,
+            ),
+            mock.patch.object(
+                pipeline_pack.selection_audio,
+                "codes_to_note_rows",
+                return_value=[("0.000", "1000")] * 4,
+                autospec=True,
+            ),
+        ):
+            pipeline.generate_output_data(
+                audio_path="fake.wav",
+                onset_model=object(),
+                arrow_model=object(),
+                all_difficulties=True,
+                selection_roll_threshold=2.0,
+                selection_kind_planner_paths=(str(kp1), str(kp2)),
+                selection_kind_planner_weights=(0.4, 0.6),
+            )
         assert m_s2a.call_args.args[0] == (str(kp1), str(kp2))
         assert m_s2a.call_args.kwargs["weights"] == pytest.approx((0.4, 0.6))

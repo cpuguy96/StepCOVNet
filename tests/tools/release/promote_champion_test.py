@@ -552,3 +552,104 @@ class PromoteChampionTest(unittest.TestCase):
                     repo_root=root,
                 )
             self.assertEqual(rc_pub_err, 7)
+
+    def test_stage2a_multi_model_staging_and_single_collapse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            s1 = root / "runs" / "s1_run" / "best_slot_f1.pt"
+            s2 = root / "runs" / "s2_run" / "best_ema.pt"
+            kp1 = root / "runs" / "s2a_a" / "best_ema.pt"
+            kp2 = root / "runs" / "s2a_b" / "best_ema.pt"
+            for p, data in (
+                (s1, b"s1"),
+                (s2, b"s2"),
+                (kp1, b"s2a-a"),
+                (kp2, b"s2a-b"),
+            ):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+
+            multi_e2e = root / "multi_s2a.json"
+            multi_e2e.write_text(
+                json.dumps(
+                    {
+                        "run_name": "multi_s2a_run",
+                        "metadata": {
+                            "onset_model_paths": [str(s1)],
+                            "arrow_model_paths": [str(s2)],
+                        },
+                        "decoding": {
+                            "threshold": 0.5,
+                            "selection_kind_planner_paths": [str(kp1), str(kp2)],
+                            "selection_kind_planner_weights": [0.4, 0.6],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc = promote_champion.main(
+                ["--from_e2e_json", str(multi_e2e), "--name", "multi_s2a"],
+                repo_root=root,
+            )
+            self.assertEqual(rc, 0)
+            pdir = root / "configs" / "generation"
+            loaded = presets.load_preset("multi_s2a", presets_dir=pdir)
+            self.assertNotIn("selection_kind_planner_path", loaded.stage2.decoding)
+            self.assertEqual(
+                loaded.stage2.decoding["selection_kind_planner_paths"],
+                [
+                    "models/release/stage2a/s2a_a/best_ema.pt",
+                    "models/release/stage2a/s2a_b/best_ema.pt",
+                ],
+            )
+            self.assertEqual(
+                loaded.stage2.decoding["selection_kind_planner_weights"],
+                [0.4, 0.6],
+            )
+            self.assertEqual(loaded.stage2.kind_planner_sha256, "")
+            self.assertEqual(
+                loaded.stage2.kind_planner_sha256s,
+                [
+                    preset_loading.compute_file_sha256(kp1),
+                    preset_loading.compute_file_sha256(kp2),
+                ],
+            )
+            preset_loading.verify_preset_hashes(loaded, base_dir=root)
+
+            # Single-entry plural list collapses to singular path + kind_planner_sha256.
+            one_plural_e2e = root / "one_plural_s2a.json"
+            one_plural_e2e.write_text(
+                json.dumps(
+                    {
+                        "run_name": "one_plural",
+                        "metadata": {
+                            "onset_model_paths": [str(s1)],
+                            "arrow_model_paths": [str(s2)],
+                        },
+                        "decoding": {
+                            "threshold": 0.5,
+                            "selection_kind_planner_paths": [str(kp1)],
+                            "selection_kind_planner_weights": [1.0],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_single = promote_champion.build_preset_from_e2e_json(
+                one_plural_e2e,
+                name="one_plural",
+                root=root,
+                stage_release=False,
+                compute_hashes=True,
+            )
+            self.assertEqual(
+                p_single.stage2.decoding["selection_kind_planner_path"],
+                "runs/s2a_a/best_ema.pt",
+            )
+            self.assertNotIn("selection_kind_planner_paths", p_single.stage2.decoding)
+            self.assertNotIn("selection_kind_planner_weights", p_single.stage2.decoding)
+            self.assertEqual(
+                p_single.stage2.kind_planner_sha256,
+                preset_loading.compute_file_sha256(kp1),
+            )
+            self.assertIsNone(p_single.stage2.kind_planner_sha256s)

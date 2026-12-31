@@ -720,9 +720,14 @@ def load_sweep_configs(
                 raise ValueError(
                     "selection_kind_planner_paths in sweep must be a list of path strings"
                 )
-            overrides["selection_kind_planner_paths"] = tuple(
-                str(p) for p in raw_kp_paths
-            )
+            cleaned_kp_paths: list[str] = []
+            for idx, p in enumerate(raw_kp_paths):
+                if not isinstance(p, str) or not p.strip():
+                    raise ValueError(
+                        f"selection_kind_planner_paths[{idx}] in sweep must be a non-empty string, got {p!r}"
+                    )
+                cleaned_kp_paths.append(p.strip())
+            overrides["selection_kind_planner_paths"] = tuple(cleaned_kp_paths)
         if (
             "selection_kind_planner_weights" in overrides
             and overrides["selection_kind_planner_weights"] is not None

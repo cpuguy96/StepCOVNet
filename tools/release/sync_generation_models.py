@@ -177,8 +177,17 @@ def collect_preset_checkpoints(
                 label,
             )
         decoding = stage2.get("decoding") or {}
-        kp_path = decoding.get("selection_kind_planner_path")
-        if kp_path:
+        kp_multi = decoding.get("selection_kind_planner_paths")
+        if kp_multi:
+            raw_kp_shas = stage2.get("kind_planner_sha256s")
+            kp_shas = raw_kp_shas if isinstance(raw_kp_shas, list) else []
+            for idx, kp_item in enumerate(kp_multi):
+                _record(
+                    str(kp_item),
+                    str(kp_shas[idx] or "") if idx < len(kp_shas) else "",
+                    label,
+                )
+        elif kp_path := decoding.get("selection_kind_planner_path"):
             _record(
                 str(kp_path),
                 str(stage2.get("kind_planner_sha256") or ""),

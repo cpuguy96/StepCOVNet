@@ -537,7 +537,10 @@ def test_selection_learned_verifier_preset_loading_and_cli(
                 "stage1": {"models": [{"path": "a.pt"}]},
                 "stage2": {
                     "models": [{"path": "b.pt"}],
-                    "decoding": {"selection_learned_verifier_path": None},
+                    "decoding": {
+                        "selection_learned_verifier_path": None,
+                        "selection_kind_planner_paths": None,
+                    },
                 },
             }
         ),
@@ -546,6 +549,30 @@ def test_selection_learned_verifier_preset_loading_and_cli(
     null_loaded = presets.load_preset(null_file)
     null_defaults = preset_loading.preset_cli_defaults(null_loaded, base_dir=tmp_path)
     assert null_defaults["selection_learned_verifier_path"] is None
+    assert null_defaults["selection_kind_planner_paths"] is None
+
+    # Empty list selection_kind_planner_paths also normalizes to None.
+    empty_kp_file = tmp_path / "kp_empty.json"
+    empty_kp_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "stage1": {"models": [{"path": "a.pt"}]},
+                "stage2": {
+                    "models": [{"path": "b.pt"}],
+                    "decoding": {"selection_kind_planner_paths": []},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    empty_kp_loaded = presets.load_preset(empty_kp_file)
+    assert (
+        preset_loading.preset_cli_defaults(empty_kp_loaded, base_dir=tmp_path)[
+            "selection_kind_planner_paths"
+        ]
+        is None
+    )
     assert (
         "learned_verifier_sha256" not in presets.preset_to_dict(null_loaded)["stage2"]
     )

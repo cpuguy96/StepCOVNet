@@ -91,18 +91,24 @@ def _find_champion_ref(
     if stage == "stage2a":
         s2_sec = champ.get("stage2")
         dec_sec = s2_sec.get("decoding") if isinstance(s2_sec, dict) else None
-        raw_kp = (
-            str(dec_sec.get("selection_kind_planner_path", "") or "").strip()
-            if isinstance(dec_sec, dict)
-            else ""
-        )
-        run_name = pathlib.Path(raw_kp).parent.name if raw_kp else ""
-        if not run_name:
-            return None
-        found = sorted(search_root.rglob(f"{run_name}.json"))
-        if not found:
-            return None
-        return run_name, _load_json(found[0])
+        raw_kp_candidates: list[str] = []
+        if isinstance(dec_sec, dict):
+            raw_kp_paths = dec_sec.get("selection_kind_planner_paths")
+            if isinstance(raw_kp_paths, list):
+                raw_kp_candidates.extend(str(p or "").strip() for p in raw_kp_paths)
+            raw_kp_single = str(
+                dec_sec.get("selection_kind_planner_path", "") or ""
+            ).strip()
+            if raw_kp_single:
+                raw_kp_candidates.append(raw_kp_single)
+        for raw_kp in raw_kp_candidates:
+            run_name = pathlib.Path(raw_kp).parent.name if raw_kp else ""
+            if not run_name:
+                continue
+            found = sorted(search_root.rglob(f"{run_name}.json"))
+            if found:
+                return run_name, _load_json(found[0])
+        return None
     models = champ.get(stage, {}).get("models", [])
     arch_key = "model_arch" if stage == "stage1" else "model_type"
     target_arch = str(cfg.get("model", {}).get(arch_key, ""))

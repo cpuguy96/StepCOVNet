@@ -8,6 +8,7 @@ import json
 import pathlib
 from typing import Any
 
+from stepcovnet.core import preset_validators
 from stepcovnet.generator import presets
 from tools.release import (
     preset_staging,
@@ -164,23 +165,42 @@ def build_preset_from_e2e_json(
 
     s2_decoding = {k: dec[k] for k in sorted(presets.VALID_DECODING_KEYS) if k in dec}
     s2_decoding.setdefault("selection_roll_threshold", float(roll_threshold))
-    raw_kp = s2_decoding.get("selection_kind_planner_path")
+    resolved_kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+        s2_decoding.get("selection_kind_planner_path"),
+        s2_decoding.get("selection_kind_planner_paths"),
+        s2_decoding.get("selection_kind_planner_weights"),
+    )
     kp_sha = ""
-    if raw_kp:
-        kp_rel = (
-            stage_release_checkpoint(
-                str(raw_kp),
-                root=base_root,
-                stage_subdir="stage2a",
-                release_dir=release_dir,
-            )
-            if stage_release
-            else preset_staging.to_repo_relative(str(raw_kp), root=base_root)
+    kp_shas: list[str] | None = None
+    if len(resolved_kp_paths) == 1:
+        kp_rel, kp_sha = _stage_and_hash_optional_checkpoint(
+            resolved_kp_paths[0],
+            stage_subdir="stage2a",
+            root=base_root,
+            compute_hashes=compute_hashes,
+            stage_release=stage_release,
+            release_dir=release_dir,
         )
         s2_decoding["selection_kind_planner_path"] = kp_rel
-        kp_sha = preset_staging.hash_if_requested(
-            kp_rel, root=base_root, compute_hashes=compute_hashes
-        )
+        s2_decoding.pop("selection_kind_planner_paths", None)
+        s2_decoding.pop("selection_kind_planner_weights", None)
+    elif len(resolved_kp_paths) >= 2:
+        staged_kps: list[str] = []
+        staged_kp_shas: list[str] = []
+        for raw_kp_item in resolved_kp_paths:
+            kp_rel, item_sha = _stage_and_hash_optional_checkpoint(
+                raw_kp_item,
+                stage_subdir="stage2a",
+                root=base_root,
+                compute_hashes=compute_hashes,
+                stage_release=stage_release,
+                release_dir=release_dir,
+            )
+            staged_kps.append(str(kp_rel))
+            staged_kp_shas.append(item_sha)
+        s2_decoding["selection_kind_planner_paths"] = staged_kps
+        s2_decoding.pop("selection_kind_planner_path", None)
+        kp_shas = staged_kp_shas
     ms_rel, ms_sha = _stage_and_hash_optional_checkpoint(
         meta.get("arrow_meta_stacker_path"),
         stage_subdir="meta",
@@ -205,6 +225,7 @@ def build_preset_from_e2e_json(
         meta_stacker_path=ms_rel,
         meta_stacker_sha256=ms_sha,
         kind_planner_sha256=kp_sha,
+        kind_planner_sha256s=kp_shas,
         learned_verifier_sha256=lv_sha,
         decoding=s2_decoding,
     )

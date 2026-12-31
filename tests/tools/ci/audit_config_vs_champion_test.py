@@ -377,3 +377,61 @@ def test_audit_stage2a_config_vs_champion(
             configs_root=cfgs,
         )
         assert errs_br == []
+
+        # Multi-model selection_kind_planner_paths resolves first existing ref,
+        # skipping blank and missing entries cleanly.
+        champ_multi = champ_dir / "champ_multi.json"
+        champ_multi.write_text(
+            json.dumps(
+                {
+                    "stage2": {
+                        "decoding": {
+                            "selection_kind_planner_paths": [
+                                "",
+                                "models/s2a_missing/best.pt",
+                                "models/s2a_ref/best.pt",
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        errs_multi, _, ref_multi = audit_config_vs_champion.audit_config_dict(
+            {
+                "base_config": "cand.json",
+                "jump_weight": 0.35,
+                "stream_entry_jump_weight": 0.75,
+                "downbeat_jump_weight": 0.0,
+            },
+            config_name="s2a_vs_multi",
+            champion_path=champ_multi,
+            configs_root=cfgs,
+        )
+        assert ref_multi == "s2a_ref"
+        assert errs_multi == []
+
+        champ_multi_miss = champ_dir / "champ_multi_miss.json"
+        champ_multi_miss.write_text(
+            json.dumps(
+                {
+                    "stage2": {
+                        "decoding": {
+                            "selection_kind_planner_paths": [
+                                "models/s2a_missing/best.pt",
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        errs_mm, diffs_mm, ref_mm = audit_config_vs_champion.audit_config_dict(
+            {"base_config": "cand.json"},
+            config_name="s2a_vs_multi_miss",
+            champion_path=champ_multi_miss,
+            configs_root=cfgs,
+        )
+        assert errs_mm == []
+        assert diffs_mm == []
+        assert ref_mm is None

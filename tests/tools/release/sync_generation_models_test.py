@@ -507,6 +507,130 @@ class SyncGenerationModelsTest(unittest.TestCase):
                     ("m/z.pt", z_sha),
                 ],
             )
+            # Collect multi-model selection_kind_planner_paths with full, short, and missing sha256s.
+            kp2_sha = _sha256_bytes(b"kp2")
+            kp_multi_p = gen_dir / "kp_multi.json"
+            kp_multi_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "kp_multi",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/z.pt", "weight": 1.0, "sha256": z_sha}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
+                            ],
+                            "kind_planner_sha256s": [kp_sha, kp2_sha],
+                            "decoding": {
+                                "selection_kind_planner_paths": [
+                                    "m/kp1.pt",
+                                    "m/kp2.pt",
+                                ],
+                                "selection_kind_planner_weights": [0.4, 0.6],
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                [
+                    (e.rel_path, e.sha256)
+                    for e in sync_mod.collect_preset_checkpoints(
+                        ["kp_multi"], presets_dir=gen_dir
+                    )
+                ],
+                [
+                    ("m/kp1.pt", kp_sha),
+                    ("m/kp2.pt", kp2_sha),
+                    ("m/w.pt", w_sha),
+                    ("m/z.pt", z_sha),
+                ],
+            )
+            kp_short_p = gen_dir / "kp_short.json"
+            kp_short_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "kp_short",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/z.pt", "weight": 1.0, "sha256": z_sha}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
+                            ],
+                            "kind_planner_sha256s": [kp_sha],
+                            "decoding": {
+                                "selection_kind_planner_paths": [
+                                    "m/kp1.pt",
+                                    "m/kp2.pt",
+                                ],
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                [
+                    (e.rel_path, e.sha256)
+                    for e in sync_mod.collect_preset_checkpoints(
+                        ["kp_short"], presets_dir=gen_dir
+                    )
+                ],
+                [
+                    ("m/kp1.pt", kp_sha),
+                    ("m/kp2.pt", ""),
+                    ("m/w.pt", w_sha),
+                    ("m/z.pt", z_sha),
+                ],
+            )
+            kp_nosha_p = gen_dir / "kp_nosha.json"
+            kp_nosha_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "name": "kp_nosha",
+                        "version": "v1",
+                        "stage1": {
+                            "models": [
+                                {"path": "m/z.pt", "weight": 1.0, "sha256": z_sha}
+                            ]
+                        },
+                        "stage2": {
+                            "models": [
+                                {"path": "m/w.pt", "weight": 1.0, "sha256": w_sha}
+                            ],
+                            "decoding": {
+                                "selection_kind_planner_paths": ["m/kp1.pt"],
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                [
+                    (e.rel_path, e.sha256)
+                    for e in sync_mod.collect_preset_checkpoints(
+                        ["kp_nosha"], presets_dir=gen_dir
+                    )
+                ],
+                [
+                    ("m/kp1.pt", ""),
+                    ("m/w.pt", w_sha),
+                    ("m/z.pt", z_sha),
+                ],
+            )
             with (
                 mock.patch.object(
                     sync_mod,
