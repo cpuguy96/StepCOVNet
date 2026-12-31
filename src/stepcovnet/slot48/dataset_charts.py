@@ -35,11 +35,11 @@ def _compute_active_hold_slots(
         n_beats: Target integer beat count.
 
     Returns:
-        Float32 array of shape ``(max(0, n_beats), 48)``.
+        ``uint8`` array of shape ``(max(0, n_beats), 48)``.
     """
     n_slots = constants.N_SLOTS
     beats_count = max(0, int(n_beats))
-    active_flat = np.zeros(beats_count * n_slots, dtype=np.float32)
+    active_flat = np.zeros(beats_count * n_slots, dtype=np.uint8)
     beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
     total_slots = beats_count * n_slots
     open_start: list[int | None] = [None, None, None, None]
@@ -59,7 +59,7 @@ def _compute_active_hold_slots(
                     start = max(0, hs_idx + 1)
                     end = min(total_slots, flat_idx)
                     if end > start:
-                        active_flat[start:end] = 1.0
+                        active_flat[start:end] = 1
                     open_start[panel] = None
     return active_flat.reshape((beats_count, n_slots))
 
@@ -72,19 +72,24 @@ def _compute_hold_dur_slots(
     chart_timing: slots.TimingLadder,
     n_beats: int,
 ) -> np.ndarray:
-    """Build ``(n_beats, 48)`` hold-duration bucket targets (``-100`` elsewhere)."""
+    """Build ``(n_beats, 48)`` ``int8`` hold-duration bucket targets (``-100`` elsewhere)."""
     beats_count = max(0, int(n_beats))
-    out = np.full((beats_count, constants.N_SLOTS), -100, dtype=np.int64)
+    out = np.full((beats_count, constants.N_SLOTS), -100, dtype=np.int8)
     beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
     row_targets = hold_duration.compute_hold_duration_targets_from_codes(
         arrow_codes, beats
     )
     for idx in np.flatnonzero(row_targets >= 0):
+        bucket = int(row_targets[idx])
+        if bucket > 127:
+            raise ValueError(
+                f"hold duration bucket {bucket} exceeds int8 storage range [-128, 127]"
+            )
         beat_f = float(beats[idx])
         beat_idx = int(np.floor(beat_f + 1e-9))
         if 0 <= beat_idx < beats_count:
             slot_idx = slots.slot_index(beat_f, n_slots=constants.N_SLOTS)
-            out[beat_idx, slot_idx] = int(row_targets[idx])
+            out[beat_idx, slot_idx] = bucket
     return out
 
 
@@ -107,6 +112,7 @@ def load_ddcl_chart(
     transient_cache_suffix: str = "",
     shared_transient_features: np.ndarray | None = None,
     lazy_transient_loader: Callable[[int], np.ndarray] | None = None,
+    load_aux_targets: bool = True,
 ) -> dataset_cache.DdclChart:
     """Load beat-grid features and ``M-slot48`` targets for one chart.
 
@@ -130,6 +136,9 @@ def load_ddcl_chart(
             per beat alongside primary audio features.
         beat_this_cache_suffix: Sibling filename suffix for Beat This!
             activation caches.
+        load_aux_targets: When False, skip allocating ``hold_start_slots``,
+            ``hold_end_slots``, ``active_hold_slots``, ``jump_slots``, and
+            ``hold_dur_slots`` (left ``None``).
 
     Returns:
         In-memory chart example (or lazy MERT chart when
@@ -157,6 +166,7 @@ def load_ddcl_chart(
         times,
         pack.metadata.offset_sec,
         chart_timing,
+        dtype=np.uint8,
     )
     n_beats = slot_matrix.shape[0]
     beat_times: np.ndarray | None = None
@@ -266,7 +276,7 @@ def load_ddcl_chart(
     jump_slots: np.ndarray | None = None
     hold_dur_slots: np.ndarray | None = None
     arrow_rows = getattr(chart_block, "arrow_rows", ())
-    if len(arrow_rows) == times.size and times.size > 0:
+    if load_aux_targets and len(arrow_rows) == times.size and times.size > 0:
         row_strs = [str(row) for row in arrow_rows]
         hs_mask = np.fromiter(
             ("2" in row or "4" in row for row in row_strs),
@@ -293,18 +303,21 @@ def load_ddcl_chart(
             pack.metadata.offset_sec,
             chart_timing,
             n_beats=n_beats,
+            dtype=np.uint8,
         )
         hold_end_slots = slots.event_times_to_slot_matrix(
             times[he_mask],
             pack.metadata.offset_sec,
             chart_timing,
             n_beats=n_beats,
+            dtype=np.uint8,
         )
         jump_slots = slots.event_times_to_slot_matrix(
             times[jump_mask],
             pack.metadata.offset_sec,
             chart_timing,
             n_beats=n_beats,
+            dtype=np.uint8,
         )
         active_hold_slots = _compute_active_hold_slots(
             row_strs=row_strs,
@@ -354,12 +367,16 @@ def load_ddcl_chart(
 def load_split_charts(
     dataset_config: config.DdclDatasetConfig,
     split: str,
+    *,
+    load_aux_targets: bool = True,
 ) -> list[dataset_cache.DdclChart]:
     """Load all charts for one split, sharing per-song audio features.
 
     Args:
         dataset_config: Dataset config.
         split: ``train`` or ``val``.
+        load_aux_targets: When False, skip allocating hold/jump/hold-duration
+            auxiliary target arrays (left ``None``).
 
     Returns:
         Loaded charts.
@@ -464,6 +481,7 @@ def load_split_charts(
                                 chart_times,
                                 pack.metadata.offset_sec,
                                 song_timing,
+                                dtype=np.uint8,
                             ).shape[0]
                             max_n_beats = max(max_n_beats, n_beats_i)
             song_beat_times = (
@@ -564,6 +582,7 @@ def load_split_charts(
                                         c_times,
                                         pack.metadata.offset_sec,
                                         c_timing,
+                                        dtype=np.uint8,
                                     ).shape[0],
                                 )
                     if max_group_beats > 0:
@@ -595,6 +614,42 @@ def load_split_charts(
                 has_split_timing = 0 <= entry.chart_index < len(pack.charts) and bool(
                     pack.charts[entry.chart_index].timing_segments
                 )
+                entry_lazy_loader = lazy_loader
+                if has_split_timing:
+                    entry_lazy_loader = None
+                    if lazy_cache is not None:
+                        c_block = pack.charts[entry.chart_index]
+                        c_timing = prep_models.resolve_timing_segments(
+                            pack.metadata, c_block
+                        )
+                        c_n_beats = slots.times_to_slot_matrix(
+                            np.asarray(c_block.times_sec, dtype=np.float64),
+                            pack.metadata.offset_sec,
+                            c_timing,
+                            dtype=np.uint8,
+                        ).shape[0]
+                        c_beat_times = slots.beat_times_sec(
+                            c_n_beats,
+                            pack.metadata.offset_sec,
+                            c_timing,
+                        )
+                        entry_lazy_loader = dataset_cache.resolve_facade_hook(
+                            "make_lazy_song_loader",
+                            dataset_cache.make_lazy_song_loader,
+                            "_make_lazy_song_loader",
+                        )(
+                            cache=lazy_cache,
+                            song_key=f"{src_idx}:{song_key}#c{entry.chart_index}",
+                            audio_key=audio_key,
+                            beat_times=c_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                            mert_cache_suffix=dataset_config.mert_cache_suffix,
+                            mert_cache_dtype=dataset_config.mert_cache_dtype,
+                            beat_cache_dir=beat_cache_dir,
+                            keep_in_ram=dataset_cache.should_materialize_lazy_ssl_in_ram(
+                                split
+                            ),
+                        )
                 charts.append(
                     load_ddcl_chart(
                         entry,
@@ -605,9 +660,7 @@ def load_split_charts(
                         shared_beat_audio=(
                             None if has_split_timing else shared_beat_audio
                         ),
-                        lazy_beat_audio_loader=(
-                            None if has_split_timing else lazy_loader
-                        ),
+                        lazy_beat_audio_loader=entry_lazy_loader,
                         shared_beat_activations=(
                             None if has_split_timing else shared_beat_activations
                         ),
@@ -624,6 +677,7 @@ def load_split_charts(
                             else shared_transient_features
                         ),
                         lazy_transient_loader=lazy_transient_loader,
+                        load_aux_targets=load_aux_targets,
                     )
                 )
             del spec

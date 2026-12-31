@@ -120,8 +120,11 @@ class ItgptDatasetsTest(unittest.TestCase):
             return_value=[chart],
             autospec=True,
         ) as mock_load:
-            loaded = datasets.load_split_charts(dataset_config, "train")
+            loaded = datasets.load_split_charts(
+                dataset_config, "train", load_aux_targets=False
+            )
         self.assertEqual(loaded, [chart])
+        self.assertIs(mock_load.call_args.kwargs["load_aux_targets"], False)
         ddcl_cfg = mock_load.call_args[0][0]
         self.assertEqual(ddcl_cfg.training_index_path, "missing.json")
         self.assertEqual(ddcl_cfg.memlen, 0)

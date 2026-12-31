@@ -201,7 +201,13 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            def _fake_load(ds_cfg: config.ItgptDatasetConfig, _split: str):
+            def _fake_load(
+                ds_cfg: config.ItgptDatasetConfig,
+                _split: str,
+                *,
+                load_aux_targets: bool = True,
+            ):
+                self.assertFalse(load_aux_targets)
                 if ds_cfg.n_frames_per_beat == 48:
                     return charts_dual48
                 if ds_cfg.mert_cache_suffix == ".muq.npy":
@@ -337,7 +343,13 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
 
             seen_ds_cfgs: list[config.ItgptDatasetConfig] = []
 
-            def _fake_load(ds_cfg: config.ItgptDatasetConfig, _split: str):
+            def _fake_load(
+                ds_cfg: config.ItgptDatasetConfig,
+                _split: str,
+                *,
+                load_aux_targets: bool = True,
+            ):
+                self.assertFalse(load_aux_targets)
                 seen_ds_cfgs.append(ds_cfg)
                 return charts
 
@@ -509,6 +521,27 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 teacher_cache.run_cache_teacher_probs(
                     checkpoints=["a.pt"],
                     output_path=tmp / "x.npz",
+                )
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    checkpoints=["a.pt"],
+                    output_path=tmp / "x.npz",
+                    batch_size=0,
+                )
+            cfg_empty = _write_cfg(tmp / "cfg_empty.json", tmp, n_frames_per_beat=24)
+            with (
+                mock.patch.object(
+                    datasets,
+                    "load_split_charts",
+                    return_value=[],
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                teacher_cache.run_cache_teacher_probs(
+                    config_path=cfg_empty,
+                    checkpoints=["a.pt"],
+                    output_path=tmp / "empty.npz",
                 )
             with self.assertRaises(ValueError):
                 teacher_cache.calibrate_active_slots_probs(
@@ -796,12 +829,25 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 raise AssertionError("_transient_loader must not run on strip")
 
             ch_lazy_tr = dataclasses.replace(
-                ch, transient_features=np.empty((0, 0, 0), dtype=np.float16)
+                ch,
+                transient_features=np.empty((0, 0, 0), dtype=np.float16),
+                hold_start_slots=np.ones((2, 48), dtype=np.uint8),
+                hold_end_slots=np.ones((2, 48), dtype=np.uint8),
+                active_hold_slots=np.ones((2, 48), dtype=np.uint8),
+                jump_slots=np.ones((2, 48), dtype=np.uint8),
+                hold_dur_slots=np.full((2, 48), -100, dtype=np.int8),
+                gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
             )
             ch_lazy_tr._transient_loader = _strip_tr_loader
             stripped = teacher_cache_io.strip_chart_audio_payload([ch, ch_lazy_tr])
             self.assertEqual(stripped[0].beat_audio.size, 0)
             self.assertIsNone(stripped[1].transient_features)
+            self.assertIsNone(stripped[1].hold_start_slots)
+            self.assertIsNone(stripped[1].hold_end_slots)
+            self.assertIsNone(stripped[1].active_hold_slots)
+            self.assertIsNone(stripped[1].jump_slots)
+            self.assertIsNone(stripped[1].hold_dur_slots)
+            self.assertEqual(stripped[1].gt_times_sec.size, 0)
             self.assertIsNone(object.__getattribute__(stripped[1], "_transient_loader"))
             self.assertEqual(tr_strip_calls, 0)
 
@@ -887,9 +933,12 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                     autospec=True,
                 ),
             ):
-                teacher_cache._score_checkpoints_on_charts(
+                teacher_cache._score_and_accumulate_checkpoints(
                     ["a.pt"],
+                    [1.0],
                     [ch],
+                    accum=None,
+                    blend_mode="probs",
                     dataset_cfg=config.ItgptDatasetConfig(training_index_path="x.json"),
                     target_device=torch.device("cuda", 0),
                     amp_dtype=None,
@@ -1019,3 +1068,74 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                     weights=[1.0],
                     blend_mode="probs",
                 )
+
+    def test_streaming_checkpoint_accumulation_frees_preds_and_bit_exact(self) -> None:
+        import weakref
+
+        class _WeakArray(np.ndarray):
+            pass
+
+        charts = [
+            _make_chart("pack/s0", "Easy", 5, 8, seed=1),
+            _make_chart("pack/s1", "Hard", 9, 10, seed=2),
+        ]
+        rng = np.random.default_rng(42)
+        raw_preds = [
+            [
+                rng.uniform(0.01, 0.99, size=(8, 48)).astype(np.float32),
+                rng.uniform(0.01, 0.99, size=(10, 48)).astype(np.float32),
+            ]
+            for _ in range(3)
+        ]
+        weights = [0.2, 0.3, 0.5]
+        refs: list[weakref.ReferenceType[_WeakArray]] = []
+        call_idx = 0
+
+        def _fake_predict(_model, _chs, **_kw):
+            nonlocal call_idx
+            # Every previous checkpoint's prediction buffers must already be freed.
+            for r in refs:
+                self.assertIsNone(r())
+            cur = [arr.copy().view(_WeakArray) for arr in raw_preds[call_idx]]
+            refs.extend(weakref.ref(a) for a in cur)
+            call_idx += 1
+            return cur, None, None
+
+        for blend_mode in ("probs", "logits"):
+            refs.clear()
+            call_idx = 0
+            with (
+                mock.patch.object(
+                    teacher_cache,
+                    "load_stage1_model",
+                    return_value=torch.nn.Linear(2, 2),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    teacher_cache.evaluation,
+                    "predict_charts_slots_and_holds",
+                    side_effect=_fake_predict,
+                    autospec=True,
+                ),
+            ):
+                accum = teacher_cache._score_and_accumulate_checkpoints(
+                    ["c1.pt", "c2.pt", "c3.pt"],
+                    weights,
+                    charts,
+                    accum=None,
+                    blend_mode=blend_mode,
+                    dataset_cfg=config.ItgptDatasetConfig(training_index_path="x.json"),
+                    target_device=torch.device("cpu"),
+                    amp_dtype=None,
+                    batch_size=2,
+                )
+            for r in refs:
+                self.assertIsNone(r())
+            got = teacher_cache.teacher_cache_blend.finalize_blended_probs(
+                accum, blend_mode=blend_mode
+            )
+            expected = teacher_cache.blend_per_chart_probs(
+                raw_preds, weights, blend_mode=blend_mode
+            )
+            for g, e in zip(got, expected, strict=True):
+                np.testing.assert_array_equal(g, e)

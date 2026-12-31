@@ -206,21 +206,28 @@ def _apply_constrained_ram_lazy_guard(dataset_cfg: config.ItgptDatasetConfig) ->
         )
 
 
-def _score_checkpoints_on_charts(
+def _score_and_accumulate_checkpoints(
     checkpoints: Sequence[str | pathlib.Path],
+    ckpt_weights: Sequence[float],
     charts: Sequence[ddcl_datasets.DdclChart],
     *,
+    accum: list[np.ndarray] | None,
+    blend_mode: str,
     dataset_cfg: config.ItgptDatasetConfig,
     target_device: torch.device,
     amp_dtype: torch.dtype | None,
     batch_size: int,
-) -> list[list[np.ndarray]]:
+    ref_charts: Sequence[ddcl_datasets.DdclChart] | None = None,
+    group_label: str = "",
+) -> list[np.ndarray]:
+    """Score checkpoints one at a time, streaming each directly into ``accum``."""
     teacher_cache_guard.validate_chart_song_keys(
         charts, context="stage1_teacher_cache.charts"
     )
-    per_model_probs: list[list[np.ndarray]] = []
     total_ckpts = len(checkpoints)
-    for idx, ckpt_path in enumerate(checkpoints, start=1):
+    for idx, (ckpt_path, eff_w) in enumerate(
+        zip(checkpoints, ckpt_weights, strict=True), start=1
+    ):
         t0 = time.monotonic()
         print(
             f"[teacher_cache] Scoring {idx}/{total_ckpts}: {ckpt_path} "
@@ -243,12 +250,27 @@ def _score_checkpoints_on_charts(
             f"{time.monotonic() - t0:.1f}s: {ckpt_path}",
             flush=True,
         )
-        per_model_probs.append(preds)
         del model
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
+        if ref_charts is not None:
+            aligned_preds = teacher_cache_io.align_charts_and_predictions(
+                ref_charts,
+                charts,
+                [preds],
+                group_label=group_label,
+            )[0]
+            del preds
+        else:
+            aligned_preds = preds
+            del preds
+        accum = teacher_cache_blend.accumulate_weighted_probs(
+            accum, aligned_preds, float(eff_w), blend_mode=blend_mode
+        )
+        del aligned_preds
         gc.collect()
-    return per_model_probs
+    assert accum is not None
+    return accum
 
 
 def _run_multi_group_mode(
@@ -284,9 +306,12 @@ def _run_multi_group_mode(
             group.checkpoint_weights,
             label=f"group[{g_idx}] checkpoints",
         )
+        eff_weights = [float(group_w) * float(ckpt_w) for ckpt_w in norm_ckpt_weights]
         experiment = config.ItgptExperimentConfig.from_json(group.config_path)
         _apply_constrained_ram_lazy_guard(experiment.dataset)
-        group_charts = datasets.load_split_charts(experiment.dataset, split)
+        group_charts = datasets.load_split_charts(
+            experiment.dataset, split, load_aux_targets=False
+        )
         group_charts = teacher_cache_guard.deduplicate_identical_stage1_charts(
             group_charts, label=f"group[{g_idx}]"
         )
@@ -297,43 +322,31 @@ def _run_multi_group_mode(
             )
         if ref_charts is None:
             teacher_cache_io.build_reference_chart_index(group_charts, label="group[0]")
-            ref_charts_check = group_charts
         else:
             teacher_cache_io.align_charts_and_predictions(
                 ref_charts, group_charts, (), group_label=f"group[{g_idx}]"
             )
-            ref_charts_check = ref_charts
 
-        group_preds = _score_checkpoints_on_charts(
+        accum = _score_and_accumulate_checkpoints(
             group.checkpoints,
+            eff_weights,
             group_charts,
+            accum=accum,
+            blend_mode=blend_mode,
             dataset_cfg=experiment.dataset,
             target_device=target_device,
             amp_dtype=amp_dtype,
             batch_size=batch_size,
+            ref_charts=ref_charts,
+            group_label=f"group[{g_idx}]",
         )
-        if g_idx == 0:
-            aligned_preds = group_preds
-            ref_charts = teacher_cache_io.strip_chart_audio_payload(ref_charts_check)
-        else:
-            aligned_preds = teacher_cache_io.align_charts_and_predictions(
-                ref_charts_check,
-                group_charts,
-                group_preds,
-                group_label=f"group[{g_idx}]",
-            )
-        del group_charts, group_preds
+        if ref_charts is None:
+            ref_charts = teacher_cache_io.strip_chart_audio_payload(group_charts)
+        del group_charts
         gc.collect()
 
-        for ckpt_path, ckpt_w, preds in zip(
-            group.checkpoints, norm_ckpt_weights, aligned_preds, strict=True
-        ):
-            eff_w = float(group_w) * float(ckpt_w)
-            accum = teacher_cache_blend.accumulate_weighted_probs(
-                accum, preds, eff_w, blend_mode=blend_mode
-            )
-            flat_checkpoints.append(str(ckpt_path))
-            flat_weights.append(eff_w)
+        flat_checkpoints.extend(str(p) for p in group.checkpoints)
+        flat_weights.extend(eff_weights)
 
         group_summaries.append(
             {
@@ -479,21 +492,29 @@ def run_cache_teacher_probs(
         _apply_constrained_ram_lazy_guard(experiment.dataset)
         target_device = runtime.resolve_device(device)
         amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
-        charts = datasets.load_split_charts(experiment.dataset, split)
+        charts = datasets.load_split_charts(
+            experiment.dataset, split, load_aux_targets=False
+        )
         charts = teacher_cache_guard.deduplicate_identical_stage1_charts(charts)
         if not charts:
             raise ValueError(f"No charts loaded for split={split!r} from {config_path}")
-        per_model_probs = _score_checkpoints_on_charts(
+        accum = _score_and_accumulate_checkpoints(
             checkpoints,
+            norm_weights,
             charts,
+            accum=None,
+            blend_mode=blend_mode,
             dataset_cfg=experiment.dataset,
             target_device=target_device,
             amp_dtype=amp_dtype,
             batch_size=int(batch_size),
         )
-        blended_probs = blend_per_chart_probs(
-            per_model_probs, norm_weights, blend_mode=blend_mode
+        charts = teacher_cache_io.strip_chart_audio_payload(charts)
+        blended_probs = teacher_cache_blend.finalize_blended_probs(
+            accum, blend_mode=blend_mode
         )
+        del accum
+        gc.collect()
         mode_meta = {
             "checkpoints": [str(p) for p in checkpoints],
             "weights": norm_weights,

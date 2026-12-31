@@ -114,10 +114,16 @@ class DatasetChartsModuleTest(unittest.TestCase):
         assert chart.hold_end_slots is not None
         assert chart.active_hold_slots is not None
         assert chart.jump_slots is not None
+        assert chart.hold_dur_slots is not None
+        self.assertEqual(chart.slots.dtype, np.uint8)
+        self.assertEqual(chart.hold_start_slots.dtype, np.uint8)
+        self.assertEqual(chart.hold_end_slots.dtype, np.uint8)
         self.assertEqual(chart.active_hold_slots.shape, (4, 48))
-        self.assertEqual(chart.active_hold_slots.dtype, np.float32)
+        self.assertEqual(chart.active_hold_slots.dtype, np.uint8)
         self.assertEqual(chart.jump_slots.shape, (4, 48))
-        self.assertEqual(chart.jump_slots.dtype, np.float32)
+        self.assertEqual(chart.jump_slots.dtype, np.uint8)
+        self.assertEqual(chart.hold_dur_slots.shape, (4, 48))
+        self.assertEqual(chart.hold_dur_slots.dtype, np.int8)
 
         # hold_start includes both "2" and "4"
         self.assertEqual(float(chart.hold_start_slots[0, 0]), 1.0)
@@ -126,18 +132,64 @@ class DatasetChartsModuleTest(unittest.TestCase):
         self.assertEqual(float(chart.hold_start_slots.sum()), 3.0)
 
         # active_hold is strictly inside (0, 48) and (72, 120); endpoints & unclosed tail excluded.
-        expected_active = np.zeros((4 * 48,), dtype=np.float32)
-        expected_active[1:48] = 1.0
-        expected_active[73:120] = 1.0
+        expected_active = np.zeros((4 * 48,), dtype=np.uint8)
+        expected_active[1:48] = 1
+        expected_active[73:120] = 1
         np.testing.assert_array_equal(
             chart.active_hold_slots, expected_active.reshape((4, 48))
         )
 
         # jump_slots marks pure jumps only (excludes "4100" which has a hold/roll start)
-        expected_jumps = np.zeros((4, 48), dtype=np.float32)
-        expected_jumps[0, 24] = 1.0
-        expected_jumps[3, 0] = 1.0
+        expected_jumps = np.zeros((4, 48), dtype=np.uint8)
+        expected_jumps[0, 24] = 1
+        expected_jumps[3, 0] = 1
         np.testing.assert_array_equal(chart.jump_slots, expected_jumps)
+
+        # load_aux_targets=False skips all 5 aux target arrays while keeping core fields bit-exact.
+        with tempfile.TemporaryDirectory() as tmpdir2:
+            root2 = pathlib.Path(tmpdir2)
+            sdir2 = root2 / "test_bundle" / "hold_jump_song"
+            sdir2.mkdir(parents=True)
+            (sdir2 / "hold_jump_song.ogg").write_bytes(b"fake")
+            spec2 = np.zeros((250, 80, 3), dtype=np.float32)
+            chart_no_aux = dataset_charts.load_ddcl_chart(
+                entry,
+                str(root2),
+                memlen=0,
+                cache_features=False,
+                spec=spec2,
+                pack=pack,
+                load_aux_targets=False,
+            )
+        self.assertIsNone(chart_no_aux.hold_start_slots)
+        self.assertIsNone(chart_no_aux.hold_end_slots)
+        self.assertIsNone(chart_no_aux.active_hold_slots)
+        self.assertIsNone(chart_no_aux.jump_slots)
+        self.assertIsNone(chart_no_aux.hold_dur_slots)
+        np.testing.assert_array_equal(chart_no_aux.slots, chart.slots)
+        self.assertEqual(chart_no_aux.slots.dtype, np.uint8)
+        np.testing.assert_array_equal(chart_no_aux.stream, chart.stream)
+        np.testing.assert_array_equal(chart_no_aux.beat_audio, chart.beat_audio)
+
+        # Out-of-range hold duration bucket fails loudly instead of silently wrapping int8.
+        with (
+            mock.patch.object(
+                dataset_charts.hold_duration,
+                "compute_hold_duration_targets_from_codes",
+                return_value=np.array(
+                    [128] + [-100] * (len(arrows) - 1), dtype=np.int64
+                ),
+                autospec=True,
+            ),
+            self.assertRaises(ValueError),
+        ):
+            dataset_charts._compute_hold_dur_slots(
+                arrow_codes=np.zeros(len(arrows), dtype=np.int64),
+                times_sec=np.asarray(times, dtype=np.float64),
+                offset_sec=0.0,
+                chart_timing=pack.metadata.bpm_segments,
+                n_beats=4,
+            )
 
     def test_load_ddcl_chart_overlapping_panel_holds(self) -> None:
         # Overlapping holds on panel 0 (0.0 -> 1.0) and panel 1 (0.5 -> 1.5).
@@ -608,9 +660,29 @@ class DatasetChartsModuleTest(unittest.TestCase):
                     return_value=split_pack,
                     autospec=True,
                 ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "validate_mert_features",
+                    return_value=(100, 4),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "load_mert_features",
+                    side_effect=AssertionError(
+                        "split-timing chart must stay lazy under lazy_mert_cache_size > 0"
+                    ),
+                    autospec=True,
+                ),
             ):
                 loaded_lazy_split = dataset_charts.load_split_charts(cfg_lazy, "train")
             self.assertEqual(len(loaded_lazy_split), 1)
+            self.assertIsNotNone(
+                object.__getattribute__(loaded_lazy_split[0], "_beat_audio_loader")
+            )
+            self.assertEqual(
+                object.__getattribute__(loaded_lazy_split[0], "beat_audio").size, 0
+            )
 
             # >100 songs with verbose_songs=False (logmel) skips intermediate prints.
             many_valid = [

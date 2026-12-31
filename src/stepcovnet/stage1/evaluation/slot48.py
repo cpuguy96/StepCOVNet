@@ -323,24 +323,24 @@ def score_hold_event_predictions(
         hs_tgts.append(
             chart.hold_start_slots[:n_beats]
             if chart.hold_start_slots is not None
-            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.uint8)
         )
         he_tgts.append(
             chart.hold_end_slots[:n_beats]
             if chart.hold_end_slots is not None
-            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.uint8)
         )
         active_slots = getattr(chart, "active_hold_slots", None)
         active_tgts.append(
             active_slots[:n_beats]
             if active_slots is not None
-            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.uint8)
         )
         jump_slots = getattr(chart, "jump_slots", None)
         jump_tgts.append(
             jump_slots[:n_beats]
             if jump_slots is not None
-            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.uint8)
         )
         slot_tgts.append(chart.slots[:n_beats])
         if hold_dur_preds is not None:
@@ -348,7 +348,7 @@ def score_hold_event_predictions(
             hdur_tgts.append(
                 hd[:n_beats]
                 if hd is not None
-                else np.full((n_beats, constants.N_SLOTS), -100, dtype=np.int64)
+                else np.full((n_beats, constants.N_SLOTS), -100, dtype=np.int8)
             )
     hs_arr = np.concatenate(hs_preds, axis=0)
     hs_tgt_arr = np.concatenate(hs_tgts, axis=0)

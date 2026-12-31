@@ -197,3 +197,81 @@ def test_slot48_hold_dur_jump_and_validation_branches(tmp_path: pathlib.Path) ->
         )
     with pytest.raises(ValueError, match="jump_probs"):
         slot48.save_val_probs_npz(tmp_path / "e.npz", [base], [hs_pred], jump_probs=[])
+
+
+def test_score_hold_event_predictions_compact_uint8_int8_parity() -> None:
+    import dataclasses
+
+    base = _chart_with_holds()
+    hd_slots = np.full((8, constants.N_SLOTS), -100, dtype=np.int64)
+    hd_slots[0, 0] = 2
+    jmp_slots = np.zeros((8, constants.N_SLOTS), dtype=np.float32)
+    jmp_slots[1, 0] = 1.0
+    act_slots = np.zeros((8, constants.N_SLOTS), dtype=np.float32)
+    act_slots[0, 1:48] = 1.0
+
+    chart_f32 = dataclasses.replace(
+        base,
+        active_hold_slots=act_slots,
+        jump_slots=jmp_slots,
+        hold_dur_slots=hd_slots,
+    )
+    chart_compact = dataclasses.replace(
+        chart_f32,
+        slots=chart_f32.slots.astype(np.uint8),
+        hold_start_slots=chart_f32.hold_start_slots.astype(np.uint8),  # type: ignore[union-attr]
+        hold_end_slots=chart_f32.hold_end_slots.astype(np.uint8),  # type: ignore[union-attr]
+        active_hold_slots=act_slots.astype(np.uint8),
+        jump_slots=jmp_slots.astype(np.uint8),
+        hold_dur_slots=hd_slots.astype(np.int8),
+    )
+
+    hs_pred = np.full((8, constants.N_SLOTS), 0.1, dtype=np.float32)
+    hs_pred[0, 0] = 0.9
+    he_pred = np.full((8, constants.N_SLOTS), 0.05, dtype=np.float32)
+    he_pred[2, 0] = 0.85
+    hd_logits = np.zeros((8, constants.N_SLOTS, 8), dtype=np.float32)
+    hd_logits[0, 0, 2] = 4.0
+    jmp_pred = np.zeros((8, constants.N_SLOTS), dtype=np.float32)
+    jmp_pred[1, 0] = 0.9
+
+    m_f32 = slot48.score_hold_event_predictions(
+        [hs_pred],
+        [he_pred],
+        [chart_f32],
+        hold_dur_preds=[hd_logits],
+        jump_preds=[jmp_pred],
+    )
+    m_compact = slot48.score_hold_event_predictions(
+        [hs_pred],
+        [he_pred],
+        [chart_compact],
+        hold_dur_preds=[hd_logits],
+        jump_preds=[jmp_pred],
+    )
+    import math
+
+    assert m_compact.keys() == m_f32.keys()
+    for key in m_f32:
+        if math.isnan(m_f32[key]):
+            assert math.isnan(m_compact[key]), key
+        else:
+            assert m_compact[key] == m_f32[key], key
+
+    # Mixed compact + None aux chart uses uint8/int8 fallbacks without dtype mismatch.
+    chart_none = dataclasses.replace(
+        chart_compact,
+        hold_start_slots=None,
+        hold_end_slots=None,
+        active_hold_slots=None,
+        jump_slots=None,
+        hold_dur_slots=None,
+    )
+    m_mixed = slot48.score_hold_event_predictions(
+        [hs_pred, hs_pred],
+        [he_pred, he_pred],
+        [chart_compact, chart_none],
+        hold_dur_preds=[hd_logits, hd_logits],
+        jump_preds=[jmp_pred, jmp_pred],
+    )
+    assert m_mixed["hold_dur_top1_acc"] == 1.0

@@ -213,3 +213,81 @@ def test_pack_charts_numpy_resolves_lazy_transient_once_per_chart() -> None:
     assert calls == [1, 1]
     np.testing.assert_array_equal(inp["transient"][0, :4], tr_a)
     np.testing.assert_array_equal(inp["transient"][1, :4], tr_b)
+
+
+def test_pack_charts_compact_uint8_int8_bit_exact_parity() -> None:
+    import dataclasses
+
+    import numpy as np
+
+    from stepcovnet.dataset_prep import models as prep_models
+    from stepcovnet.slot48 import datasets as ddcl_datasets
+
+    slots_f32 = np.zeros((4, 48), dtype=np.float32)
+    slots_f32[0, 0] = 1.0
+    slots_f32[2, 24] = 1.0
+    hs_f32 = np.zeros((4, 48), dtype=np.float32)
+    hs_f32[0, 0] = 1.0
+    he_f32 = np.zeros((4, 48), dtype=np.float32)
+    he_f32[2, 24] = 1.0
+    act_f32 = np.zeros((4, 48), dtype=np.float32)
+    act_f32[0, 1:] = 1.0
+    jmp_f32 = np.zeros((4, 48), dtype=np.float32)
+    jmp_f32[3, 12] = 1.0
+    hd_i64 = np.full((4, 48), -100, dtype=np.int64)
+    hd_i64[0, 0] = 3
+
+    chart_f32 = ddcl_datasets.DdclChart(
+        song_key="pack/parity",
+        difficulty="hard",
+        meter=10,
+        beat_audio=np.ones((4, 4, 4), dtype=np.float16),
+        stream=np.full((4, 2), 120.0, dtype=np.float32),
+        slots=slots_f32,
+        memlen=0,
+        offset_sec=0.0,
+        bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+        gt_times_sec=np.array([0.002, 1.25], dtype=np.float64),
+        hold_start_slots=hs_f32,
+        hold_end_slots=he_f32,
+        active_hold_slots=act_f32,
+        jump_slots=jmp_f32,
+        hold_dur_slots=hd_i64,
+    )
+    chart_compact = dataclasses.replace(
+        chart_f32,
+        slots=slots_f32.astype(np.uint8),
+        hold_start_slots=hs_f32.astype(np.uint8),
+        hold_end_slots=he_f32.astype(np.uint8),
+        active_hold_slots=act_f32.astype(np.uint8),
+        jump_slots=jmp_f32.astype(np.uint8),
+        hold_dur_slots=hd_i64.astype(np.int8),
+    )
+
+    inp_f, s_f, m_f, h_f = packing.pack_charts_numpy(
+        [chart_f32],
+        max_beats=64,
+        difficulty_source="density",
+        include_hold_context_targets=True,
+        include_subslot_offsets=True,
+        include_hold_dur_targets=True,
+    )
+    inp_c, s_c, m_c, h_c = packing.pack_charts_numpy(
+        [chart_compact],
+        max_beats=64,
+        difficulty_source="density",
+        include_hold_context_targets=True,
+        include_subslot_offsets=True,
+        include_hold_dur_targets=True,
+    )
+    np.testing.assert_array_equal(s_c, s_f)
+    np.testing.assert_array_equal(m_c, m_f)
+    np.testing.assert_array_equal(h_c, h_f)
+    assert h_c.dtype == np.float32
+    assert s_c.dtype == np.float32
+    assert inp_c["_hold_dur_targets"].dtype == np.int64
+    np.testing.assert_array_equal(
+        inp_c["_hold_dur_targets"], inp_f["_hold_dur_targets"]
+    )
+    np.testing.assert_array_equal(inp_c["difficulty"], inp_f["difficulty"])
+    np.testing.assert_array_equal(inp_c["_subslot_offsets"], inp_f["_subslot_offsets"])

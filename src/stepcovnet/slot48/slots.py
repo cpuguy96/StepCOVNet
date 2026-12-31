@@ -87,6 +87,7 @@ def times_to_slot_matrix(
     segments: TimingLadder,
     *,
     n_slots: int = constants.N_SLOTS,
+    dtype: np.typing.DTypeLike = np.float32,
 ) -> np.ndarray:
     """Build a ``(n_beats, n_slots)`` binary occupancy grid.
 
@@ -99,9 +100,10 @@ def times_to_slot_matrix(
         offset_sec: Simfile ``#OFFSET``.
         segments: BPM or canonical timing ladder.
         n_slots: Slots per beat.
+        dtype: Output NumPy dtype (default ``np.float32``).
 
     Returns:
-        Float32 matrix of 0/1 slot labels.
+        Binary 0/1 matrix of slot labels with requested ``dtype``.
 
     Raises:
         ValueError: If there are no onsets.
@@ -112,12 +114,12 @@ def times_to_slot_matrix(
     beats = times_to_beats_array(times, offset_sec, segments)
     last_beat = int(np.floor(float(np.max(beats)) + 1e-9))
     n_beats = last_beat + 1
-    slots = np.zeros((n_beats, n_slots), dtype=np.float32)
+    slots = np.zeros((n_beats, n_slots), dtype=dtype)
     for beat in beats:
         beat_idx = int(np.floor(beat + 1e-9))
         if beat_idx < 0:
             continue
-        slots[beat_idx, slot_index(beat, n_slots=n_slots)] = 1.0
+        slots[beat_idx, slot_index(beat, n_slots=n_slots)] = 1
     return slots
 
 
@@ -128,6 +130,7 @@ def event_times_to_slot_matrix(
     *,
     n_beats: int,
     n_slots: int = constants.N_SLOTS,
+    dtype: np.typing.DTypeLike = np.float32,
 ) -> np.ndarray:
     """Build a ``(n_beats, n_slots)`` binary grid for an optional event subset.
 
@@ -141,12 +144,13 @@ def event_times_to_slot_matrix(
         segments: BPM or canonical timing ladder.
         n_beats: Target integer beat count for the enclosing chart.
         n_slots: Slots per beat.
+        dtype: Output NumPy dtype (default ``np.float32``).
 
     Returns:
-        Float32 matrix of shape ``(max(0, n_beats), n_slots)``.
+        Binary 0/1 matrix of shape ``(max(0, n_beats), n_slots)``.
     """
     beats_count = max(0, int(n_beats))
-    grid = np.zeros((beats_count, n_slots), dtype=np.float32)
+    grid = np.zeros((beats_count, n_slots), dtype=dtype)
     times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     if beats_count == 0 or times.size == 0:
         return grid
@@ -155,7 +159,7 @@ def event_times_to_slot_matrix(
         beat_idx = int(np.floor(float(beat) + 1e-9))
         if beat_idx < 0 or beat_idx >= beats_count:
             continue
-        grid[beat_idx, slot_index(float(beat), n_slots=n_slots)] = 1.0
+        grid[beat_idx, slot_index(float(beat), n_slots=n_slots)] = 1
     return grid
 
 

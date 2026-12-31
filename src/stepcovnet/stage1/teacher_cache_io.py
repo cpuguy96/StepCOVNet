@@ -146,22 +146,29 @@ def align_charts_and_predictions(
 def strip_chart_audio_payload(
     charts: Sequence[ddcl_datasets.DdclChart],
 ) -> list[ddcl_datasets.DdclChart]:
-    """Return lightweight chart copies with heavy audio feature arrays cleared.
+    """Return lightweight chart copies with heavy audio and aux target arrays cleared.
 
     Args:
-        charts: Loaded charts whose ``beat_audio`` and sidecars are no longer
-            needed after inference.
+        charts: Loaded charts whose ``beat_audio``, sidecars, and auxiliary
+            hold/jump/hold-duration targets are no longer needed after inference.
 
     Returns:
         Shallow copies retaining metadata and ground-truth ``slots`` only.
     """
     empty_audio = np.empty((0,), dtype=np.float16)
+    empty_times = np.zeros(0, dtype=np.float64)
     return [
         dataclasses.replace(
             chart,
             beat_audio=empty_audio,
             transient_features=None,
             beat_activations=None,
+            hold_start_slots=None,
+            hold_end_slots=None,
+            active_hold_slots=None,
+            jump_slots=None,
+            hold_dur_slots=None,
+            gt_times_sec=empty_times,
             _beat_audio_loader=None,
             _transient_loader=None,
         )
@@ -563,7 +570,9 @@ def run_input_bundles_blend(
                 else int(experiment.dataset.lazy_mert_cache_size)
             ),
         )
-        loaded_charts = datasets.load_split_charts(meta_ds, split)
+        loaded_charts = datasets.load_split_charts(
+            meta_ds, split, load_aux_targets=False
+        )
         if chart_deduplicator is not None:
             loaded_charts = chart_deduplicator(loaded_charts)
         if not loaded_charts:

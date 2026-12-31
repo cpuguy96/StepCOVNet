@@ -438,6 +438,8 @@ def resolve_ssl_feature_layout(
 def load_split_charts(
     dataset_config: config.ItgptDatasetConfig,
     split: str,
+    *,
+    load_aux_targets: bool = True,
 ) -> list[ddcl_datasets.DdclChart]:
     """Load charts via the pure-NumPy DDCL beat-grid loader (log-mel or MERT/Dual-SSL).
 
@@ -448,6 +450,8 @@ def load_split_charts(
     Args:
         dataset_config: ITGPT dataset config.
         split: ``train`` or ``val``.
+        load_aux_targets: When False, skip allocating hold/jump/hold-duration
+            auxiliary target arrays (left ``None``).
 
     Returns:
         Loaded charts.
@@ -494,10 +498,14 @@ def load_split_charts(
         and not has_secondary
         and not has_struct_bar
     ):
-        return ddcl_datasets.load_split_charts(ddcl_dataset, split)
+        return ddcl_datasets.load_split_charts(
+            ddcl_dataset, split, load_aux_targets=load_aux_targets
+        )
 
     ddcl_base = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
-    charts = ddcl_datasets.load_split_charts(ddcl_base, split)
+    charts = ddcl_datasets.load_split_charts(
+        ddcl_base, split, load_aux_targets=load_aux_targets
+    )
     sources = ddcl_datasets.list_split_sources(ddcl_dataset, split)
 
     use_lazy_dual = bool(
