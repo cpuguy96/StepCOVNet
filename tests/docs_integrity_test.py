@@ -680,7 +680,7 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
     fast_bon = int(fast["stage2"]["decoding"]["selection_best_of_n"])
     assert fast_bon == 1
 
-    # Verify live shared KD-student lineage for Fast Stage 1 & 2B + unshared solo Stage 2A
+    # Verify live ensemble-distilled KD-student lineage for Fast Stage 1 & 2B + unshared solo Stage 2A
     sha64_re = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
     fast_s1 = fast["stage1"]["models"][0]
     fast_s2 = fast["stage2"]["models"][0]
@@ -690,7 +690,7 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
         m["path"] == fast_s1["path"] and m["sha256"] == fast_s1["sha256"]
         for m in champ["stage1"]["models"]
     )
-    assert any(
+    fast_s2_shared_with_champ = any(
         m["path"] == fast_s2["path"] and m["sha256"] == fast_s2["sha256"]
         for m in champ["stage2"]["models"]
     )
@@ -783,12 +783,16 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
         f"Best-of-{champ_bon}",
         f"{champ_total} choreography models",
         f"{fast_total} choreography models",
-        "shared ensemble-distilled Stage 1 & 2B",
+        "ensemble-distilled Stage 1 & 2B",
         "solo Stage 2A",
         "Single take",
     ):
         assert token.lower() in readme.lower(), (
             f"README.md out of sync with live architecture/presets: missing {token!r}"
+        )
+    if not fast_s2_shared_with_champ:
+        assert "shared ensemble-distilled stage 1 & 2b" not in readme.lower(), (
+            "README.md falsely claims Stage 2B is shared with Champion"
         )
     assert _find_distillation_overclaim(readme) is None
 
@@ -805,7 +809,7 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
         f"{fast_total} choreography models",
         "configs/generation/champion.json",
         "configs/generation/fast.json",
-        "shared ensemble-distilled Stage 1",
+        "ensemble-distilled Stage 1 & 2B",
     ):
         assert token.lower() in pipe_doc.lower(), (
             f"docs/research/PIPELINE_ARCHITECTURE.md missing {token!r}"
@@ -823,12 +827,16 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
         f"{champ_total} choreography models",
         f"Best-of-{champ_bon}",
         f"{fast_total} choreography models",
-        "shared ensemble-distilled Stage 1 & 2B",
+        "ensemble-distilled Stage 1 & 2B",
         "solo Stage 2A",
         "Single take",
     ):
         assert token.lower() in cfg_readme.lower(), (
             f"configs/README.md missing {token!r}"
+        )
+    if not fast_s2_shared_with_champ:
+        assert "shared ensemble-distilled stage 1 & 2b" not in cfg_readme.lower(), (
+            "configs/README.md falsely claims Stage 2B is shared with Champion"
         )
     assert _find_distillation_overclaim(cfg_readme) is None
 

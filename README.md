@@ -137,7 +137,7 @@ python scripts/build_portable_bundle.py --platform linux-x64 --download-uv
 | Preset | Models | Mode | Stack |
 | :--- | :--- | :--- | :--- |
 | **`champion`** ([config](configs/generation/champion.json)) | 18 choreography models | `Best-of-8` | Stage 1 & 2B ensembles · Stage 2A planner · GRU MetaStacker |
-| **`fast`** ([config](configs/generation/fast.json)) | 3 choreography models | `Single take` | Shared ensemble-distilled Stage 1 & 2B · Solo Stage 2A |
+| **`fast`** ([config](configs/generation/fast.json)) | 3 choreography models | `Single take` | Ensemble-distilled Stage 1 & 2B (shared Stage 1 `kdv10`, 5-corpus `mv2` KD `ITGPT`) · Solo Stage 2A |
 
 ## Training & Evaluation
 

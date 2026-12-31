@@ -49,7 +49,7 @@ Tier 2 — Per-Difficulty Choreography & Pack Export (runs per difficulty: Begin
 | Preset | Manifest | Choreography models | Decode / Verifier | Stage composition & lineage |
 | ------ | -------- | ------------------- | ----------------- | --------------------------- |
 | **`champion`** | [`configs/generation/champion.json`](../../configs/generation/champion.json) | **18 choreography models** | **`Best-of-8`** | `8` Stage 1 (`UNet-DeltaNet`, `Axial2D`, `Conformer`) + `1` Stage 2A (`Bi-Conformer` MuQ + stems48 + s1grid) + `8` Stage 2B (`ITGPT`, `DeltaNet`, `GLA`, `DDCL`) + `1` Causal GRU `MetaStacker` |
-| **`fast`** | [`configs/generation/fast.json`](../../configs/generation/fast.json) | **3 choreography models** | **`Single take`** (`N=1`) | Reuses Champion's **shared ensemble-distilled Stage 1 (`kdv10`) & Stage 2B (`kd`) students** (`sha256`-identical) + **solo Stage 2A planner** (`MuQ`-only `Bi-Conformer`, unshared) with no `MetaStacker` |
+| **`fast`** | [`configs/generation/fast.json`](../../configs/generation/fast.json) | **3 choreography models** | **`Single take`** (`N=1`) | Pairs **ensemble-distilled Stage 1 & 2B** (Champion's shared `kdv10` Stage 1 + 5-corpus `mv2` KD `k4_itgpt` `cross4` Stage 2B) + **solo Stage 2A planner** (`MuQ`-only `Bi-Conformer`, unshared) with no `MetaStacker` |
 
 ---
 

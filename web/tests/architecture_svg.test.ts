@@ -576,13 +576,10 @@ describe("Architecture diagram SVG craft & hygiene (resources/architecture.svg)"
       ),
       "fast.json Stage 1 model must match a Champion Stage 1 checkpoint by path & sha256",
     ).toBe(true);
-    expect(
-      champion.stage2.models.some(
-        (m: { path: string; sha256: string }) =>
-          m.path === fastS2.path && m.sha256 === fastS2.sha256,
-      ),
-      "fast.json Stage 2B model must match a Champion Stage 2B checkpoint by path & sha256",
-    ).toBe(true);
+    const fastS2SharedWithChamp = champion.stage2.models.some(
+      (m: { path: string; sha256: string }) =>
+        m.path === fastS2.path && m.sha256 === fastS2.sha256,
+    );
 
     const fastS1TrainCfg = JSON.parse(
       fs.readFileSync(
@@ -678,7 +675,12 @@ describe("Architecture diagram SVG craft & hygiene (resources/architecture.svg)"
     expect(bridgeText).toContain("Stage 1 &amp; 2B");
     expect(fastText).toContain(`${fastTotal} choreography models`);
     expect(fastText).toContain("Single take");
-    expect(fastText).toContain("Shared ensemble-distilled Stage 1 &amp; 2B");
+    expect(fastText).toMatch(/Ensemble-distilled Stage 1 &amp; 2B/i);
+    if (!fastS2SharedWithChamp) {
+      expect(fastText).not.toMatch(
+        /Shared ensemble-distilled Stage 1 &amp; 2B/i,
+      );
+    }
     expect(fastText).toContain("Solo Stage 2A");
 
     // Anti-overclaim guards across the entire SVG + <desc>: never claim all 3 models, Stage 2A, or Best-of-8 are distilled
@@ -770,9 +772,17 @@ describe("Architecture diagram SVG craft & hygiene (resources/architecture.svg)"
     expect(readme).toContain(`Best-of-${champBon}`);
     expect(readme).toContain(`${champTotal} choreography models`);
     expect(readme).toContain(`${fastTotal} choreography models`);
-    expect(readme).toMatch(/shared ensemble-distilled Stage 1 & 2B/i);
+    expect(readme).toMatch(/ensemble-distilled Stage 1 & 2B/i);
     expect(readme).toMatch(/solo Stage 2A/i);
     expect(readme).toMatch(/Single take/i);
+    const fastS2 = fast.stage2.models[0];
+    const fastS2Shared = champion.stage2.models.some(
+      (m: { path: string; sha256: string }) =>
+        m.path === fastS2.path && m.sha256 === fastS2.sha256,
+    );
+    if (!fastS2Shared) {
+      expect(readme).not.toMatch(/shared ensemble-distilled Stage 1 & 2B/i);
+    }
     expect(findDistillationOverclaim(readme)).toBeNull();
   });
 });

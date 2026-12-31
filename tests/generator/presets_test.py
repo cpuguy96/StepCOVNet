@@ -76,12 +76,12 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(champ.version, "2026.12.27-s2-drumsim4m")
         self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
-        self.assertEqual(fast.version, "2026.12.27-fast-drumsim")
+        self.assertEqual(fast.version, "2026.12.30-fast-itgpt-kdmv2")
         self.assertEqual(fast.stage2.decoding.get("selection_best_of_n", 1), 1)
         self.assertEqual(fast.stage1.threshold, 0.5)
         self.assertEqual(
             fast.stage2.models[0].path,
-            "models/release/stage2/k4_deltanet_muq_512d12l_hdur_drum_local_sim_clean_kd_multigenre_l4/best_ema.pt",
+            "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_kd_mv2_tpu/best_ema.pt",
         )
         self.assertEqual(
             champ.stage2.kind_planner_sha256,

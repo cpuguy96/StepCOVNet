@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "fast",
-  "version": "2026.12.27-fast-drumsim",
-  "description": "EXP-20261227-02 fast-preset parity upgrade preserving 1m+1m N=1 speed budget (1.11 s/song across 5 suites): shipped padexp HoldAct Stage-1 (thr=0.50, intro=16/0.70) + s1_gap4_nms_prob_cap=0.85, upgraded Stage-2 to drum_local_sim KD DeltaNet (shared with champion Slot 1), shipped stage2a_bi_conformer_muq_s42 (zero 8m->1m s1grid mismatch) + jb=0.25 + cp0_hihold2_s2ajmp + drum_repeat_guard=True (0.6) + crossover_penalty=0.0. Selected strictly on 2-seed [42,137] General ID via tools/research/candidate_gate.py --strict (+5.88b ID mean: allpad +7.59b, id_mg +4.17b across 14 candidates). Single-shot canonical 5-suite seed=42 N=1 gate vs 2026.12.24-jump-unlock: 5-suite E2E 0.90569 (+1.10b; allpad +5.71b, id_mg +1.26b, ood_sweet3 +6.91b, ood_cute -5.20b, blind_mg_ood -3.18b; 3-OOD -0.49b parity), JF1 +66.3b mean (+366.9b/+267.4b/+80.2b), Style +9.3b (4/5 suites), Play +4.7b, pitch_repeat_jack_lift +205.3b (5/5), same_pitch_jack +288.5b (5/5), V=0/SM=0/M=1.000.",
+  "version": "2026.12.30-fast-itgpt-kdmv2",
+  "description": "EXP-20261230-01 5-corpus multigenre_v2 fast-preset upgrade preserving 1m+1m N=1 speed budget (1.55 s/song across 5 suites, 1.41 s/song gen; allpad 1.06 s/s, id_mg 1.03 s/s, blind_mg_ood 0.96 s/s): shipped padexp HoldAct Stage-1 (thr=0.50, intro=16/0.70, s1_gap4_nms_prob_cap=0.85), upgraded Stage-2 to 5-corpus mv2 ensemble-distilled k4_itgpt cross4 drum_local_sim TPU student (228v K4-TTA NLL 0.75248, -122.5b vs shipped 4-corpus DeltaNet 0.76473), shipped stage2a_bi_conformer_muq_s42 + jb=0.25 + cp0_hihold2_s2ajmp + drum_repeat_guard=True (0.6) + crossover_penalty=0.0. Selected strictly on 2-seed [42,137] General ID via tools/research/candidate_gate.py --strict (+1.54b ID mean: allpad +1.37b, id_mg +1.71b; KA +15.1b, Style +9.0b; beating 4 other mv2 solo arms including DeltaNet_KD_MV2 -4.07b and GLA_MV2 -2.38b). Single-shot canonical 5-suite seed=42 N=1 gate vs 2026.12.27-fast-drumsim: 5-suite E2E 0.90578 (+2.79b; allpad +0.87b, id_mg +3.82b, ood_cute +9.99b, ood_sweet3 +2.07b, blind_mg_ood -2.79b), 3-OOD 0.90237 (+3.09b), KA +25.6b (4/5), K4 +8.0b (4/5), Style +8.8b, fixes fast_head ood_cute fast_jack FAIL (7.24% -> 6.12% PASS; 5/5 guardrails PASS), V=0/SM=0/M=1.000, sil_fp=0, 0 vram_low_events.",
   "stage1": {
     "models": [
       {
@@ -32,9 +32,9 @@
   "stage2": {
     "models": [
       {
-        "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_drum_local_sim_clean_kd_multigenre_l4/best_ema.pt",
+        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_kd_mv2_tpu/best_ema.pt",
         "weight": 1.0,
-        "sha256": "fbc14689659d80f1ae388cdf6b57deeb75eddaefe7d689fd1c528570453c43b7"
+        "sha256": "ec779b8ab2b8e0bec7d7970ad266ba7c44b1d15986c3733bc6d4327a7ac4b27b"
       }
     ],
     "blend_mode": "probs",
