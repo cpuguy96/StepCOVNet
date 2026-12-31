@@ -20,11 +20,15 @@ import torch
 from torch import nn
 from torch.nn import functional as fn
 
+from stepcovnet.core import hold_duration
 from stepcovnet.stage2 import config as s2_cfg
 from stepcovnet.stage2 import kind_planner as kp
+from stepcovnet.stage2 import trainers_compile
 from stepcovnet.stage2.datasets import loader as s2_loader
 from stepcovnet.stage2.kind_planner import aug as kpa
+from stepcovnet.stage2.kind_planner import backbones
 from stepcovnet.stage2.kind_planner import features as kpf
+from stepcovnet.stage2.kind_planner import training_extras as kpe
 from stepcovnet.stage2.models import factory as s2_factory
 
 DEFAULT_BASE_CONFIG = "configs/stage2/k4_deltanet_muq_512d12l_hdur_phase3_aleatoric_kd_jumpdrop_multigenre_l4.json"
@@ -151,6 +155,9 @@ class _BatchLossNorms:
     chart_count: float
     kind_weight_sum: float
     valid_weight_sum: float
+    ha_weight_sum: float = 0.0
+    hold_dur_valid_count: float = 1.0
+    kd_valid_count: float = 1.0
 
 
 def _resolve_grad_accum(
@@ -191,50 +198,98 @@ def _resolve_grad_accum(
     return accum, micro_bs
 
 
+def _has_hold_boundary_weights(
+    hold_start_weight: float,
+    hold_end_weight: float,
+    hold_active_weight: float,
+) -> bool:
+    return (
+        float(hold_start_weight) != 1.0
+        or float(hold_end_weight) != 1.0
+        or float(hold_active_weight) != 1.0
+    )
+
+
 def _prepare_batch_loss_norms(
     batch: dict[str, torch.Tensor],
     *,
     stream_entry_jump_weight: float,
     downbeat_jump_weight: float,
+    hold_start_weight: float = 1.0,
+    hold_end_weight: float = 1.0,
+    hold_active_weight: float = 1.0,
 ) -> tuple[_BatchLossNorms, torch.Tensor | None]:
-    """Return effective-batch loss denominators and optional jump token weights."""
+    """Return effective-batch loss denominators and optional token weights."""
     valid = batch["valid_mask"]
     kind_valid = batch["kind"] >= 0
     valid_count = max(float(valid.sum().item()), 1.0)
     kind_valid_count = max(float(kind_valid.sum().item()), 1.0)
     chart_count = max(float(valid.shape[0]), 1.0)
+    hold_dur_valid_count = (
+        max(float((batch["hold_dur"] >= 0).sum().item()), 1.0)
+        if "hold_dur" in batch
+        else 1.0
+    )
+    kd_valid_count = (
+        max(float((batch["kd_valid"] & valid).sum().item()), 1.0)
+        if "kd_valid" in batch
+        else 1.0
+    )
+
+    jump_w: torch.Tensor | None = None
     if float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0:
-        tok_w = kpa.compute_jump_context_weights(
+        jump_w = kpa.compute_jump_context_weights(
             batch["rhythm"],
             batch["is_jump"],
             stream_entry_jump_weight=stream_entry_jump_weight,
             downbeat_jump_weight=downbeat_jump_weight,
         )
-        kind_w_sum = max(
-            float((tok_w * kind_valid.to(dtype=torch.float32)).sum().item()), 1.0
+    hold_w: torch.Tensor | None = None
+    if _has_hold_boundary_weights(
+        hold_start_weight, hold_end_weight, hold_active_weight
+    ):
+        hold_w = kpa.compute_hold_boundary_weights(
+            batch["kind"],
+            batch["hold_active"],
+            hold_start_weight=hold_start_weight,
+            hold_end_weight=hold_end_weight,
+            hold_active_weight=hold_active_weight,
         )
-        valid_w_sum = max(
-            float((tok_w * valid.to(dtype=torch.float32)).sum().item()), 1.0
-        )
-        return (
-            _BatchLossNorms(
-                valid_count=valid_count,
-                kind_valid_count=kind_valid_count,
-                chart_count=chart_count,
-                kind_weight_sum=kind_w_sum,
-                valid_weight_sum=valid_w_sum,
-            ),
-            tok_w,
-        )
+
+    if jump_w is not None and hold_w is not None:
+        tok_w: torch.Tensor | None = jump_w * hold_w
+    elif jump_w is not None:
+        tok_w = jump_w
+    else:
+        tok_w = hold_w
+
+    kind_w_sum = (
+        max(float((tok_w * kind_valid.to(dtype=torch.float32)).sum().item()), 1.0)
+        if tok_w is not None
+        else kind_valid_count
+    )
+    valid_w_sum = (
+        max(float((jump_w * valid.to(dtype=torch.float32)).sum().item()), 1.0)
+        if jump_w is not None
+        else valid_count
+    )
+    ha_w_sum = (
+        max(float((hold_w * valid.to(dtype=torch.float32)).sum().item()), 1.0)
+        if hold_w is not None
+        else valid_count
+    )
     return (
         _BatchLossNorms(
             valid_count=valid_count,
             kind_valid_count=kind_valid_count,
             chart_count=chart_count,
-            kind_weight_sum=kind_valid_count,
-            valid_weight_sum=valid_count,
+            kind_weight_sum=kind_w_sum,
+            valid_weight_sum=valid_w_sum,
+            ha_weight_sum=ha_w_sum,
+            hold_dur_valid_count=hold_dur_valid_count,
+            kd_valid_count=kd_valid_count,
         ),
-        None,
+        tok_w,
     )
 
 
@@ -269,6 +324,8 @@ def _collate_charts(
     s1_grid_drop_prob: float = 0.0,
     s1_grid_insert_prob: float = 0.0,
     s1_dt_jitter_sec: float = 0.0,
+    include_hold_dur: bool = False,
+    kd_targets: kpe.TeacherKDTargets | None = None,
 ) -> dict[str, torch.Tensor]:
     lengths = [min(pool.charts[i].length, max_len) for i in indices]
     bsz = len(indices)
@@ -309,6 +366,15 @@ def _collate_charts(
     hact = np.zeros((bsz, t_pad), dtype=np.float32)
     is_jmp = np.zeros((bsz, t_pad), dtype=np.float32)
     valid = np.zeros((bsz, t_pad), dtype=np.bool_)
+    hold_dur = np.full((bsz, t_pad), -100, dtype=np.int64) if include_hold_dur else None
+    kd_vals = (
+        np.zeros((bsz, t_pad, int(kd_targets.values.shape[1])), dtype=np.float32)
+        if kd_targets is not None
+        else None
+    )
+    kd_val_mask = (
+        np.zeros((bsz, t_pad), dtype=np.bool_) if kd_targets is not None else None
+    )
 
     for row_i, idx in enumerate(indices):
         meta = pool.charts[idx]
@@ -339,6 +405,12 @@ def _collate_charts(
         k_row = pool.kind[s:e]
         h_row = pool.hold_active[s:e]
         j_row = pool.is_jump[s:e]
+        kd_r: np.ndarray | None = (
+            kd_targets.values[s:e] if kd_targets is not None else None
+        )
+        kdv_r: np.ndarray | None = (
+            kd_targets.valid_mask[s:e] if kd_targets is not None else None
+        )
         if do_aug and rng is not None:
             # Pack auxiliary slot48 tensors so drop/insert masks stay 100% aligned.
             extra_parts: list[np.ndarray] = []
@@ -353,21 +425,40 @@ def _collate_charts(
                 if len(extra_parts) > 1
                 else (extra_parts[0] if extra_parts else None)
             )
-            r_row, m_row, k_row, h_row, j_row, packed_aux = (
-                kpa.apply_s1_grid_augmentation(
-                    r_row,
-                    m_row,
-                    k_row,
-                    h_row,
-                    j_row,
-                    stems=packed_aux,
-                    max_len=t_pad,
-                    rng=rng,
-                    drop_prob=s1_grid_drop_prob,
-                    insert_prob=s1_grid_insert_prob,
-                    dt_jitter_sec=s1_dt_jitter_sec,
+            if kd_r is not None and kdv_r is not None:
+                r_row, m_row, k_row, h_row, j_row, packed_aux, kd_r, kdv_r = (
+                    kpa.apply_s1_grid_aug_with_kd(
+                        r_row,
+                        m_row,
+                        k_row,
+                        h_row,
+                        j_row,
+                        stems=packed_aux,
+                        kd_values=kd_r,
+                        kd_valid=kdv_r,
+                        max_len=t_pad,
+                        rng=rng,
+                        drop_prob=s1_grid_drop_prob,
+                        insert_prob=s1_grid_insert_prob,
+                        dt_jitter_sec=s1_dt_jitter_sec,
+                    )
                 )
-            )
+            else:
+                r_row, m_row, k_row, h_row, j_row, packed_aux = (
+                    kpa.apply_s1_grid_augmentation(
+                        r_row,
+                        m_row,
+                        k_row,
+                        h_row,
+                        j_row,
+                        stems=packed_aux,
+                        max_len=t_pad,
+                        rng=rng,
+                        drop_prob=s1_grid_drop_prob,
+                        insert_prob=s1_grid_insert_prob,
+                        dt_jitter_sec=s1_dt_jitter_sec,
+                    )
+                )
             if packed_aux is not None:
                 cursor_c = 0
                 if s_row is not None:
@@ -394,6 +485,18 @@ def _collate_charts(
         hact[row_i, :ln] = h_row
         is_jmp[row_i, :ln] = j_row
         valid[row_i, :ln] = True
+        if hold_dur is not None:
+            hold_dur[row_i, :ln] = kpe.compute_hold_dur_targets_from_kind_and_rhythm(
+                k_row, r_row, hold_active=h_row
+            )
+        if (
+            kd_vals is not None
+            and kd_val_mask is not None
+            and kd_r is not None
+            and kdv_r is not None
+        ):
+            kd_vals[row_i, :ln] = kd_r
+            kd_val_mask[row_i, :ln] = kdv_r
 
     out = {
         "rhythm": torch.from_numpy(rhythm),
@@ -409,6 +512,11 @@ def _collate_charts(
         out["accomp_hpss"] = torch.from_numpy(accomp_hpss)
     if spectral is not None:
         out["spectral"] = torch.from_numpy(spectral)
+    if hold_dur is not None:
+        out["hold_dur"] = torch.from_numpy(hold_dur)
+    if kd_vals is not None and kd_val_mask is not None:
+        out["kd_targets"] = torch.from_numpy(kd_vals)
+        out["kd_valid"] = torch.from_numpy(kd_val_mask)
     return out
 
 
@@ -689,6 +797,7 @@ def _build_length_sorted_batches(
     *,
     max_shard_bytes: int = 0,
     pool_bytes: int = 0,
+    sample_weights: np.ndarray | None = None,
 ) -> list[list[int]]:
     """Build length-sorted training batches, sharding IID by song when mmap-bound.
 
@@ -699,15 +808,21 @@ def _build_length_sorted_batches(
         max_shard_bytes: Optional per-shard page-cache budget in bytes (``0``
             disables sharding and sorts globally).
         pool_bytes: Estimated total active byte footprint of ``pool``.
+        sample_weights: Optional per-chart sampling weights for balanced corpora.
 
     Returns:
         Shuffled list of chart-index batches.
     """
     n = len(pool)
+    active_indices = (
+        kpe.sample_weighted_chart_indices(sample_weights, rng).tolist()
+        if sample_weights is not None
+        else list(range(n))
+    )
     if max_shard_bytes > 0 and pool_bytes > max_shard_bytes and n > batch_size:
         by_song: dict[str, list[int]] = {}
-        for idx, meta in enumerate(pool.charts):
-            by_song.setdefault(meta.audio_path, []).append(idx)
+        for idx in active_indices:
+            by_song.setdefault(pool.charts[idx].audio_path, []).append(idx)
         song_keys = list(by_song.keys())
         n_shards = max(1, math.ceil(pool_bytes / max_shard_bytes))
         if n_shards > 1 and len(song_keys) >= n_shards:
@@ -736,10 +851,13 @@ def _build_length_sorted_batches(
             return batches
 
     keys = np.array(
-        [pool.charts[i].length + float(rng.uniform(-64.0, 64.0)) for i in range(n)],
+        [
+            pool.charts[i].length + float(rng.uniform(-64.0, 64.0))
+            for i in active_indices
+        ],
         dtype=np.float64,
     )
-    order = np.argsort(keys).tolist()
+    order = [active_indices[j] for j in np.argsort(keys).tolist()]
     batches = [order[i : i + batch_size] for i in range(0, n, batch_size)]
     rng.shuffle(batches)
     return batches
@@ -780,14 +898,31 @@ def _compute_batch_loss(
     chart_rate_weight: float = 0.0,
     stream_entry_jump_weight: float = 0.0,
     downbeat_jump_weight: float = 0.0,
+    hold_start_weight: float = 1.0,
+    hold_end_weight: float = 1.0,
+    hold_active_weight: float = 1.0,
+    kd_loss_weight: float = 0.0,
+    kd_temperature: float = 1.0,
+    kd_teacher_is_logits: bool = False,
+    hold_dur_loss_weight: float = 0.0,
+    use_style_film: bool = False,
     loss_norms: _BatchLossNorms | None = None,
     tok_w_override: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    has_jump_w = (
+        float(stream_entry_jump_weight) > 0.0 or float(downbeat_jump_weight) > 0.0
+    )
+    has_hold_w = _has_hold_boundary_weights(
+        hold_start_weight, hold_end_weight, hold_active_weight
+    )
     if loss_norms is None:
         norms, tok_w_cpu = _prepare_batch_loss_norms(
             batch,
             stream_entry_jump_weight=stream_entry_jump_weight,
             downbeat_jump_weight=downbeat_jump_weight,
+            hold_start_weight=hold_start_weight,
+            hold_end_weight=hold_end_weight,
+            hold_active_weight=hold_active_weight,
         )
     else:
         norms = loss_norms
@@ -819,7 +954,53 @@ def _compute_batch_loss(
         if tok_w_cpu is not None
         else None
     )
+    jump_w: torch.Tensor | None = None
+    if has_jump_w:
+        jump_w = (
+            tok_w
+            if not has_hold_w
+            else kpa.compute_jump_context_weights(
+                rhythm,
+                is_jmp,
+                stream_entry_jump_weight=stream_entry_jump_weight,
+                downbeat_jump_weight=downbeat_jump_weight,
+            )
+        )
+    hold_w: torch.Tensor | None = None
+    if has_hold_w:
+        hold_w = (
+            tok_w
+            if not has_jump_w
+            else kpa.compute_hold_boundary_weights(
+                kind,
+                hact,
+                hold_start_weight=hold_start_weight,
+                hold_end_weight=hold_end_weight,
+                hold_active_weight=hold_active_weight,
+            )
+        )
+    ha_denom = norms.ha_weight_sum if norms.ha_weight_sum > 0.0 else norms.valid_count
     kind_valid = kind >= 0
+    hold_dur_t = (
+        batch["hold_dur"].to(device, non_blocking=True)
+        if (hold_dur_loss_weight > 0.0 and "hold_dur" in batch)
+        else None
+    )
+    kd_tgt_t = (
+        batch["kd_targets"].to(device, non_blocking=True)
+        if (kd_loss_weight > 0.0 and "kd_targets" in batch)
+        else None
+    )
+    kd_mask_t = (
+        batch["kd_valid"].to(device, non_blocking=True) & valid
+        if (kd_loss_weight > 0.0 and "kd_valid" in batch)
+        else None
+    )
+    style_cond = (
+        backbones.compute_batch_style_cond(kind, is_jmp, valid)
+        if use_style_film
+        else None
+    )
 
     with torch.amp.autocast(
         device_type=device.type, dtype=amp_dtype, enabled=device.type == "cuda"
@@ -834,26 +1015,20 @@ def _compute_batch_loss(
             sp2 = (
                 torch.cat([spectral, spectral], dim=0) if spectral is not None else None
             )
-            if use_accomp_hpss48 or use_spectral48_44k:
-                extra_fwd_kw: dict[str, Any] = {}
-                if use_accomp_hpss48:
-                    extra_fwd_kw["accomp_hpss"] = hp2
-                if use_spectral48_44k:
-                    extra_fwd_kw["spectral"] = sp2
-                out2 = train_step_model(
-                    torch.cat([rhythm, rhythm], dim=0),
-                    torch.cat([muq, muq], dim=0),
-                    valid_mask=torch.cat([valid, valid], dim=0),
-                    stems=s2,
-                    **extra_fwd_kw,
-                )
-            else:
-                out2 = train_step_model(
-                    torch.cat([rhythm, rhythm], dim=0),
-                    torch.cat([muq, muq], dim=0),
-                    valid_mask=torch.cat([valid, valid], dim=0),
-                    stems=s2,
-                )
+            extra_fwd_kw: dict[str, Any] = {}
+            if use_accomp_hpss48:
+                extra_fwd_kw["accomp_hpss"] = hp2
+            if use_spectral48_44k:
+                extra_fwd_kw["spectral"] = sp2
+            if style_cond is not None:
+                extra_fwd_kw["style_cond"] = torch.cat([style_cond, style_cond], dim=0)
+            out2 = train_step_model(
+                torch.cat([rhythm, rhythm], dim=0),
+                torch.cat([muq, muq], dim=0),
+                valid_mask=torch.cat([valid, valid], dim=0),
+                stems=s2,
+                **extra_fwd_kw,
+            )
             k1, k2 = out2["kind_logits"].chunk(2, dim=0)
             h1, h2 = out2["hold_active_logits"].chunk(2, dim=0)
             j1, j2 = out2["is_jump_logits"].chunk(2, dim=0)
@@ -878,16 +1053,6 @@ def _compute_batch_loss(
                         ce2, tok_w, kind_valid, norms.kind_weight_sum
                     )
                 )
-                j_l1 = fn.binary_cross_entropy_with_logits(j1, is_jmp, reduction="none")
-                j_l2 = fn.binary_cross_entropy_with_logits(j2, is_jmp, reduction="none")
-                jmp_loss = 0.5 * (
-                    _weighted_masked_sum_norm(
-                        j_l1, tok_w, valid, norms.valid_weight_sum
-                    )
-                    + _weighted_masked_sum_norm(
-                        j_l2, tok_w, valid, norms.valid_weight_sum
-                    )
-                )
             else:
                 ce = (
                     0.5
@@ -907,6 +1072,18 @@ def _compute_batch_loss(
                     )
                     / norms.kind_valid_count
                 )
+            if jump_w is not None:
+                j_l1 = fn.binary_cross_entropy_with_logits(j1, is_jmp, reduction="none")
+                j_l2 = fn.binary_cross_entropy_with_logits(j2, is_jmp, reduction="none")
+                jmp_loss = 0.5 * (
+                    _weighted_masked_sum_norm(
+                        j_l1, jump_w, valid, norms.valid_weight_sum
+                    )
+                    + _weighted_masked_sum_norm(
+                        j_l2, jump_w, valid, norms.valid_weight_sum
+                    )
+                )
+            else:
                 jmp_loss = (
                     0.5
                     * (
@@ -919,6 +1096,26 @@ def _compute_batch_loss(
                     )
                     / norms.valid_count
                 )
+            if hold_w is not None:
+                h_l1 = fn.binary_cross_entropy_with_logits(h1, hact, reduction="none")
+                h_l2 = fn.binary_cross_entropy_with_logits(h2, hact, reduction="none")
+                ha_loss = 0.5 * (
+                    _weighted_masked_sum_norm(h_l1, hold_w, valid, ha_denom)
+                    + _weighted_masked_sum_norm(h_l2, hold_w, valid, ha_denom)
+                )
+            else:
+                ha_loss = (
+                    0.5
+                    * (
+                        fn.binary_cross_entropy_with_logits(
+                            h1[valid], hact[valid], reduction="sum"
+                        )
+                        + fn.binary_cross_entropy_with_logits(
+                            h2[valid], hact[valid], reduction="sum"
+                        )
+                    )
+                    / norms.valid_count
+                )
             lp1, lp2 = (
                 fn.log_softmax(k1.float(), dim=-1),
                 fn.log_softmax(k2.float(), dim=-1),
@@ -926,18 +1123,6 @@ def _compute_batch_loss(
             kl = 0.5 * (
                 fn.kl_div(lp1, lp2.exp(), reduction="none").sum(dim=-1)
                 + fn.kl_div(lp2, lp1.exp(), reduction="none").sum(dim=-1)
-            )
-            ha_loss = (
-                0.5
-                * (
-                    fn.binary_cross_entropy_with_logits(
-                        h1[valid], hact[valid], reduction="sum"
-                    )
-                    + fn.binary_cross_entropy_with_logits(
-                        h2[valid], hact[valid], reduction="sum"
-                    )
-                )
-                / norms.valid_count
             )
             loss = (
                 ce
@@ -956,22 +1141,63 @@ def _compute_batch_loss(
                     )
                 )
                 loss = loss + chart_rate_weight * cr_loss
-        else:
-            if use_accomp_hpss48 or use_spectral48_44k:
-                extra_fwd_kw = {}
-                if use_accomp_hpss48:
-                    extra_fwd_kw["accomp_hpss"] = accomp_hpss
-                if use_spectral48_44k:
-                    extra_fwd_kw["spectral"] = spectral
-                out = train_step_model(
-                    rhythm,
-                    muq,
-                    valid_mask=valid,
-                    stems=stems,
-                    **extra_fwd_kw,
+            if hold_dur_t is not None and "hold_dur_logits" in out2:
+                hd1, hd2 = out2["hold_dur_logits"].chunk(2, dim=0)
+                n_b = int(hd1.shape[-1])
+                hd_loss = (
+                    0.5
+                    * (
+                        fn.cross_entropy(
+                            hd1.reshape(-1, n_b),
+                            hold_dur_t.reshape(-1),
+                            ignore_index=-100,
+                            reduction="sum",
+                        )
+                        + fn.cross_entropy(
+                            hd2.reshape(-1, n_b),
+                            hold_dur_t.reshape(-1),
+                            ignore_index=-100,
+                            reduction="sum",
+                        )
+                    )
+                    / norms.hold_dur_valid_count
                 )
-            else:
-                out = train_step_model(rhythm, muq, valid_mask=valid, stems=stems)
+                loss = loss + hold_dur_loss_weight * hd_loss
+            if kd_tgt_t is not None and kd_mask_t is not None:
+                kd_loss = 0.5 * (
+                    kpe.compute_kd_kl_loss(
+                        k1,
+                        kd_tgt_t,
+                        kd_mask_t,
+                        temperature=kd_temperature,
+                        teacher_is_logits=kd_teacher_is_logits,
+                        denom=norms.kd_valid_count,
+                    )
+                    + kpe.compute_kd_kl_loss(
+                        k2,
+                        kd_tgt_t,
+                        kd_mask_t,
+                        temperature=kd_temperature,
+                        teacher_is_logits=kd_teacher_is_logits,
+                        denom=norms.kd_valid_count,
+                    )
+                )
+                loss = loss + kd_loss_weight * kd_loss
+        else:
+            extra_fwd_kw = {}
+            if use_accomp_hpss48:
+                extra_fwd_kw["accomp_hpss"] = accomp_hpss
+            if use_spectral48_44k:
+                extra_fwd_kw["spectral"] = spectral
+            if style_cond is not None:
+                extra_fwd_kw["style_cond"] = style_cond
+            out = train_step_model(
+                rhythm,
+                muq,
+                valid_mask=valid,
+                stems=stems,
+                **extra_fwd_kw,
+            )
             if tok_w is not None:
                 ce_tok = fn.cross_entropy(
                     out["kind_logits"].reshape(-1, 4),
@@ -981,12 +1207,6 @@ def _compute_batch_loss(
                 ).reshape_as(kind)
                 ce = _weighted_masked_sum_norm(
                     ce_tok, tok_w, kind_valid, norms.kind_weight_sum
-                )
-                j_tok = fn.binary_cross_entropy_with_logits(
-                    out["is_jump_logits"], is_jmp, reduction="none"
-                )
-                jmp_loss = _weighted_masked_sum_norm(
-                    j_tok, tok_w, valid, norms.valid_weight_sum
                 )
             else:
                 ce = (
@@ -998,18 +1218,32 @@ def _compute_batch_loss(
                     )
                     / norms.kind_valid_count
                 )
+            if jump_w is not None:
+                j_tok = fn.binary_cross_entropy_with_logits(
+                    out["is_jump_logits"], is_jmp, reduction="none"
+                )
+                jmp_loss = _weighted_masked_sum_norm(
+                    j_tok, jump_w, valid, norms.valid_weight_sum
+                )
+            else:
                 jmp_loss = (
                     fn.binary_cross_entropy_with_logits(
                         out["is_jump_logits"][valid], is_jmp[valid], reduction="sum"
                     )
                     / norms.valid_count
                 )
-            ha_loss = (
-                fn.binary_cross_entropy_with_logits(
-                    out["hold_active_logits"][valid], hact[valid], reduction="sum"
+            if hold_w is not None:
+                h_tok = fn.binary_cross_entropy_with_logits(
+                    out["hold_active_logits"], hact, reduction="none"
                 )
-                / norms.valid_count
-            )
+                ha_loss = _weighted_masked_sum_norm(h_tok, hold_w, valid, ha_denom)
+            else:
+                ha_loss = (
+                    fn.binary_cross_entropy_with_logits(
+                        out["hold_active_logits"][valid], hact[valid], reduction="sum"
+                    )
+                    / norms.valid_count
+                )
             loss = ce + hact_weight * ha_loss + jump_weight * jmp_loss
             if chart_rate_weight > 0.0 and "chart_rate_logits" in out:
                 loss = loss + chart_rate_weight * _compute_chart_rate_loss(
@@ -1018,6 +1252,28 @@ def _compute_batch_loss(
                     kind,
                     valid,
                     chart_count=norms.chart_count,
+                )
+            if hold_dur_t is not None and "hold_dur_logits" in out:
+                hd_logits = out["hold_dur_logits"]
+                n_b = int(hd_logits.shape[-1])
+                hd_loss = (
+                    fn.cross_entropy(
+                        hd_logits.reshape(-1, n_b),
+                        hold_dur_t.reshape(-1),
+                        ignore_index=-100,
+                        reduction="sum",
+                    )
+                    / norms.hold_dur_valid_count
+                )
+                loss = loss + hold_dur_loss_weight * hd_loss
+            if kd_tgt_t is not None and kd_mask_t is not None:
+                loss = loss + kd_loss_weight * kpe.compute_kd_kl_loss(
+                    out["kind_logits"],
+                    kd_tgt_t,
+                    kd_mask_t,
+                    temperature=kd_temperature,
+                    teacher_is_logits=kd_teacher_is_logits,
+                    denom=norms.kd_valid_count,
                 )
     return loss, ce
 
@@ -1136,6 +1392,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--s1_dt_jitter_sec", type=float, default=0.0)
     parser.add_argument("--stream_entry_jump_weight", type=float, default=0.0)
     parser.add_argument("--downbeat_jump_weight", type=float, default=0.0)
+    parser.add_argument(
+        "--arch",
+        default="conformer",
+        choices=backbones.SUPPORTED_ARCHS,
+        help="Sequence backbone family ('conformer' or 'bi_deltanet').",
+    )
+    parser.add_argument(
+        "--source_max_weight_frac",
+        default="",
+        help="Optional JSON mapping of corpus name to max sampling weight fraction.",
+    )
+    parser.add_argument("--kd_teacher_probs_path", default="")
+    parser.add_argument("--kd_loss_weight", type=float, default=0.0)
+    parser.add_argument("--kd_temperature", type=float, default=1.0)
+    parser.add_argument("--hold_start_weight", type=float, default=1.0)
+    parser.add_argument("--hold_end_weight", type=float, default=1.0)
+    parser.add_argument("--hold_active_weight", type=float, default=1.0)
+    parser.add_argument("--use_style_film", action="store_true")
+    parser.add_argument("--style_cond_dropout_prob", type=float, default=0.0)
+    parser.add_argument("--use_hold_dur_head", action="store_true")
+    parser.add_argument("--hold_dur_loss_weight", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--compile", action="store_true")
@@ -1174,6 +1451,29 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         stream_entry_jump_weight=float(args.stream_entry_jump_weight),
         downbeat_jump_weight=float(args.downbeat_jump_weight),
     )
+    kpa.validate_hold_loss_weights(
+        hold_start_weight=float(args.hold_start_weight),
+        hold_end_weight=float(args.hold_end_weight),
+        hold_active_weight=float(args.hold_active_weight),
+    )
+    arch = backbones.validate_arch(str(args.arch))
+    style_drop_p = backbones.validate_style_cond_dropout_prob(
+        float(args.style_cond_dropout_prob)
+    )
+    if arch == "bi_deltanet" and bool(args.causal):
+        raise ValueError("arch='bi_deltanet' requires causal=False")
+    source_caps = kpe.parse_source_max_weight_frac_arg(args.source_max_weight_frac)
+    kpe.validate_kd_params(
+        kd_teacher_probs_path=str(args.kd_teacher_probs_path),
+        kd_loss_weight=float(args.kd_loss_weight),
+        kd_temperature=float(args.kd_temperature),
+    )
+    hold_dur_w = float(args.hold_dur_loss_weight)
+    if not math.isfinite(hold_dur_w) or hold_dur_w < 0.0:
+        raise ValueError(
+            "hold_dur_loss_weight must be finite and >= 0.0, "
+            f"got {args.hold_dur_loss_weight!r}"
+        )
     chart_rate_w = float(args.chart_rate_weight)
     if not math.isfinite(chart_rate_w) or chart_rate_w < 0.0:
         raise ValueError(
@@ -1240,6 +1540,10 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
     drop_meter = bool(args.drop_raw_meter)
     use_pack_inv = bool(args.use_pack_invariant_rhythm)
     use_chart_rate = bool(args.use_chart_rate_head)
+    use_style_film = bool(args.use_style_film or style_drop_p > 0.0)
+    use_hold_dur = bool(args.use_hold_dur_head or hold_dur_w > 0.0)
+    kd_loss_w = float(args.kd_loss_weight)
+    kd_temp = float(args.kd_temperature)
 
     pool_extra_kw: dict[str, Any] = {}
     if use_hpss or use_spec or drop_meter or use_pack_inv:
@@ -1254,6 +1558,18 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         cache_root=args.pool_dir,
         split_tag="train_mg_clean",
         **pool_extra_kw,
+    )
+    kd_targets: kpe.TeacherKDTargets | None = None
+    if kd_loss_w > 0.0:
+        kd_targets = kpe.load_kd_teacher_targets(
+            args.kd_teacher_probs_path,
+            expected_steps=int(train_pool.kind.shape[0]),
+            pool_charts=train_pool.charts,
+        )
+    sample_weights: np.ndarray | None = (
+        kpe.compute_source_max_weight_caps(train_pool.charts, source_caps)
+        if source_caps
+        else None
     )
     train_pool_bytes = _estimate_pool_bytes(
         train_pool,
@@ -1301,6 +1617,11 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         use_pack_invariant_rhythm=use_pack_inv,
         rhythm_dim=kpf.rhythm_feature_dim(use_pack_inv),
         causal=bool(args.causal),
+        arch=arch,
+        use_style_film=use_style_film,
+        style_cond_dropout_prob=style_drop_p,
+        use_hold_dur_head=use_hold_dur,
+        hold_dur_num_buckets=hold_duration.HOLD_DUR_NUM_BUCKETS,
     )
     model = kp.BidirectionalNoteKindPlanner(model_cfg).to(device)
     ema_model = copy.deepcopy(model).eval()
@@ -1310,11 +1631,16 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
         if device.type == "cuda"
         else "cpu"
     )
-    arch_tag = "causal_conformer" if args.causal else "bi_conformer"
+    arch_tag = (
+        "causal_conformer"
+        if (arch == "conformer" and args.causal)
+        else ("bi_conformer" if arch == "conformer" else arch)
+    )
     print(
         f"[stage2a] model={arch_tag} stems48={args.use_stems48} hpss48={use_hpss} "
         f"spec48={use_spec} nometer={drop_meter} packinv={use_pack_inv} "
-        f"ratehead={use_chart_rate} params={n_params:,} "
+        f"ratehead={use_chart_rate} style_film={use_style_film} "
+        f"hdur={use_hold_dur} kd_w={kd_loss_w:g} params={n_params:,} "
         f"d={args.d_model} L={args.n_layers} device={device} amp={amp_dtype}",
         flush=True,
     )
@@ -1324,11 +1650,13 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             _CONSTRAINED_RAM_COMPILE_THREADS,
             max(1, int(os.cpu_count() or 1)),
         )
-    train_step_model: Any = (
-        torch.compile(model, dynamic=True)
-        if (args.compile and device.type == "cuda")
-        else model
-    )
+    if args.compile and device.type == "cuda":
+        trainers_compile.prewarm_deltanet_fla_for_compile(
+            model, device, amp_dtype=amp_dtype
+        )
+        train_step_model: Any = torch.compile(model, dynamic=True)
+    else:
+        train_step_model = model
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -1392,6 +1720,8 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             s1_grid_drop_prob=float(args.s1_grid_drop_prob),
             s1_grid_insert_prob=float(args.s1_grid_insert_prob),
             s1_dt_jitter_sec=float(args.s1_dt_jitter_sec),
+            include_hold_dur=bool(hold_dur_w > 0.0),
+            kd_targets=kd_targets,
         )
         if device.type == "cuda" and pool_preloaded:
             out_b = {k: v.pin_memory() for k, v in out_b.items()}
@@ -1405,6 +1735,7 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
             rng,
             max_shard_bytes=shard_budget_bytes,
             pool_bytes=train_pool_bytes,
+            sample_weights=sample_weights,
         )
         model.train()
         data_s = 0.0
@@ -1453,6 +1784,9 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                     batch,
                     stream_entry_jump_weight=float(args.stream_entry_jump_weight),
                     downbeat_jump_weight=float(args.downbeat_jump_weight),
+                    hold_start_weight=float(args.hold_start_weight),
+                    hold_end_weight=float(args.hold_end_weight),
+                    hold_active_weight=float(args.hold_active_weight),
                 )
                 bsz_now = int(batch["valid_mask"].shape[0])
                 seq_len_now = int(batch["valid_mask"].shape[1])
@@ -1484,6 +1818,18 @@ def main(argv: cabc.Sequence[str] | None = None) -> int:
                         chart_rate_weight=float(args.chart_rate_weight),
                         stream_entry_jump_weight=float(args.stream_entry_jump_weight),
                         downbeat_jump_weight=float(args.downbeat_jump_weight),
+                        hold_start_weight=float(args.hold_start_weight),
+                        hold_end_weight=float(args.hold_end_weight),
+                        hold_active_weight=float(args.hold_active_weight),
+                        kd_loss_weight=kd_loss_w,
+                        kd_temperature=kd_temp,
+                        kd_teacher_is_logits=(
+                            bool(kd_targets.is_logits)
+                            if kd_targets is not None
+                            else False
+                        ),
+                        hold_dur_loss_weight=hold_dur_w,
+                        use_style_film=use_style_film,
                         loss_norms=loss_norms,
                         tok_w_override=micro_tok_w,
                     )

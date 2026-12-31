@@ -15,8 +15,9 @@ import torch
 from torch import nn
 from torch.nn import functional as fn
 
-from stepcovnet.core import preset_validators
+from stepcovnet.core import hold_duration, preset_validators
 from stepcovnet.stage2 import constants as s2_const
+from stepcovnet.stage2.kind_planner import backbones
 from stepcovnet.stage2.kind_planner import features as feat
 
 resolve_kind_planner_spec = preset_validators.resolve_kind_planner_spec
@@ -70,6 +71,11 @@ class KindPlannerConfig:
     stems_dim: int = feat.STEMS_POOLED_DIM
     accomp_hpss_dim: int = feat.ACCOMP_HPSS_POOLED_DIM
     spectral_dim: int = feat.SPECTRAL48_44K_POOLED_DIM
+    arch: str = "conformer"
+    use_style_film: bool = False
+    style_cond_dropout_prob: float = 0.0
+    use_hold_dur_head: bool = False
+    hold_dur_num_buckets: int = hold_duration.HOLD_DUR_NUM_BUCKETS
 
 
 def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
@@ -288,20 +294,39 @@ class BidirectionalNoteKindPlanner(nn.Module):
 
         self.in_norm = nn.LayerNorm(d)
         self.in_drop = nn.Dropout(cfg.dropout)
-        self.rope = _RotaryEmbedding(d // cfg.n_heads)
-        self.blocks = nn.ModuleList(
-            [
-                _BiConformerBlock(
-                    d_model=d,
-                    n_heads=cfg.n_heads,
-                    ffn_dim=d * cfg.ffn_mult,
-                    conv_kernel=cfg.conv_kernel,
-                    dropout=cfg.dropout,
-                    dilation=1 if (i % 2 == 0) else 2,
-                    causal=bool(cfg.causal),
-                )
-                for i in range(cfg.n_layers)
-            ]
+        self._arch = backbones.validate_arch(cfg.arch)
+        backbones.validate_style_cond_dropout_prob(cfg.style_cond_dropout_prob)
+        if self._arch == "bi_deltanet" and cfg.causal:
+            raise ValueError("arch='bi_deltanet' requires causal=False")
+        if self._arch == "conformer":
+            self.rope: _RotaryEmbedding | None = _RotaryEmbedding(d // cfg.n_heads)
+            self.blocks: nn.ModuleList | None = nn.ModuleList(
+                [
+                    _BiConformerBlock(
+                        d_model=d,
+                        n_heads=cfg.n_heads,
+                        ffn_dim=d * cfg.ffn_mult,
+                        conv_kernel=cfg.conv_kernel,
+                        dropout=cfg.dropout,
+                        dilation=1 if (i % 2 == 0) else 2,
+                        causal=bool(cfg.causal),
+                    )
+                    for i in range(cfg.n_layers)
+                ]
+            )
+            self.bideltanet_stack: backbones.BiDeltaNetStack | None = None
+        else:
+            self.rope = None
+            self.blocks = None
+            self.bideltanet_stack = backbones.BiDeltaNetStack(
+                d_model=d,
+                n_heads=cfg.n_heads,
+                n_layers=cfg.n_layers,
+                ffn_dim=d * cfg.ffn_mult,
+                dropout=cfg.dropout,
+            )
+        self.style_film: backbones.StyleFiLM | None = (
+            backbones.StyleFiLM(d) if cfg.use_style_film else None
         )
         self.final_norm = nn.LayerNorm(d)
         self.kind_head = nn.Linear(d, N_ACTIVE_NOTE_KINDS)
@@ -309,6 +334,11 @@ class BidirectionalNoteKindPlanner(nn.Module):
         self.is_jump_head = nn.Linear(d, 1)
         self.chart_rate_head: nn.Module | None = (
             nn.Linear(d, 2) if cfg.use_chart_rate_head else None
+        )
+        self.hold_dur_head: nn.Module | None = (
+            nn.Linear(d, int(cfg.hold_dur_num_buckets))
+            if cfg.use_hold_dur_head
+            else None
         )
 
     def forward(
@@ -320,6 +350,7 @@ class BidirectionalNoteKindPlanner(nn.Module):
         stems: torch.Tensor | None = None,
         accomp_hpss: torch.Tensor | None = None,
         spectral: torch.Tensor | None = None,
+        style_cond: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Forward pass over padded full-song sequences ``(B, T, ...)``.
 
@@ -332,11 +363,13 @@ class BidirectionalNoteKindPlanner(nn.Module):
                 ``use_accomp_hpss48=True``.
             spectral: Optional ``(B, T, spectral_dim)`` tensor when
                 ``use_spectral48_44k=True``.
+            style_cond: Optional ``(B, 2)`` target ``[hs_rate, jmp_rate]`` tensor
+                used only when ``use_style_film=True`` (``None`` = unconditioned).
 
         Returns:
             Dict with ``kind_logits (B, T, 4)``, ``hold_active_logits (B, T)``,
-            ``is_jump_logits (B, T)``, and (when ``use_chart_rate_head=True``)
-            ``chart_rate_logits (B, 2)`` = ``[jump_rate_logit, hold_rate_logit]``.
+            ``is_jump_logits (B, T)``, optional ``chart_rate_logits (B, 2)``, and
+            optional ``hold_dur_logits (B, T, hold_dur_num_buckets)``.
         """
         x = self.rhythm_proj(rhythm) + self.muq_proj(muq)
         if self.stems_proj is not None:
@@ -358,28 +391,42 @@ class BidirectionalNoteKindPlanner(nn.Module):
 
         mask_f = valid_mask.to(x.dtype)
         x = self.in_drop(self.in_norm(x)) * mask_f.unsqueeze(-1)
+        if self.style_film is not None:
+            x = self.style_film(
+                x,
+                valid_mask,
+                style_cond,
+                dropout_prob=float(self.cfg.style_cond_dropout_prob),
+            )
 
-        seq_len = int(x.shape[1])
-        cos, sin = self.rope(seq_len, x.device, x.dtype)
-        # Always pass key padding mask directly (no host sync / dynamo graph break).
-        # Use an additive floating bias (0 / -inf) instead of bool so Turing SM 7.5
-        # (RTX 2080 / T4) stays on CUTLASS mem_efficient_sdp instead of MATH fallback.
-        # Unmask column 0 on all-masked rows so softmax/grad stay finite (no NaNs).
-        mask_bool = valid_mask[:, None, None, :].to(dtype=torch.bool)
-        if self.cfg.causal:
-            causal_tri = torch.ones(
-                (seq_len, seq_len), device=x.device, dtype=torch.bool
-            ).tril()
-            mask_bool = mask_bool & causal_tri[None, None, :, :]
-        no_valid = ~mask_bool.any(dim=-1, keepdim=True)
-        first_col = (torch.arange(seq_len, device=x.device) == 0).view(1, 1, 1, seq_len)
-        mask_bool = mask_bool | (no_valid & first_col)
-        zeros = torch.zeros((), dtype=x.dtype, device=x.device)
-        neg_inf = torch.full((), float("-inf"), dtype=x.dtype, device=x.device)
-        attn_mask = torch.where(mask_bool, zeros, neg_inf)
+        if self._arch == "conformer":
+            assert self.rope is not None and self.blocks is not None
+            seq_len = int(x.shape[1])
+            cos, sin = self.rope(seq_len, x.device, x.dtype)
+            # Always pass key padding mask directly (no host sync / dynamo graph break).
+            # Use an additive floating bias (0 / -inf) instead of bool so Turing SM 7.5
+            # (RTX 2080 / T4) stays on CUTLASS mem_efficient_sdp instead of MATH fallback.
+            # Unmask column 0 on all-masked rows so softmax/grad stay finite (no NaNs).
+            mask_bool = valid_mask[:, None, None, :].to(dtype=torch.bool)
+            if self.cfg.causal:
+                causal_tri = torch.ones(
+                    (seq_len, seq_len), device=x.device, dtype=torch.bool
+                ).tril()
+                mask_bool = mask_bool & causal_tri[None, None, :, :]
+            no_valid = ~mask_bool.any(dim=-1, keepdim=True)
+            first_col = (torch.arange(seq_len, device=x.device) == 0).view(
+                1, 1, 1, seq_len
+            )
+            mask_bool = mask_bool | (no_valid & first_col)
+            zeros = torch.zeros((), dtype=x.dtype, device=x.device)
+            neg_inf = torch.full((), float("-inf"), dtype=x.dtype, device=x.device)
+            attn_mask = torch.where(mask_bool, zeros, neg_inf)
 
-        for block in self.blocks:
-            x = block(x, valid_mask=mask_f, attn_mask=attn_mask, cos=cos, sin=sin)
+            for block in self.blocks:
+                x = block(x, valid_mask=mask_f, attn_mask=attn_mask, cos=cos, sin=sin)
+        else:
+            assert self.bideltanet_stack is not None
+            x = self.bideltanet_stack(x, valid_mask=valid_mask)
 
         h = self.final_norm(x)
         out: dict[str, torch.Tensor] = {
@@ -391,6 +438,8 @@ class BidirectionalNoteKindPlanner(nn.Module):
             denom = mask_f.sum(dim=1, keepdim=True).clamp_min(1.0)
             h_pool = (h * mask_f.unsqueeze(-1)).sum(dim=1) / denom
             out["chart_rate_logits"] = self.chart_rate_head(h_pool)
+        if self.hold_dur_head is not None:
+            out["hold_dur_logits"] = self.hold_dur_head(h)
         return out
 
 

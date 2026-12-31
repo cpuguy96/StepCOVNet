@@ -122,7 +122,24 @@ def _write_dt_cols(
     rhythm[:, COL_LOG_DT_NEXT_S] = _encode_dt_sec(dt_next_s)
 
 
-def apply_s1_grid_augmentation(
+def validate_hold_loss_weights(
+    *,
+    hold_start_weight: float = 1.0,
+    hold_end_weight: float = 1.0,
+    hold_active_weight: float = 1.0,
+) -> None:
+    """Validate Stage-2A hold-transition boundary loss weights (finite, >= 0.0)."""
+    for name, val in (
+        ("hold_start_weight", hold_start_weight),
+        ("hold_end_weight", hold_end_weight),
+        ("hold_active_weight", hold_active_weight),
+    ):
+        fval = float(val)
+        if not math.isfinite(fval) or fval < 0.0:
+            raise ValueError(f"{name} must be finite and >= 0.0, got {val!r}")
+
+
+def _apply_s1_grid_aug_core(
     rhythm: np.ndarray,
     muq: np.ndarray,
     kind: np.ndarray,
@@ -135,18 +152,22 @@ def apply_s1_grid_augmentation(
     drop_prob: float = 0.0,
     insert_prob: float = 0.0,
     dt_jitter_sec: float = 0.0,
+    kd_values: np.ndarray | None = None,
+    kd_valid: np.ndarray | None = None,
 ) -> tuple[
-    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
 ]:
-    """Apply Stage-1-jittered onset grid augmentation (#12) to one chart sequence.
-
-    Drops only pure non-hold, non-jump tap steps (``kind == 0``, ``hact == 0``,
-    ``is_jmp == 0``), optionally inserts synthetic FP tap steps within ``max_len``,
-    and jitters ``dt`` features while keeping beat/sec columns consistent.
-    """
+    """Core grid augmentation helper keeping optional soft-KD targets aligned."""
     n = int(rhythm.shape[0])
     if n == 0 or (drop_prob <= 0.0 and insert_prob <= 0.0 and dt_jitter_sec <= 0.0):
-        return rhythm, muq, kind, hact, is_jmp, stems
+        return rhythm, muq, kind, hact, is_jmp, stems, kd_values, kd_valid
 
     cur_r = np.array(rhythm, dtype=np.float32, copy=True)
     cur_m = muq
@@ -154,6 +175,8 @@ def apply_s1_grid_augmentation(
     cur_h = np.asarray(hact, dtype=np.float32)
     cur_j = np.asarray(is_jmp, dtype=np.float32)
     cur_s = stems
+    cur_kd = kd_values
+    cur_kdv = kd_valid
 
     if drop_prob > 0.0 and n > 1:
         eligible = (cur_k == 0) & (cur_h <= 0.0) & (cur_j <= 0.0)
@@ -173,6 +196,10 @@ def apply_s1_grid_augmentation(
             cur_j = cur_j[keep_idx]
             if cur_s is not None:
                 cur_s = cur_s[keep_idx]
+            if cur_kd is not None:
+                cur_kd = cur_kd[keep_idx]
+            if cur_kdv is not None:
+                cur_kdv = cur_kdv[keep_idx]
             new_n = int(keep_idx.shape[0])
             new_pb = np.empty(new_n, dtype=np.float32)
             new_nb = np.empty(new_n, dtype=np.float32)
@@ -238,6 +265,18 @@ def apply_s1_grid_augmentation(
                 s_out[ins_dst] = cur_s[ins_pos]
             else:
                 s_out = None
+            if cur_kd is not None:
+                kd_out: np.ndarray | None = np.zeros(
+                    (new_n, cur_kd.shape[1]), dtype=cur_kd.dtype
+                )
+                kd_out[src_dst] = cur_kd
+            else:
+                kd_out = None
+            if cur_kdv is not None:
+                kdv_out: np.ndarray | None = np.zeros((new_n,), dtype=np.bool_)
+                kdv_out[src_dst] = cur_kdv
+            else:
+                kdv_out = None
 
             dt_pb = _decode_dt_beat(cur_r[:, COL_LOG_DT_PREV_B])
             dt_nb = _decode_dt_beat(cur_r[:, COL_LOG_DT_NEXT_B])
@@ -269,13 +308,15 @@ def apply_s1_grid_augmentation(
             out_pb[src_dst[ins_pos + 1]] = right_b
             out_ps[src_dst[ins_pos + 1]] = right_s
             _write_dt_cols(r_out, out_pb, out_nb, out_ps, out_ns)
-            cur_r, cur_m, cur_k, cur_h, cur_j, cur_s = (
+            cur_r, cur_m, cur_k, cur_h, cur_j, cur_s, cur_kd, cur_kdv = (
                 r_out,
                 m_out,
                 k_out,
                 h_out,
                 j_out,
                 s_out,
+                kd_out,
+                kdv_out,
             )
 
     if dt_jitter_sec > 0.0:
@@ -306,7 +347,90 @@ def apply_s1_grid_augmentation(
             dt_inner, n_steps=int(cur_r.shape[0]), log_bpm_norm=log_bpm_norm
         )
 
-    return cur_r, cur_m, cur_k, cur_h, cur_j, cur_s
+    return cur_r, cur_m, cur_k, cur_h, cur_j, cur_s, cur_kd, cur_kdv
+
+
+def apply_s1_grid_augmentation(
+    rhythm: np.ndarray,
+    muq: np.ndarray,
+    kind: np.ndarray,
+    hact: np.ndarray,
+    is_jmp: np.ndarray,
+    *,
+    stems: np.ndarray | None,
+    max_len: int,
+    rng: np.random.Generator,
+    drop_prob: float = 0.0,
+    insert_prob: float = 0.0,
+    dt_jitter_sec: float = 0.0,
+) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None
+]:
+    """Apply Stage-1-jittered onset grid augmentation (#12) to one chart sequence.
+
+    Drops only pure non-hold, non-jump tap steps (``kind == 0``, ``hact == 0``,
+    ``is_jmp == 0``), optionally inserts synthetic FP tap steps within ``max_len``,
+    and jitters ``dt`` features while keeping beat/sec columns consistent.
+    """
+    out_r, out_m, out_k, out_h, out_j, out_s, _kd, _kdv = _apply_s1_grid_aug_core(
+        rhythm,
+        muq,
+        kind,
+        hact,
+        is_jmp,
+        stems=stems,
+        max_len=max_len,
+        rng=rng,
+        drop_prob=drop_prob,
+        insert_prob=insert_prob,
+        dt_jitter_sec=dt_jitter_sec,
+    )
+    return out_r, out_m, out_k, out_h, out_j, out_s
+
+
+def apply_s1_grid_aug_with_kd(
+    rhythm: np.ndarray,
+    muq: np.ndarray,
+    kind: np.ndarray,
+    hact: np.ndarray,
+    is_jmp: np.ndarray,
+    *,
+    stems: np.ndarray | None,
+    kd_values: np.ndarray,
+    kd_valid: np.ndarray,
+    max_len: int,
+    rng: np.random.Generator,
+    drop_prob: float = 0.0,
+    insert_prob: float = 0.0,
+    dt_jitter_sec: float = 0.0,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray,
+    np.ndarray,
+]:
+    """Apply S1-jittered grid augmentation while marking synthetic rows invalid for KD."""
+    out_r, out_m, out_k, out_h, out_j, out_s, out_kd, out_kdv = _apply_s1_grid_aug_core(
+        rhythm,
+        muq,
+        kind,
+        hact,
+        is_jmp,
+        stems=stems,
+        max_len=max_len,
+        rng=rng,
+        drop_prob=drop_prob,
+        insert_prob=insert_prob,
+        dt_jitter_sec=dt_jitter_sec,
+        kd_values=kd_values,
+        kd_valid=kd_valid,
+    )
+    assert out_kd is not None and out_kdv is not None
+    return out_r, out_m, out_k, out_h, out_j, out_s, out_kd, out_kdv
 
 
 def compute_jump_context_weights(
@@ -351,6 +475,36 @@ def compute_jump_context_weights(
     return 1.0 + jmp_mask * bonus
 
 
+def compute_hold_boundary_weights(
+    kind: torch.Tensor,
+    hold_active: torch.Tensor,
+    *,
+    hold_start_weight: float = 1.0,
+    hold_end_weight: float = 1.0,
+    hold_active_weight: float = 1.0,
+) -> torch.Tensor:
+    """Compute per-token hold-transition boundary weights (precedence hs > he > ha > 1).
+
+    Args:
+        kind: Int tensor ``(B, T)`` with ``2=hold_start``, ``3=hold_end``.
+        hold_active: Float binary tensor ``(B, T)`` marking active hold intervals.
+        hold_start_weight: Loss weight for ``hold_start`` tokens.
+        hold_end_weight: Loss weight for ``hold_end`` tokens.
+        hold_active_weight: Loss weight for interior/active hold tokens.
+
+    Returns:
+        Float32 tensor ``(B, T)`` with per-token weights.
+    """
+    ones = torch.ones_like(hold_active, dtype=torch.float32)
+    hs_w = torch.full_like(ones, float(hold_start_weight))
+    he_w = torch.full_like(ones, float(hold_end_weight))
+    ha_w = torch.full_like(ones, float(hold_active_weight))
+    weights = torch.where(hold_active.float() > HALF_SCALE, ha_w, ones)
+    weights = torch.where(kind == 3, he_w, weights)
+    weights = torch.where(kind == 2, hs_w, weights)
+    return weights
+
+
 def weighted_masked_mean(
     values: torch.Tensor,
     weights: torch.Tensor,
@@ -374,8 +528,11 @@ __all__ = [
     "DOWNBEAT_COS_THRESHOLD",
     "STREAM_ENTRY_NEXT_MAX_SEC",
     "STREAM_ENTRY_PREV_MIN_SEC",
+    "apply_s1_grid_aug_with_kd",
     "apply_s1_grid_augmentation",
+    "compute_hold_boundary_weights",
     "compute_jump_context_weights",
+    "validate_hold_loss_weights",
     "validate_s2a_aug_params",
     "weighted_masked_mean",
 ]
