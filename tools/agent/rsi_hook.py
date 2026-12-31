@@ -60,6 +60,46 @@ _DEFER_INSTEAD_OF_ACT_RE = re.compile(
     r"next refactor|biggest remaining [^\n]{0,40} win|left on the table)\b",
     re.IGNORECASE,
 )
+_SELF_DEFERRAL_VERBS = (
+    r"(?:fix|patch|clean(?:\s+up)?|update|correct|remove|scrub|revise|edit|refactor|"
+    r"simplify|rename|add|implement|wire|run|verify|audit|check|sync|regenerate)"
+)
+_SELF_DEFERRAL_MODALS = r"(?:should|need\s+to|ought\s+to|must)"
+_SELF_DEFERRAL_RE = re.compile(
+    rf"(?:\b(?:i|we)\s+(?:also|still)\s+{_SELF_DEFERRAL_MODALS}\s+{_SELF_DEFERRAL_VERBS}\b"
+    rf"|\b(?:i|we)\s+{_SELF_DEFERRAL_MODALS}\s+(?:also|still)\s+{_SELF_DEFERRAL_VERBS}\b"
+    rf"|\bi\s+{_SELF_DEFERRAL_MODALS}\s+{_SELF_DEFERRAL_VERBS}\b"
+    rf"|\b(?:i(?:'ll|\s+will|'m\s+going\s+to)|we(?:'ll|\s+will|'re\s+going\s+to))\s+"
+    rf"(?:also\s+|still\s+)?{_SELF_DEFERRAL_VERBS}\b"
+    r"(?:[^\n.!?]|\.(?!\s+(?-i:[A-Z])|\s*$)){0,120}"
+    r"\b(?:later|next(?:\s+(?:commit|turn|pr|wave|pass))?|"
+    r"in\s+(?:a|the)\s+(?:follow[- ]up|separate\s+(?:pr|commit|pass|turn))|"
+    r"after\s+this|soon)\b)",
+    re.IGNORECASE,
+)
+_QUOTED_EXAMPLE_SPAN_RE = re.compile(
+    r'"[^"\n]*"|(?<!\w)\'(?:[^\'\n]|(?<=\w)\'(?=\w))+\'(?!\w)'
+)
+_SELF_DEFERRAL_CLAUSE_SEP_RE = re.compile(
+    r"[;—–]|,\s*(?:and|so|but)\b",
+    re.IGNORECASE,
+)
+_SELF_DEFERRAL_COND_PREFIX_RE = re.compile(
+    r"(?:^\s*(?:if|when|whenever|once|unless|before|after)\b"
+    r"|\b(?:recommended|thought|noted|assumed|flagged|asked)\s+(?:that\s+|whether\s+)?$)",
+    re.IGNORECASE,
+)
+_SELF_DEFERRAL_CHOICE_RE = re.compile(
+    r"\b(?:choose\s+between|backwards?\s+compat(?:ibility|ible)?|"
+    r"or\s+(?:use|keep|impute|leave|prefer|stay))\b",
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_CONSEQUENCE_RE = re.compile(
+    r"\b(?:that|this|it|doing\s+so)\s+(?:will|would|could)\b"
+    r"(?:[^\n.!?]|\.(?!\s|$))*"
+    r"\b(?:overwrite|delete|force[- ]push|reset\s+--hard|rm\s+-rf|drop\s+table)\b",
+    re.IGNORECASE,
+)
 _FILE_REF_SUFFIX_RE = r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?"
 _UNFIXED_BUG_REPORT_RE = re.compile(
     r"(?:\b(?:concrete|mechanical|isolated|proven)\s+(?:mechanical\s+|code\s+)?bug(?!\s+fix\b)"
@@ -158,6 +198,30 @@ _FOLLOWUP_DESTRUCTIVE_SENTENCE_RE = re.compile(
 )
 
 
+def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int, int]:
+    """Return ``(sent_start, sent_end, para_end)`` around ``[start, end)``."""
+    para_start = text.rfind("\n", 0, start) + 1
+    sent_start = para_start
+    for sep in re.finditer(
+        r"(?:(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)\.|[!?])+(?:\s+|$)",
+        text[para_start:start],
+    ):
+        sent_start = para_start + sep.end()
+    para_end = text.find("\n", end)
+    if para_end == -1:
+        para_end = len(text)
+    tail = text[end:para_end]
+    end_sep = re.search(r"[!?]+|(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)\.(?=\s|$)", tail)
+    sent_end = end + (end_sep.end() if end_sep else len(tail))
+    return sent_start, sent_end, para_end
+
+
+def _sentence_and_followup(text: str, start: int, end: int) -> tuple[str, str]:
+    """Return ``(containing_sentence, same_paragraph_followup)`` around a match."""
+    sent_start, sent_end, para_end = _sentence_bounds(text, start, end)
+    return text[sent_start:sent_end], text[sent_end:para_end]
+
+
 def _has_unexempt_ask_instead_of_act(prose_reply: str) -> bool:
     """Return True when ``prose_reply`` asks permission to act without a local choice/destructive risk.
 
@@ -167,23 +231,44 @@ def _has_unexempt_ask_instead_of_act(prose_reply: str) -> bool:
     like ``"or use"`` or ``"never overwrite"`` cannot silence ``ACT-DONT-ASK``.
     """
     for match in _ASK_INSTEAD_OF_ACT_RE.finditer(prose_reply):
-        para_start = prose_reply.rfind("\n", 0, match.start()) + 1
-        sent_start = para_start
-        for sep in re.finditer(
-            r"[.!?]+(?:\s+|$)", prose_reply[para_start : match.start()]
-        ):
-            sent_start = para_start + sep.end()
-        para_end = prose_reply.find("\n", match.end())
-        if para_end == -1:
-            para_end = len(prose_reply)
-        tail = prose_reply[match.end() : para_end]
-        end_sep = re.search(r"[!?]+|\.(?=\s|$)", tail)
-        sent_end = match.end() + (end_sep.end() if end_sep else len(tail))
-        question_sentence = prose_reply[sent_start:sent_end]
+        question_sentence, followup = _sentence_and_followup(
+            prose_reply, match.start(), match.end()
+        )
         if _ASK_CHOICE_OR_DESTRUCTIVE_RE.search(question_sentence):
             continue
-        followup = prose_reply[sent_end:para_end]
         if _FOLLOWUP_DESTRUCTIVE_SENTENCE_RE.search(followup):
+            continue
+        return True
+    return False
+
+
+def _has_unexempt_self_deferral(prose_reply: str) -> bool:
+    """Return True when ``prose_reply`` states an unexecuted first-person action deferral.
+
+    Strips fenced code blocks and quoted meta-examples so discussions of hook
+    patterns never self-trigger, while catching declarative deferrals like
+    ``"I should also clean up ..."`` unless the local clause is a leading
+    conditional/past-speech frame, poses a trade-off choice, or cites a
+    destructive confirmation/consequence.
+    """
+    cleaned = _QUOTED_EXAMPLE_SPAN_RE.sub(
+        "", _FENCED_CODE_BLOCK_RE.sub("", prose_reply)
+    )
+    for match in _SELF_DEFERRAL_RE.finditer(cleaned):
+        sent_start, sent_end, para_end = _sentence_bounds(
+            cleaned, match.start(), match.end()
+        )
+        prefix = cleaned[sent_start : match.start()]
+        clause_prefix = _SELF_DEFERRAL_CLAUSE_SEP_RE.split(prefix)[-1]
+        sentence = cleaned[sent_start:sent_end]
+        tail_and_followup = cleaned[match.end() : para_end]
+        if _SELF_DEFERRAL_COND_PREFIX_RE.search(clause_prefix):
+            continue
+        if _SELF_DEFERRAL_CHOICE_RE.search(sentence):
+            continue
+        if (
+            "?" in sentence and _ASK_CHOICE_OR_DESTRUCTIVE_RE.search(sentence)
+        ) or _DESTRUCTIVE_CONSEQUENCE_RE.search(tail_and_followup):
             continue
         return True
     return False
@@ -474,20 +559,30 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     unfixed_bug_reported = bool(final_reply and _has_unfixed_bug_report(final_reply))
+    self_deferral_reported = bool(
+        prose_reply and _has_unexempt_self_deferral(prose_reply)
+    )
     if (
         not is_read_only_whats_next
         and not is_read_only_diagnostic
         and prose_reply
-        and not had_non_doc_edit
-        and (_DEFER_INSTEAD_OF_ACT_RE.search(prose_reply) or unfixed_bug_reported)
-        and not _DESTRUCTIVE_ONLY_RE.search(prose_reply)
+        and (
+            self_deferral_reported
+            or (
+                not had_non_doc_edit
+                and (
+                    _DEFER_INSTEAD_OF_ACT_RE.search(prose_reply) or unfixed_bug_reported
+                )
+                and not _DESTRUCTIVE_ONLY_RE.search(prose_reply)
+            )
+        )
     ):
         return {
             "decision": "continue",
             "reason": (
                 "[RSI-HOOK:DEFER-INSTEAD-OF-ACT] Your response named a concrete "
-                "perf/bug win and deferred it instead of acting. Implement and "
-                "verify the fix now (or measure live why it is not actionable) "
+                "fix/cleanup/perf win and deferred it instead of acting. Implement "
+                "and verify the fix now (or measure live why it is not actionable) "
                 "before stopping."
             ),
         }

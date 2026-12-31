@@ -155,3 +155,243 @@ def test_scoreboard_edge_branches(tmp_path: pathlib.Path) -> None:
     )
     assert "Weighted Token Burn" in out_no_tel
     assert "Logged Experiments" not in out_no_tel
+
+
+def test_scoreboard_before_after_stage2_latency_and_cache_asymmetry(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Surface paired stage2_s / cache_hit_pct and warn on Stage-1 cache asymmetry."""
+    before_cold = _write_report(
+        tmp_path / "before_cold.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "fast_head_cold",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": 770.37,
+                "stage2_s": 510.76,
+                "cache_hit_pct": 0.0,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.8983,
+                    "sec_per_song": 8.51,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    after_warm = _write_report(
+        tmp_path / "after_warm.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "fast_winner_warm",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": 0.86,
+                "stage2_s": 526.30,
+                "cache_hit_pct": 100.0,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.8980,
+                    "sec_per_song": 2.80,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    before_warm = _write_report(
+        tmp_path / "before_warm.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "fast_head_warm",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": 0.19,
+                "stage2_s": 39.03,
+                "cache_hit_pct": 100.0,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.9104,
+                    "sec_per_song": 1.10,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    after_warm_2 = _write_report(
+        tmp_path / "after_warm_2.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "fast_winner_warm_2",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": 0.13,
+                "stage2_s": 38.88,
+                "cache_hit_pct": 100.0,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.9105,
+                    "sec_per_song": 1.10,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    zero_s2 = _write_report(
+        tmp_path / "zero_s2.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "zero_s2",
+            "perf_profile": {"status": "PASS", "stage2_s": 0.0, "cache_hit_pct": 100.0},
+            "modes": {
+                "e2e": {"e2e_score": 0.9, "sec_per_song": 1.0, "guardrails_pass": True}
+            },
+        },
+    )
+
+    row_bc = scoreboard.load_e2e_report_row(before_cold)
+    row_aw = scoreboard.load_e2e_report_row(after_warm)
+    row_bw = scoreboard.load_e2e_report_row(before_warm)
+    row_aw2 = scoreboard.load_e2e_report_row(after_warm_2)
+    row_zero = scoreboard.load_e2e_report_row(zero_s2)
+    assert row_bc is not None and row_aw is not None
+    assert row_bw is not None and row_aw2 is not None and row_zero is not None
+    assert row_bc.stage1_s == 770.37
+    assert row_bc.stage2_s == 510.76
+    assert row_bc.cache_hit_pct == 0.0
+    assert row_aw.cache_hit_pct == 100.0
+
+    # Asymmetric cache hit rates emit explicit [CACHE-ASYMMETRY] warning + Stage-2 delta.
+    md_asym = scoreboard.format_before_after_table(row_bc, row_aw)
+    assert "Stage-2 Decode (`stage2_s`)" in md_asym
+    assert "`510.76s`" in md_asym and "`526.30s`" in md_asym and "+3.0%" in md_asym
+    assert "Stage-1 Cache Hit" in md_asym
+    assert "[CACHE-ASYMMETRY]" in md_asym
+
+    # Matched cache hit rates omit [CACHE-ASYMMETRY] and show accurate Stage-2 delta.
+    md_matched = scoreboard.format_before_after_table(row_bw, row_aw2)
+    assert "Stage-2 Decode (`stage2_s`)" in md_matched
+    assert "-0.4%" in md_matched
+    assert "Stage-1 Cache Hit" in md_matched
+    assert "[CACHE-ASYMMETRY]" not in md_matched
+
+    # Zero baseline stage2_s avoids ZeroDivisionError.
+    md_zero = scoreboard.format_before_after_table(row_zero, row_aw2)
+    assert "Stage-2 Decode (`stage2_s`)" in md_zero
+    assert "`+38.88s`" in md_zero
+
+    # Malformed, bool, negative, and non-finite perf_profile fields degrade cleanly to None.
+    malformed = _write_report(
+        tmp_path / "malformed_perf.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "malformed_perf",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": "N/A",
+                "stage2_s": True,
+                "cache_hit_pct": "inf",
+                "n_chart_decodes": "bad",
+            },
+            "modes": {
+                "e2e": {"e2e_score": 0.9, "sec_per_song": 1.0, "guardrails_pass": True}
+            },
+        },
+    )
+    malformed_neg = _write_report(
+        tmp_path / "malformed_neg.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "malformed_neg",
+            "perf_profile": {
+                "status": "PASS",
+                "stage1_s": "nan",
+                "stage2_s": 12.5,
+                "n_chart_decodes": -5,
+            },
+            "modes": {
+                "e2e": {"e2e_score": 0.9, "sec_per_song": 1.0, "guardrails_pass": True}
+            },
+        },
+    )
+    malformed_bool_dec = _write_report(
+        tmp_path / "malformed_bool_dec.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "malformed_bool_dec",
+            "perf_profile": {"status": "PASS", "n_chart_decodes": True},
+            "modes": {
+                "e2e": {"e2e_score": 0.9, "sec_per_song": 1.0, "guardrails_pass": True}
+            },
+        },
+    )
+    row_bad = scoreboard.load_e2e_report_row(malformed)
+    row_neg = scoreboard.load_e2e_report_row(malformed_neg)
+    row_bool_dec = scoreboard.load_e2e_report_row(malformed_bool_dec)
+    assert row_bad is not None and row_neg is not None and row_bool_dec is not None
+    assert row_bad.stage1_s is None
+    assert row_bad.stage2_s is None
+    assert row_bad.cache_hit_pct is None
+    assert row_bad.n_chart_decodes is None
+    assert row_neg.stage1_s is None
+    assert row_neg.n_chart_decodes is None
+    assert row_bool_dec.n_chart_decodes is None
+    # One-sided None omits Stage-2 and Cache Hit rows cleanly without crashing.
+    md_one_sided = scoreboard.format_before_after_table(row_bad, row_neg)
+    assert "Stage-2 Decode (`stage2_s`)" not in md_one_sided
+    assert "[DECODE-COUNT-MISMATCH]" not in md_one_sided
+
+    # Mismatched n_chart_decodes (e.g. 1-mode vs 3-mode) emits [DECODE-COUNT-MISMATCH].
+    one_mode = _write_report(
+        tmp_path / "one_mode.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "one_mode",
+            "perf_profile": {
+                "status": "PASS",
+                "stage2_s": 62.20,
+                "cache_hit_pct": 100.0,
+                "n_chart_decodes": 208,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.91,
+                    "sec_per_song": 1.79,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    three_mode = _write_report(
+        tmp_path / "three_mode.json",
+        {
+            "schema_version": e2e_eval.SCHEMA_VERSION,
+            "run_name": "three_mode",
+            "perf_profile": {
+                "status": "PASS",
+                "stage2_s": 195.87,
+                "cache_hit_pct": 100.0,
+                "n_chart_decodes": 624,
+            },
+            "modes": {
+                "e2e": {
+                    "e2e_score": 0.91,
+                    "sec_per_song": 1.85,
+                    "guardrails_pass": True,
+                }
+            },
+        },
+    )
+    row_1m = scoreboard.load_e2e_report_row(one_mode)
+    row_3m = scoreboard.load_e2e_report_row(three_mode)
+    assert row_1m is not None and row_3m is not None
+    assert row_1m.n_chart_decodes == 208 and row_3m.n_chart_decodes == 624
+    md_mismatch = scoreboard.format_before_after_table(row_1m, row_3m)
+    assert "[DECODE-COUNT-MISMATCH]" in md_mismatch
+    assert "`208` vs `624`" in md_mismatch
+    md_same_dec = scoreboard.format_before_after_table(row_1m, row_1m)
+    assert "[DECODE-COUNT-MISMATCH]" not in md_same_dec

@@ -617,3 +617,140 @@ def test_stop_hook_blocks_unpromoted_steering_critique_until_durable_and_jrn(
             ],
         )
         assert rsi_hook.dispatch_hook(stop_payload) == {}, legit_choice
+
+    # 10. First-person declarative self-deferrals ("I should also clean up...",
+    # "We should also fix...", "I'll update foo.py later", "I'll run ... later")
+    # must be blocked by DEFER-INSTEAD-OF-ACT even on follow-up Q&A turns or after
+    # editing another file, while past-tense reports, quoted meta-examples,
+    # conditional/instructional guidance, and explicit choices/destructive prompts
+    # stay allowed.
+    for self_deferral in (
+        "I should also clean up the '33% faster' phrasing in EXP-20261229-01.md and EXPERIMENT_LOG.md so the log matches the paired numbers.",
+        "Good catch — we should also update docs/research/EXPERIMENT_LOG.md to match the paired numbers.",
+        "I need to fix the broken link in README.md as well.",
+        "I ought to remove that stale config flag too.",
+        "I will clean up the stale summary in a follow-up.",
+        "I'll fix EXPERIMENT_LOG.md next commit.",
+        "I'll update scoreboard.py later.",
+        "We'll clean up configs/generation/fast.json in a follow-up.",
+        "I'll run the full test suite later.",
+        "I'll still verify the checksums next turn.",
+        "I should also fix the overwrite bug in cache.py.",
+        "I should also clean up the old delete path in temp_utils.py.",
+        "I still need to update EXPERIMENT_LOG.md.",
+        "I also need to clean up EXPERIMENT_LOG.md.",
+        "We also need to clean up EXP-20261229-01.md.",
+        "We still should verify the checksums.",
+        "I'm going to fix scoreboard.py later.",
+        "I'll also clean up the '33% faster' phrasing in docs/research/EXPERIMENT_LOG.md and EXP-20261229-01.md later.",
+        "I'll update foo.py vs. bar.py later.",
+        "I'll clean up EXPERIMENT_LOG.md in the follow-up.",
+        "I'll update scoreboard.py in a separate PR.",
+        "I'll fix EXPERIMENT_LOG.md after this.",
+        "I fixed the bug after finding a crash; I should also clean up EXPERIMENT_LOG.md.",
+        "Updated scoreboard.py once the tests passed, and I should also clean up EXPERIMENT_LOG.md.",
+        "I checked if the numbers match, and we should also update EXPERIMENT_LOG.md.",
+        "That failed when cache hit was 0%, so we should also fix the doc summary.",
+        "Fixed the regex before pushing; I'll update scoreboard.py later.",
+        "I should also fix foo.py, which triggers only when cache_hit_pct is 0%.",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": "<USER_REQUEST>\nand 33% faster on fast?\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": self_deferral,
+                },
+            ],
+        )
+        blocked_self = rsi_hook.dispatch_hook(stop_payload)
+        assert blocked_self["decision"] == "continue", self_deferral
+        assert "DEFER-INSTEAD-OF-ACT" in blocked_self["reason"], self_deferral
+
+    # Even if another file was edited earlier in the turn, trailing self-deferral still blocks.
+    _write_transcript(
+        transcript,
+        [
+            {
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\nfix the fast timing summary\n</USER_REQUEST>",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "args": {"Path": "src/stepcovnet/e2e_eval/scoreboard.py"},
+                    }
+                ],
+                "content": "",
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "Updated scoreboard.py. I should also clean up EXPERIMENT_LOG.md.",
+            },
+        ],
+    )
+    blocked_partial = rsi_hook.dispatch_hook(stop_payload)
+    assert blocked_partial["decision"] == "continue"
+    assert "DEFER-INSTEAD-OF-ACT" in blocked_partial["reason"]
+
+    # Completed past-tense reports, quoted meta-examples, conditional/instructional
+    # guidance, and explicit choices/destructive prompts stay allowed.
+    for safe_prose in (
+        "I also cleaned up the '33% faster' phrasing in EXP-20261229-01.md and EXPERIMENT_LOG.md.",
+        "I fixed the timing table and updated both logs.",
+        'Added a Stop-hook guard that blocks self-deferral phrases like "I should also clean up foo.md" and `we should also fix bar.py`.',
+        "Added a Stop-hook guard catching 'I should also clean up foo.md' in prose.",
+        "Added a Stop-hook guard catching 'I'll update foo.py later' in prose.",
+        "No — total s/song was confounded by 0% vs 100% cache hit. To compare fairly, we need to check stage2_s directly (510.76s -> 526.30s, +3.0% slower).",
+        "Per continuous-rsi.md, we must verify the SHA-256 checksums.",
+        "To reproduce this, we need to run the eval with matched caches.",
+        "Previously I noted that we should remove the flag — already removed.",
+        "Earlier I flagged that we should fix foo.py; I just fixed it and pytest passes.",
+        "You asked whether I should update foo.py — done, updated and verified.",
+        "If Wave 2 hits a plateau, we should also check Stage-1 recall.",
+        "If e.g. Wave 2 plateaus, we should also check Stage-1 recall.",
+        "When you switch machines, we need to run workspace_drive_sync.py.",
+        "Before pushing, we must verify the SHA-256 checksums.",
+        "On CPU-only machines, we should run without torch.compile.",
+        "Confirmed: we should check x only when y is enabled.",
+        "That's why I recommended we should remove the flag — I have now removed it and tests pass.",
+        "I should clean up the old checkpoints on Drive or keep them for rollback.",
+        "I should not edit peer dirty files in the main checkout.",
+        "I should remove the old Drive checkpoints, because that will delete the rollback backup.",
+        "We should update the v1.0 release asset? That will overwrite the public checksum.",
+        "We should clean up and delete the old Drive release?",
+    ):
+        _write_transcript(
+            transcript,
+            [
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": "<USER_REQUEST>\ncheck the timing numbers\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "source": "MODEL",
+                    "content": safe_prose,
+                },
+            ],
+        )
+        assert rsi_hook.dispatch_hook(stop_payload) == {}, safe_prose

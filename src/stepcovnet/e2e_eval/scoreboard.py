@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import json
+import math
 import pathlib
 from typing import Any
 
@@ -24,6 +25,7 @@ VALID_SORT_KEYS: tuple[str, ...] = (
 )
 PLATEAU_WINDOW = 5
 PLATEAU_TOLERANCE = 0.0020
+CACHE_ASYMMETRY_THRESHOLD_PP = 10.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,6 +66,10 @@ class E2eScoreboardRow:
         gt_crossover_rate: Mean ground-truth crossover rate across charts.
         candle_rate: Mean candle transition rate across charts.
         gt_candle_rate: Mean ground-truth candle rate across charts.
+        stage1_s: Optional total Stage-1 wall-clock seconds from ``perf_profile``.
+        stage2_s: Optional total Stage-2 decode seconds from ``perf_profile``.
+        cache_hit_pct: Optional Stage-1 cache hit percentage from ``perf_profile``.
+        n_chart_decodes: Optional total chart decodes summed into ``stage2_s``.
     """
 
     run_name: str
@@ -99,12 +105,38 @@ class E2eScoreboardRow:
     gt_crossover_rate: float = 0.0
     candle_rate: float = 0.0
     gt_candle_rate: float = 0.0
+    stage1_s: float | None = None
+    stage2_s: float | None = None
+    cache_hit_pct: float | None = None
+    n_chart_decodes: int | None = None
 
     def as_dict(self) -> dict[str, object]:
         """Serialize scoreboard row to a JSON-compatible dictionary."""
         data = dataclasses.asdict(self)
         data["guardrail_failures"] = list(self.guardrail_failures)
         return data
+
+
+def _optional_finite_float(value: object) -> float | None:
+    """Return a finite float for numeric/string ``value``, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        parsed = float(value)
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _optional_nonneg_int(value: object) -> int | None:
+    """Return a non-negative integer for integer/numeric-string ``value``, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        parsed = int(value)
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
 
 
 def _read_json_dict(path: pathlib.Path) -> dict[str, Any] | None:
@@ -167,11 +199,12 @@ def load_e2e_report_row(
     failures_raw = m.get("guardrail_failures") or []
     failures = tuple(str(x) for x in failures_raw if str(x))
     perf_prof = data.get("perf_profile")
-    perf_status = (
-        str(perf_prof.get("status") or "PASS")
-        if isinstance(perf_prof, dict)
-        else "PASS"
-    )
+    perf_dict = perf_prof if isinstance(perf_prof, dict) else {}
+    perf_status = str(perf_dict.get("status") or "PASS")
+    stage1_s = _optional_finite_float(perf_dict.get("stage1_s"))
+    stage2_s = _optional_finite_float(perf_dict.get("stage2_s"))
+    cache_hit_pct = _optional_finite_float(perf_dict.get("cache_hit_pct"))
+    n_chart_decodes = _optional_nonneg_int(perf_dict.get("n_chart_decodes"))
     return E2eScoreboardRow(
         run_name=run_name,
         source=source,
@@ -206,6 +239,10 @@ def load_e2e_report_row(
         gt_crossover_rate=float(m.get("gt_crossover_rate", 0.0)),
         candle_rate=float(m.get("candle_rate", 0.0)),
         gt_candle_rate=float(m.get("gt_candle_rate", 0.0)),
+        stage1_s=stage1_s,
+        stage2_s=stage2_s,
+        cache_hit_pct=cache_hit_pct,
+        n_chart_decodes=n_chart_decodes,
     )
 
 
@@ -597,10 +634,64 @@ def format_before_after_table(
         f"| **Crossover Rate (GT {after_row.gt_crossover_rate:.3f})** | `{before_row.crossover_rate:.4f}` | `{after_row.crossover_rate:.4f}` | `{after_row.crossover_rate - before_row.crossover_rate:+.4f}` |",
         f"| **Candle Rate (GT {after_row.gt_candle_rate:.4f})** | `{before_row.candle_rate:.5f}` | `{after_row.candle_rate:.5f}` | `{after_row.candle_rate - before_row.candle_rate:+.5f}` |",
         f"| **Latency (`s/song`)** | `{before_row.sec_per_song:.2f}s` | `{after_row.sec_per_song:.2f}s` | `{after_row.sec_per_song - before_row.sec_per_song:+.2f}s` |",
-        f"| **Eval Perf Audit** | `{before_row.eval_perf_status}` | `{after_row.eval_perf_status}` | - |",
-        f"| **Guardrails** | `{'PASS' if before_row.guardrails_pass else 'FAIL'}` | `{'PASS' if after_row.guardrails_pass else 'FAIL'}` | - |",
-        f"| **Primary Bottleneck** | `{before_row.primary_bottleneck}` | `{after_row.primary_bottleneck}` | - |",
     ]
+    if before_row.stage2_s is not None and after_row.stage2_s is not None:
+        s2_diff = after_row.stage2_s - before_row.stage2_s
+        if before_row.stage2_s > 0.0:
+            s2_pct = (s2_diff / before_row.stage2_s) * 100.0
+            s2_delta_str = f"`{s2_diff:+.2f}s ({s2_pct:+.1f}%)`"
+        else:
+            s2_delta_str = f"`{s2_diff:+.2f}s`"
+        lines.append(
+            f"| **Stage-2 Decode (`stage2_s`)** | `{before_row.stage2_s:.2f}s` | `{after_row.stage2_s:.2f}s` | {s2_delta_str} |"
+        )
+    if before_row.cache_hit_pct is not None and after_row.cache_hit_pct is not None:
+        lines.append(
+            f"| **Stage-1 Cache Hit** | `{before_row.cache_hit_pct:.1f}%` | `{after_row.cache_hit_pct:.1f}%` | `{after_row.cache_hit_pct - before_row.cache_hit_pct:+.1f} pp` |"
+        )
+    lines.extend(
+        [
+            f"| **Eval Perf Audit** | `{before_row.eval_perf_status}` | `{after_row.eval_perf_status}` | - |",
+            f"| **Guardrails** | `{'PASS' if before_row.guardrails_pass else 'FAIL'}` | `{'PASS' if after_row.guardrails_pass else 'FAIL'}` | - |",
+            f"| **Primary Bottleneck** | `{before_row.primary_bottleneck}` | `{after_row.primary_bottleneck}` | - |",
+        ]
+    )
+    if (
+        before_row.stage2_s is not None
+        and after_row.stage2_s is not None
+        and before_row.n_chart_decodes is not None
+        and after_row.n_chart_decodes is not None
+        and before_row.n_chart_decodes != after_row.n_chart_decodes
+    ):
+        lines.extend(
+            [
+                "",
+                (
+                    f"> **[DECODE-COUNT-MISMATCH]:** Stage-2 decode count differs "
+                    f"(`{before_row.n_chart_decodes}` vs `{after_row.n_chart_decodes}` "
+                    "chart decodes, e.g. single-mode vs multi-mode run); raw `stage2_s` "
+                    "is confounded — compare per-chart decode time or re-run with "
+                    "matched modes."
+                ),
+            ]
+        )
+    if (
+        before_row.cache_hit_pct is not None
+        and after_row.cache_hit_pct is not None
+        and abs(after_row.cache_hit_pct - before_row.cache_hit_pct)
+        >= CACHE_ASYMMETRY_THRESHOLD_PP
+    ):
+        lines.extend(
+            [
+                "",
+                (
+                    f"> **[CACHE-ASYMMETRY]:** Stage-1 cache hit rate differs "
+                    f"(`{before_row.cache_hit_pct:.1f}%` vs `{after_row.cache_hit_pct:.1f}%`); "
+                    "aggregate `s/song` is confounded — compare `stage2_s` or re-run with "
+                    "matched caches before claiming a speedup."
+                ),
+            ]
+        )
     if paired_stats and int(paired_stats.get("n_common_songs", 0)) > 0:
         worst = paired_stats.get("worst_regression") or {}
         best = paired_stats.get("best_improvement") or {}

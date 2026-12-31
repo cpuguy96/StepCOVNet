@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-04](2026-12-29/JRN-20261229-04.md) | 2026-12-29 19:07:00 | steering | Fix iOS Safari/WKWebView chart playback breakage and require live playback + WebKit verification in web-ui-design |
 | [JRN-20261229-03](2026-12-29/JRN-20261229-03.md) | 2026-12-29 03:27:29 | steering | Enforce corpus wave target completion gate (--strict_target + [QUOTA SHORTFALL]) before extraction and handoff |
 | [JRN-20261229-02](2026-12-29/JRN-20261229-02.md) | 2026-12-29 01:12:00 | steering | Block coordinator receipt theater on perf-watch board warnings via PreToolUse NO-RECEIPT-THEATER hook and expand zero-ignore triage to BURN-WARN and STALE-AXIS |
 | [JRN-20261229-01](2026-12-29/JRN-20261229-01.md) | 2026-12-29 00:49:45 | steering | Fix swarm telemetry false positives, add live PreInvocation context-budget guard, and tighten push cadence to <=4 commits |
