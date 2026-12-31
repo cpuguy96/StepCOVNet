@@ -56,6 +56,43 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(summary["slow_events"], 0)
         self.assertEqual(summary["quality_events"], 0)
 
+    def test_watchdog_cache_hit_skips_slow_check_and_flags_quality_anomaly(
+        self,
+    ) -> None:
+        cpu = torch.device("cpu")
+        wd = watchdog.LivePerfWatchdog()
+        wd.record_phase1(
+            1,
+            2,
+            "pack/cached_song",
+            beat_s=20.0,
+            s1_s=20.0,
+            cache_hit=True,
+            device=cpu,
+            progress=True,
+        )
+        self.assertEqual(wd.slow_events, 0)
+        self.assertEqual(wd.warm_s1_s, [])
+
+        wd.record_phase2(
+            1,
+            2,
+            "pack/quality_anomaly",
+            s2_s=0.5,
+            audio_s=10.0,
+            max_steps=10,
+            n_charts_flat=2,
+            bucket_len=1024,
+            graph_captures_delta=0,
+            nonfinite_delta=1,
+            max_streak=2,
+            max_fast_jack=0.0,
+            device=cpu,
+            progress=False,
+            max_sec_per_song=10.0,
+        )
+        self.assertEqual(wd.quality_events, 1)
+
     def test_watchdog_flags_systematically_slow_cuda_warm_path(self) -> None:
         fake_cuda = types.SimpleNamespace(type="cuda")
         wd = watchdog.LivePerfWatchdog()
@@ -66,7 +103,7 @@ class WatchdogTest(unittest.TestCase):
             s2_s=121.2,
             audio_s=120.0,
             max_steps=571,
-            n_charts_flat=45,
+            n_charts_flat=10,
             bucket_len=1024,
             graph_captures_delta=0,
             nonfinite_delta=0,
@@ -88,7 +125,7 @@ class WatchdogTest(unittest.TestCase):
                 s2_s=121.2,
                 audio_s=120.0,
                 max_steps=571,
-                n_charts_flat=45,
+                n_charts_flat=10,
                 bucket_len=1024,
                 graph_captures_delta=0,
                 nonfinite_delta=0,
@@ -470,6 +507,68 @@ class WatchdogTest(unittest.TestCase):
             )
             self.assertEqual(wd_sb.slow_events, 0)
             mock_empty_cache.assert_not_called()
+
+            # (b2) Fast large superbatches (charts=60 at 250ms/step = 4.17ms/step/ch
+            # and charts=100 at 315ms/step = 3.15ms/step/ch) must NOT warn or flush cache.
+            for idx, (label, s2_s, charts) in enumerate(
+                [
+                    ("pack/superbatch_60_fast", 25.0, 60),
+                    ("pack/superbatch_100_fast", 31.5, 100),
+                ],
+                start=2,
+            ):
+                wd_sb.record_phase2(
+                    idx,
+                    6,
+                    label,
+                    s2_s=s2_s,
+                    audio_s=90.0,
+                    max_steps=100,
+                    n_charts_flat=charts,
+                    bucket_len=1024,
+                    graph_captures_delta=0,
+                    nonfinite_delta=0,
+                    max_streak=5,
+                    max_fast_jack=0.0,
+                    device=fake_cuda,
+                    progress=False,
+                    max_sec_per_song=0.0,
+                )
+            self.assertEqual(wd_sb.slow_events, 0)
+            mock_empty_cache.assert_not_called()
+
+            # (b3) Genuine stalls at both extremes (charts=100 at 1050ms/step = 10.5ms/step/ch
+            # and charts=1 at 85ms/step) DO warn and flush cache.
+            for idx, (label, s2_s, charts) in enumerate(
+                [
+                    ("pack/superbatch_100_stall", 105.0, 100),
+                    ("pack/single_chart_stall", 8.5, 1),
+                ],
+                start=1,
+            ):
+                mock_empty_cache.reset_mock()
+                wd_extreme = watchdog.LivePerfWatchdog()
+                wd_extreme.record_phase2(
+                    idx,
+                    2,
+                    label,
+                    s2_s=s2_s,
+                    audio_s=90.0,
+                    max_steps=100,
+                    n_charts_flat=charts,
+                    bucket_len=1024,
+                    graph_captures_delta=0,
+                    nonfinite_delta=0,
+                    max_streak=5,
+                    max_fast_jack=0.0,
+                    device=fake_cuda,
+                    progress=False,
+                    max_sec_per_song=0.0,
+                )
+                self.assertEqual(wd_extreme.slow_events, 1)
+                mock_empty_cache.assert_called_once_with()
+
+            mock_empty_cache.reset_mock()
 
             # (c) Genuine slowdown on large superbatch (220ms/step = 11ms/step/ch)
             # and s2_s > 300s (15.5s/ch) still trigger abs_slow + flush.

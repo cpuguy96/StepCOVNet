@@ -12,7 +12,6 @@ from stepcovnet.stage2 import evaluation as selection_eval
 
 _ABS_SLOW_MS_PER_STEP = 80.0
 _ABS_SLOW_MS_PER_STEP_PER_CHART = 10.0
-_ABS_SLOW_MS_PER_STEP_CAP = 200.0
 _ABS_SLOW_S2_SEC = 90.0
 _ABS_SLOW_S2_SEC_PER_CHART = 15.0
 
@@ -167,7 +166,6 @@ class LivePerfWatchdog:
                     ms_per_step > _ABS_SLOW_MS_PER_STEP
                     and ms_per_step_chart > _ABS_SLOW_MS_PER_STEP_PER_CHART
                 )
-                or ms_per_step > _ABS_SLOW_MS_PER_STEP_CAP
                 or (s2_s > _ABS_SLOW_S2_SEC and s2_s_chart > _ABS_SLOW_S2_SEC_PER_CHART)
             )
             bucket_key = int(bucket_len)
