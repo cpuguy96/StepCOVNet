@@ -166,6 +166,53 @@ def compute_density_subdiv_chart_weights(
     return weights
 
 
+def _sample_lazy_transient_features(
+    chart: ddcl_datasets.DdclChart,
+    *,
+    max_samples: int = 64,
+) -> np.ndarray | None:
+    """Sample strided beats from lazy transient sidecars without full-song load."""
+    _, _, source_paths = ddcl_dataset_cache.extract_lazy_transient_meta(chart)
+    if not source_paths:
+        return None
+    sampled_parts: list[np.ndarray] = []
+    target_beats = 0
+    try:
+        for path in source_paths:
+            mm = np.load(path, mmap_mode="r", allow_pickle=False)
+            mm_obj = getattr(mm, "_mmap", None)
+            try:
+                if mm_obj is not None and hasattr(mm_obj, "madvise"):
+                    with contextlib.suppress(AttributeError, OSError, ValueError):
+                        mm_obj.madvise(mmap.MADV_RANDOM)
+                if mm.ndim != 3 or mm.shape[0] <= 0:
+                    continue
+                if target_beats == 0:
+                    stride = max(1, int(mm.shape[0]) // max_samples)
+                    sampled = np.asarray(mm[::stride], dtype=np.float32)
+                    target_beats = int(sampled.shape[0])
+                else:
+                    stride = max(1, int(mm.shape[0]) // max_samples)
+                    raw_part = np.asarray(mm[::stride], dtype=np.float32)
+                    sampled = ddcl_dataset_cache.slice_or_pad_transient(
+                        raw_part, target_beats
+                    )
+                sampled_parts.append(sampled)
+            finally:
+                if mm_obj is not None and hasattr(mm_obj, "madvise"):
+                    with contextlib.suppress(AttributeError, OSError, ValueError):
+                        mm_obj.madvise(mmap.MADV_DONTNEED)
+                del mm
+                ddcl_dataset_cache.advise_file_dontneed(path)
+    except (OSError, ValueError):
+        return None
+    if not sampled_parts:
+        return None
+    if len(sampled_parts) == 1:
+        return sampled_parts[0]
+    return np.concatenate(sampled_parts, axis=-1)
+
+
 def compute_acoustic_balanced_chart_weights(
     charts: Sequence[ddcl_datasets.DdclChart],
     *,
@@ -244,9 +291,12 @@ def compute_acoustic_balanced_chart_weights(
                                 audio_arr = sampled[np.newaxis, :, :]
                     except (OSError, ValueError):
                         audio_arr = None
-            tr_arr = getattr(chart, "transient_features", None)
-            if not (isinstance(tr_arr, np.ndarray) and tr_arr.size > 0):
-                tr_arr = None
+            if ddcl_dataset_cache.is_lazy_transient_chart(chart):
+                tr_arr = _sample_lazy_transient_features(chart)
+            else:
+                tr_arr = getattr(chart, "transient_features", None)
+                if not (isinstance(tr_arr, np.ndarray) and tr_arr.size > 0):
+                    tr_arr = None
             stream_arr = getattr(chart, "stream", None)
             n_beats = max(1, int(getattr(chart, "n_beats", 0) or 0))
             if (

@@ -785,9 +785,25 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                 teacher_cache_io.charts_from_teacher_bundle(npz_0)
             with self.assertRaises(ValueError):
                 teacher_cache_io.charts_from_teacher_bundle(npz_nometa)
-            # strip_chart_audio_payload
-            stripped = teacher_cache_io.strip_chart_audio_payload([ch])
+            # strip_chart_audio_payload clears _transient_loader without invoking it.
+            import dataclasses
+
+            tr_strip_calls = 0
+
+            def _strip_tr_loader() -> np.ndarray:
+                nonlocal tr_strip_calls
+                tr_strip_calls += 1
+                raise AssertionError("_transient_loader must not run on strip")
+
+            ch_lazy_tr = dataclasses.replace(
+                ch, transient_features=np.empty((0, 0, 0), dtype=np.float16)
+            )
+            ch_lazy_tr._transient_loader = _strip_tr_loader
+            stripped = teacher_cache_io.strip_chart_audio_payload([ch, ch_lazy_tr])
             self.assertEqual(stripped[0].beat_audio.size, 0)
+            self.assertIsNone(stripped[1].transient_features)
+            self.assertIsNone(object.__getattribute__(stripped[1], "_transient_loader"))
+            self.assertEqual(tr_strip_calls, 0)
 
             # teacher_cache_guard extra branches (non-dict json, missing file, non-npz, npz without song_keys)
             list_cfg = tmp / "list.json"

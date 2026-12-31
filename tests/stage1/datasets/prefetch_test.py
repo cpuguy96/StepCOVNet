@@ -227,3 +227,78 @@ def test_prefetch_edge_cases_and_weight_validation(tmp_path) -> None:
     ):
         aw4 = prefetch.compute_acoustic_balanced_chart_weights([ch_lazy_3d])  # type: ignore[list-item]
         assert aw4.shape == (1,)
+
+
+def test_compute_acoustic_balanced_chart_weights_lazy_transient_strided_mmap() -> None:
+    import pathlib
+    import tempfile
+    from unittest import mock
+
+    import numpy as np
+
+    from stepcovnet.slot48 import dataset_cache
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = pathlib.Path(tmpdir)
+        tr1 = root / "s1.tr48.npy"
+        tr2 = root / "s1.stems36.npy"
+        empty_tr = root / "s1.empty.npy"
+        bad_tr = root / "s1.bad.npy"
+        np.save(tr1, np.ones((128, 48, 4), dtype=np.float16))
+        np.save(tr2, np.full((128, 48, 2), 2.0, dtype=np.float16))
+        np.save(empty_tr, np.empty((0, 48, 4), dtype=np.float16))
+        bad_tr.write_bytes(b"corrupt")
+
+        cache = dataset_cache.LazyMertBeatCache(max_songs=2)
+        calls = 0
+
+        def _make_chart(paths: tuple[pathlib.Path, ...], *, with_meta: bool = True):
+            def _boom() -> np.ndarray:
+                nonlocal calls
+                calls += 1
+                raise AssertionError("_transient_loader must not be invoked")
+
+            if with_meta:
+                _boom._lazy_cache = cache  # type: ignore[attr-defined]
+                _boom._lazy_song_key = "s1"  # type: ignore[attr-defined]
+                _boom._lazy_source_paths = paths  # type: ignore[attr-defined]
+            return dataset_cache.DdclChart(
+                song_key=f"pack/{len(paths)}",
+                difficulty="hard",
+                meter=8,
+                beat_audio=np.ones((4, 4, 4), dtype=np.float16),
+                stream=np.full((4, 2), 120.0, dtype=np.float32),
+                slots=np.zeros((4, 48), dtype=np.float32),
+                memlen=0,
+                transient_features=np.empty((0, 0, 0), dtype=np.float16),
+                _transient_loader=_boom,
+            )
+
+        c_single = _make_chart((tr1,))
+        c_multi = _make_chart((tr1, tr2))
+        c_nometa = _make_chart((), with_meta=False)
+        c_empty = _make_chart((empty_tr,))
+        c_bad = _make_chart((bad_tr,))
+
+        assert prefetch._sample_lazy_transient_features(c_single).shape == (64, 48, 4)  # type: ignore[union-attr]
+        assert prefetch._sample_lazy_transient_features(c_multi).shape == (64, 48, 6)  # type: ignore[union-attr]
+        assert prefetch._sample_lazy_transient_features(c_nometa) is None
+        assert prefetch._sample_lazy_transient_features(c_empty) is None
+        assert prefetch._sample_lazy_transient_features(c_bad) is None
+        with mock.patch.object(
+            prefetch.np,
+            "load",
+            return_value=np.ones((4, 48, 4), dtype=np.float16),
+            autospec=True,
+        ):
+            assert prefetch._sample_lazy_transient_features(c_single).shape == (
+                4,
+                48,
+                4,
+            )  # type: ignore[union-attr]
+
+        weights = prefetch.compute_acoustic_balanced_chart_weights(
+            [c_single, c_multi], power=0.5
+        )
+        assert weights.shape == (2,)
+        assert calls == 0

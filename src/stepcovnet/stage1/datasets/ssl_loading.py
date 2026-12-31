@@ -591,6 +591,7 @@ def load_split_charts(
                             )
                     max_group_beats = max((c.n_beats for c in group_charts), default=0)
                     base_dtype = validated[0][2]
+                    total_dim = sum(shape[2] for _, shape, _ in validated)
                     if max_group_beats > 0:
                         tr_loader = ddcl_dataset_cache.make_lazy_transient_loader(
                             cache=transient_lazy_cache,
@@ -598,6 +599,7 @@ def load_split_charts(
                             sidecar_paths=[p for p, _, _ in validated],
                             max_group_beats=max_group_beats,
                             base_dtype=base_dtype,
+                            output_shape_tail=(base_frames, total_dim),
                         )
                         sentinel = np.empty((0, 0, 0), dtype=base_dtype)
                         for c in group_charts:
@@ -606,10 +608,10 @@ def load_split_charts(
                                 _fn(_nb)
                             )
                     else:
-                        total_dim = sum(shape[2] for _, shape, _ in validated)
                         empty_tr = np.empty(
                             (0, base_frames, total_dim), dtype=base_dtype
                         )
+                        empty_tr.setflags(write=False)
                         for c in group_charts:
                             c.transient_features = empty_tr
                 else:

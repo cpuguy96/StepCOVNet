@@ -179,3 +179,37 @@ def test_pack_charts_validation_optional_sidecars_and_errors() -> None:
     assert not nc_buf.is_contiguous()
     inp_t, _, _ = packing.pack_charts_tensors([base], max_beats=64, audio_buffer=nc_buf)
     assert inp_t["audio"].shape == (1, 64, 4, 4)
+
+
+def test_pack_charts_numpy_resolves_lazy_transient_once_per_chart() -> None:
+    import numpy as np
+
+    from stepcovnet.slot48 import datasets as ddcl_datasets
+
+    calls = [0, 0]
+    tr_a = np.full((4, 48, 4), 1.0, dtype=np.float16)
+    tr_b = np.full((4, 48, 4), 2.0, dtype=np.float16)
+
+    def _mk_chart(idx: int, arr: np.ndarray) -> ddcl_datasets.DdclChart:
+        def _loader() -> np.ndarray:
+            calls[idx] += 1
+            return arr
+
+        return ddcl_datasets.DdclChart(
+            song_key=f"pack/s{idx}",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((4, 24, 4), dtype=np.float16),
+            stream=np.full((4, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((4, 48), dtype=np.float32),
+            memlen=0,
+            transient_features=np.empty((0, 0, 0), dtype=np.float16),
+            _transient_loader=_loader,
+        )
+
+    c0 = _mk_chart(0, tr_a)
+    c1 = _mk_chart(1, tr_b)
+    inp, _, _ = packing.pack_charts_numpy([c0, c1], max_beats=8, padded_beats=8)
+    assert calls == [1, 1]
+    np.testing.assert_array_equal(inp["transient"][0, :4], tr_a)
+    np.testing.assert_array_equal(inp["transient"][1, :4], tr_b)

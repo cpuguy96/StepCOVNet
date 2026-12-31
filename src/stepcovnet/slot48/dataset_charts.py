@@ -574,12 +574,14 @@ def load_split_charts(
                                 sidecar_paths=(tr_path,),
                                 max_group_beats=max_group_beats,
                                 base_dtype=tr_dtype,
+                                output_shape_tail=(tr_shape[1], tr_shape[2]),
                             )
                         )
                     else:
                         empty_transient_override = np.empty(
                             (0, tr_shape[1], tr_shape[2]), dtype=tr_dtype
                         )
+                        empty_transient_override.setflags(write=False)
                 else:
                     shared_transient_features = (
                         dataset_cache.load_transient_features_array(

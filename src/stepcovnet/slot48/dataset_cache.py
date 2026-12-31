@@ -210,7 +210,7 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                     break
             wait_ev.wait()
 
-        evicted: list[np.ndarray] = []
+        evicted_mmap_paths: list[str] = []
         try:
             loaded = loader()
             loaded.setflags(write=False)
@@ -220,12 +220,18 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                 while len(self._cache) > self._max_songs:
                     _, ev_arr = self._cache.popitem(last=False)
                     self._cached_bytes -= _array_anon_bytes(ev_arr)
-                    evicted.append(ev_arr)
+                    ev_filename = getattr(ev_arr, "filename", None)
+                    if isinstance(ev_arr, np.memmap) and ev_filename:
+                        evicted_mmap_paths.append(str(ev_filename))
+                    del ev_arr
                 if self._max_bytes is not None:
                     while len(self._cache) > 1 and self._cached_bytes > self._max_bytes:
                         _, ev_arr = self._cache.popitem(last=False)
                         self._cached_bytes -= _array_anon_bytes(ev_arr)
-                        evicted.append(ev_arr)
+                        ev_filename = getattr(ev_arr, "filename", None)
+                        if isinstance(ev_arr, np.memmap) and ev_filename:
+                            evicted_mmap_paths.append(str(ev_filename))
+                        del ev_arr
                 if self._min_avail_ram_bytes is not None:
                     while len(self._cache) > 1:
                         avail = resolve_facade_hook(
@@ -236,17 +242,17 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                             break
                         _, ev_arr = self._cache.popitem(last=False)
                         self._cached_bytes -= _array_anon_bytes(ev_arr)
-                        evicted.append(ev_arr)
+                        ev_filename = getattr(ev_arr, "filename", None)
+                        if isinstance(ev_arr, np.memmap) and ev_filename:
+                            evicted_mmap_paths.append(str(ev_filename))
+                        del ev_arr
                 return loaded
         finally:
             with self._lock:
                 self._inflight.pop(song_key, None)
             own_ev.set()
-            if evicted:
-                for ev_arr in evicted:
-                    ev_filename = getattr(ev_arr, "filename", None)
-                    if isinstance(ev_arr, np.memmap) and ev_filename:
-                        advise_file_dontneed(ev_filename)
+            for ev_filename in evicted_mmap_paths:
+                advise_file_dontneed(ev_filename)
 
 
 def extract_lazy_chart_meta(
@@ -664,6 +670,9 @@ def resolve_transient_lazy_cache_budget(
 ) -> tuple[int, int, int | None]:
     """Return ``(max_songs, max_bytes, min_avail_ram_bytes)`` for lazy transient LRU."""
     req = max(1, int(requested))
+    env_cap = os.environ.get("STEPCOVNET_LAZY_MERT_MAX_SONGS", "").strip()
+    if env_cap:
+        req = min(req, max(1, int(env_cap)))
     mem_gib = resolve_facade_hook(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
@@ -1070,6 +1079,19 @@ def validate_transient_features_array(
     return sidecar_path, shape, dtype
 
 
+def _sidecar_output_tail(paths: Sequence[pathlib.Path]) -> tuple[int, int]:
+    """Read combined ``(frames, channels)`` tail shape via mmap headers only."""
+    frames = 0
+    total_dim = 0
+    for idx, path in enumerate(paths):
+        mm = np.load(path, mmap_mode="r", allow_pickle=False)
+        if idx == 0:
+            frames = int(mm.shape[1])
+        total_dim += int(mm.shape[2])
+        del mm
+    return frames, total_dim
+
+
 def make_lazy_transient_loader(
     *,
     cache: LazyMertBeatCache,
@@ -1077,6 +1099,7 @@ def make_lazy_transient_loader(
     sidecar_paths: Sequence[pathlib.Path],
     max_group_beats: int,
     base_dtype: np.dtype,
+    output_shape_tail: tuple[int, int] | None = None,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song bounded-LRU lazy loader for single- or multi-stream transients."""
     resolved_paths = tuple(pathlib.Path(p) for p in sidecar_paths)
@@ -1106,6 +1129,15 @@ def make_lazy_transient_loader(
                 advise_file_dontneed(path)
 
     def _load_prefix(n_beats: int) -> np.ndarray:
+        if n_beats <= 0:
+            frames, total_dim = (
+                output_shape_tail
+                if output_shape_tail is not None
+                else _sidecar_output_tail(resolved_paths)
+            )
+            empty = np.empty((0, frames, total_dim), dtype=target_dtype)
+            empty.setflags(write=False)
+            return empty
         return cache.get_or_load(song_key, _load_full_song)[:n_beats]
 
     _load_prefix._lazy_cache = cache  # type: ignore[attr-defined]

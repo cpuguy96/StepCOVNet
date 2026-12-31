@@ -255,12 +255,9 @@ def pack_charts_numpy(
             (batch_size, padded, n_act_frames, act_dim), dtype=np.float32
         )
 
+    chart_transients = [getattr(chart, "transient_features", None) for chart in charts]
     first_transient = next(
-        (
-            getattr(chart, "transient_features", None)
-            for chart in charts
-            if getattr(chart, "transient_features", None) is not None
-        ),
+        (tr for tr in chart_transients if tr is not None),
         None,
     )
     transient: np.ndarray | None = None
@@ -359,7 +356,7 @@ def pack_charts_numpy(
             difficulty[idx, 0] = float(chart.meter)
         if beat_act is not None and chart.beat_activations is not None and usable > 0:
             beat_act[idx, :usable] = chart.beat_activations[:usable]
-        chart_transient = getattr(chart, "transient_features", None)
+        chart_transient = chart_transients[idx]
         if transient is not None and chart_transient is not None and usable > 0:
             if chart_transient.shape[1:] != transient.shape[2:]:
                 raise ValueError(

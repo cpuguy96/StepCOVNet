@@ -1100,12 +1100,83 @@ class DatasetCacheModuleTest(unittest.TestCase):
             ram_cache.get_or_load("s3", lambda: arr_a.copy())
             self.assertEqual(ram_cache.cached_song_count, 2)
 
+        # 1b) weakref proof that evicted anonymous arrays are released BEFORE re-polling RAM.
+        import gc
+        import weakref
+
+        arr_holder: list[np.ndarray] = [
+            np.full((4, 4, 4), 5.0, dtype=np.float32),
+            np.full((4, 4, 4), 6.0, dtype=np.float32),
+        ]
+
+        # Track a weakref-able wrapper? numpy ndarrays aren't directly weakref-able, so wrap a sentinel array subclass.
+        class _TrackArr(np.ndarray):
+            pass
+
+        w_first: weakref.ref[_TrackArr] | None = None
+
+        def _make_track(val: float) -> _TrackArr:
+            nonlocal w_first
+            a = np.full((4, 4, 4), val, dtype=np.float32).view(_TrackArr)
+            if w_first is None:
+                w_first = weakref.ref(a)
+            return a
+
+        poll_alive: list[bool] = []
+        evicted_once = False
+        wr_cache = dataset_cache.LazyMertBeatCache(
+            max_songs=10, min_avail_ram_bytes=500
+        )
+
+        def _poll_check_2() -> int:
+            nonlocal evicted_once
+            gc.collect()
+            if not evicted_once and wr_cache.cached_song_count == 3:
+                evicted_once = True
+                return 100
+            if evicted_once and not poll_alive:
+                assert w_first is not None
+                poll_alive.append(w_first() is not None)
+            return 1000
+
+        with mock.patch.object(
+            datasets,
+            "read_available_ram_bytes",
+            side_effect=_poll_check_2,
+            autospec=True,
+        ):
+            wr_cache.get_or_load("w1", lambda: _make_track(1.0))
+            wr_cache.get_or_load("w2", lambda: _make_track(2.0))
+            wr_cache.get_or_load("w3", lambda: _make_track(3.0))
+        self.assertEqual(poll_alive, [False])
+        del arr_holder
+
+        # 1c) memmap eviction paths in max_songs, max_bytes, and min_avail_ram_bytes loops.
         with tempfile.TemporaryDirectory() as tmpdir:
             mm_path = pathlib.Path(tmpdir) / "mm.npy"
             np.save(mm_path, arr_a)
-            mm_cache = dataset_cache.LazyMertBeatCache(max_songs=2, max_bytes=16)
+            mm_cache = dataset_cache.LazyMertBeatCache(max_songs=1)
             mm_cache.get_or_load("m1", lambda: np.load(mm_path, mmap_mode="r"))
             self.assertEqual(mm_cache.cached_bytes, 0)
+            mm_cache.get_or_load("m2", lambda: arr_a.copy())
+            self.assertEqual(mm_cache.cached_song_count, 1)
+            mm_byte_cache = dataset_cache.LazyMertBeatCache(max_songs=10, max_bytes=16)
+            mm_byte_cache.get_or_load("mb1", lambda: np.load(mm_path, mmap_mode="r"))
+            mm_byte_cache.get_or_load("mb2", lambda: arr_a.copy())
+            self.assertEqual(mm_byte_cache.cached_song_count, 1)
+            mm_ram_cache = dataset_cache.LazyMertBeatCache(
+                max_songs=10, min_avail_ram_bytes=500
+            )
+            mm_avail = iter([100, 1000])
+            with mock.patch.object(
+                datasets,
+                "read_available_ram_bytes",
+                side_effect=lambda: next(mm_avail),
+                autospec=True,
+            ):
+                mm_ram_cache.get_or_load("mr1", lambda: np.load(mm_path, mmap_mode="r"))
+                mm_ram_cache.get_or_load("mr2", lambda: arr_a.copy())
+                self.assertEqual(mm_ram_cache.cached_song_count, 1)
 
         # 2) read_available_ram_bytes branches.
         real_is_file = pathlib.Path.is_file
@@ -1209,6 +1280,15 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
                 (72, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
             )
+            with mock.patch.dict(
+                os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": "5"}, clear=False
+            ):
+                self.assertEqual(
+                    dataset_cache.resolve_transient_lazy_cache_budget(
+                        512, split="train"
+                    ),
+                    (5, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+                )
 
         # 4) DdclChart lazy transient, explicit None, override, replace, and helpers.
         calls = 0
@@ -1353,6 +1433,31 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 self.assertEqual(out_multi.dtype, np.float16)
                 np.testing.assert_array_equal(out_multi, expected_multi)
                 self.assertGreaterEqual(spy_dn.call_count, 4)
+                # 0-beat short-circuit never invokes cache/full-song load (with and without tail).
+                zero_cache = dataset_cache.LazyMertBeatCache(max_songs=1)
+                zero_with_tail = dataset_cache.make_lazy_transient_loader(
+                    cache=zero_cache,
+                    song_key="s_zero_tail",
+                    sidecar_paths=(tr1, tr2),
+                    max_group_beats=3,
+                    base_dtype=np.float16,
+                    output_shape_tail=(24, 6),
+                )
+                z1 = zero_with_tail(0)
+                self.assertEqual(z1.shape, (0, 24, 6))
+                self.assertFalse(z1.flags.writeable)
+                self.assertEqual(zero_cache.cached_song_count, 0)
+                zero_no_tail = dataset_cache.make_lazy_transient_loader(
+                    cache=zero_cache,
+                    song_key="s_zero_notail",
+                    sidecar_paths=(tr1, tr2),
+                    max_group_beats=3,
+                    base_dtype=np.float16,
+                )
+                z2 = zero_no_tail(0)
+                self.assertEqual(z2.shape, (0, 24, 6))
+                self.assertFalse(z2.flags.writeable)
+                self.assertEqual(zero_cache.cached_song_count, 0)
 
             # extract_lazy_transient_meta via __defaults__ closure
             def _wrapped(_fn=single_fn) -> np.ndarray:

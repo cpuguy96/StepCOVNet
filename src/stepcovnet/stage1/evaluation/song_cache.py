@@ -222,9 +222,6 @@ class SongEvalTensorCache:
         tr_key = chart_transient_identity(chart)
         if tr_key is None or tr_key not in self._transient_remaining:
             return None
-        cached = self._transient_tensors.get(tr_key)
-        if cached is not None:
-            return cached
         rep_chart, max_b = self._transient_reps[tr_key]
         raw = (
             chart_arr
@@ -294,22 +291,33 @@ class SongEvalTensorCache:
                 device=self._device, non_blocking=self._non_blocking
             ),
         }
-        tr_arr = getattr(chart, "transient_features", None)
-        if tr_arr is not None:
-            tr_base = self._get_transient_base(chart, tr_arr)
-            if tr_base is not None:
-                n_tr = min(usable, int(tr_arr.shape[0]), int(tr_base.shape[0]))
+        tr_key = chart_transient_identity(chart)
+        if tr_key is not None:
+            tr_cached = self._transient_tensors.get(tr_key)
+            if tr_cached is not None:
+                n_tr = min(usable, int(tr_cached.shape[0]))
                 tensor_inputs["transient"] = _pad_or_slice_device_tensor(
-                    tr_base, n_tr, padded_len
+                    tr_cached, n_tr, padded_len
                 )
             else:
-                n_tr = min(usable, int(tr_arr.shape[0]))
-                buf = np.zeros((1, padded_len, *tr_arr.shape[1:]), dtype=tr_arr.dtype)
-                if n_tr > 0:
-                    buf[0, :n_tr] = tr_arr[:n_tr]
-                tensor_inputs["transient"] = self._upload_tensor(
-                    buf, desired_dtype=self._target_audio_dtype
-                )
+                tr_arr = getattr(chart, "transient_features", None)
+                if tr_arr is not None:
+                    tr_base = self._get_transient_base(chart, tr_arr)
+                    if tr_base is not None:
+                        n_tr = min(usable, int(tr_arr.shape[0]), int(tr_base.shape[0]))
+                        tensor_inputs["transient"] = _pad_or_slice_device_tensor(
+                            tr_base, n_tr, padded_len
+                        )
+                    else:
+                        n_tr = min(usable, int(tr_arr.shape[0]))
+                        buf = np.zeros(
+                            (1, padded_len, *tr_arr.shape[1:]), dtype=tr_arr.dtype
+                        )
+                        if n_tr > 0:
+                            buf[0, :n_tr] = tr_arr[:n_tr]
+                        tensor_inputs["transient"] = self._upload_tensor(
+                            buf, desired_dtype=self._target_audio_dtype
+                        )
         for name, arr in (
             ("beat_act", chart.beat_activations),
             ("struct_bar", getattr(chart, "struct_bar", None)),

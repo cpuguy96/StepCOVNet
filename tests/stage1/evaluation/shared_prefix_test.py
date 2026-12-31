@@ -410,7 +410,7 @@ def test_song_eval_tensor_cache_lazy_transient_no_eager_load() -> None:
         [c1, c2], max_beats=16, target_device=torch.device("cpu"), amp_dtype=None
     )
     assert calls == 0
-    # Packing uploads once and reuses across c1 and c2.
+    # Packing uploads once and reuses across c1 and c2 WITHOUT re-invoking loader.
     inp1 = sc.pack_single_chart_inputs(
         c1, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
     )
@@ -420,14 +420,14 @@ def test_song_eval_tensor_cache_lazy_transient_no_eager_load() -> None:
         c2, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
     )
     assert inp2 is not None and "transient" in inp2[0]
-    assert calls == 2  # cache hit inside _load_tr, same underlying tensor in sc
+    assert calls == 1
     torch.testing.assert_close(inp1[0]["transient"], inp2[0]["transient"])
 
     # release_charts decrements and frees without invoking loader.
     sc.release_charts([c1])
-    assert calls == 2
+    assert calls == 1
     sc.release_charts([c2])
-    assert calls == 2
+    assert calls == 1
     sc.clear()
 
     # Unshared transient fallback + None-return guard in _get_transient_base.
@@ -491,7 +491,44 @@ def test_song_eval_tensor_cache_lazy_transient_no_eager_load() -> None:
         c_none_b, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
     )
     assert inp_none_b is not None and "transient" in inp_none_b[0]
+    # Also cover lazy chart returning None inside pack_single_chart_inputs (307->324).
+    inp_none_a = sc_edge.pack_single_chart_inputs(
+        c_none_a, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp_none_a is not None and "transient" not in inp_none_a[0]
     sc_edge.release_charts([c_zero_tr, c_ba1, c_ba2, c_none_a, c_none_b])
+
+    # score_shared_prefix_charts skips shared_inputs_cache for lazy transient charts.
+    shared_cache: dict = {}
+    mdl = _PrefixModel()
+    c_lazy_sp = _make_lazy_tr(8, loader_fn=lambda _nb: tr_arr)
+    c_lazy_sp2 = _make_lazy_tr(6, loader_fn=lambda _nb: tr_arr)
+    rows = list(
+        shared_prefix.score_shared_prefix_charts(
+            mdl,
+            [c_lazy_sp, c_lazy_sp2],
+            max_beats=8,
+            padded_len=8,
+            diff_src=constants.DIFFICULTY_SOURCE_METER,
+            target_device=torch.device("cpu"),
+            amp_dtype=None,
+            has_hold=False,
+            want_trans_probs=False,
+            want_subslot_offsets=False,
+            want_card_logits=False,
+            want_hold_dur_logits=False,
+            blend_w=0.0,
+            blend_temp=1.0,
+            vocab_patterns=None,
+            sc_passes=1,
+            sc_mask_ratio=0.0,
+            sc_blend=1.0,
+            suffix_chunk_bs=2,
+            shared_inputs_cache=shared_cache,
+        )
+    )
+    assert len(rows) == 1
+    assert shared_cache == {}
 
 
 if __name__ == "__main__":

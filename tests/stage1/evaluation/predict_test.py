@@ -1112,3 +1112,75 @@ def test_predict_charts_cuda_grouping_lazy_block_and_chunking() -> None:
             batch_size=2,
         )
         assert len(preds_lazy[0]) == 1
+
+
+def test_predict_charts_grouping_does_not_materialize_lazy_transient() -> None:
+    class _AudioOnlyModel(torch.nn.Module):
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            b, t = inputs["audio"].shape[:2]
+            return torch.zeros((b, t, constants.N_SLOTS), dtype=torch.float32)
+
+    cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=2)
+    tr_arr = np.ones((4, 48, 4), dtype=np.float16)
+    tr_calls = 0
+
+    def _tr_loader() -> np.ndarray:
+        nonlocal tr_calls
+        tr_calls += 1
+        return cache.get_or_load("s_grp", lambda: tr_arr)
+
+    _tr_loader._lazy_cache = cache  # type: ignore[attr-defined]
+    _tr_loader._lazy_song_key = "s_grp"  # type: ignore[attr-defined]
+    _tr_loader._lazy_source_paths = ()  # type: ignore[attr-defined]
+
+    audio = np.ones((4, 24, 4), dtype=np.float32)
+    c1 = ddcl_datasets.DdclChart(
+        song_key="pack/s_grp",
+        difficulty="hard",
+        meter=8,
+        beat_audio=audio,
+        stream=np.full((4, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32),
+        slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+        memlen=0,
+        transient_features=np.empty((0, 0, 0), dtype=np.float16),
+        _transient_loader=_tr_loader,
+    )
+    c2 = ddcl_datasets.DdclChart(
+        song_key="pack/s_grp",
+        difficulty="medium",
+        meter=6,
+        beat_audio=audio,
+        stream=np.full((4, ddcl_constants.STREAM_DIM), 120.0, dtype=np.float32),
+        slots=np.zeros((4, constants.N_SLOTS), dtype=np.float32),
+        memlen=0,
+        transient_features=np.empty((0, 0, 0), dtype=np.float16),
+        _transient_loader=_tr_loader,
+    )
+    # Verify bucket grouping itself triggers ZERO _transient_loader calls.
+    calls_at_can_share: list[int] = []
+    real_can_share = predict.shared_prefix.can_share_song_audio_prefix
+
+    def _spy_can_share(*args: object, **kwargs: object) -> bool:
+        if not calls_at_can_share:
+            calls_at_can_share.append(tr_calls)
+        return real_can_share(*args, **kwargs)  # type: ignore[arg-type]
+
+    with mock.patch.object(
+        predict.shared_prefix,
+        "can_share_song_audio_prefix",
+        side_effect=_spy_can_share,
+        autospec=True,
+    ):
+        preds, _, _ = predict.predict_charts_slots_and_holds(
+            _AudioOnlyModel(), [c1, c2], max_beats=64, batch_size=2
+        )
+    assert len(preds) == 2
+    assert calls_at_can_share == [0]
+    # Also directly verify bucket identity helper never invokes _transient_loader.
+    tr_calls = 0
+    assert predict.song_cache.chart_transient_identity(c1) == (
+        "lazy_transient",
+        id(cache),
+        "s_grp",
+    )
+    assert tr_calls == 0
