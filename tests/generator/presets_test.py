@@ -59,8 +59,8 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(champ.stage1.models), 8)
         self.assertEqual(len(champ.stage2.models), 8)
         self.assertIsNotNone(champ.stage2.meta_stacker_path)
-        self.assertGreaterEqual(
-            float(champ.stage2.decoding["selection_crossover_penalty"]), 0.0
+        self.assertEqual(
+            float(champ.stage2.decoding["selection_crossover_penalty"]), -0.4
         )
         self.assertGreater(
             sum(float(m.hold_weight or 0.0) for m in champ.stage1.models), 0.0
@@ -73,7 +73,7 @@ class PresetsManifestTest(unittest.TestCase):
         self.assertEqual(len(fast.stage1.models), 1)
         self.assertEqual(len(fast.stage2.models), 1)
         self.assertIsNone(fast.stage2.meta_stacker_path)
-        self.assertEqual(champ.version, "2026.12.27-s2-drumsim4m")
+        self.assertEqual(champ.version, "2026.12.31-step1-mv2-s2b")
         self.assertEqual(champ.stage2.decoding["selection_best_of_n"], 8)
         self.assertEqual(champ.stage1.threshold, 0.505)
         self.assertEqual(fast.version, "2026.12.30-fast-itgpt-kdmv2")
@@ -105,7 +105,6 @@ class PresetsManifestTest(unittest.TestCase):
             self.assertEqual(
                 preset.stage2.decoding["selection_drum_repeat_jack_bonus"], 0.6
             )
-            self.assertEqual(preset.stage2.decoding["selection_crossover_penalty"], 0.0)
             self.assertEqual(preset.stage2.decoding["selection_cycle_penalty"], 1.5)
             self.assertEqual(preset.stage2.decoding["selection_fast_jack_penalty"], 0.5)
             self.assertEqual(
@@ -133,6 +132,7 @@ class PresetsManifestTest(unittest.TestCase):
             self.assertEqual(
                 preset.stage2.decoding["selection_s1_hold_prior_alpha"], 3.5
             )
+        self.assertEqual(fast.stage2.decoding["selection_crossover_penalty"], 0.0)
         self.assertEqual(
             fast.stage2.decoding["selection_kind_planner_logodds_beta"], 0.0
         )

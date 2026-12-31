@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "name": "champion",
-  "version": "2026.12.27-s2-drumsim4m",
-  "description": "EXP-20261227-01 Stage-2 Slot 3 exact-twin drum_local_sim KD upgrade (k4_ddcl_attn2_2048u_muq_hdur_drum_local_sim_clean_kd_multigenre_local, K4-TTA NLL 0.81569->0.80297 [-127.2b]) + refit 228v 5-fold MetaStacker (OOF NLL 0.724145->0.723154 [-9.91b], new all-time record; raising Stage-2 drum_local_sim weight from 50.5%->64.9% across ITGPT/DeltaNet/DDCL-Attn2 while keeping shipped TPU GLA in Slot 2 after falsifying non-KD GLA drum_local_sim; 8 S1 + 8 S2 + Stage-2A + Best-of-8 unchanged; selected strictly on 2-seed [42,137] General ID via tools/research/candidate_gate.py --strict with zero Blind OOD tuning). Canonical 5-suite seed=42 N=8 gate vs 2026.12.26-hpss88-3mg: swept 3/3 Blind OOD (ood_cute +5.67b, ood_sweet3 +2.58b, blind_mg_ood +6.31b), 3-OOD E2E 0.90613 (+4.85b), 5-suite E2E 0.90980 (+2.24b), KA +8.3b/+11.4b, HF1 +21.4b/+26.2b, Style +6.4b/+18.6b, Viol=0, SMCol=0, Mono=1.000.",
+  "version": "2026.12.31-step1-mv2-s2b",
+  "description": "Wave-1 Step-1 4,102-song unified_v2 Stage-2B (4 mv2 + 4 Champion 4-family + MERT anchor, 5-fold OOF NLL 0.71618 [-69.73b], crossover_penalty=-0.4): paired 2-ID +1.85b, legacy 3-OOD +1.31b, 213-song blind_ood_v2 +4.70b, 6-suite mean +2.05b (5/6 win, Viol=0, SMCol=0, Mono=1.000)",
   "stage1": {
     "models": [
       {
@@ -61,67 +61,67 @@
       "beat_tracker": "auto",
       "snap_beats": true,
       "s1_bar_phase_tta": false,
-      "s1_intro_preroll_beats": 24,
-      "s1_intro_threshold": 0.65,
       "s1_beat_vocab_blend_weight": 0.0,
       "s1_beat_hmm_alpha": 0.0,
       "s1_beat_card_weight": 0.0,
       "s1_density_clamp_band": 0.0,
       "s1_density_clamp_max_shift": 0.8,
-      "s1_gap4_nms_prob_cap": 0.85
+      "s1_gap4_nms_prob_cap": 0.85,
+      "s1_intro_preroll_beats": 24,
+      "s1_intro_threshold": 0.65
     }
   },
   "stage2": {
     "models": [
       {
         "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_kd_multigenre_tpu/best_ema.pt",
-        "weight": 0.207,
+        "weight": 0.0438,
         "sha256": "7fb40668b42cd9f9b726ac502048f65d82d6f39bb2bf8f71d40ab6d56d6aa884"
       },
       {
         "path": "models/release/stage2/k4_deltanet_muq_512d12l_hdur_drum_local_sim_clean_kd_multigenre_l4/best_ema.pt",
-        "weight": 0.195,
+        "weight": 0.1576,
         "sha256": "fbc14689659d80f1ae388cdf6b57deeb75eddaefe7d689fd1c528570453c43b7"
       },
       {
-        "path": "models/release/stage2/k4_gla_cross4_muq_512d12l_hdur_clean_octave_multigenre_tpu/best_ema.pt",
-        "weight": 0.1658,
-        "sha256": "1d08e1471af4747c90ede66040169f3572099ca7b468534d9ad3317c44bb02f9"
+        "path": "models/release/stage2/k4_gla_cross4_muq_512d12l_hdur_drum_local_sim_clean_octave_mv2_tpu/best_ema.pt",
+        "weight": 0.1682,
+        "sha256": "17aeccdf713208ed994f9b3a0ea46fcd9961cdc75587b368856eae23114e93fe"
       },
       {
         "path": "models/release/stage2/k4_ddcl_attn2_2048u_muq_hdur_drum_local_sim_clean_kd_multigenre_local/best_ema.pt",
-        "weight": 0.1439,
+        "weight": 0.123,
         "sha256": "03cc25a8aefbeb4dd9cb17c7b1ee99f2509009151d437418d9a2230ae14ef8e7"
       },
       {
-        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_octave_multigenre_tpu/best_ema.pt",
-        "weight": 0.1028,
-        "sha256": "f0c94d38885484bc5d307109290fcea87a90384c8d42be2cf52a24384e82cb84"
+        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_clean_octave_mv2_tpu/best_ema.pt",
+        "weight": 0.2815,
+        "sha256": "1036c68469ced15f883969e39ba54716350322b217d7460ccb821a6ff1a56612"
       },
       {
-        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_s123_clean_octave_multigenre_tpu/best_ema.pt",
-        "weight": 0.095,
-        "sha256": "764c9a02cdf16b80b886f71a8ac35a453b98ab0438f175f413cb64a3a5e04a6b"
+        "path": "models/release/stage2/k4_itgpt_muq_512d12l_cross4_hdur_drum_local_sim_s123_clean_octave_mv2_tpu/best_ema.pt",
+        "weight": 0.134,
+        "sha256": "fd9bf501cf076a814c24bbfb518c7d700ecf97c205a90bd1bec829bd87b09359"
       },
       {
-        "path": "models/release/stage2/k4_ddcl_attn2_2048u_muq_hdur_clean_octave_multigenre_local/best_ema.pt",
-        "weight": 0.0479,
-        "sha256": "66a0045a04fdb2a7371ec8d8370b74db8955efd3f46a9b2121992387176d1f37"
+        "path": "models/release/stage2/k4_ddcl_attn2_2048u_muq_hdur_drum_local_sim_clean_kdv2_mv2_local/best_ema.pt",
+        "weight": 0.0594,
+        "sha256": "fd7ea4e58296798b55449f48cd456977a8eabd265fc99909c88d8c3dec92a152"
       },
       {
         "path": "models/release/stage2/k4_ddcl_mert_2048u_hdur_clean_octave_multigenre_l4/best_ema.pt",
-        "weight": 0.0426,
+        "weight": 0.0324,
         "sha256": "fa9d7a0cd40e23038a23c2d2c44e93596d7834095cf61330e8266618b07f00e6"
       }
     ],
     "blend_mode": "probs",
-    "meta_stacker_path": "models/release/meta/meta_stacker_mg_clean_drumsim4m_slot3_kindcal_s1jit15_ss15_nll.pt",
+    "meta_stacker_path": "models/release/meta/meta_stacker_step1_8m_mert_1kd.pt",
     "decoding": {
       "s1_hold_end_alpha": 1.0,
       "s1_hold_end_center": 0.85,
       "selection_best_of_n": 8,
       "selection_crossover_deadband": 0.0,
-      "selection_crossover_penalty": 0.0,
+      "selection_crossover_penalty": -0.4,
       "selection_cycle_penalty": 1.5,
       "selection_doublestep_penalty": 3.0,
       "selection_drum_repeat_guard": true,
@@ -130,11 +130,18 @@
       "selection_fast_jack_max_ms": 140.0,
       "selection_fast_jack_penalty": 0.5,
       "selection_fast_jump_overlap_penalty": 1.5,
+      "selection_fourgram_rep_penalty": 0.0,
       "selection_greedy": false,
       "selection_hold_bias": 0.0,
       "selection_hold_lookahead": 0,
+      "selection_hold_lookahead_beam_t_nk": null,
+      "selection_hold_lookahead_biomech_w": 0.0,
       "selection_hold_lookahead_diverse_hold_states": false,
+      "selection_hold_lookahead_diverse_kinds": false,
       "selection_hold_lookahead_margin": 0.0,
+      "selection_hold_lookahead_motif_alpha": 0.0,
+      "selection_hold_lookahead_top_m": 0,
+      "selection_hold_lookahead_trigger_kinds": false,
       "selection_kind_planner_jump_logodds_beta": 0.25,
       "selection_kind_planner_keep_s1_priors": true,
       "selection_kind_planner_logodds_beta": 0.15,
@@ -142,13 +149,16 @@
       "selection_kind_planner_pool_mode": "linear",
       "selection_kind_planner_pool_weight": 0.5,
       "selection_kind_preserving_top_p": true,
+      "selection_learned_verifier_blend": 1.0,
+      "selection_learned_verifier_mode": "uwo",
+      "selection_learned_verifier_path": null,
       "selection_mbr_beam": 4,
       "selection_mbr_mode": "mbr",
+      "selection_motif_alpha": 0.0,
       "selection_note_kind_temperature": 0.45,
       "selection_rate_control": true,
       "selection_rate_control_bands": "cp0_hihold2_s2ajmp",
       "selection_rep_penalty": 1.07,
-      "selection_roll_threshold": 0.5,
       "selection_s1_hold_prior_alpha": 3.5,
       "selection_s1_hold_prior_center": 0.48,
       "selection_s1_hold_prior_jump_guard": "preserve_jump_odds",
@@ -162,9 +172,10 @@
       "selection_stream_jump_damping": 0.0,
       "selection_temperature": 1.0,
       "selection_top_p": 0.95,
-      "selection_trill_penalty": 1.0
+      "selection_trill_penalty": 1.0,
+      "selection_roll_threshold": 0.5
     },
-    "kind_planner_sha256": "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960",
-    "meta_stacker_sha256": "d45bdf50dc073ed0ecdcc2418feb739d0ed6064d0b8805706cd156de6d0bc5f1"
+    "meta_stacker_sha256": "5585c2f7b0862660a565d78a6fba420ef438343bf2abd220faa25e07f4aa6e53",
+    "kind_planner_sha256": "f94f7eb9e480293bda389d9dd8cb8d93a1a16b756412f6952629bf6cc1c72960"
   }
 }
