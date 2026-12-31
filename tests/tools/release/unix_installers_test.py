@@ -756,3 +756,137 @@ class BuildMacosDmgAndLinuxAppImageTest(unittest.TestCase):
                 line,
                 f"CI appstreamcli validate-tree must pass --no-net to avoid CDN 403 flakes: {line}",
             )
+
+    def test_nightly_channel_brands_macos_linux_and_release_workflow(self) -> None:
+        plist = unix_installers.render_macos_info_plist(
+            version="2.2.1", has_icon=True, channel="nightly"
+        )
+        self.assertIn("<string>StepCOVNet Nightly</string>", plist)
+        self.assertIn("<string>net.stepcov.desktop.nightly</string>", plist)
+
+        mac_launcher = unix_installers.render_macos_app_launcher(
+            wheel_filename="stepcovnet-2.2.1-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.2.1_py3.13_abc_def",
+            channel="nightly",
+        )
+        self.assertIn("Library/Application Support/StepCOVNet Nightly", mac_launcher)
+        self.assertIn('export STEPCOVNET_BUNDLE_ROOT="$BUNDLE_DIR"', mac_launcher)
+        self.assertIn('echo "Updating StepCOVNet Nightly"', mac_launcher)
+        self.assertIn('echo "StepCOVNet Nightly Setup"', mac_launcher)
+
+        desktop_entry = unix_installers.render_linux_desktop_entry(
+            version="2.2.1", channel="nightly"
+        )
+        self.assertIn("Name=StepCOVNet Nightly", desktop_entry)
+
+        apprun = unix_installers.render_linux_apprun(
+            wheel_filename="stepcovnet-2.2.1-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.2.1_py3.13_abc_def",
+            channel="nightly",
+        )
+        self.assertIn("}/StepCOVNet Nightly}", apprun)
+        self.assertIn('echo "Updating StepCOVNet Nightly"', apprun)
+        self.assertIn('--title="StepCOVNet Nightly Setup"', apprun)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            stage = tmp_p / "stage"
+            stage.mkdir()
+            (stage / "app").mkdir()
+            for lic in (
+                "LICENSE",
+                "NOTICE",
+                "LICENSE-WEIGHTS",
+                "THIRD_PARTY_LICENSES.md",
+            ):
+                (stage / lic).write_text("lic\n", encoding="utf-8")
+
+            seen_dmg_vols: list[str] = []
+            seen_dmg_bundles: list[bool] = []
+
+            def _fake_dmg(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                seen_dmg_vols.append(cmd[cmd.index("-V") + 1])
+                dmg_root = pathlib.Path(cmd[-1])
+                seen_dmg_bundles.append((dmg_root / "StepCOVNet Nightly.app").is_dir())
+                out_dmg = pathlib.Path(cmd[cmd.index("-o") + 1])
+                out_dmg.write_bytes(b"FAKE_DMG_DATA")
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="", stderr=""
+                )
+
+            with mock.patch.object(
+                unix_installers.subprocess,
+                "run",
+                side_effect=_fake_dmg,
+                autospec=True,
+            ):
+                unix_installers.build_macos_dmg(
+                    staging_dir=stage,
+                    output_dir=tmp_p / "mac_out",
+                    version="2.2.1",
+                    wheel_filename="stepcovnet-2.2.1-py3-none-any.whl",
+                    python_version="3.13",
+                    stamp_id="2.2.1_py3.13_abc_def",
+                    dmg_tool_bin="/usr/bin/xorriso",
+                    channel="nightly",
+                )
+            self.assertEqual(seen_dmg_vols, ["StepCOVNet Nightly"])
+            self.assertEqual(seen_dmg_bundles, [True])
+
+            seen_appdata: list[str] = []
+
+            def _fake_appimage(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                appdir = pathlib.Path(cmd[-2])
+                appdata = (
+                    appdir
+                    / "usr"
+                    / "share"
+                    / "metainfo"
+                    / "net.stepcov.desktop.nightly.appdata.xml"
+                )
+                seen_appdata.append(appdata.read_text(encoding="utf-8"))
+                pathlib.Path(cmd[-1]).write_bytes(b"\x7fELF" + b"\x00" * 64)
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="", stderr=""
+                )
+
+            with mock.patch.object(
+                unix_installers.subprocess,
+                "run",
+                side_effect=_fake_appimage,
+                autospec=True,
+            ):
+                unix_installers.build_linux_appimage(
+                    staging_dir=stage,
+                    output_dir=tmp_p / "lin_out",
+                    version="2.2.1",
+                    wheel_filename="stepcovnet-2.2.1-py3-none-any.whl",
+                    python_version="3.13",
+                    stamp_id="2.2.1_py3.13_abc_def",
+                    appimagetool_bin="/usr/local/bin/appimagetool",
+                    channel="nightly",
+                )
+            self.assertEqual(len(seen_appdata), 1)
+            self.assertIn("<id>net.stepcov.desktop.nightly</id>", seen_appdata[0])
+            self.assertIn("<name>StepCOVNet Nightly</name>", seen_appdata[0])
+
+        workflow_path = (
+            pathlib.Path(__file__).resolve().parents[3]
+            / ".github"
+            / "workflows"
+            / "release-desktop.yml"
+        )
+        wf_text = workflow_path.read_text(encoding="utf-8")
+        self.assertIn('--release-channel "$RELEASE_CHANNEL"', wf_text)
+        self.assertIn('--channel "$win_channel"', wf_text)
+        self.assertIn('--channel "$mac_channel"', wf_text)
+        self.assertIn('--channel "$lin_channel"', wf_text)
+        self.assertIn('$pkgName = "$pkgName.Nightly"', wf_text)
+        self.assertIn('$displayName = "$displayName Nightly"', wf_text)
+        self.assertIn('app_bundle="StepCOVNet Nightly.app"', wf_text)

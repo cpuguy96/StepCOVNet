@@ -18,6 +18,20 @@ _STAMP_COMPONENTS_RE = re.compile(
 )
 
 
+def normalize_release_channel(channel: str | None) -> str:
+    """Normalize a desktop release channel token to ``"stable"`` or ``"nightly"``."""
+    return "nightly" if str(channel or "").strip().lower() == "nightly" else "stable"
+
+
+def resolve_app_display_name(channel: str | None = "stable") -> str:
+    """Return the user-facing desktop app name for ``channel``."""
+    return (
+        "StepCOVNet Nightly"
+        if normalize_release_channel(channel) == "nightly"
+        else "StepCOVNet"
+    )
+
+
 def extract_stamp_req_hash(stamp_id: str) -> str:
     """Return the requirements digest token from a structured ``stamp_id``, or ``""``."""
     match = _STAMP_COMPONENTS_RE.fullmatch(str(stamp_id).strip())
@@ -98,6 +112,7 @@ def render_windows_first_run_gui_ps1(
     stamp_id: str,
     uv_version: str,
     uv_archive_sha256: str = "",
+    release_channel: str = "stable",
 ) -> str:
     """Render ``app/first_run_setup.ps1`` dark native WinForms setup window.
 
@@ -121,6 +136,7 @@ def render_windows_first_run_gui_ps1(
     expected_req = extract_stamp_req_hash(stamp)
     uv_ver = validate_template_token(uv_version, field_name="uv_version")
     uv_sha = _validate_optional_sha256(uv_archive_sha256)
+    app_name = resolve_app_display_name(release_channel)
 
     return f"""param(
     [string]$AppRoot = "",
@@ -228,7 +244,7 @@ $ExpandedHeight = 452
 $script:DetailsOpen = $false
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "StepCOVNet Setup"
+$form.Text = "{app_name} Setup"
 $form.StartPosition = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
@@ -253,7 +269,7 @@ $card.BackColor = $BgCard
 $form.Controls.Add($card)
 
 $titleLabel = New-Object System.Windows.Forms.Label
-$titleLabel.Text = "StepCOVNet Setup"
+$titleLabel.Text = "{app_name} Setup"
 $titleLabel.Font = New-Object System.Drawing.Font("Segoe UI", 13.5, [System.Drawing.FontStyle]::Bold)
 $titleLabel.ForeColor = $TextMain
 $titleLabel.Location = New-Object System.Drawing.Point(20, 18)
@@ -612,7 +628,7 @@ function Begin-Setup([string]$backend) {{
     Set-Progress 5
 
     if ($script:WaitParentPid -gt 0) {{
-        $statusLine.Text = "Waiting for StepCOVNet to close..."
+        $statusLine.Text = "Waiting for {app_name} to close..."
         $deadline = (Get-Date).AddSeconds(15)
         $parentExited = $false
         while (-not $script:IsClosing -and -not $form.IsDisposed -and (Get-Date) -lt $deadline) {{
@@ -626,7 +642,7 @@ function Begin-Setup([string]$backend) {{
         }}
         if ($script:IsClosing -or $form.IsDisposed) {{ return }}
         if (-not $parentExited) {{
-            Show-Failure "StepCOVNet is still running. Close it and click Retry."
+            Show-Failure "{app_name} is still running. Close it and click Retry."
             return
         }}
         $script:WaitParentPid = 0
@@ -674,16 +690,16 @@ function Begin-Setup([string]$backend) {{
         )
     }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq $script:TorchBackend) -and (-not [string]::IsNullOrEmpty($script:ExpectedReq)) -and ($script:OldReq -eq $script:ExpectedReq)) {{
         $script:CurrentUpdateMode = "wheel"
-        $form.Text = "Updating StepCOVNet"
-        $titleLabel.Text = "Updating StepCOVNet"
+        $form.Text = "Updating {app_name}"
+        $titleLabel.Text = "Updating {app_name}"
         $statusLine.Text = "Applying app update (keeping existing runtime and models)..."
         $script:Steps = @(
             @{{ Pill = 3; Pct = 82; Args = @("pip", "install", "--python", $script:VenvPy, "--no-deps", "--force-reinstall", $script:WheelPath) }}
         )
     }} elseif (-not $script:ForceFullSetup -and (Test-Path -LiteralPath $script:VenvPy) -and ($script:OldPy -eq $script:PythonVersion) -and ($script:OldBackend -ieq $script:TorchBackend)) {{
         $script:CurrentUpdateMode = "deps"
-        $form.Text = "Updating StepCOVNet"
-        $titleLabel.Text = "Updating StepCOVNet"
+        $form.Text = "Updating {app_name}"
+        $titleLabel.Text = "Updating {app_name}"
         $statusLine.Text = "Updating packages (keeping existing Python runtime)..."
         $script:Steps = @(
             @{{ Pill = 2; Pct = 58; Args = $installDepsArgs }},
@@ -691,8 +707,8 @@ function Begin-Setup([string]$backend) {{
         )
     }} else {{
         $script:CurrentUpdateMode = "full"
-        $form.Text = "StepCOVNet Setup"
-        $titleLabel.Text = "StepCOVNet Setup"
+        $form.Text = "{app_name} Setup"
+        $titleLabel.Text = "{app_name} Setup"
         $script:Steps = @(
             @{{ Pill = 0; Pct = 12; Args = @("python", "install", $script:PythonVersion) }},
             @{{ Pill = 1; Pct = 32; Args = @("venv", $script:VenvDir, "--python", $script:PythonVersion, "--clear") }},
@@ -1614,6 +1630,7 @@ def build_platform_launchers(
     uv_version: str,
     default_preset: str,
     uv_archive_sha256: str = "",
+    release_channel: str = "stable",
 ) -> list[LauncherFile]:
     """Generate all platform launcher scripts and README for ``platform_id``.
 
@@ -1683,6 +1700,7 @@ def build_platform_launchers(
                     stamp_id=stamp_id,
                     uv_version=uv_version,
                     uv_archive_sha256=uv_archive_sha256,
+                    release_channel=release_channel,
                 ),
                 executable=False,
                 crlf=True,
@@ -1725,11 +1743,13 @@ __all__ = [
     "SUPPORTED_PLATFORMS",
     "build_platform_launchers",
     "extract_stamp_req_hash",
+    "normalize_release_channel",
     "render_portable_readme",
     "render_posix_cli_wrapper",
     "render_posix_launcher",
     "render_windows_cli_wrapper",
     "render_windows_first_run_gui_ps1",
     "render_windows_launcher",
+    "resolve_app_display_name",
     "validate_template_token",
 ]

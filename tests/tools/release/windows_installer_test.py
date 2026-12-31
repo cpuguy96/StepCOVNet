@@ -780,3 +780,135 @@ class BuildWindowsInstallerTest(unittest.TestCase):
                         "s1",
                     ]
                 )
+
+    def test_nightly_channel_brands_launcher_setup_shortcuts_and_msix_data_root(
+        self,
+    ) -> None:
+        out_launcher = pathlib.Path("/tmp/payload/StepCOVNet.exe")
+        launcher_nsi = windows_installer.render_windows_exe_launcher_nsi(
+            version="2.2.1",
+            stamp_id="2.2.1_py3.13_abc_def",
+            output_exe=out_launcher,
+            channel="nightly",
+        )
+        self.assertIn('Name "StepCOVNet Nightly"', launcher_nsi)
+        self.assertIn(
+            'VIAddVersionKey "ProductName" "StepCOVNet Nightly"', launcher_nsi
+        )
+        self.assertIn(
+            'VIAddVersionKey "FileDescription" "StepCOVNet Nightly Desktop Launcher"',
+            launcher_nsi,
+        )
+
+        msix_nightly = windows_installer.render_windows_exe_launcher_nsi(
+            version="2.2.1",
+            stamp_id="2.2.1_py3.13_abc_def",
+            output_exe=out_launcher,
+            msix_mode=True,
+            channel="nightly",
+        )
+        self.assertIn(
+            'CreateDirectory "$LOCALAPPDATA\\StepCOVNet Nightly"', msix_nightly
+        )
+        self.assertIn(
+            'SetEnvironmentVariableW(w "STEPCOVNET_APP_ROOT", w "$LOCALAPPDATA\\StepCOVNet Nightly")',
+            msix_nightly,
+        )
+
+        setup_nsi = windows_installer.render_windows_setup_nsi(
+            version="2.2.1",
+            source_dir=pathlib.Path("/tmp/stage"),
+            output_exe=pathlib.Path("/tmp/StepCOVNet-Setup-2.2.1-windows-x64.exe"),
+            channel="nightly",
+        )
+        self.assertIn('!define APP_NAME "StepCOVNet Nightly"', setup_nsi)
+        self.assertIn(
+            '!define UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\StepCOVNet Nightly"',
+            setup_nsi,
+        )
+        self.assertIn(
+            'InstallDir "$LOCALAPPDATA\\Programs\\StepCOVNet Nightly"', setup_nsi
+        )
+        self.assertIn(
+            '!define MUI_WELCOMEPAGE_TITLE "StepCOVNet Nightly Setup"', setup_nsi
+        )
+        self.assertIn(
+            '!define MUI_FINISHPAGE_RUN_TEXT "Launch StepCOVNet Nightly"', setup_nsi
+        )
+        self.assertIn(
+            'CreateShortCut "$SMPROGRAMS\\StepCOVNet Nightly\\StepCOVNet Nightly.lnk"',
+            setup_nsi,
+        )
+        self.assertIn(
+            'CreateShortCut "$DESKTOP\\StepCOVNet Nightly.lnk"',
+            setup_nsi,
+        )
+        self.assertIn('Delete "$DESKTOP\\StepCOVNet Nightly.lnk"', setup_nsi)
+        self.assertIn('RMDir "$SMPROGRAMS\\StepCOVNet Nightly"', setup_nsi)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            stage_dir = tmp_p / "stage"
+            stage_dir.mkdir()
+            out_dir = tmp_p / "out"
+            captured_nsi: list[str] = []
+
+            def _fake_makensis(
+                cmd: list[str], **_kw: object
+            ) -> subprocess.CompletedProcess[str]:
+                nsi_text = pathlib.Path(cmd[-1]).read_text(encoding="utf-8")
+                captured_nsi.append(nsi_text)
+                out_file = _extract_outfile(nsi_text)
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(make_synthetic_pe())
+                return subprocess.CompletedProcess(
+                    args=cmd, returncode=0, stdout="ok", stderr=""
+                )
+
+            with (
+                mock.patch.object(
+                    windows_installer.subprocess,
+                    "run",
+                    side_effect=_fake_makensis,
+                    autospec=True,
+                ),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                rc = windows_installer.main(
+                    [
+                        "--staging-dir",
+                        str(stage_dir),
+                        "--output-dir",
+                        str(out_dir),
+                        "--version",
+                        "2.2.1",
+                        "--stamp-id",
+                        "s_nightly",
+                        "--channel",
+                        "nightly",
+                        "--makensis",
+                        "/usr/bin/makensis",
+                    ]
+                )
+                rc_msix = windows_installer.main(
+                    [
+                        "--launcher-only",
+                        "--msix-mode",
+                        "--output-dir",
+                        str(tmp_p / "msix_out"),
+                        "--version",
+                        "2.2.1",
+                        "--stamp-id",
+                        "s_nightly",
+                        "--channel",
+                        "nightly",
+                        "--makensis",
+                        "/usr/bin/makensis",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(rc_msix, 0)
+            self.assertEqual(len(captured_nsi), 3)
+            self.assertIn('Name "StepCOVNet Nightly"', captured_nsi[0])
+            self.assertIn('!define APP_NAME "StepCOVNet Nightly"', captured_nsi[1])
+            self.assertIn("$LOCALAPPDATA\\StepCOVNet Nightly", captured_nsi[2])

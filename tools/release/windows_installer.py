@@ -75,6 +75,7 @@ def render_windows_exe_launcher_nsi(
     output_exe: pathlib.Path,
     icon_path: pathlib.Path | None = None,
     msix_mode: bool = False,
+    channel: str = "stable",
 ) -> str:
     """Render the NSIS script for the native ``StepCOVNet.exe`` desktop launcher stub.
 
@@ -115,6 +116,7 @@ def render_windows_exe_launcher_nsi(
     safe_stamp = portable_templates.validate_template_token(
         stamp_id, field_name="stamp_id"
     )
+    app_name = portable_templates.resolve_app_display_name(channel)
     win_ver = normalize_win32_version(safe_ver)
     out_posix = _escape_nsis_str(output_exe.as_posix())
     icon_line = (
@@ -122,28 +124,29 @@ def render_windows_exe_launcher_nsi(
         if icon_path is not None
         else ""
     )
-    data_root = "$LOCALAPPDATA\\StepCOVNet" if msix_mode else "$EXEDIR"
+    msix_data_root = f"$LOCALAPPDATA\\{app_name}"
+    data_root = msix_data_root if msix_mode else "$EXEDIR"
     msix_init_lines = (
-        '  CreateDirectory "$LOCALAPPDATA\\StepCOVNet"\n'
+        f'  CreateDirectory "{msix_data_root}"\n'
         '  System::Call \'kernel32::SetEnvironmentVariableW(w "STEPCOVNET_BUNDLE_ROOT", w "$EXEDIR")\'\n'
-        '  System::Call \'kernel32::SetEnvironmentVariableW(w "STEPCOVNET_APP_ROOT", w "$LOCALAPPDATA\\StepCOVNet")\'\n'
+        f'  System::Call \'kernel32::SetEnvironmentVariableW(w "STEPCOVNET_APP_ROOT", w "{msix_data_root}")\'\n'
         if msix_mode
         else ""
     )
     ps_bundle_arg = ' -BundleRoot "$EXEDIR\\."' if msix_mode else ""
 
-    return f"""; Auto-generated StepCOVNet native Windows GUI launcher stub
+    return f"""; Auto-generated {app_name} native Windows GUI launcher stub
 Unicode true
 !include "FileFunc.nsh"
-Name "StepCOVNet"
+Name "{app_name}"
 OutFile "{out_posix}"
 RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
 {icon_line}
 VIProductVersion "{win_ver}"
-VIAddVersionKey "ProductName" "StepCOVNet"
-VIAddVersionKey "FileDescription" "StepCOVNet Desktop Launcher"
+VIAddVersionKey "ProductName" "{app_name}"
+VIAddVersionKey "FileDescription" "{app_name} Desktop Launcher"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
@@ -274,6 +277,7 @@ def render_windows_setup_nsi(
     source_dir: pathlib.Path,
     output_exe: pathlib.Path,
     icon_path: pathlib.Path | None = None,
+    channel: str = "stable",
 ) -> str:
     """Render the NSIS Modern UI 2 script for ``StepCOVNet-Setup-*.exe``.
 
@@ -292,6 +296,7 @@ def render_windows_setup_nsi(
         NSIS Modern UI 2 script source string.
     """
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    app_name = portable_templates.resolve_app_display_name(channel)
     win_ver = normalize_win32_version(safe_ver)
     src_posix = _escape_nsis_str(source_dir.as_posix())
     out_posix = _escape_nsis_str(output_exe.as_posix())
@@ -306,34 +311,34 @@ def render_windows_setup_nsi(
         for name in license_compliance.BUNDLED_LICENSE_FILES
     )
 
-    return f"""; Auto-generated StepCOVNet Windows Setup Installer (NSIS MUI2)
+    return f"""; Auto-generated {app_name} Windows Setup Installer (NSIS MUI2)
 Unicode true
 !include "MUI2.nsh"
 
-!define APP_NAME "StepCOVNet"
+!define APP_NAME "{app_name}"
 !define APP_VERSION "{safe_ver}"
-!define UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\StepCOVNet"
+!define UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{app_name}"
 
 Name "${{APP_NAME}} ${{APP_VERSION}}"
 OutFile "{out_posix}"
-InstallDir "$LOCALAPPDATA\\Programs\\StepCOVNet"
+InstallDir "$LOCALAPPDATA\\Programs\\{app_name}"
 InstallDirRegKey HKCU "${{UNINST_KEY}}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 VIProductVersion "{win_ver}"
-VIAddVersionKey "ProductName" "StepCOVNet"
-VIAddVersionKey "FileDescription" "StepCOVNet Desktop Installer"
+VIAddVersionKey "ProductName" "{app_name}"
+VIAddVersionKey "FileDescription" "{app_name} Desktop Installer"
 VIAddVersionKey "FileVersion" "{safe_ver}"
 VIAddVersionKey "ProductVersion" "{safe_ver}"
 VIAddVersionKey "CompanyName" "StepCOVNet"
 VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"
 
 {mui_icon_lines}!define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "StepCOVNet Setup"
-!define MUI_WELCOMEPAGE_TEXT "Install StepCOVNet ${{APP_VERSION}} for your user account (no admin required).$\\r$\\n$\\r$\\nFirst launch installs an isolated Python 3.13 runtime (optional NVIDIA GPU acceleration can be enabled during setup or in Models)."
+!define MUI_WELCOMEPAGE_TITLE "{app_name} Setup"
+!define MUI_WELCOMEPAGE_TEXT "Install {app_name} ${{APP_VERSION}} for your user account (no admin required).$\\r$\\n$\\r$\\nFirst launch installs an isolated Python 3.13 runtime (optional NVIDIA GPU acceleration can be enabled during setup or in Models)."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\\StepCOVNet.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch StepCOVNet"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch {app_name}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -345,16 +350,16 @@ VIAddVersionKey "LegalCopyright" "{license_compliance.LEGAL_COPYRIGHT}"
 
 !insertmacro MUI_LANGUAGE "English"
 
-Section "StepCOVNet" SecMain
+Section "{app_name}" SecMain
   SetOutPath "$INSTDIR"
   File /r "{src_posix}/*"
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
 
-  CreateDirectory "$SMPROGRAMS\\StepCOVNet"
-  CreateShortCut "$SMPROGRAMS\\StepCOVNet\\StepCOVNet.lnk" "$INSTDIR\\StepCOVNet.exe" "" "$INSTDIR\\StepCOVNet.exe" 0
-  CreateShortCut "$SMPROGRAMS\\StepCOVNet\\StepCOVNet CLI.lnk" "$INSTDIR\\StepCOVNet CLI.bat" "" "$INSTDIR\\StepCOVNet.exe" 0
-  CreateShortCut "$SMPROGRAMS\\StepCOVNet\\Uninstall StepCOVNet.lnk" "$INSTDIR\\Uninstall.exe" "" "$INSTDIR\\Uninstall.exe" 0
-  CreateShortCut "$DESKTOP\\StepCOVNet.lnk" "$INSTDIR\\StepCOVNet.exe" "" "$INSTDIR\\StepCOVNet.exe" 0
+  CreateDirectory "$SMPROGRAMS\\{app_name}"
+  CreateShortCut "$SMPROGRAMS\\{app_name}\\{app_name}.lnk" "$INSTDIR\\StepCOVNet.exe" "" "$INSTDIR\\StepCOVNet.exe" 0
+  CreateShortCut "$SMPROGRAMS\\{app_name}\\{app_name} CLI.lnk" "$INSTDIR\\StepCOVNet CLI.bat" "" "$INSTDIR\\StepCOVNet.exe" 0
+  CreateShortCut "$SMPROGRAMS\\{app_name}\\Uninstall {app_name}.lnk" "$INSTDIR\\Uninstall.exe" "" "$INSTDIR\\Uninstall.exe" 0
+  CreateShortCut "$DESKTOP\\{app_name}.lnk" "$INSTDIR\\StepCOVNet.exe" "" "$INSTDIR\\StepCOVNet.exe" 0
 
   WriteRegStr HKCU "${{UNINST_KEY}}" "DisplayName" "${{APP_NAME}}"
   WriteRegStr HKCU "${{UNINST_KEY}}" "DisplayVersion" "${{APP_VERSION}}"
@@ -368,11 +373,11 @@ Section "StepCOVNet" SecMain
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\\StepCOVNet.lnk"
-  Delete "$SMPROGRAMS\\StepCOVNet\\StepCOVNet.lnk"
-  Delete "$SMPROGRAMS\\StepCOVNet\\StepCOVNet CLI.lnk"
-  Delete "$SMPROGRAMS\\StepCOVNet\\Uninstall StepCOVNet.lnk"
-  RMDir "$SMPROGRAMS\\StepCOVNet"
+  Delete "$DESKTOP\\{app_name}.lnk"
+  Delete "$SMPROGRAMS\\{app_name}\\{app_name}.lnk"
+  Delete "$SMPROGRAMS\\{app_name}\\{app_name} CLI.lnk"
+  Delete "$SMPROGRAMS\\{app_name}\\Uninstall {app_name}.lnk"
+  RMDir "$SMPROGRAMS\\{app_name}"
 
   Delete "$INSTDIR\\StepCOVNet.exe"
   Delete "$INSTDIR\\Launch StepCOVNet.bat"
@@ -579,6 +584,7 @@ def build_windows_launcher(
     timestamp_url: str = DEFAULT_TIMESTAMP_URL,
     sign_tool_bin: str | None = None,
     msix_mode: bool = False,
+    channel: str = "stable",
 ) -> pathlib.Path:
     """Compile the standalone ``StepCOVNet.exe`` native launcher stub.
 
@@ -624,6 +630,7 @@ def build_windows_launcher(
     safe_stamp = portable_templates.validate_template_token(
         stamp_id, field_name="stamp_id"
     )
+    app_name = portable_templates.resolve_app_display_name(channel)
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     launcher_exe = out_dir / "StepCOVNet.exe"
@@ -637,6 +644,7 @@ def build_windows_launcher(
                 output_exe=launcher_exe,
                 icon_path=resolved_icon,
                 msix_mode=msix_mode,
+                channel=channel,
             ),
             encoding="utf-8",
         )
@@ -651,7 +659,7 @@ def build_windows_launcher(
             cert_password=sign_cert_password,
             timestamp_url=timestamp_url,
             sign_tool_bin=sign_tool_bin,
-            app_name="StepCOVNet",
+            app_name=app_name,
         )
     return launcher_exe
 
@@ -669,6 +677,7 @@ def build_windows_installer(
     timestamp_url: str = DEFAULT_TIMESTAMP_URL,
     sign_tool_bin: str | None = None,
     prebuilt_launcher_exe: pathlib.Path | None = None,
+    channel: str = "stable",
 ) -> WindowsInstallerResult:
     """Compile ``StepCOVNet-Setup-<version>-windows-x64.exe`` from a staged bundle.
 
@@ -731,6 +740,7 @@ def build_windows_installer(
     safe_stamp = portable_templates.validate_template_token(
         stamp_id, field_name="stamp_id"
     )
+    app_name = portable_templates.resolve_app_display_name(channel)
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     installer_path = out_dir / f"StepCOVNet-Setup-{safe_ver}-windows-x64.exe"
@@ -753,6 +763,7 @@ def build_windows_installer(
                 sign_cert_password=sign_cert_password,
                 timestamp_url=timestamp_url,
                 sign_tool_bin=sign_tool_bin,
+                channel=channel,
             )
 
         setup_nsi = tmp_p / "setup.nsi"
@@ -762,6 +773,7 @@ def build_windows_installer(
                 source_dir=payload_dir,
                 output_exe=installer_path,
                 icon_path=resolved_icon,
+                channel=channel,
             ),
             encoding="utf-8",
         )
@@ -777,7 +789,7 @@ def build_windows_installer(
             cert_password=sign_cert_password,
             timestamp_url=timestamp_url,
             sign_tool_bin=sign_tool_bin,
-            app_name=f"StepCOVNet Setup {safe_ver}",
+            app_name=f"{app_name} Setup {safe_ver}",
         )
 
     sha256_path, digest = write_installer_sha256(installer_path)
@@ -867,6 +879,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate an existing (e.g. externally signed) setup .exe and rewrite its .sha256.",
     )
     parser.add_argument(
+        "--channel",
+        default="stable",
+        choices=("stable", "nightly"),
+        help="Release channel ('nightly' brands app, shortcuts, install dir, and Uninstall entry as StepCOVNet Nightly).",
+    )
+    parser.add_argument(
         "--require-signed",
         action="store_true",
         help="With --rehash-installer, fail unless the .exe has an Authenticode signature table.",
@@ -905,6 +923,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             timestamp_url=str(args.timestamp_url),
             sign_tool_bin=str(args.sign_tool) if args.sign_tool else None,
             msix_mode=bool(args.msix_mode),
+            channel=str(args.channel),
         )
         print(f"[windows_installer] Built launcher {launcher.name}")
         return 0
@@ -926,6 +945,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         prebuilt_launcher_exe=(
             pathlib.Path(args.prebuilt_launcher) if args.prebuilt_launcher else None
         ),
+        channel=str(args.channel),
     )
     size_mb = result.installer_size_bytes / (1024 * 1024)
     print(

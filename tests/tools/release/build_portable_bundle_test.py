@@ -14,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from tools.release import build_portable_bundle, license_compliance
+from tools.release import build_portable_bundle, license_compliance, portable_templates
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -750,3 +750,50 @@ class BuildPortableBundleTest(unittest.TestCase):
             build_portable_bundle._validate_manifest_weights_url(
                 "http://insecure.example"
             )
+
+    def test_release_channel_manifest_and_windows_first_run_nightly_branding(
+        self,
+    ) -> None:
+        self.assertEqual(
+            portable_templates.normalize_release_channel("nightly"), "nightly"
+        )
+        self.assertEqual(
+            portable_templates.normalize_release_channel("NIGHTLY"), "nightly"
+        )
+        self.assertEqual(portable_templates.normalize_release_channel("none"), "stable")
+        self.assertEqual(portable_templates.normalize_release_channel(None), "stable")
+        self.assertEqual(
+            portable_templates.resolve_app_display_name("nightly"),
+            "StepCOVNet Nightly",
+        )
+        self.assertEqual(
+            portable_templates.resolve_app_display_name("stable"), "StepCOVNet"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            fake_repo = tmp_p / "repo"
+            wheel_path, uv_exe = _make_fake_repo(fake_repo)
+            out_dir = tmp_p / "out"
+
+            res = build_portable_bundle.build_portable_bundle(
+                repo_root=fake_repo,
+                platform_id="windows-x64",
+                output_dir=out_dir,
+                wheel_path=wheel_path,
+                uv_binary=uv_exe,
+                release_channel="nightly",
+            )
+            with zipfile.ZipFile(res.archive_path) as zf:
+                manifest_entry = next(
+                    n for n in zf.namelist() if n.endswith("/app/bundle_manifest.json")
+                )
+                manifest = json.loads(zf.read(manifest_entry).decode("utf-8"))
+                self.assertEqual(manifest["release_channel"], "nightly")
+                ps1_entry = next(
+                    n for n in zf.namelist() if n.endswith("/app/first_run_setup.ps1")
+                )
+                ps1 = zf.read(ps1_entry).decode("utf-8")
+                self.assertIn('$form.Text = "StepCOVNet Nightly Setup"', ps1)
+                self.assertIn('$titleLabel.Text = "Updating StepCOVNet Nightly"', ps1)
+                self.assertIn("Waiting for StepCOVNet Nightly to close...", ps1)

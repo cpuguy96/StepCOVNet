@@ -185,8 +185,9 @@ def render_linux_appdata_xml(
     *,
     version: str,
     release_date: str | None = None,
+    channel: str = "stable",
 ) -> str:
-    """Render AppStream metadata ``net.stepcov.desktop.appdata.xml`` for AppImageHub.
+    """Render AppStream metadata ``net.stepcov.desktop[.nightly].appdata.xml`` for AppImageHub.
 
     Uses classic AppStream 0.12-1.0 compatible tags so validation succeeds on
     both Ubuntu 22.04 ``appstreamcli 0.15`` and newer distributions.
@@ -194,6 +195,7 @@ def render_linux_appdata_xml(
     Args:
         version: Package version string (e.g. ``"2.1.0"``).
         release_date: Optional ISO ``YYYY-MM-DD`` release date (defaults to UTC today).
+        channel: Release channel (``"stable"`` or ``"nightly"``).
 
     Returns:
         UTF-8 XML document text.
@@ -202,6 +204,9 @@ def render_linux_appdata_xml(
         ValueError: If ``version`` or ``release_date`` contains unsafe characters.
     """
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    is_nightly = portable_templates.normalize_release_channel(channel) == "nightly"
+    app_name = portable_templates.resolve_app_display_name(channel)
+    app_id = "net.stepcov.desktop.nightly" if is_nightly else "net.stepcov.desktop"
     date_str = (
         str(release_date).strip()
         if release_date is not None
@@ -211,10 +216,10 @@ def render_linux_appdata_xml(
         raise ValueError(f"Expected YYYY-MM-DD release_date, got {release_date!r}")
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>net.stepcov.desktop</id>
+  <id>{app_id}</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
-  <name>StepCOVNet</name>
+  <name>{app_name}</name>
   <summary>Generate playable StepMania charts from audio with AI</summary>
   <description>
     <p>StepCOVNet Desktop Studio generates playable 5-difficulty StepMania, ITGmania, and Project OutFox charts directly from MP3, WAV, OGG, FLAC, or M4A audio files using deep learning.</p>

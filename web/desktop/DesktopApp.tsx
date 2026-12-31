@@ -206,6 +206,10 @@ export default function DesktopApp() {
   const [cloudApiUrl, setCloudApiUrl] = useState<string>(
     initialBoot?.cloud_api_url || "https://stepcov.net",
   );
+  const [releaseChannel, setReleaseChannel] = useState<"stable" | "nightly">(
+    initialBoot?.release_channel === "nightly" ? "nightly" : "stable",
+  );
+  const isNightly = releaseChannel === "nightly";
   const [onlineVerifyReqId, setOnlineVerifyReqId] = useState<string | null>(null);
   const pendingOnlineJobRef = useRef<{
     audio_path: string;
@@ -241,18 +245,20 @@ export default function DesktopApp() {
       mountedRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    document.title = isNightly ? "StepCOVNet Nightly" : "StepCOVNet";
+  }, [isNightly]);
   const applyModels = useCallback((next: ModelsOverview) => {
     modelsReqSeqRef.current += 1;
     setModels(next);
   }, []);
-  const refreshModels = useCallback(() => {
+  const refreshModels = useCallback(async () => {
     const seq = ++modelsReqSeqRef.current;
-    return getModelsOverview().then((next) => {
-      if (mountedRef.current && seq === modelsReqSeqRef.current) {
-        setModels(next);
-      }
-      return next;
-    });
+    const next = await getModelsOverview();
+    if (mountedRef.current && seq === modelsReqSeqRef.current) {
+      setModels(next);
+    }
+    return next;
   }, []);
   const jobUnsubRef = useRef<(() => void) | null>(null);
   const dlUnsubRef = useRef<(() => void) | null>(null);
@@ -374,6 +380,9 @@ export default function DesktopApp() {
         }
         if (data.cloud_api_url) {
           setCloudApiUrl(data.cloud_api_url);
+        }
+        if (data.release_channel === "nightly" || data.release_channel === "stable") {
+          setReleaseChannel(data.release_channel);
         }
         setPrefs(data.prefs);
         setRecent(data.recent_charts ?? []);
@@ -1396,6 +1405,11 @@ export default function DesktopApp() {
             <span className="hidden sm:inline text-sm font-semibold tracking-tight text-[#F8FAFC]">
               StepCOVNet
             </span>
+            {isNightly && (
+              <span className="hidden sm:inline text-xs font-medium text-[#94A3B8]">
+                Nightly
+              </span>
+            )}
           </div>
 
           <span

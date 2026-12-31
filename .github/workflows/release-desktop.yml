@@ -222,6 +222,7 @@ jobs:
           UV_VER: ${{ inputs.uv_version || '0.11.26' }}
           DEFAULT_PRESET: ${{ inputs.default_preset || 'fast' }}
           WEIGHTS_BASE_URL: ${{ inputs.weights_base_url || 'https://github.com/cpuguy96/StepCOVNet/releases/download/weights' }}
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           set -euo pipefail
           test -f resources/icon.ico
@@ -276,11 +277,13 @@ jobs:
               --uv-archive-sha256 "$uv_sha" \
               --default-preset "$DEFAULT_PRESET" \
               --weights-base-url "$WEIGHTS_BASE_URL" \
+              --release-channel "$RELEASE_CHANNEL" \
               --keep-staging
           done
 
       - name: Build Windows Setup installer (.exe) and MSIX launcher stub
         env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
           WINDOWS_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_B64 }}
           STEPCOVNET_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
@@ -296,6 +299,10 @@ jobs:
           win_manifest="${win_stages[0]}/app/bundle_manifest.json"
           win_ver="$(read_manifest_field "$win_manifest" version)"
           win_stamp="$(read_manifest_field "$win_manifest" stamp_id)"
+          win_channel="stable"
+          if [[ "${RELEASE_CHANNEL:-}" == "nightly" ]]; then
+            win_channel="nightly"
+          fi
 
           sign_args=()
           sign_cert_tmp=""
@@ -319,29 +326,36 @@ jobs:
             --output-dir dist \
             --version "$win_ver" \
             --stamp-id "$win_stamp" \
+            --channel "$win_channel" \
             --icon resources/icon.ico \
             "${sign_args[@]}"
 
-          # Compile MSIX-mode StepCOVNet.exe launcher (writable runtime data in %LocalAppData%\StepCOVNet).
+          # Compile MSIX-mode StepCOVNet.exe launcher (writable runtime data in %LocalAppData%\StepCOVNet[ Nightly]).
           python3 -m tools.release.windows_installer \
             --launcher-only \
             --msix-mode \
             --output-dir dist/msix-launcher \
             --version "$win_ver" \
             --stamp-id "$win_stamp" \
+            --channel "$win_channel" \
             --icon resources/icon.ico
           cleanup_sign_cert
           trap - EXIT
 
       - name: Smoke-test Windows .exe and all portable bundles
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           python3 - <<'PY'
-          import hashlib, json, pathlib, subprocess, zipfile
-          from tools.release import license_compliance, unix_installers, windows_installer
+          import hashlib, json, os, pathlib, subprocess, zipfile
+          from tools.release import license_compliance, portable_templates, unix_installers, windows_installer
 
           dist = pathlib.Path("dist")
+          expected_channel = portable_templates.normalize_release_channel(
+              os.environ.get("RELEASE_CHANNEL", "stable")
+          )
 
           wheels = sorted((dist / "wheel").glob("stepcovnet-*.whl"))
           assert len(wheels) == 1, f"Expected 1 wheel in dist/wheel, got {wheels}"
@@ -372,8 +386,14 @@ jobs:
               stamp_id="smoke_stamp",
               output_exe=pathlib.Path("StepCOVNet.exe"),
               msix_mode=True,
+              channel=expected_channel,
           )
-          assert "$LOCALAPPDATA\\StepCOVNet" in msix_nsi_src
+          expected_msix_dir = (
+              "$LOCALAPPDATA\\StepCOVNet Nightly"
+              if expected_channel == "nightly"
+              else "$LOCALAPPDATA\\StepCOVNet"
+          )
+          assert expected_msix_dir in msix_nsi_src
           assert "-BundleRoot" in msix_nsi_src
           msix_launcher = dist / "msix-launcher" / "StepCOVNet.exe"
           assert msix_launcher.is_file() and msix_launcher.read_bytes()[:2] == b"MZ"
@@ -425,6 +445,7 @@ jobs:
                   manifest = json.loads(zf.read(m_name).decode("utf-8"))
                   assert manifest["uv_embedded"] is True
                   assert manifest["platform"] == plat
+                  assert manifest["release_channel"] == expected_channel
                   if plat == "windows-x64":
                       assert any(n.endswith("/bin/uv.exe") for n in names)
                       bat_entry = next(n for n in names if n.endswith("/Launch StepCOVNet.bat"))
@@ -521,6 +542,7 @@ jobs:
       - name: Build and verify Microsoft Store .msix package
         shell: pwsh
         env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
           MS_STORE_PACKAGE_NAME: ${{ vars.MS_STORE_PACKAGE_NAME || 'cpuguy96.StepCOVNetStudio' }}
           MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=6AB3D84A-5457-423D-870A-6F51C1C5CCCC' }}
           MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'cpuguy96' }}
@@ -544,6 +566,12 @@ jobs:
           $manifestPath = Join-Path $stageDir 'app\bundle_manifest.json'
           $manifest = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
           $version = [string]$manifest.version
+          $pkgName = $env:MS_STORE_PACKAGE_NAME
+          $displayName = $env:MS_STORE_DISPLAY_NAME
+          if ($env:RELEASE_CHANNEL -eq 'nightly') {
+            $pkgName = "$pkgName.Nightly"
+            $displayName = "$displayName Nightly"
+          }
 
           python -m tools.release.windows_msix `
             --staging-dir "$stageDir" `
@@ -551,12 +579,12 @@ jobs:
             --icon-png "resources\icon.png" `
             --output-dir "dist" `
             --version "$version" `
-            --package-name "$env:MS_STORE_PACKAGE_NAME" `
+            --package-name "$pkgName" `
             --publisher "$env:MS_STORE_PUBLISHER" `
             --publisher-display-name "$env:MS_STORE_PUBLISHER_DISPLAY_NAME" `
-            --display-name "$env:MS_STORE_DISPLAY_NAME"
+            --display-name "$displayName"
 
-          python -c "import hashlib, pathlib, subprocess, tempfile, zipfile; from tools.release import license_compliance, windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace(chr(92), '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png', *license_compliance.BUNDLED_LICENSE_FILES}.issubset(names), names; pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB)')"
+          python -c "import hashlib, os, pathlib, subprocess, tempfile, xml.etree.ElementTree as ET, zipfile; from tools.release import license_compliance, windows_msix; msixs = sorted(pathlib.Path('dist').glob('StepCOVNet-*-windows-x64.msix')); assert len(msixs) == 1, msixs; p = msixs[0]; assert 5*1024*1024 < p.stat().st_size < 60*1024*1024, p.stat().st_size; zf = zipfile.ZipFile(p); names = {n.replace(chr(92), '/') for n in zf.namelist()}; assert {'AppxManifest.xml', 'AppxBlockMap.xml', 'resources.pri', 'StepCOVNet.exe', 'Assets/StoreLogo.scale-100.png', 'Assets/Square44x44Logo.scale-100.png', 'Assets/Square150x150Logo.scale-100.png', *license_compliance.BUNDLED_LICENSE_FILES}.issubset(names), names; manifest_root = ET.fromstring(zf.read('AppxManifest.xml').decode('utf-8')); ns = {'m': 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'}; ident = manifest_root.find('m:Identity', ns); disp = manifest_root.find('m:Properties/m:DisplayName', ns); is_nightly = os.environ.get('RELEASE_CHANNEL') == 'nightly'; exp_pkg = os.environ['MS_STORE_PACKAGE_NAME'] + ('.Nightly' if is_nightly else ''); exp_disp = os.environ['MS_STORE_DISPLAY_NAME'] + (' Nightly' if is_nightly else ''); assert ident is not None and ident.attrib.get('Name') == exp_pkg, (ident, exp_pkg); assert disp is not None and disp.text == exp_disp, (disp, exp_disp); pri_bytes = zf.read('resources.pri'); zf.close(); tmp = pathlib.Path(tempfile.mkdtemp()); pri_f = tmp / 'resources.pri'; dump_f = tmp / 'dump.xml'; pri_f.write_bytes(pri_bytes); makepri = windows_msix.find_windows_sdk_tool('makepri.exe'); subprocess.run([makepri, 'dump', '/if', str(pri_f), '/of', str(dump_f), '/o'], check=True); dump_xml = dump_f.read_text('utf-8'); assert 'StoreLogo.png' in dump_xml and 'Square44x44Logo.png' in dump_xml and 'Assets' in dump_xml, dump_xml[:500]; expected = p.with_suffix('.msix.sha256').read_text('utf-8').split()[0].lower(); assert hashlib.sha256(p.read_bytes()).hexdigest() == expected; print(f'Windows MSIX & PRI OK: {p.name} ({p.stat().st_size / (1024*1024):.2f} MiB, {exp_disp})')"
 
       - name: Upload Windows Microsoft Store .msix artifact
         uses: actions/upload-artifact@v7
@@ -598,6 +626,8 @@ jobs:
           path: raw-assets
 
       - name: Build Apple UDZO .dmg with StepCOVNet.app and mount-test
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -614,6 +644,10 @@ jobs:
           read_manifest_field() {
             python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
           }
+          mac_channel="stable"
+          if [[ "${RELEASE_CHANNEL:-}" == "nightly" ]]; then
+            mac_channel="nightly"
+          fi
           python3 -m tools.release.unix_installers \
             --platform macos-arm64 \
             --staging-dir "${mac_stages[0]}" \
@@ -622,6 +656,7 @@ jobs:
             --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
             --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
             --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
+            --channel "$mac_channel" \
             --icon-png resources/icon.png
 
           dmgs=(dist/StepCOVNet-*-macos-arm64.dmg)
@@ -639,18 +674,22 @@ jobs:
           print(f"macOS UDZO .dmg OK: {dmg.name} ({size / (1024*1024):.2f} MiB, koly trailer verified)")
           PY
 
+          app_bundle="StepCOVNet.app"
+          if [[ "$mac_channel" == "nightly" ]]; then
+            app_bundle="StepCOVNet Nightly.app"
+          fi
           mount_point="$(mktemp -d)"
           hdiutil attach "$dmg_file" -readonly -nobrowse -mountpoint "$mount_point"
           trap 'hdiutil detach "$mount_point" -quiet || true' EXIT
-          test -x "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
-          test -f "$mount_point/StepCOVNet.app/Contents/Info.plist"
-          test -f "$mount_point/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          test -x "$mount_point/$app_bundle/Contents/MacOS/StepCOVNet"
+          test -f "$mount_point/$app_bundle/Contents/Info.plist"
+          test -f "$mount_point/$app_bundle/Contents/Resources/AppIcon.icns"
           for lic in LICENSE NOTICE LICENSE-WEIGHTS THIRD_PARTY_LICENSES.md; do
-            test -f "$mount_point/StepCOVNet.app/Contents/Resources/$lic"
+            test -f "$mount_point/$app_bundle/Contents/Resources/$lic"
           done
-          test -x "$mount_point/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
+          test -x "$mount_point/$app_bundle/Contents/Resources/bundle/bin/uv"
           test -L "$mount_point/Applications"
-          bash -n "$mount_point/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          bash -n "$mount_point/$app_bundle/Contents/MacOS/StepCOVNet"
           hdiutil detach "$mount_point" -quiet
           trap - EXIT
           echo "macOS .dmg live mount-test PASSED!"
@@ -699,6 +738,8 @@ jobs:
           sudo apt-get install -y -qq xorriso
 
       - name: Build & verify fallback macOS HFS+ .dmg via xorriso
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -716,6 +757,10 @@ jobs:
           read_manifest_field() {
             python3 -c "import json, pathlib, sys; sys.stdout.write(str(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))[sys.argv[2]]))" "$1" "$2"
           }
+          mac_channel="stable"
+          if [[ "${RELEASE_CHANNEL:-}" == "nightly" ]]; then
+            mac_channel="nightly"
+          fi
           python3 -m tools.release.unix_installers \
             --platform macos-arm64 \
             --staging-dir "${mac_stages[0]}" \
@@ -724,6 +769,7 @@ jobs:
             --wheel-filename "$(read_manifest_field "$mac_manifest" wheel_filename)" \
             --python-version "$(read_manifest_field "$mac_manifest" python_version)" \
             --stamp-id "$(read_manifest_field "$mac_manifest" stamp_id)" \
+            --channel "$mac_channel" \
             --icon-png resources/icon.png
 
           dmgs=(dist/StepCOVNet-*-macos-arm64.dmg)
@@ -740,19 +786,23 @@ jobs:
           print(f"Fallback macOS HFS+ .dmg OK: {dmg.name} ({size / (1024*1024):.2f} MiB)")
           PY
 
+          app_bundle="StepCOVNet.app"
+          if [[ "$mac_channel" == "nightly" ]]; then
+            app_bundle="StepCOVNet Nightly.app"
+          fi
           extract_dir="$(mktemp -d)"
           trap 'find "$extract_dir" -type d -exec chmod u+w {} + 2>/dev/null || true; rm -rf "$extract_dir"' EXIT
           xorriso -osirrox on:auto_chmod_on -indev "$dmg_file" -extract / "$extract_dir"
-          test -x "$extract_dir/StepCOVNet.app/Contents/MacOS/StepCOVNet"
-          test -f "$extract_dir/StepCOVNet.app/Contents/Info.plist"
-          test -f "$extract_dir/StepCOVNet.app/Contents/Resources/AppIcon.icns"
+          test -x "$extract_dir/$app_bundle/Contents/MacOS/StepCOVNet"
+          test -f "$extract_dir/$app_bundle/Contents/Info.plist"
+          test -f "$extract_dir/$app_bundle/Contents/Resources/AppIcon.icns"
           for lic in LICENSE NOTICE LICENSE-WEIGHTS THIRD_PARTY_LICENSES.md; do
-            test -f "$extract_dir/StepCOVNet.app/Contents/Resources/$lic"
+            test -f "$extract_dir/$app_bundle/Contents/Resources/$lic"
           done
-          test -x "$extract_dir/StepCOVNet.app/Contents/Resources/bundle/bin/uv"
+          test -x "$extract_dir/$app_bundle/Contents/Resources/bundle/bin/uv"
           test -L "$extract_dir/Applications"
           test "$(readlink "$extract_dir/Applications")" = "/Applications"
-          bash -n "$extract_dir/StepCOVNet.app/Contents/MacOS/StepCOVNet"
+          bash -n "$extract_dir/$app_bundle/Contents/MacOS/StepCOVNet"
           echo "Fallback macOS .dmg extraction test PASSED!"
 
       - name: Upload fallback macOS .dmg artifact
@@ -851,6 +901,11 @@ jobs:
           IFS=$'\t' read -r update_info zsync_target_name <<< "$zsync_meta"
           echo "Linux AppImage update info: $update_info (target=$zsync_target_name)"
 
+          lin_channel="stable"
+          if [[ "${CHANNEL:-}" == "nightly" ]]; then
+            lin_channel="nightly"
+          fi
+
           python3 -m tools.release.unix_installers \
             --platform linux-x64 \
             --staging-dir "${lin_stages[0]}" \
@@ -859,6 +914,7 @@ jobs:
             --wheel-filename "$(read_manifest_field "$lin_manifest" wheel_filename)" \
             --python-version "$(read_manifest_field "$lin_manifest" python_version)" \
             --stamp-id "$(read_manifest_field "$lin_manifest" stamp_id)" \
+            --channel "$lin_channel" \
             --icon-png resources/icon.png \
             --tool-bin "${RUNNER_TEMP}/appimagetool" \
             --bundle-runtime \

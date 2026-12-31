@@ -983,6 +983,65 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             self.assertTrue(called.wait(timeout=5.0))
             m_refresh_on.assert_called_once()
 
+    def test_nightly_channel_sets_window_title_aumid_and_bootstrap_payload(
+        self,
+    ) -> None:
+        self.assertEqual(
+            desktop_window.resolve_window_title("nightly"), "StepCOVNet Nightly"
+        )
+        self.assertEqual(desktop_window.resolve_window_title("stable"), "StepCOVNet")
+        self.assertEqual(
+            desktop_window.resolve_windows_app_user_model_id("nightly"),
+            "net.stepcov.desktop.nightly",
+        )
+        self.assertEqual(
+            desktop_window.resolve_windows_app_user_model_id("stable"),
+            "net.stepcov.desktop",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            (tmp_p / "app").mkdir(parents=True)
+            (tmp_p / "app" / "bundle_manifest.json").write_text(
+                '{"version":"2.2.1","release_channel":"nightly"}',
+                encoding="utf-8",
+            )
+            dist = tmp_p / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            state = desktop_window.desktop_state.DesktopState(app_root=tmp_p)
+            boot = state.bootstrap_payload(token="t1")
+            self.assertEqual(boot["release_channel"], "nightly")
+
+            fake_wv = mock.Mock(spec=["create_window", "start"])
+            fake_wv.create_window.return_value = _FakeWindow()
+            with (
+                _patched_webview_module(fake_wv),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "STEPCOVNET_AUTO_UPDATE_PRESETS": "0",
+                        "STEPCOVNET_RELEASE_CHANNEL": "",
+                        "STEPCOVNET_BUNDLE_ROOT": "",
+                    },
+                    clear=False,
+                ),
+                mock.patch.object(
+                    desktop_window,
+                    "apply_windows_app_user_model_id",
+                    autospec=True,
+                ) as m_aumid,
+            ):
+                rc = desktop_window.launch_desktop_studio(
+                    app_root=tmp_p, ui_dist_dir=dist
+                )
+            self.assertEqual(rc, 0)
+            m_aumid.assert_called_once_with("net.stepcov.desktop.nightly")
+            self.assertEqual(
+                fake_wv.create_window.call_args.args[0], "StepCOVNet Nightly"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

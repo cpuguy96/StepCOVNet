@@ -29,6 +29,8 @@ DEFAULT_DOWNLOAD_PAGE_URL: str = "https://stepcov.net/download"
 DEFAULT_MS_STORE_URL: str = "https://apps.microsoft.com/detail/9PM43QZT7GFH?mode=direct"
 UPDATE_CHECK_URL_ENV_VAR: str = "STEPCOVNET_UPDATE_CHECK_URL"
 DISABLE_UPDATE_CHECK_ENV_VAR: str = "STEPCOVNET_DISABLE_UPDATE_CHECK"
+RELEASE_CHANNEL_ENV_VAR: str = "STEPCOVNET_RELEASE_CHANNEL"
+BUNDLE_ROOT_ENV_VAR: str = "STEPCOVNET_BUNDLE_ROOT"
 UPDATE_CACHE_FILENAME: str = "update_check.json"
 UPDATE_CACHE_TTL_SEC: float = 6.0 * 3600.0
 _MAX_RELEASE_JSON_BYTES: int = 256 * 1024
@@ -179,6 +181,49 @@ def prune_superseded_release_checkpoints(
         with contextlib.suppress(OSError):
             sub_dir.rmdir()
     return removed, freed
+
+
+def resolve_release_channel(app_root: str | pathlib.Path | None = None) -> str:
+    """Return ``"nightly"`` or ``"stable"`` for the active desktop installation.
+
+    Checks ``STEPCOVNET_RELEASE_CHANNEL`` first, then ``app/bundle_manifest.json``
+    under ``STEPCOVNET_BUNDLE_ROOT`` (MSIX read-only payload), ``app_root``, and
+    ``STEPCOVNET_APP_ROOT``. Defaults to ``"stable"`` when absent or unreadable.
+    """
+    env_channel = os.environ.get(RELEASE_CHANNEL_ENV_VAR, "").strip().lower()
+    if env_channel in {"nightly", "stable"}:
+        return env_channel
+
+    roots: list[pathlib.Path] = []
+    bundle_root = os.environ.get(BUNDLE_ROOT_ENV_VAR, "").strip()
+    if bundle_root:
+        roots.append(pathlib.Path(bundle_root))
+    if app_root is not None and str(app_root).strip():
+        roots.append(pathlib.Path(app_root))
+    env_app_root = os.environ.get(presets.APP_ROOT_ENV_VAR, "").strip()
+    if env_app_root:
+        roots.append(pathlib.Path(env_app_root))
+
+    seen: set[str] = set()
+    for root in roots:
+        norm_key = os.path.normpath(str(root))
+        if norm_key in seen:
+            continue
+        seen.add(norm_key)
+        manifest = root / desktop_launch.BUNDLE_MANIFEST_REL.as_posix()
+        if not manifest.is_file():
+            continue
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            raw_chan = str(data.get("release_channel") or "").strip().lower()
+            if raw_chan == "nightly":
+                return "nightly"
+            if raw_chan == "stable":
+                return "stable"
+    return "stable"
 
 
 def get_installed_version(app_root: str | pathlib.Path | None = None) -> str:
@@ -443,10 +488,12 @@ def check_for_app_update(
 
 
 __all__ = [
+    "BUNDLE_ROOT_ENV_VAR",
     "DEFAULT_DOWNLOAD_PAGE_URL",
     "DEFAULT_MS_STORE_URL",
     "DEFAULT_RELEASES_API_URL",
     "DISABLE_UPDATE_CHECK_ENV_VAR",
+    "RELEASE_CHANNEL_ENV_VAR",
     "UPDATE_CACHE_TTL_SEC",
     "UPDATE_CHECK_URL_ENV_VAR",
     "check_for_app_update",
@@ -457,5 +504,6 @@ __all__ = [
     "open_external_update_url",
     "parse_semver",
     "prune_superseded_release_checkpoints",
+    "resolve_release_channel",
     "validate_external_update_url",
 ]

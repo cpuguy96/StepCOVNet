@@ -20,6 +20,7 @@ from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from stepcovnet.desktop import online_jobs as desktop_online_jobs
 from stepcovnet.desktop import sm as desktop_sm
+from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_loading, presets
 
 
@@ -976,6 +977,7 @@ class DesktopState:
             "active_job": self.jobs.get_active_job(),
             "server_token": token,
             "cloud_api_url": cloud_api_url,
+            "release_channel": desktop_updates.resolve_release_channel(self.app_root),
         }
 
 

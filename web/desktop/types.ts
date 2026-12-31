@@ -248,6 +248,7 @@ export interface BootstrapPayload {
   active_job: JobSnapshot | null;
   server_token?: string;
   cloud_api_url?: string;
+  release_channel?: "stable" | "nightly";
 }
 
 export interface PolishPayload {

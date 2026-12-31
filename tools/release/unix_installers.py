@@ -104,17 +104,26 @@ def build_icns_from_png(png_path: pathlib.Path, out_icns: pathlib.Path) -> pathl
     return out_icns.resolve()
 
 
-def render_macos_info_plist(*, version: str, has_icon: bool) -> str:
+def render_macos_info_plist(
+    *,
+    version: str,
+    has_icon: bool,
+    channel: str = "stable",
+) -> str:
     """Render ``Contents/Info.plist`` for ``StepCOVNet.app``.
 
     Args:
         version: Package version string (e.g. ``"2.1.0"``).
         has_icon: Whether ``Contents/Resources/AppIcon.icns`` is bundled.
+        channel: Release channel (``"stable"`` or ``"nightly"``).
 
     Returns:
         XML ``Info.plist`` document string.
     """
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    is_nightly = portable_templates.normalize_release_channel(channel) == "nightly"
+    app_name = portable_templates.resolve_app_display_name(channel)
+    bundle_id = "net.stepcov.desktop.nightly" if is_nightly else "net.stepcov.desktop"
     icon_block = (
         "    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n"
         if has_icon
@@ -127,15 +136,15 @@ def render_macos_info_plist(*, version: str, has_icon: bool) -> str:
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>StepCOVNet</string>
+    <string>{app_name}</string>
     <key>CFBundleExecutable</key>
     <string>StepCOVNet</string>
     <key>CFBundleIdentifier</key>
-    <string>net.stepcov.desktop</string>
+    <string>{bundle_id}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>StepCOVNet</string>
+    <string>{app_name}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -156,6 +165,7 @@ def render_macos_app_launcher(
     wheel_filename: str,
     python_version: str,
     stamp_id: str,
+    channel: str = "stable",
 ) -> str:
     """Render ``StepCOVNet.app/Contents/MacOS/StepCOVNet`` executable launcher.
 
@@ -181,6 +191,7 @@ def render_macos_app_launcher(
     )
     stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
     expected_req = portable_templates.extract_stamp_req_hash(stamp)
+    app_name = portable_templates.resolve_app_display_name(channel)
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -197,10 +208,11 @@ _resolve_script_dir() {{
 
 MACOS_DIR="$(_resolve_script_dir)"
 BUNDLE_DIR="$(CDPATH= cd -P "$MACOS_DIR/../Resources/bundle" && pwd)"
-DATA_DIR="${{STEPCOVNET_APP_ROOT:-$HOME/Library/Application Support/StepCOVNet}}"
+DATA_DIR="${{STEPCOVNET_APP_ROOT:-$HOME/Library/Application Support/{app_name}}}"
 
 mkdir -p "$DATA_DIR/cache" "$DATA_DIR/models"
 
+export STEPCOVNET_BUNDLE_ROOT="$BUNDLE_DIR"
 export STEPCOVNET_APP_ROOT="$DATA_DIR"
 export STEPCOVNET_CACHE_DIR="$DATA_DIR/cache"
 export STEPCOVNET_MODELS_BASE_DIR="$DATA_DIR"
@@ -325,7 +337,7 @@ if [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BA
         UPDATED_IN_PLACE=1
     fi
 elif [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_BACKEND" == "$TORCH_BACKEND" ]]; then
-    echo "Updating StepCOVNet"
+    echo "Updating {app_name}"
     if _install_reqs && \
        "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"; then
         UPDATED_IN_PLACE=1
@@ -333,7 +345,7 @@ elif [[ "$REINSTALL" -eq 0 && -x "$VENV_PY" && "$OLD_PY" == "{py_ver}" && "$OLD_
 fi
 
 if [[ "$UPDATED_IN_PLACE" -eq 0 ]]; then
-    echo "StepCOVNet Setup"
+    echo "{app_name} Setup"
     echo "[1/4] Python {py_ver}"
     "$UV_BIN" python install {py_ver}
     echo "[2/4] Environment"
@@ -350,19 +362,21 @@ exec "$VENV_PY" -m stepcovnet.desktop.launch --app-root "$DATA_DIR" ${{EXTRA_ARG
 """
 
 
-def render_linux_desktop_entry(*, version: str) -> str:
+def render_linux_desktop_entry(*, version: str, channel: str = "stable") -> str:
     """Render ``stepcovnet.desktop`` Freedesktop entry for Linux AppImage.
 
     Args:
         version: Package version string.
+        channel: Release channel (``"stable"`` or ``"nightly"``).
 
     Returns:
         Freedesktop ``.desktop`` file contents.
     """
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    app_name = portable_templates.resolve_app_display_name(channel)
     return f"""[Desktop Entry]
 Type=Application
-Name=StepCOVNet
+Name={app_name}
 GenericName=StepMania Chart Generator
 Comment=Generate playable StepMania charts from audio with AI
 Exec=AppRun
@@ -378,6 +392,7 @@ def render_linux_apprun(
     wheel_filename: str,
     python_version: str,
     stamp_id: str,
+    channel: str = "stable",
 ) -> str:
     """Render ``AppRun`` executable entrypoint for Linux AppImage bundles.
 
@@ -385,12 +400,14 @@ def render_linux_apprun(
     ``$APPDIR/usr/python`` immediately when present (zero network or first-run
     delay), while storing writable caches, models, and optional ``--gpu`` CUDA
     overlay virtual environments under
-    ``${XDG_DATA_HOME:-$HOME/.local/share}/StepCOVNet``.
+    ``${XDG_DATA_HOME:-$HOME/.local/share}/StepCOVNet`` (or ``StepCOVNet Nightly``
+    for ``channel="nightly"``).
 
     Args:
         wheel_filename: Bundled ``stepcovnet-*.whl`` filename.
         python_version: Python minor version installed via ``uv``.
         stamp_id: Deterministic bundle version + wheel digest stamp string.
+        channel: Release channel (``"stable"`` or ``"nightly"``).
 
     Returns:
         POSIX bash ``AppRun`` launcher script text.
@@ -403,6 +420,7 @@ def render_linux_apprun(
     )
     stamp = portable_templates.validate_template_token(stamp_id, field_name="stamp_id")
     expected_req = portable_templates.extract_stamp_req_hash(stamp)
+    app_name = portable_templates.resolve_app_display_name(channel)
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -418,7 +436,7 @@ _resolve_script_dir() {{
 }}
 
 BUNDLE_DIR="${{APPDIR:-$(_resolve_script_dir)}}"
-DATA_DIR="${{STEPCOVNET_APP_ROOT:-${{XDG_DATA_HOME:-$HOME/.local/share}}/StepCOVNet}}"
+DATA_DIR="${{STEPCOVNET_APP_ROOT:-${{XDG_DATA_HOME:-$HOME/.local/share}}/{app_name}}}"
 
 mkdir -p "$DATA_DIR/cache" "$DATA_DIR/models"
 
@@ -583,7 +601,7 @@ _run_setup_steps() {{
         echo "100"; echo "# Launch"
     else
         if [[ "$incremental" -eq 1 ]]; then
-            echo "Updating StepCOVNet"
+            echo "Updating {app_name}"
             echo "[1/2] PyTorch ($TORCH_BACKEND)"
             if "$UV_BIN" pip install --python "$VENV_PY" --torch-backend "$TORCH_BACKEND" -r "$DATA_DIR/app/requirements-desktop.txt" && \
                (echo "[2/2] Launch"; "$UV_BIN" pip install --python "$VENV_PY" --no-deps --force-reinstall "$DATA_DIR/app/{wheel}"); then
@@ -592,7 +610,7 @@ _run_setup_steps() {{
                 return 0
             fi
         fi
-        echo "StepCOVNet Setup"
+        echo "{app_name} Setup"
         echo "[1/4] Python {py_ver}"
         "$UV_BIN" python install {py_ver}
         echo "[2/4] Environment"
@@ -617,7 +635,7 @@ _run_first_time_setup() {{
                 local sub_rc=0
                 _run_setup_steps "$log_file" || sub_rc=$?
                 echo "$sub_rc" > "$status_file"
-            ) | env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --progress --title="StepCOVNet Setup" --text="Python {py_ver}" --auto-close --no-cancel --width=360 2>/dev/null
+            ) | env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --progress --title="{app_name} Setup" --text="Python {py_ver}" --auto-close --no-cancel --width=360 2>/dev/null
             local rc=0
             if [[ -f "$status_file" ]]; then
                 rc="$(cat "$status_file" 2>/dev/null || echo 1)"
@@ -625,7 +643,7 @@ _run_first_time_setup() {{
             fi
             set -e
             if [[ "$rc" -ne 0 ]]; then
-                env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --error --title="StepCOVNet Setup" --text="Setup failed (exit $rc). Log: $log_file" --width=360 2>/dev/null || true
+                env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" zenity --error --title="{app_name} Setup" --text="Setup failed (exit $rc). Log: $log_file" --width=360 2>/dev/null || true
                 exit "$rc"
             fi
             return 0
@@ -639,7 +657,7 @@ _run_first_time_setup() {{
         done
         if command -v kdialog >/dev/null 2>&1 && [[ -n "$qdbus_bin" ]]; then
             local dbus_ref
-            dbus_ref="$(env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --progressbar "StepCOVNet Setup" 4 2>/dev/null || true)"
+            dbus_ref="$(env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --progressbar "{app_name} Setup" 4 2>/dev/null || true)"
             if [[ -n "$dbus_ref" ]]; then
                 local step_rc=0
                 : > "$log_file"
@@ -664,7 +682,7 @@ _run_first_time_setup() {{
                 "$qdbus_bin" $dbus_ref close >/dev/null 2>&1 || true
                 set -e
                 if [[ "$step_rc" -ne 0 ]]; then
-                    env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --title "StepCOVNet Setup" --error "Setup failed (exit $step_rc). Log: $log_file" 2>/dev/null || true
+                    env LD_LIBRARY_PATH="$STEPCOVNET_ORIG_LD_LIBRARY_PATH" kdialog --title "{app_name} Setup" --error "Setup failed (exit $step_rc). Log: $log_file" 2>/dev/null || true
                     exit "$step_rc"
                 fi
                 printf '%s\\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
@@ -693,6 +711,7 @@ def _resolve_dmg_builder_cmd(
     *,
     dmg_root: pathlib.Path,
     dmg_path: pathlib.Path,
+    volume_name: str = "StepCOVNet",
 ) -> list[str]:
     resolved = tool_bin
     if not resolved:
@@ -709,7 +728,7 @@ def _resolve_dmg_builder_cmd(
             resolved,
             "create",
             "-volname",
-            "StepCOVNet",
+            volume_name,
             "-srcfolder",
             str(dmg_root),
             "-ov",
@@ -722,7 +741,7 @@ def _resolve_dmg_builder_cmd(
         "-as",
         "mkisofs",
         "-V",
-        "StepCOVNet",
+        volume_name,
         "-no-pad",
         "-hfsplus",
         "-r",
@@ -743,6 +762,7 @@ def build_macos_dmg(
     stamp_id: str,
     icon_png: pathlib.Path | None = None,
     dmg_tool_bin: str | None = None,
+    channel: str = "stable",
 ) -> UnixInstallerResult:
     """Assemble ``StepCOVNet.app`` and package it into a macOS ``.dmg`` disk image.
 
@@ -772,13 +792,14 @@ def build_macos_dmg(
         raise FileNotFoundError(f"macOS staging directory not found: {src_dir}")
 
     safe_ver = portable_templates.validate_template_token(version, field_name="version")
+    app_name = portable_templates.resolve_app_display_name(channel)
     out_dir = output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     dmg_path = out_dir / f"StepCOVNet-{safe_ver}-macos-arm64.dmg"
 
     with tempfile.TemporaryDirectory(prefix="stepcovnet_dmg_") as tmp:
         dmg_root = pathlib.Path(tmp) / "dmg_root"
-        app_bundle = dmg_root / "StepCOVNet.app"
+        app_bundle = dmg_root / f"{app_name}.app"
         contents = app_bundle / "Contents"
         macos_dir = contents / "MacOS"
         res_dir = contents / "Resources"
@@ -795,7 +816,9 @@ def build_macos_dmg(
 
         (contents / "PkgInfo").write_text("APPL????", encoding="utf-8")
         (contents / "Info.plist").write_text(
-            render_macos_info_plist(version=safe_ver, has_icon=has_icon),
+            render_macos_info_plist(
+                version=safe_ver, has_icon=has_icon, channel=channel
+            ),
             encoding="utf-8",
         )
         launcher_path = macos_dir / "StepCOVNet"
@@ -804,6 +827,7 @@ def build_macos_dmg(
                 wheel_filename=wheel_filename,
                 python_version=python_version,
                 stamp_id=stamp_id,
+                channel=channel,
             ),
             encoding="utf-8",
         )
@@ -817,7 +841,10 @@ def build_macos_dmg(
         if dmg_path.exists():
             dmg_path.unlink()
         cmd = _resolve_dmg_builder_cmd(
-            dmg_tool_bin, dmg_root=dmg_root, dmg_path=dmg_path
+            dmg_tool_bin,
+            dmg_root=dmg_root,
+            dmg_path=dmg_path,
+            volume_name=app_name,
         )
         res = subprocess.run(
             cmd,
@@ -863,6 +890,7 @@ def build_linux_appimage(
     prune_runtime: bool = True,
     update_info: str | None = None,
     zsync_file_url: str | None = None,
+    channel: str = "stable",
 ) -> UnixInstallerResult:
     """Assemble ``StepCOVNet.AppDir`` and compile ``StepCOVNet-<ver>-x86_64.AppImage``.
 
@@ -951,7 +979,7 @@ def build_linux_appimage(
             src_dir, appdir / "usr" / "share" / "licenses" / "stepcovnet"
         )
 
-        desktop_text = render_linux_desktop_entry(version=safe_ver)
+        desktop_text = render_linux_desktop_entry(version=safe_ver, channel=channel)
         (appdir / "stepcovnet.desktop").write_text(desktop_text, encoding="utf-8")
         apps_dir = appdir / "usr" / "share" / "applications"
         apps_dir.mkdir(parents=True, exist_ok=True)
@@ -959,8 +987,16 @@ def build_linux_appimage(
 
         metainfo_dir = appdir / "usr" / "share" / "metainfo"
         metainfo_dir.mkdir(parents=True, exist_ok=True)
-        (metainfo_dir / "net.stepcov.desktop.appdata.xml").write_text(
-            linux_appimage_runtime.render_linux_appdata_xml(version=safe_ver),
+        is_nightly = portable_templates.normalize_release_channel(channel) == "nightly"
+        appdata_filename = (
+            "net.stepcov.desktop.nightly.appdata.xml"
+            if is_nightly
+            else "net.stepcov.desktop.appdata.xml"
+        )
+        (metainfo_dir / appdata_filename).write_text(
+            linux_appimage_runtime.render_linux_appdata_xml(
+                version=safe_ver, channel=channel
+            ),
             encoding="utf-8",
         )
 
@@ -970,6 +1006,7 @@ def build_linux_appimage(
                 wheel_filename=wheel_filename,
                 python_version=python_version,
                 stamp_id=stamp_id,
+                channel=channel,
             ),
             encoding="utf-8",
         )
@@ -1140,6 +1177,12 @@ def build_parser() -> argparse.ArgumentParser:
             "companion .zsync file (requires --update-info)."
         ),
     )
+    parser.add_argument(
+        "--channel",
+        default="stable",
+        choices=("stable", "nightly"),
+        help="Release channel ('nightly' brands desktop entry / Info.plist as StepCOVNet Nightly).",
+    )
     return parser
 
 
@@ -1160,6 +1203,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             stamp_id=str(args.stamp_id),
             icon_png=icon_png,
             dmg_tool_bin=tool_bin,
+            channel=str(args.channel),
         )
     else:
         result = build_linux_appimage(
@@ -1175,6 +1219,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
             prune_runtime=not bool(args.no_prune_runtime),
             update_info=str(args.update_info) if args.update_info else None,
             zsync_file_url=str(args.zsync_file_url) if args.zsync_file_url else None,
+            channel=str(args.channel),
         )
     size_mb = result.artifact_size_bytes / (1024 * 1024)
     print(

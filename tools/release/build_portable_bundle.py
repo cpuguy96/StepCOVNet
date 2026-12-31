@@ -581,6 +581,7 @@ def build_portable_bundle(
     python_version: str = DEFAULT_PYTHON_VERSION,
     default_preset: str = DEFAULT_PRESET_NAME,
     weights_base_url: str = "",
+    release_channel: str = "stable",
     keep_staging: bool = False,
 ) -> PortableBundleResult:
     """Assemble and zip a portable ``uv`` desktop bundle for ``platform_id``.
@@ -625,6 +626,7 @@ def build_portable_bundle(
         default_preset, field_name="default_preset"
     )
     safe_weights_url = _validate_manifest_weights_url(weights_base_url)
+    safe_channel = portable_templates.normalize_release_channel(release_channel)
 
     pyproject_path = repo_root / "pyproject.toml"
     license_compliance.validate_pyproject_bundled_dependencies(pyproject_path)
@@ -731,6 +733,7 @@ def build_portable_bundle(
         manifest: dict[str, Any] = {
             "schema_version": 1,
             "version": safe_version,
+            "release_channel": safe_channel,
             "platform": platform_id,
             "python_version": safe_py_ver,
             "default_preset": safe_preset,
@@ -757,6 +760,7 @@ def build_portable_bundle(
             uv_version=safe_uv_ver,
             default_preset=safe_preset,
             uv_archive_sha256=uv_archive_sha256,
+            release_channel=safe_channel,
         )
         for item in launchers:
             dest = stage_root / item.rel_path
@@ -873,6 +877,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--release-channel",
+        default="stable",
+        choices=("stable", "nightly", "none"),
+        help="Release channel recorded in bundle_manifest.json ('nightly' or 'stable').",
+    )
+    parser.add_argument(
         "--keep-staging",
         action="store_true",
         help="Keep the unpacked portable folder next to the ZIP archive.",
@@ -923,6 +933,7 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         python_version=str(args.python_version),
         default_preset=str(args.default_preset),
         weights_base_url=str(args.weights_base_url),
+        release_channel=str(args.release_channel),
         keep_staging=bool(args.keep_staging),
     )
     size_mb = result.archive_size_bytes / (1024 * 1024)

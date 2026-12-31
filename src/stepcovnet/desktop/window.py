@@ -18,12 +18,14 @@ from stepcovnet.desktop import api as desktop_api
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import sm as desktop_sm
 from stepcovnet.desktop import state as desktop_state
+from stepcovnet.desktop import updates as desktop_updates
 from stepcovnet.generator import preset_sync, presets
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_CAPTION_COLOR = 35
 OBSIDIAN_COLOR_BGR = 0x000C0806  # BGR representation of #06080C
 WINDOWS_APP_USER_MODEL_ID = "net.stepcov.desktop"
+WINDOWS_NIGHTLY_APP_USER_MODEL_ID = "net.stepcov.desktop.nightly"
 WM_SETICON = 0x0080
 ICON_SMALL = 0
 ICON_BIG = 1
@@ -34,6 +36,7 @@ SM_CYICON = 12
 SM_CXSMICON = 49
 SM_CYSMICON = 50
 WINDOW_TITLE = "StepCOVNet"
+NIGHTLY_WINDOW_TITLE = "StepCOVNet Nightly"
 WINDOW_BG_HEX = "#06080C"
 MIN_WINDOW_SIZE: tuple[int, int] = (940, 640)
 
@@ -116,6 +119,24 @@ _CTYPES_FUNC_TYPE = getattr(ctypes, "_CFuncPtr", ())
 
 def _is_ctypes_func(fn: object) -> bool:
     return bool(_CTYPES_FUNC_TYPE) and isinstance(fn, _CTYPES_FUNC_TYPE)
+
+
+def resolve_window_title(release_channel: str = "stable") -> str:
+    """Return the native window title for ``release_channel``."""
+    return (
+        NIGHTLY_WINDOW_TITLE
+        if str(release_channel or "").strip().lower() == "nightly"
+        else WINDOW_TITLE
+    )
+
+
+def resolve_windows_app_user_model_id(release_channel: str = "stable") -> str:
+    """Return the Win32 Taskbar AppUserModelID for ``release_channel``."""
+    return (
+        WINDOWS_NIGHTLY_APP_USER_MODEL_ID
+        if str(release_channel or "").strip().lower() == "nightly"
+        else WINDOWS_APP_USER_MODEL_ID
+    )
 
 
 def apply_windows_app_user_model_id(
@@ -534,7 +555,12 @@ def launch_desktop_studio(
     try:
         if not prefer_browser:
             try:
-                apply_windows_app_user_model_id()
+                release_channel = desktop_updates.resolve_release_channel(
+                    state.app_root
+                )
+                apply_windows_app_user_model_id(
+                    resolve_windows_app_user_model_id(release_channel)
+                )
                 icon_path = resolve_window_icon_path(state.app_root)
                 webview = _require_webview()
                 prefs = state.prefs
@@ -560,7 +586,7 @@ def launch_desktop_studio(
                     create_kwargs["x"] = prefs.window_x
                     create_kwargs["y"] = prefs.window_y
                 window = webview.create_window(
-                    WINDOW_TITLE, server.url, **create_kwargs
+                    resolve_window_title(release_channel), server.url, **create_kwargs
                 )
                 window_ref.append(window)
 
@@ -671,6 +697,7 @@ __all__ = [
     "IMAGE_ICON",
     "LR_LOADFROMFILE",
     "MIN_WINDOW_SIZE",
+    "NIGHTLY_WINDOW_TITLE",
     "NativeBridge",
     "OBSIDIAN_COLOR_BGR",
     "SM_CXICON",
@@ -678,6 +705,7 @@ __all__ = [
     "SM_CYICON",
     "SM_CYSMICON",
     "WINDOWS_APP_USER_MODEL_ID",
+    "WINDOWS_NIGHTLY_APP_USER_MODEL_ID",
     "WINDOW_BG_HEX",
     "WINDOW_TITLE",
     "WM_SETICON",
@@ -688,4 +716,6 @@ __all__ = [
     "destroy_windows_icons",
     "launch_desktop_studio",
     "resolve_window_icon_path",
+    "resolve_window_title",
+    "resolve_windows_app_user_model_id",
 ]

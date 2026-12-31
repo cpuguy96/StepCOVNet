@@ -637,6 +637,86 @@ class AppUpdateCheckTest(unittest.TestCase):
             self.assertTrue(lv.is_file())
             self.assertFalse(stale.is_file())
 
+    def test_resolve_release_channel_env_bundle_root_and_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            app_root = tmp_p / "app_root"
+            bundle_root = tmp_p / "bundle_root"
+            (app_root / "app").mkdir(parents=True)
+            (bundle_root / "app").mkdir(parents=True)
+
+            base_env = {
+                desktop_updates.RELEASE_CHANNEL_ENV_VAR: "",
+                desktop_updates.BUNDLE_ROOT_ENV_VAR: "",
+                "STEPCOVNET_APP_ROOT": "",
+            }
+            with mock.patch.dict(os.environ, base_env, clear=False):
+                # Default when no manifest exists.
+                self.assertEqual(
+                    desktop_updates.resolve_release_channel(app_root), "stable"
+                )
+                # Invalid JSON, non-dict JSON, and unknown channel fall through safely.
+                (app_root / "app" / "bundle_manifest.json").write_text(
+                    "{not-json", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.resolve_release_channel(app_root), "stable"
+                )
+                (app_root / "app" / "bundle_manifest.json").write_text(
+                    "[]", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.resolve_release_channel(app_root), "stable"
+                )
+                (app_root / "app" / "bundle_manifest.json").write_text(
+                    json.dumps({"release_channel": "beta"}), encoding="utf-8"
+                )
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        desktop_updates.BUNDLE_ROOT_ENV_VAR: str(app_root),
+                        "STEPCOVNET_APP_ROOT": str(app_root),
+                    },
+                    clear=False,
+                ):
+                    self.assertEqual(
+                        desktop_updates.resolve_release_channel(app_root), "stable"
+                    )
+                    self.assertEqual(
+                        desktop_updates.resolve_release_channel(None), "stable"
+                    )
+                # Manifest marking nightly resolves to nightly.
+                (app_root / "app" / "bundle_manifest.json").write_text(
+                    json.dumps({"release_channel": "nightly"}), encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.resolve_release_channel(app_root), "nightly"
+                )
+                # Explicit stable in bundle_root takes precedence (MSIX read-only payload).
+                (bundle_root / "app" / "bundle_manifest.json").write_text(
+                    json.dumps({"release_channel": "stable"}), encoding="utf-8"
+                )
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        desktop_updates.BUNDLE_ROOT_ENV_VAR: str(bundle_root),
+                        "STEPCOVNET_APP_ROOT": str(app_root),
+                    },
+                    clear=False,
+                ):
+                    self.assertEqual(
+                        desktop_updates.resolve_release_channel(app_root), "stable"
+                    )
+                # Explicit env var overrides manifest.
+                with mock.patch.dict(
+                    os.environ,
+                    {desktop_updates.RELEASE_CHANNEL_ENV_VAR: "nightly"},
+                    clear=False,
+                ):
+                    self.assertEqual(
+                        desktop_updates.resolve_release_channel(bundle_root), "nightly"
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -233,4 +233,14 @@ describe("Desktop Studio UI copy hygiene", () => {
       ).toBe(false);
     }
   });
+
+  it("brands Desktop Studio window title and top bar cleanly for nightly builds", () => {
+    const appSrc = fs.readFileSync(
+      path.resolve(DESKTOP_DIR, "DesktopApp.tsx"),
+      "utf-8",
+    );
+    expect(appSrc).toContain('document.title = isNightly ? "StepCOVNet Nightly" : "StepCOVNet"');
+    expect(appSrc).toContain("release_channel");
+    expect(appSrc).toMatch(/isNightly\s*&&[\s\S]*?>\s*Nightly\s*</);
+  });
 });
