@@ -67,7 +67,10 @@ def test_lazy_dual_ssl_loader_preserves_page_cache_on_high_ram_when_ssd_full() -
         dontneed_low: list[object] = []
         with (
             mock.patch.object(
-                dataset_cache, "read_system_ram_gib", return_value=15.0, autospec=True
+                ssl_loading.ddcl_datasets,
+                "read_system_ram_gib",
+                return_value=15.0,
+                autospec=True,
             ),
             mock.patch("shutil.disk_usage", return_value=low_disk, autospec=True),
             mock.patch.object(
@@ -998,3 +1001,231 @@ def test_load_split_charts_transient_stems_struct_and_mismatches() -> None:
         ):
             np.save(tmp / "s.stems.npy", np.ones((4, 48, 24), dtype=np.float32))
             ssl_loading.load_split_charts(cfg, "val")
+
+
+def test_load_split_charts_lazy_transient_parity_lru_and_fail_fast() -> None:
+    import pytest
+
+    from stepcovnet.dataset_prep import models as prep_models
+    from stepcovnet.dataset_prep import training_index
+    from stepcovnet.stage1.evaluation import shared_prefix
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        entries = []
+        for idx, sid in enumerate(("s0", "s1", "s2")):
+            audio = tmp / f"{sid}.ogg"
+            audio.write_bytes(b"")
+            np.save(
+                tmp / f"{sid}.tr48.npy",
+                np.full((4, 48, 48), float(idx + 1), dtype=np.float16),
+            )
+            np.save(
+                tmp / f"{sid}.stems36.npy",
+                np.full((4, 48, 36), float(idx + 10), dtype=np.float32),
+            )
+            np.save(
+                tmp / f"{sid}.hpss4.npy",
+                np.full((4, 48, 4), float(idx + 20), dtype=np.float16),
+            )
+            np.save(
+                tmp / f"{sid}.sf4.npy",
+                np.full((4, 48, 4), float(idx + 30), dtype=np.float16),
+            )
+            for diff, meter in (("hard", 8), ("medium", 6)):
+                entries.append(
+                    training_index.TrainingIndexEntry(
+                        normalized_bundle="pack",
+                        normalized_id=sid,
+                        audio_relpath=f"{sid}.ogg",
+                        chart_relpath=f"{sid}.ssc",
+                        chart_index=0,
+                        output_relpath=f"{sid}.npz",
+                        num_steps=4,
+                        difficulty=diff,
+                        meter=meter,
+                        split="train",
+                    )
+                )
+
+        def _make_charts(n_beats: int = 4) -> list[dataset_cache.DdclChart]:
+            return [
+                dataset_cache.DdclChart(
+                    song_key=f"pack/{e.normalized_id}",
+                    difficulty=e.difficulty,
+                    meter=e.meter,
+                    beat_audio=np.ones((n_beats, 24, 4), dtype=np.float16),
+                    stream=np.full((n_beats, 2), 120.0, dtype=np.float32),
+                    slots=np.zeros((n_beats, 48), dtype=np.float32),
+                    memlen=0,
+                    offset_sec=0.0,
+                    bpm_segments=(prep_models.BpmSegment(start_beat=0.0, bpm=120.0),),
+                )
+                for e in entries
+            ]
+
+        cfg_base = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            transient_cache_suffix=".tr48.npy",
+            stems_cache_suffix=".stems36.npy",
+            accomp_hpss_cache_suffix=".hpss4.npy",
+            superflux_cache_suffix=".sf4.npy",
+            lazy_mert_cache_size=0,
+        )
+        cfg_lazy = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            transient_cache_suffix=".tr48.npy",
+            stems_cache_suffix=".stems36.npy",
+            accomp_hpss_cache_suffix=".hpss4.npy",
+            superflux_cache_suffix=".sf4.npy",
+            lazy_mert_cache_size=2,
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries)],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                side_effect=[_make_charts(), _make_charts()],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "read_system_ram_gib",
+                return_value=15.0,
+                autospec=True,
+            ),
+        ):
+            eager = ssl_loading.load_split_charts(cfg_base, "train")
+            lazy = ssl_loading.load_split_charts(cfg_lazy, "train")
+
+        assert all(dataset_cache.is_lazy_transient_chart(c) for c in lazy)
+        # Same-song charts hit the exact same bounded LRU buffer.
+        assert shared_prefix._same_optional_buffer(
+            lazy[0].transient_features, lazy[1].transient_features
+        )
+        tr_cache, _, _ = dataset_cache.extract_lazy_transient_meta(lazy[0])
+        assert tr_cache is not None
+        assert tr_cache.max_songs == 2
+        for ce, cl in zip(eager, lazy, strict=True):
+            assert ce.transient_features is not None
+            assert cl.transient_features is not None
+            assert ce.transient_features.dtype == cl.transient_features.dtype
+            assert ce.transient_features.shape == cl.transient_features.shape
+            np.testing.assert_array_equal(ce.transient_features, cl.transient_features)
+        # Bounded LRU eviction kept at most max_songs=2 entries after scanning 3 songs.
+        assert tr_cache.cached_song_count == 2
+
+        # Single-stream lazy transient parity (has_secondary=False, lazy_mert_cache_size > 0).
+        cfg_single_lazy = config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            transient_cache_suffix=".tr48.npy",
+            lazy_mert_cache_size=2,
+        )
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries[:2])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=_make_charts()[:2],
+                autospec=True,
+            ),
+        ):
+            single_lazy = ssl_loading.load_split_charts(cfg_single_lazy, "val")
+        assert all(dataset_cache.is_lazy_transient_chart(c) for c in single_lazy)
+        assert single_lazy[0].transient_features is not None
+        assert single_lazy[0].transient_features.shape == (4, 48, 48)
+
+        # Zero-beat group attaches empty typed tensor with no loader.
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries[:2])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=_make_charts(n_beats=0)[:2],
+                autospec=True,
+            ),
+        ):
+            empty_lazy = ssl_loading.load_split_charts(cfg_lazy, "val")
+        for c in empty_lazy:
+            assert not dataset_cache.is_lazy_transient_chart(c)
+            assert c.transient_features is not None
+            assert c.transient_features.shape == (0, 48, 92)
+
+        # Fail-fast validation errors: missing file, bad dim, and frame mismatch.
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries[:2])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=_make_charts()[:2],
+                autospec=True,
+            ),
+            pytest.raises(FileNotFoundError),
+        ):
+            (tmp / "s0.sf4.npy").unlink()
+            ssl_loading.load_split_charts(cfg_lazy, "val")
+
+        np.save(tmp / "s0.sf4.npy", np.ones((4, 48, 9), dtype=np.float16))
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries[:2])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=_make_charts()[:2],
+                autospec=True,
+            ),
+            pytest.raises(ValueError, match="expected shape"),
+        ):
+            ssl_loading.load_split_charts(cfg_lazy, "val")
+
+        np.save(tmp / "s0.sf4.npy", np.ones((4, 24, 4), dtype=np.float16))
+        with (
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "list_split_sources",
+                return_value=[(str(tmp), entries[:2])],
+                autospec=True,
+            ),
+            mock.patch.object(
+                ssl_loading.ddcl_datasets,
+                "load_split_charts",
+                return_value=_make_charts()[:2],
+                autospec=True,
+            ),
+            pytest.raises(ValueError, match="frame mismatch"),
+        ):
+            ssl_loading.load_split_charts(cfg_lazy, "val")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 import pathlib
 import tempfile
@@ -1060,3 +1061,311 @@ class DatasetCacheModuleTest(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 dataset_cache.list_split_sources(cfg_none, "val")
+
+    def test_lazy_transient_cache_budget_eviction_and_ddcl_chart_semantics(
+        self,
+    ) -> None:
+        # 1) max_bytes and min_avail_ram_bytes eviction + memmap zero-byte accounting.
+        arr_a = np.ones((4, 4, 4), dtype=np.float32)  # 256 bytes
+        arr_b = np.full((4, 4, 4), 2.0, dtype=np.float32)  # 256 bytes
+        arr_big = np.full((8, 4, 4), 3.0, dtype=np.float32)  # 512 bytes
+        byte_cache = dataset_cache.LazyMertBeatCache(max_songs=10, max_bytes=300)
+        byte_cache.get_or_load("a", lambda: arr_a.copy())
+        self.assertEqual(byte_cache.cached_bytes, arr_a.nbytes)
+        byte_cache.get_or_load("b", lambda: arr_b.copy())
+        self.assertEqual(byte_cache.cached_song_count, 1)
+        self.assertFalse(byte_cache.contains("a"))
+        self.assertTrue(byte_cache.contains("b"))
+        # Single active entry is kept even when larger than max_bytes.
+        byte_cache.get_or_load("big", lambda: arr_big.copy())
+        self.assertEqual(byte_cache.cached_song_count, 1)
+        self.assertTrue(byte_cache.contains("big"))
+        byte_cache.clear()
+        self.assertEqual(byte_cache.cached_bytes, 0)
+
+        avail_seq = iter([100, 1000, None])
+        ram_cache = dataset_cache.LazyMertBeatCache(
+            max_songs=10, min_avail_ram_bytes=500
+        )
+        with mock.patch.object(
+            datasets,
+            "read_available_ram_bytes",
+            side_effect=lambda: next(avail_seq),
+            autospec=True,
+        ):
+            ram_cache.get_or_load("s1", lambda: arr_a.copy())
+            ram_cache.get_or_load("s2", lambda: arr_b.copy())
+            self.assertEqual(ram_cache.cached_song_count, 1)
+            self.assertTrue(ram_cache.contains("s2"))
+            ram_cache.get_or_load("s3", lambda: arr_a.copy())
+            self.assertEqual(ram_cache.cached_song_count, 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mm_path = pathlib.Path(tmpdir) / "mm.npy"
+            np.save(mm_path, arr_a)
+            mm_cache = dataset_cache.LazyMertBeatCache(max_songs=2, max_bytes=16)
+            mm_cache.get_or_load("m1", lambda: np.load(mm_path, mmap_mode="r"))
+            self.assertEqual(mm_cache.cached_bytes, 0)
+
+        # 2) read_available_ram_bytes branches.
+        real_is_file = pathlib.Path.is_file
+        real_read_text = pathlib.Path.read_text
+        with mock.patch.object(
+            pathlib.Path,
+            "is_file",
+            autospec=True,
+            side_effect=lambda p: (
+                False if str(p) == "/proc/meminfo" else real_is_file(p)
+            ),
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_bytes())
+        with (
+            mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                autospec=True,
+                side_effect=lambda p: (
+                    True if str(p) == "/proc/meminfo" else real_is_file(p)
+                ),
+            ),
+            mock.patch.object(
+                pathlib.Path,
+                "read_text",
+                autospec=True,
+                side_effect=lambda p, **kw: (
+                    "MemTotal: 16000000 kB\nMemAvailable: 8192 kB\n"
+                    if str(p) == "/proc/meminfo"
+                    else real_read_text(p, **kw)
+                ),
+            ),
+        ):
+            self.assertEqual(dataset_cache.read_available_ram_bytes(), 8192 * 1024)
+        with (
+            mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                autospec=True,
+                side_effect=lambda p: (
+                    True if str(p) == "/proc/meminfo" else real_is_file(p)
+                ),
+            ),
+            mock.patch.object(
+                pathlib.Path,
+                "read_text",
+                autospec=True,
+                side_effect=lambda p, **kw: (
+                    "MemTotal: 16000000 kB\nMemAvailable:\n"
+                    if str(p) == "/proc/meminfo"
+                    else real_read_text(p, **kw)
+                ),
+            ),
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_bytes())
+        with (
+            mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                autospec=True,
+                side_effect=lambda p: (
+                    True if str(p) == "/proc/meminfo" else real_is_file(p)
+                ),
+            ),
+            mock.patch.object(
+                pathlib.Path,
+                "read_text",
+                autospec=True,
+                side_effect=OSError("proc denied"),
+            ),
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_bytes())
+
+        # 3) resolve_transient_lazy_cache_budget branches.
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=None, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(32, split="train"),
+                (32, 512 * 1024 * 1024, None),
+            )
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=15.0, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="train"),
+                (8, 128 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+            )
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
+                (2, 128 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+            )
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=52.0, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="train"),
+                (128, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+            )
+            self.assertEqual(
+                dataset_cache.resolve_transient_lazy_cache_budget(512, split="val"),
+                (72, 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024),
+            )
+
+        # 4) DdclChart lazy transient, explicit None, override, replace, and helpers.
+        calls = 0
+        expected_tr = np.full((3, 24, 4), 7.0, dtype=np.float16)
+
+        def _tr_loader() -> np.ndarray:
+            nonlocal calls
+            calls += 1
+            return expected_tr
+
+        lazy_chart = dataset_cache.DdclChart(
+            song_key="b/s1",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((3, 24, 4), dtype=np.float16),
+            stream=np.full((3, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((3, 48), dtype=np.float32),
+            memlen=0,
+            transient_features=np.empty((0, 0, 0), dtype=np.float16),
+            _transient_loader=_tr_loader,
+        )
+        self.assertTrue(lazy_chart.has_transient_features)
+        self.assertTrue(dataset_cache.is_lazy_transient_chart(lazy_chart))
+        self.assertFalse(dataset_cache.is_lazy_transient_chart(object()))
+        self.assertEqual(calls, 0)
+        # Explicit replace(..., transient_features=None) must NOT call loader.
+        cleared = dataclasses.replace(lazy_chart, transient_features=None)
+        self.assertIsNone(cleared.transient_features)
+        self.assertIsNone(object.__getattribute__(cleared, "_transient_loader"))
+        self.assertFalse(cleared.has_transient_features)
+        self.assertEqual(calls, 0)
+        # Explicit non-empty override must NOT call loader.
+        override = np.full((3, 24, 4), 9.0, dtype=np.float16)
+        overridden = dataclasses.replace(lazy_chart, transient_features=override)
+        self.assertIs(overridden.transient_features, override)
+        self.assertIsNone(object.__getattribute__(overridden, "_transient_loader"))
+        self.assertTrue(overridden.has_transient_features)
+        self.assertEqual(calls, 0)
+        # Direct setattr clears loader cleanly.
+        direct_chart = dataclasses.replace(
+            lazy_chart, transient_features=np.empty((0, 0, 0), dtype=np.float16)
+        )
+        direct_chart._transient_loader = _tr_loader
+        direct_chart.transient_features = None
+        self.assertIsNone(direct_chart.transient_features)
+        self.assertEqual(calls, 0)
+        # Empty array with no loader returns empty and has_transient_features == False.
+        empty_eager = dataset_cache.DdclChart(
+            song_key="b/s2",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((0, 24, 4), dtype=np.float16),
+            stream=np.zeros((0, 2), dtype=np.float32),
+            slots=np.zeros((0, 48), dtype=np.float32),
+            memlen=0,
+            transient_features=np.empty((0, 24, 4), dtype=np.float16),
+        )
+        self.assertFalse(empty_eager.has_transient_features)
+        self.assertFalse(dataset_cache.is_lazy_transient_chart(empty_eager))
+        self.assertEqual(empty_eager.transient_features.shape, (0, 24, 4))
+        # Normal access materializes via loader.
+        np.testing.assert_array_equal(lazy_chart.transient_features, expected_tr)
+        self.assertEqual(calls, 1)
+        # extract_lazy_transient_meta on non-chart and plain callable without meta.
+        self.assertEqual(
+            dataset_cache.extract_lazy_transient_meta(object()), (None, "", ())
+        )
+        self.assertEqual(
+            dataset_cache.extract_lazy_transient_meta(lazy_chart),
+            (None, "b/s1", ()),
+        )
+
+        # 5) validate_transient_features_array and make_lazy_transient_loader.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            audio = root / "song.ogg"
+            audio.write_bytes(b"")
+            with pytest.raises(FileNotFoundError):
+                dataset_cache.validate_transient_features_array(audio, ".tr.npy")
+            tr1 = root / "song.tr.npy"
+            tr2 = root / "song.st.npy"
+            a1 = np.arange(2 * 24 * 4, dtype=np.float16).reshape(2, 24, 4)
+            a2 = np.arange(1 * 24 * 2, dtype=np.float32).reshape(1, 24, 2) + 10.0
+            np.save(tr1, a1)
+            np.save(tr2, a2)
+            p_val, shape_val, dtype_val = (
+                dataset_cache.validate_transient_features_array(
+                    audio, ".tr.npy", expected_dim=4
+                )
+            )
+            self.assertEqual(p_val, tr1)
+            self.assertEqual(shape_val, (2, 24, 4))
+            self.assertEqual(dtype_val, np.float16)
+            with pytest.raises(ValueError, match="expected shape"):
+                dataset_cache.validate_transient_features_array(
+                    audio, ".tr.npy", expected_dim=8
+                )
+
+            tr_cache = dataset_cache.LazyMertBeatCache(max_songs=2)
+            with mock.patch.object(
+                dataset_cache, "advise_file_dontneed", autospec=True
+            ) as spy_dn:
+                # Single-stream slice (memmap copy)
+                single_fn = dataset_cache.make_lazy_transient_loader(
+                    cache=tr_cache,
+                    song_key="s_slice",
+                    sidecar_paths=(tr1,),
+                    max_group_beats=2,
+                    base_dtype=np.float16,
+                )
+                out_slice = single_fn(2)
+                self.assertFalse(isinstance(out_slice, np.memmap))
+                np.testing.assert_array_equal(out_slice, a1)
+                # Single-stream pad (already non-memmap from concatenate)
+                pad_fn = dataset_cache.make_lazy_transient_loader(
+                    cache=tr_cache,
+                    song_key="s_pad",
+                    sidecar_paths=(tr1,),
+                    max_group_beats=4,
+                    base_dtype=np.float16,
+                )
+                out_pad = pad_fn(4)
+                np.testing.assert_array_equal(
+                    out_pad, dataset_cache.slice_or_pad_transient(a1, 4)
+                )
+                # Multi-stream concat with mixed dtype & zero-pad on second stream
+                multi_fn = dataset_cache.make_lazy_transient_loader(
+                    cache=tr_cache,
+                    song_key="s_multi",
+                    sidecar_paths=(tr1, tr2),
+                    max_group_beats=3,
+                    base_dtype=np.float16,
+                )
+                out_multi = multi_fn(3)
+                expected_multi = np.concatenate(
+                    [
+                        dataset_cache.slice_or_pad_transient(a1, 3),
+                        dataset_cache.slice_or_pad_transient(a2, 3).astype(np.float16),
+                    ],
+                    axis=-1,
+                )
+                self.assertEqual(out_multi.dtype, np.float16)
+                np.testing.assert_array_equal(out_multi, expected_multi)
+                self.assertGreaterEqual(spy_dn.call_count, 4)
+
+            # extract_lazy_transient_meta via __defaults__ closure
+            def _wrapped(_fn=single_fn) -> np.ndarray:
+                return _fn(2)
+
+            wrapped_chart = dataclasses.replace(
+                empty_eager,
+                transient_features=np.empty((0, 0, 0), dtype=np.float16),
+            )
+            wrapped_chart._transient_loader = _wrapped
+            meta_cache, meta_key, meta_paths = (
+                dataset_cache.extract_lazy_transient_meta(wrapped_chart)
+            )
+            self.assertIs(meta_cache, tr_cache)
+            self.assertEqual(meta_key, "s_slice")
+            self.assertEqual(meta_paths, (tr1,))

@@ -23,18 +23,25 @@ LazyMertBeatCache = dataset_cache.LazyMertBeatCache
 beat_mert_cache_path = dataset_cache.beat_mert_cache_path
 effective_lazy_cache_size = dataset_cache.effective_lazy_cache_size
 evict_beat_cache_for_space = dataset_cache.evict_beat_cache_for_space
+extract_lazy_chart_meta = dataset_cache.extract_lazy_chart_meta
+extract_lazy_transient_meta = dataset_cache.extract_lazy_transient_meta
 filter_source_entries = dataset_cache.filter_source_entries
+is_lazy_transient_chart = dataset_cache.is_lazy_transient_chart
 limit_songs = dataset_cache.limit_songs
 list_split_entries = dataset_cache.list_split_entries
 list_split_sources = dataset_cache.list_split_sources
 load_transient_features_array = dataset_cache.load_transient_features_array
 make_lazy_song_loader = dataset_cache.make_lazy_song_loader
+make_lazy_transient_loader = dataset_cache.make_lazy_transient_loader
+read_available_ram_bytes = dataset_cache.read_available_ram_bytes
 read_system_ram_gib = dataset_cache.read_system_ram_gib
 resolve_beat_mert_cache_dir = dataset_cache.resolve_beat_mert_cache_dir
 resolve_data_root = dataset_cache.resolve_data_root
+resolve_transient_lazy_cache_budget = dataset_cache.resolve_transient_lazy_cache_budget
 should_materialize_lazy_ssl_in_ram = dataset_cache.should_materialize_lazy_ssl_in_ram
 slice_or_pad_transient = dataset_cache.slice_or_pad_transient
 val_lazy_cache_cap = dataset_cache.val_lazy_cache_cap
+validate_transient_features_array = dataset_cache.validate_transient_features_array
 
 load_ddcl_chart = dataset_charts.load_ddcl_chart
 load_split_charts = dataset_charts.load_split_charts
@@ -220,7 +227,10 @@ __all__ = [
     "chart_model_inputs",
     "effective_lazy_cache_size",
     "evict_beat_cache_for_space",
+    "extract_lazy_chart_meta",
+    "extract_lazy_transient_meta",
     "filter_source_entries",
+    "is_lazy_transient_chart",
     "iter_window_batches",
     "limit_songs",
     "list_split_entries",
@@ -229,12 +239,16 @@ __all__ = [
     "load_split_charts",
     "load_transient_features_array",
     "make_lazy_song_loader",
+    "make_lazy_transient_loader",
+    "read_available_ram_bytes",
     "read_system_ram_gib",
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
+    "resolve_transient_lazy_cache_budget",
     "sample_train_batch",
     "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",
     "val_lazy_cache_cap",
+    "validate_transient_features_array",
     "windows_for_indices",
 ]

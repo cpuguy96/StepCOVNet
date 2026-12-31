@@ -341,5 +341,158 @@ def test_score_shared_prefix_and_bucket_chunk_self_cond_paths() -> None:
         assert "jump_probs" in extra_b
 
 
+def test_song_eval_tensor_cache_lazy_transient_no_eager_load() -> None:
+    from stepcovnet.stage1.evaluation import song_cache
+
+    audio = np.ones((8, 24, 4), dtype=np.float32)
+    tr_arr = np.full((8, 48, 4), 2.0, dtype=np.float16)
+    cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=2)
+    calls = 0
+
+    def _load_tr(n_beats: int) -> np.ndarray:
+        nonlocal calls
+        calls += 1
+        return cache.get_or_load("s1", lambda: tr_arr)[:n_beats]
+
+    _load_tr._lazy_cache = cache  # type: ignore[attr-defined]
+    _load_tr._lazy_song_key = "s1"  # type: ignore[attr-defined]
+    _load_tr._lazy_source_paths = ()  # type: ignore[attr-defined]
+
+    def _make_lazy_tr(meter: int, loader_fn=_load_tr) -> ddcl_datasets.DdclChart:
+        return ddcl_datasets.DdclChart(
+            song_key="pack/s1",
+            difficulty="hard" if meter == 8 else "medium",
+            meter=meter,
+            beat_audio=audio,
+            stream=np.full((8, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((8, 48), dtype=np.float32),
+            memlen=0,
+            transient_features=np.empty((0, 0, 0), dtype=np.float16),
+            _transient_loader=lambda _fn=loader_fn: _fn(8),
+        )
+
+    c1 = _make_lazy_tr(8)
+    c2 = _make_lazy_tr(6)
+    assert song_cache.chart_transient_identity(c1) == (
+        "lazy_transient",
+        id(cache),
+        "s1",
+    )
+
+    # Plain lazy loader without metadata uses lazy_transient_fn identity.
+    def _plain_loader() -> np.ndarray:
+        return tr_arr
+
+    c_plain = ddcl_datasets.DdclChart(
+        song_key="pack/plain",
+        difficulty="hard",
+        meter=8,
+        beat_audio=audio,
+        stream=np.full((8, 2), 120.0, dtype=np.float32),
+        slots=np.zeros((8, 48), dtype=np.float32),
+        memlen=0,
+        transient_features=np.empty((0, 0, 0), dtype=np.float16),
+        _transient_loader=_plain_loader,
+    )
+    assert song_cache.chart_transient_identity(c_plain) == (
+        "lazy_transient_fn",
+        id(_plain_loader),
+    )
+
+    # Eager & None identities.
+    c_none = _make_chart(audio=audio, transient=None)
+    assert song_cache.chart_transient_identity(c_none) is None
+    c_eager = _make_chart(audio=audio, transient=tr_arr)
+    assert song_cache.chart_transient_identity(c_eager)[0] == "eager_transient"  # type: ignore[index]
+
+    # __init__ must NOT materialize lazy transient loaders.
+    sc = song_cache.SongEvalTensorCache(
+        [c1, c2], max_beats=16, target_device=torch.device("cpu"), amp_dtype=None
+    )
+    assert calls == 0
+    # Packing uploads once and reuses across c1 and c2.
+    inp1 = sc.pack_single_chart_inputs(
+        c1, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp1 is not None and "transient" in inp1[0]
+    assert calls == 1
+    inp2 = sc.pack_single_chart_inputs(
+        c2, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp2 is not None and "transient" in inp2[0]
+    assert calls == 2  # cache hit inside _load_tr, same underlying tensor in sc
+    torch.testing.assert_close(inp1[0]["transient"], inp2[0]["transient"])
+
+    # release_charts decrements and frees without invoking loader.
+    sc.release_charts([c1])
+    assert calls == 2
+    sc.release_charts([c2])
+    assert calls == 2
+    sc.clear()
+
+    # Unshared transient fallback + None-return guard in _get_transient_base.
+    c_single_1 = ddcl_datasets.DdclChart(
+        song_key="pack/u",
+        difficulty="hard",
+        meter=8,
+        beat_audio=audio,
+        stream=np.full((8, 2), 120.0, dtype=np.float32),
+        slots=np.zeros((8, 48), dtype=np.float32),
+        memlen=0,
+        transient_features=tr_arr,
+    )
+    c_single_2 = _make_chart(audio=audio, transient=None)
+    sc_u = song_cache.SongEvalTensorCache(
+        [c_single_1, c_single_2],
+        max_beats=16,
+        target_device=torch.device("cpu"),
+        amp_dtype=None,
+    )
+    inp_u = sc_u.pack_single_chart_inputs(
+        c_single_1, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp_u is not None and "transient" in inp_u[0]
+    sc_u.release_charts([c_single_1, c_single_2])
+
+    # Unshared zero-beat transient (n_tr == 0), rep_chart returning None, and shorter duplicate sidecar.
+    c_zero_tr = ddcl_datasets.DdclChart(
+        song_key="pack/z",
+        difficulty="hard",
+        meter=8,
+        beat_audio=audio,
+        stream=np.full((8, 2), 120.0, dtype=np.float32),
+        slots=np.zeros((8, 48), dtype=np.float32),
+        memlen=0,
+        transient_features=np.empty((0, 48, 4), dtype=np.float16),
+    )
+    ba = np.ones((8, 24, 2), dtype=np.float32)
+    c_ba1 = _make_chart(audio=audio, beat_act=ba)
+    c_ba2 = _make_chart(audio=audio, beat_act=ba, meter=6)
+    c_none_a = _make_lazy_tr(8, loader_fn=lambda: tr_arr)
+    c_none_b = _make_lazy_tr(6, loader_fn=lambda: None)
+    # Force same lazy transient key with a loader returning None on rep_chart.
+    c_none_a._transient_loader = lambda: None
+    c_none_b._transient_loader = lambda: tr_arr
+    c_none_b._transient_loader._lazy_cache = cache  # type: ignore[attr-defined]
+    c_none_b._transient_loader._lazy_song_key = "s_none"  # type: ignore[attr-defined]
+    c_none_a._transient_loader._lazy_cache = cache  # type: ignore[attr-defined]
+    c_none_a._transient_loader._lazy_song_key = "s_none"  # type: ignore[attr-defined]
+    sc_edge = song_cache.SongEvalTensorCache(
+        [c_zero_tr, c_ba1, c_ba2, c_none_a, c_none_b],
+        max_beats=16,
+        target_device=torch.device("cpu"),
+        amp_dtype=None,
+    )
+    inp_z = sc_edge.pack_single_chart_inputs(
+        c_zero_tr, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp_z is not None and "transient" in inp_z[0]
+    inp_none_b = sc_edge.pack_single_chart_inputs(
+        c_none_b, padded_len=8, diff_src=constants.DIFFICULTY_SOURCE_METER
+    )
+    assert inp_none_b is not None and "transient" in inp_none_b[0]
+    sc_edge.release_charts([c_zero_tr, c_ba1, c_ba2, c_none_a, c_none_b])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ from stepcovnet import runtime
 from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import beat_hmm, constants, datasets
-from stepcovnet.stage1.evaluation import forward, shared_prefix, types
+from stepcovnet.stage1.evaluation import forward, shared_prefix, song_cache, types
 
 as_predictor = forward.as_predictor
 difficulty_source = forward.difficulty_source
@@ -462,9 +462,7 @@ def predict_charts_slots_and_holds(
                                 ak = (
                                     int(ch.n_beats),
                                     shared_prefix.chart_audio_identity(ch),
-                                    shared_prefix.array_buffer_identity(
-                                        getattr(ch, "transient_features", None)
-                                    ),
+                                    song_cache.chart_transient_identity(ch),
                                     shared_prefix.array_buffer_identity(
                                         ch.beat_activations
                                     ),

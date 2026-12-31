@@ -353,7 +353,11 @@ def score_shared_prefix_charts(
     """Encode audio prefix once at ``B=1`` and yield decoded suffix slices."""
     c0 = sub_charts[0]
     cache_key: tuple[typing.Any, ...] | None = None
-    if shared_inputs_cache is not None and not datasets.is_lazy_chart(c0):
+    if (
+        shared_inputs_cache is not None
+        and not datasets.is_lazy_chart(c0)
+        and not ddcl_dataset_cache.is_lazy_transient_chart(c0)
+    ):
         tr = getattr(c0, "transient_features", None)
         ba = c0.beat_activations
         sb = getattr(c0, "struct_bar", None)

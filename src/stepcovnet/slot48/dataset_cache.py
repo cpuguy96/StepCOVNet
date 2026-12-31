@@ -106,21 +106,51 @@ def warm_mmap_array(arr: np.ndarray) -> None:
             _ = int(arr.view(np.uint8).reshape(-1)[::4096].sum())
 
 
+def _array_anon_bytes(arr: np.ndarray) -> int:
+    """Return anonymous RAM byte count (``0`` for file-backed ``np.memmap``)."""
+    return 0 if isinstance(arr, np.memmap) else int(arr.nbytes)
+
+
 class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
     """Thread-safe bounded LRU cache with single-flight loading and POSIX eviction.
 
     Attributes:
         max_songs: Maximum number of songs retained in the LRU cache.
+        max_bytes: Optional anonymous-RAM byte cap across retained entries.
+        min_avail_ram_bytes: Optional host ``MemAvailable`` floor triggering eviction.
     """
 
-    def __init__(self, max_songs: int) -> None:
+    def __init__(
+        self,
+        max_songs: int,
+        *,
+        max_bytes: int | None = None,
+        min_avail_ram_bytes: int | None = None,
+    ) -> None:
         super().__init__(max_songs)
+        self._max_bytes = int(max_bytes) if max_bytes is not None else None
+        self._min_avail_ram_bytes = (
+            int(min_avail_ram_bytes) if min_avail_ram_bytes is not None else None
+        )
+        self._cached_bytes = 0
         self._inflight: dict[str, threading.Event] = {}
 
     @property
     def max_songs(self) -> int:
         """Return the maximum number of songs retained in the LRU cache."""
         return self._max_songs
+
+    @property
+    def cached_bytes(self) -> int:
+        """Return total anonymous-RAM bytes currently held by cached entries."""
+        with self._lock:
+            return self._cached_bytes
+
+    def clear(self) -> None:
+        """Drop all resident song arrays from the LRU cache."""
+        with self._lock:
+            self._cache.clear()
+            self._cached_bytes = 0
 
     def contains(self, song_key: str) -> bool:
         """Return True if ``song_key`` is currently resident in the cache."""
@@ -186,9 +216,27 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
             loaded.setflags(write=False)
             with self._lock:
                 self._cache[song_key] = loaded
+                self._cached_bytes += _array_anon_bytes(loaded)
                 while len(self._cache) > self._max_songs:
                     _, ev_arr = self._cache.popitem(last=False)
+                    self._cached_bytes -= _array_anon_bytes(ev_arr)
                     evicted.append(ev_arr)
+                if self._max_bytes is not None:
+                    while len(self._cache) > 1 and self._cached_bytes > self._max_bytes:
+                        _, ev_arr = self._cache.popitem(last=False)
+                        self._cached_bytes -= _array_anon_bytes(ev_arr)
+                        evicted.append(ev_arr)
+                if self._min_avail_ram_bytes is not None:
+                    while len(self._cache) > 1:
+                        avail = resolve_facade_hook(
+                            "read_available_ram_bytes",
+                            read_available_ram_bytes,
+                        )()
+                        if avail is None or avail >= self._min_avail_ram_bytes:
+                            break
+                        _, ev_arr = self._cache.popitem(last=False)
+                        self._cached_bytes -= _array_anon_bytes(ev_arr)
+                        evicted.append(ev_arr)
                 return loaded
         finally:
             with self._lock:
@@ -247,6 +295,45 @@ def extract_lazy_chart_meta(
         if isinstance(raw_audio, np.memmap) and raw_filename:
             ssd_path = pathlib.Path(raw_filename)
     return cache, song_key, ssd_path, source_paths
+
+
+def is_lazy_transient_chart(chart: Any) -> bool:
+    """Return True when ``chart`` defers ``transient_features`` loading via a loader."""
+    try:
+        loader = object.__getattribute__(chart, "_transient_loader")
+        raw_tr = object.__getattribute__(chart, "transient_features")
+    except AttributeError:
+        return False
+    return loader is not None and isinstance(raw_tr, np.ndarray) and raw_tr.size == 0
+
+
+def extract_lazy_transient_meta(
+    chart: Any,
+) -> tuple[LazyMertBeatCache | None, str, tuple[pathlib.Path, ...]]:
+    """Extract lazy cache, song key, and source paths for transient sidecars without loading."""
+    cache: LazyMertBeatCache | None = None
+    song_key = str(getattr(chart, "song_key", ""))
+    source_paths: tuple[pathlib.Path, ...] = ()
+    try:
+        loader = object.__getattribute__(chart, "_transient_loader")
+    except AttributeError:
+        loader = None
+    candidates: list[Any] = []
+    if loader is not None:
+        candidates.append(loader)
+        defaults = getattr(loader, "__defaults__", None)
+        if defaults:
+            candidates.extend(defaults)
+    for cand in candidates:
+        if any(
+            hasattr(cand, attr)
+            for attr in ("_lazy_cache", "_lazy_song_key", "_lazy_source_paths")
+        ):
+            cache = getattr(cand, "_lazy_cache", None)
+            song_key = str(getattr(cand, "_lazy_song_key", song_key))
+            source_paths = tuple(getattr(cand, "_lazy_source_paths", ()) or ())
+            break
+    return cache, song_key, source_paths
 
 
 def advise_charts_dontneed(charts: Sequence[Any]) -> int:
@@ -321,6 +408,33 @@ class DdclChart:
         repr=False,
         compare=False,
     )
+    _transient_loader: Callable[[], np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        """Clear copied ``_transient_loader`` when explicit ``None`` or data is given."""
+        raw_tr = object.__getattribute__(self, "transient_features")
+        if raw_tr is None or raw_tr.size > 0:
+            object.__setattr__(self, "_transient_loader", None)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Clear ``_transient_loader`` whenever ``transient_features`` is overwritten."""
+        object.__setattr__(self, name, value)
+        if name == "transient_features":
+            object.__setattr__(self, "_transient_loader", None)
+
+    @property
+    def has_transient_features(self) -> bool:
+        """Return True when transient features exist (eager or lazy) without loading."""
+        raw_tr = object.__getattribute__(self, "transient_features")
+        if raw_tr is None:
+            return False
+        if raw_tr.size > 0:
+            return True
+        return object.__getattribute__(self, "_transient_loader") is not None
 
     @property
     def effective_timing_segments(
@@ -330,11 +444,18 @@ class DdclChart:
         return self.timing_segments if self.timing_segments else self.bpm_segments
 
     def __getattribute__(self, name: str):
-        """Materialize ``beat_audio`` on demand for lazy-loaded MERT charts."""
+        """Materialize ``beat_audio`` or ``transient_features`` on demand when lazy."""
         if name == "beat_audio":
             value = object.__getattribute__(self, "beat_audio")
             if value.size == 0:
                 loader = object.__getattribute__(self, "_beat_audio_loader")
+                if loader is not None:
+                    return loader()
+            return value
+        if name == "transient_features":
+            value = object.__getattribute__(self, "transient_features")
+            if value is not None and value.size == 0:
+                loader = object.__getattribute__(self, "_transient_loader")
                 if loader is not None:
                     return loader()
             return value
@@ -518,6 +639,42 @@ def should_materialize_lazy_ssl_in_ram(split: str = "train") -> bool:
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
     return mem_gib is not None and mem_gib >= HIGH_RAM_RESIDENT_GIB
+
+
+def read_available_ram_bytes() -> int | None:
+    """Return available Linux/POSIX host RAM in bytes from ``/proc/meminfo``."""
+    meminfo = pathlib.Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def resolve_transient_lazy_cache_budget(
+    requested: int,
+    *,
+    split: str = "train",
+) -> tuple[int, int, int | None]:
+    """Return ``(max_songs, max_bytes, min_avail_ram_bytes)`` for lazy transient LRU."""
+    req = max(1, int(requested))
+    mem_gib = resolve_facade_hook(
+        "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
+    )()
+    split_l = str(split).strip().lower()
+    if mem_gib is None:
+        return req, 512 * 1024 * 1024, None
+    if mem_gib <= CONSTRAINED_RAM_GIB:
+        cap = 2 if split_l == "val" else 8
+        return min(req, cap), 128 * 1024 * 1024, 2 * 1024 * 1024 * 1024
+    cap = val_lazy_cache_cap(mem_gib) if split_l == "val" else 128
+    return min(req, cap), 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024
 
 
 def read_system_ram_gib() -> float | None:
@@ -868,6 +1025,95 @@ def make_lazy_song_loader(
     return _load_prefix
 
 
+def _check_transient_shape(
+    sidecar_path: pathlib.Path,
+    shape: tuple[int, ...],
+    *,
+    expected_dim: int | None,
+) -> None:
+    if (
+        len(shape) != 3
+        or shape[1] != constants.TRANSIENT_FRAMES_PER_BEAT
+        or (expected_dim is not None and shape[2] != int(expected_dim))
+        or shape[2] <= 0
+    ):
+        dim_desc = (
+            str(expected_dim)
+            if expected_dim is not None
+            else str(constants.TRANSIENT_FEATURE_DIM)
+        )
+        raise ValueError(
+            f"Transient sidecar {sidecar_path} expected shape "
+            f"(n_beats, {constants.TRANSIENT_FRAMES_PER_BEAT}, "
+            f"{dim_desc}), got {shape}"
+        )
+
+
+def validate_transient_features_array(
+    audio_path: str | pathlib.Path,
+    cache_suffix: str,
+    *,
+    expected_dim: int | None = constants.TRANSIENT_FEATURE_DIM,
+) -> tuple[pathlib.Path, tuple[int, ...], np.dtype]:
+    """Validate a ``.npy`` transient sidecar header via ``mmap_mode="r"``."""
+    sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
+    if not sidecar_path.is_file():
+        raise FileNotFoundError(
+            f"Transient sidecar file not found: {sidecar_path} "
+            "(run scripts/extract_transient_features.py first)"
+        )
+    arr = np.load(sidecar_path, mmap_mode="r", allow_pickle=False)
+    shape = tuple(int(dim) for dim in arr.shape)
+    dtype = np.dtype(arr.dtype)
+    del arr
+    _check_transient_shape(sidecar_path, shape, expected_dim=expected_dim)
+    return sidecar_path, shape, dtype
+
+
+def make_lazy_transient_loader(
+    *,
+    cache: LazyMertBeatCache,
+    song_key: str,
+    sidecar_paths: Sequence[pathlib.Path],
+    max_group_beats: int,
+    base_dtype: np.dtype,
+) -> Callable[[int], np.ndarray]:
+    """Build a per-song bounded-LRU lazy loader for single- or multi-stream transients."""
+    resolved_paths = tuple(pathlib.Path(p) for p in sidecar_paths)
+    target_dtype = np.dtype(base_dtype)
+    target_beats = max(0, int(max_group_beats))
+
+    def _load_full_song() -> np.ndarray:
+        mmaps: list[np.ndarray] = []
+        try:
+            for path in resolved_paths:
+                mmaps.append(np.load(path, mmap_mode="r", allow_pickle=False))
+            if len(mmaps) == 1:
+                sliced = slice_or_pad_transient(mmaps[0], target_beats)
+                return (
+                    np.array(sliced, copy=True)
+                    if isinstance(sliced, np.memmap)
+                    else sliced
+                )
+            padded_parts = [slice_or_pad_transient(arr, target_beats) for arr in mmaps]
+            cast_parts = [padded_parts[0]] + [
+                part.astype(target_dtype, copy=False) for part in padded_parts[1:]
+            ]
+            return np.concatenate(cast_parts, axis=-1)
+        finally:
+            mmaps.clear()
+            for path in resolved_paths:
+                advise_file_dontneed(path)
+
+    def _load_prefix(n_beats: int) -> np.ndarray:
+        return cache.get_or_load(song_key, _load_full_song)[:n_beats]
+
+    _load_prefix._lazy_cache = cache  # type: ignore[attr-defined]
+    _load_prefix._lazy_song_key = song_key  # type: ignore[attr-defined]
+    _load_prefix._lazy_source_paths = resolved_paths  # type: ignore[attr-defined]
+    return _load_prefix
+
+
 def load_transient_features_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
@@ -896,22 +1142,11 @@ def load_transient_features_array(
             "(run scripts/extract_transient_features.py first)"
         )
     arr = np.load(sidecar_path, allow_pickle=False)
-    if (
-        arr.ndim != 3
-        or arr.shape[1] != constants.TRANSIENT_FRAMES_PER_BEAT
-        or (expected_dim is not None and arr.shape[2] != int(expected_dim))
-        or arr.shape[2] <= 0
-    ):
-        dim_desc = (
-            str(expected_dim)
-            if expected_dim is not None
-            else str(constants.TRANSIENT_FEATURE_DIM)
-        )
-        raise ValueError(
-            f"Transient sidecar {sidecar_path} expected shape "
-            f"(n_beats, {constants.TRANSIENT_FRAMES_PER_BEAT}, "
-            f"{dim_desc}), got {arr.shape}"
-        )
+    _check_transient_shape(
+        sidecar_path,
+        tuple(int(dim) for dim in arr.shape),
+        expected_dim=expected_dim,
+    )
     return arr
 
 
@@ -938,17 +1173,24 @@ __all__ = [
     "beat_mert_cache_path",
     "effective_lazy_cache_size",
     "evict_beat_cache_for_space",
+    "extract_lazy_chart_meta",
+    "extract_lazy_transient_meta",
     "filter_source_entries",
+    "is_lazy_transient_chart",
     "limit_songs",
     "list_split_entries",
     "list_split_sources",
     "load_transient_features_array",
     "make_lazy_song_loader",
+    "make_lazy_transient_loader",
+    "read_available_ram_bytes",
     "read_system_ram_gib",
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
     "resolve_facade_hook",
+    "resolve_transient_lazy_cache_budget",
     "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",
     "val_lazy_cache_cap",
+    "validate_transient_features_array",
 ]

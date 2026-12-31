@@ -163,6 +163,7 @@ def strip_chart_audio_payload(
             transient_features=None,
             beat_activations=None,
             _beat_audio_loader=None,
+            _transient_loader=None,
         )
         for chart in charts
     ]

@@ -64,6 +64,64 @@ def _warn_non_mert_fp32_streams(
     return warnings
 
 
+def _check_transient_or_spectral48_shape(
+    sidecar_path: pathlib.Path,
+    shape: tuple[int, ...],
+    *,
+    expected_dim: int | tuple[int, ...] | None,
+) -> None:
+    valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
+    allowed_dims = (
+        None
+        if expected_dim is None
+        else (
+            tuple(int(d) for d in expected_dim)
+            if isinstance(expected_dim, tuple)
+            else (int(expected_dim),)
+        )
+    )
+    if (
+        len(shape) != 3
+        or shape[1] not in valid_frames
+        or (allowed_dims is not None and shape[2] not in allowed_dims)
+        or shape[2] <= 0
+    ):
+        dim_desc = (
+            str(expected_dim)
+            if expected_dim is not None
+            else str(ddcl_constants.TRANSIENT_FEATURE_DIM)
+        )
+        raise ValueError(
+            f"Transient/spectral sidecar {sidecar_path} expected shape "
+            f"(n_beats, 24|48, {dim_desc}), got {shape}"
+        )
+
+
+def _validate_transient_or_spectral48_header(
+    audio_path: str | pathlib.Path,
+    cache_suffix: str,
+    *,
+    expected_dim: int | tuple[int, ...] | None = ddcl_constants.TRANSIENT_FEATURE_DIM,
+) -> tuple[pathlib.Path, tuple[int, ...], np.dtype]:
+    """Validate transient/spectral/stems sidecar header via ``mmap_mode="r"``."""
+    sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
+    if not sidecar_path.is_file():
+        raise FileNotFoundError(
+            f"Transient/spectral sidecar file not found: {sidecar_path} "
+            "(run scripts/extract_transient_features.py, "
+            "scripts/extract_beat_sync_48slot_features.py, "
+            "scripts/extract_stems48_features.py, "
+            "scripts/extract_accomp_hpss48_features.py, or "
+            "scripts/extract_superflux48_features.py first)"
+        )
+    arr = np.load(sidecar_path, mmap_mode="r", allow_pickle=False)
+    shape = tuple(int(dim) for dim in arr.shape)
+    dtype = np.dtype(arr.dtype)
+    del arr
+    _check_transient_or_spectral48_shape(sidecar_path, shape, expected_dim=expected_dim)
+    return sidecar_path, shape, dtype
+
+
 def _load_transient_or_spectral48_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
@@ -98,31 +156,11 @@ def _load_transient_or_spectral48_array(
             "scripts/extract_superflux48_features.py first)"
         )
     arr = np.load(sidecar_path, allow_pickle=False)
-    valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
-    allowed_dims = (
-        None
-        if expected_dim is None
-        else (
-            tuple(int(d) for d in expected_dim)
-            if isinstance(expected_dim, tuple)
-            else (int(expected_dim),)
-        )
+    _check_transient_or_spectral48_shape(
+        sidecar_path,
+        tuple(int(dim) for dim in arr.shape),
+        expected_dim=expected_dim,
     )
-    if (
-        arr.ndim != 3
-        or arr.shape[1] not in valid_frames
-        or (allowed_dims is not None and arr.shape[2] not in allowed_dims)
-        or arr.shape[2] <= 0
-    ):
-        dim_desc = (
-            str(expected_dim)
-            if expected_dim is not None
-            else str(ddcl_constants.TRANSIENT_FEATURE_DIM)
-        )
-        raise ValueError(
-            f"Transient/spectral sidecar {sidecar_path} expected shape "
-            f"(n_beats, 24|48, {dim_desc}), got {arr.shape}"
-        )
     return arr
 
 
@@ -484,6 +522,25 @@ def load_split_charts(
     dual_lazy_cache = (
         ddcl_datasets.LazyMertBeatCache(effective_lazy_size) if use_lazy_dual else None
     )
+    has_any_transient = bool(
+        has_transient or has_stems or has_accomp_hpss or has_superflux
+    )
+    use_lazy_transient = bool(
+        has_any_transient and (use_lazy_dual or dataset_config.lazy_mert_cache_size > 0)
+    )
+    transient_lazy_cache: ddcl_dataset_cache.LazyMertBeatCache | None = None
+    if use_lazy_transient:
+        tr_max_songs, tr_max_bytes, tr_min_avail = (
+            ddcl_dataset_cache.resolve_transient_lazy_cache_budget(
+                dataset_config.lazy_mert_cache_size,
+                split=split,
+            )
+        )
+        transient_lazy_cache = ddcl_dataset_cache.LazyMertBeatCache(
+            tr_max_songs,
+            max_bytes=tr_max_bytes,
+            min_avail_ram_bytes=tr_min_avail,
+        )
     target_np_dtype = (
         np.float16
         if dataset_config.mert_cache_dtype == ddcl_constants.MERT_CACHE_DTYPE_FLOAT16
@@ -510,81 +567,91 @@ def load_split_charts(
                 )
             group_charts = charts[chart_idx : chart_idx + len(group)]
 
-            if has_transient or has_stems or has_accomp_hpss or has_superflux:
-                shared_tr = (
-                    _load_transient_or_spectral48_array(
-                        audio_key,
-                        dataset_config.transient_cache_suffix,
-                        expected_dim=(32, 48),
-                    )
-                    if has_transient
-                    else None
+            if has_any_transient:
+                sidecar_specs_req = (
+                    (has_transient, dataset_config.transient_cache_suffix, (32, 48)),
+                    (has_stems, dataset_config.stems_cache_suffix, (24, 36)),
+                    (has_accomp_hpss, dataset_config.accomp_hpss_cache_suffix, (4,)),
+                    (has_superflux, dataset_config.superflux_cache_suffix, (4,)),
                 )
-                shared_stems = (
-                    _load_transient_or_spectral48_array(
-                        audio_key,
-                        dataset_config.stems_cache_suffix,
-                        expected_dim=(24, 36),
-                    )
-                    if has_stems
-                    else None
-                )
-                shared_accomp_hpss = (
-                    _load_transient_or_spectral48_array(
-                        audio_key,
-                        dataset_config.accomp_hpss_cache_suffix,
-                        expected_dim=(4,),
-                    )
-                    if has_accomp_hpss
-                    else None
-                )
-                shared_superflux = (
-                    _load_transient_or_spectral48_array(
-                        audio_key,
-                        dataset_config.superflux_cache_suffix,
-                        expected_dim=(4,),
-                    )
-                    if has_superflux
-                    else None
-                )
-                parts = [
-                    p
-                    for p in (
-                        shared_tr,
-                        shared_stems,
-                        shared_accomp_hpss,
-                        shared_superflux,
-                    )
-                    if p is not None
-                ]
-                if len(parts) >= 2:
-                    max_group_beats = max((c.n_beats for c in group_charts), default=0)
-                    padded_parts = [
-                        ddcl_datasets._slice_or_pad_transient(p, max_group_beats)
-                        for p in parts
+                if transient_lazy_cache is not None:
+                    validated = [
+                        _validate_transient_or_spectral48_header(
+                            audio_key, suffix, expected_dim=dims
+                        )
+                        for enabled, suffix, dims in sidecar_specs_req
+                        if enabled
                     ]
-                    base_dtype = padded_parts[0].dtype
-                    base_frames = padded_parts[0].shape[1]
-                    for part_arr in padded_parts[1:]:
-                        if part_arr.shape[1] != base_frames:
+                    base_frames = validated[0][1][1]
+                    for _, part_shape, _ in validated[1:]:
+                        if part_shape[1] != base_frames:
                             raise ValueError(
                                 f"Transient/stems frame mismatch for {audio_key}: "
-                                f"{padded_parts[0].shape} vs {part_arr.shape}"
+                                f"{validated[0][1]} vs {part_shape}"
                             )
-                    cast_parts = [padded_parts[0]] + [
-                        p.astype(base_dtype, copy=False) for p in padded_parts[1:]
-                    ]
-                    shared_combined = np.concatenate(cast_parts, axis=-1)
-                    shared_combined.setflags(write=False)
-                    for c in group_charts:
-                        c.transient_features = shared_combined[: c.n_beats]
-                else:
-                    only_tr = parts[0]
-                    only_tr.setflags(write=False)
-                    for c in group_charts:
-                        c.transient_features = ddcl_datasets._slice_or_pad_transient(
-                            only_tr, c.n_beats
+                    max_group_beats = max((c.n_beats for c in group_charts), default=0)
+                    base_dtype = validated[0][2]
+                    if max_group_beats > 0:
+                        tr_loader = ddcl_dataset_cache.make_lazy_transient_loader(
+                            cache=transient_lazy_cache,
+                            song_key=f"{src_idx}:{song_key}",
+                            sidecar_paths=[p for p, _, _ in validated],
+                            max_group_beats=max_group_beats,
+                            base_dtype=base_dtype,
                         )
+                        sentinel = np.empty((0, 0, 0), dtype=base_dtype)
+                        for c in group_charts:
+                            c.transient_features = sentinel
+                            c._transient_loader = lambda _fn=tr_loader, _nb=c.n_beats: (
+                                _fn(_nb)
+                            )
+                    else:
+                        total_dim = sum(shape[2] for _, shape, _ in validated)
+                        empty_tr = np.empty(
+                            (0, base_frames, total_dim), dtype=base_dtype
+                        )
+                        for c in group_charts:
+                            c.transient_features = empty_tr
+                else:
+                    parts = [
+                        _load_transient_or_spectral48_array(
+                            audio_key, suffix, expected_dim=dims
+                        )
+                        for enabled, suffix, dims in sidecar_specs_req
+                        if enabled
+                    ]
+                    if len(parts) >= 2:
+                        max_group_beats = max(
+                            (c.n_beats for c in group_charts), default=0
+                        )
+                        padded_parts = [
+                            ddcl_datasets._slice_or_pad_transient(p, max_group_beats)
+                            for p in parts
+                        ]
+                        base_dtype = padded_parts[0].dtype
+                        base_frames = padded_parts[0].shape[1]
+                        for part_arr in padded_parts[1:]:
+                            if part_arr.shape[1] != base_frames:
+                                raise ValueError(
+                                    f"Transient/stems frame mismatch for {audio_key}: "
+                                    f"{padded_parts[0].shape} vs {part_arr.shape}"
+                                )
+                        cast_parts = [padded_parts[0]] + [
+                            p.astype(base_dtype, copy=False) for p in padded_parts[1:]
+                        ]
+                        shared_combined = np.concatenate(cast_parts, axis=-1)
+                        shared_combined.setflags(write=False)
+                        for c in group_charts:
+                            c.transient_features = shared_combined[: c.n_beats]
+                    else:
+                        only_tr = parts[0]
+                        only_tr.setflags(write=False)
+                        for c in group_charts:
+                            c.transient_features = (
+                                ddcl_datasets._slice_or_pad_transient(
+                                    only_tr, c.n_beats
+                                )
+                            )
 
             if has_struct_bar:
                 shared_sb = ddcl_structure.load_struct_bar_features(

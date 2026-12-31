@@ -106,6 +106,7 @@ def load_ddcl_chart(
     beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX,
     transient_cache_suffix: str = "",
     shared_transient_features: np.ndarray | None = None,
+    lazy_transient_loader: Callable[[int], np.ndarray] | None = None,
 ) -> dataset_cache.DdclChart:
     """Load beat-grid features and ``M-slot48`` targets for one chart.
 
@@ -230,8 +231,19 @@ def load_ddcl_chart(
             )
 
     transient_features: np.ndarray | None = None
+    transient_loader: Callable[[], np.ndarray] | None = None
     if transient_cache_suffix:
-        if shared_transient_features is not None:
+        if lazy_transient_loader is not None:
+            transient_features = np.empty((0, 0, 0), dtype=np.float16)
+
+            def _resolve_transient(
+                _loader: Callable[[int], np.ndarray] = lazy_transient_loader,
+                _n_beats: int = n_beats,
+            ) -> np.ndarray:
+                return _loader(_n_beats)
+
+            transient_loader = _resolve_transient
+        elif shared_transient_features is not None:
             transient_features = dataset_cache.slice_or_pad_transient(
                 shared_transient_features, n_beats
             )
@@ -335,6 +347,7 @@ def load_ddcl_chart(
         hold_dur_slots=hold_dur_slots,
         source_name=pathlib.Path(data_root).name if data_root else "",
         _beat_audio_loader=beat_audio_loader,
+        _transient_loader=transient_loader,
     )
 
 
@@ -389,6 +402,18 @@ def load_split_charts(
     lazy_cache = (
         dataset_cache.LazyMertBeatCache(effective_lazy_size) if use_lazy_mert else None
     )
+    transient_lazy_cache: dataset_cache.LazyMertBeatCache | None = None
+    if lazy_cache is not None and dataset_config.transient_cache_suffix:
+        tr_max_songs, tr_max_bytes, tr_min_avail = (
+            dataset_cache.resolve_transient_lazy_cache_budget(
+                effective_lazy_size, split=split
+            )
+        )
+        transient_lazy_cache = dataset_cache.LazyMertBeatCache(
+            tr_max_songs,
+            max_bytes=tr_max_bytes,
+            min_avail_ram_bytes=tr_min_avail,
+        )
     charts: list[dataset_cache.DdclChart] = []
     total_songs_est = sum(
         len(
@@ -455,6 +480,8 @@ def load_split_charts(
             lazy_loader: Callable[[int], np.ndarray] | None = None
             shared_beat_activations: np.ndarray | None = None
             shared_transient_features: np.ndarray | None = None
+            lazy_transient_loader: Callable[[int], np.ndarray] | None = None
+            empty_transient_override: np.ndarray | None = None
             if dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT:
                 if lazy_cache is not None:
                     features.validate_mert_features(
@@ -515,11 +542,52 @@ def load_split_charts(
                 shared_beat_activations.setflags(write=False)
 
             if dataset_config.transient_cache_suffix:
-                shared_transient_features = dataset_cache.load_transient_features_array(
-                    audio_key,
-                    dataset_config.transient_cache_suffix,
-                )
-                shared_transient_features.setflags(write=False)
+                if transient_lazy_cache is not None:
+                    tr_path, tr_shape, tr_dtype = (
+                        dataset_cache.validate_transient_features_array(
+                            audio_key,
+                            dataset_config.transient_cache_suffix,
+                        )
+                    )
+                    max_group_beats = 0
+                    for entry in group:
+                        if 0 <= entry.chart_index < len(pack.charts):
+                            c_block = pack.charts[entry.chart_index]
+                            c_times = np.asarray(c_block.times_sec, dtype=np.float64)
+                            if c_times.size > 0:
+                                c_timing = prep_models.resolve_timing_segments(
+                                    pack.metadata, c_block
+                                )
+                                max_group_beats = max(
+                                    max_group_beats,
+                                    slots.times_to_slot_matrix(
+                                        c_times,
+                                        pack.metadata.offset_sec,
+                                        c_timing,
+                                    ).shape[0],
+                                )
+                    if max_group_beats > 0:
+                        lazy_transient_loader = (
+                            dataset_cache.make_lazy_transient_loader(
+                                cache=transient_lazy_cache,
+                                song_key=f"{src_idx}:{song_key}",
+                                sidecar_paths=(tr_path,),
+                                max_group_beats=max_group_beats,
+                                base_dtype=tr_dtype,
+                            )
+                        )
+                    else:
+                        empty_transient_override = np.empty(
+                            (0, tr_shape[1], tr_shape[2]), dtype=tr_dtype
+                        )
+                else:
+                    shared_transient_features = (
+                        dataset_cache.load_transient_features_array(
+                            audio_key,
+                            dataset_config.transient_cache_suffix,
+                        )
+                    )
+                    shared_transient_features.setflags(write=False)
 
             for entry in group:
                 has_split_timing = 0 <= entry.chart_index < len(pack.charts) and bool(
@@ -548,7 +616,12 @@ def load_split_charts(
                         use_beat_this_activations=dataset_config.use_beat_this_activations,
                         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
                         transient_cache_suffix=dataset_config.transient_cache_suffix,
-                        shared_transient_features=shared_transient_features,
+                        shared_transient_features=(
+                            empty_transient_override
+                            if empty_transient_override is not None
+                            else shared_transient_features
+                        ),
+                        lazy_transient_loader=lazy_transient_loader,
                     )
                 )
             del spec

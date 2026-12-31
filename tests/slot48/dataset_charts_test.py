@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -10,7 +12,7 @@ from stepcovnet.baselines.ddcl import config
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.slot48 import dataset_charts, datasets
+from stepcovnet.slot48 import dataset_cache, dataset_charts, dataset_config, datasets
 
 
 class DatasetChartsModuleTest(unittest.TestCase):
@@ -701,3 +703,238 @@ class DatasetChartsModuleTest(unittest.TestCase):
             ):
                 loaded_skip = dataset_charts.load_split_charts(cfg, "train")
             self.assertEqual(len(loaded_skip), 2)
+
+    def test_load_split_charts_lazy_transient_parity_and_empty_beats(self) -> None:
+        from stepcovnet.stage1.evaluation import shared_prefix
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            song_dir = root / "b" / "s1"
+            song_dir.mkdir(parents=True)
+            audio = song_dir / "s1.ogg"
+            audio.write_bytes(b"")
+            np.save(
+                song_dir / "s1.mert.npy",
+                np.ones((64, 4), dtype=np.float32),
+            )
+            tr_arr = np.arange(8 * 24 * 32, dtype=np.float32).reshape(8, 24, 32)
+            np.save(song_dir / "s1.tr.npy", tr_arr)
+
+            def _make_pack(times: list[float]) -> prep_models.ParsedSongPack:
+                c0 = prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty="hard",
+                        difficulty_kind="standard",
+                        meter=8,
+                        chart_name="",
+                        credit="",
+                        num_steps=len(times),
+                    ),
+                    times_sec=times,
+                    arrow_rows=["1000"] * len(times),
+                    column_codes=[0] * len(times),
+                )
+                c1 = prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty="medium",
+                        difficulty_kind="standard",
+                        meter=6,
+                        chart_name="",
+                        credit="",
+                        num_steps=len(times),
+                    ),
+                    times_sec=times,
+                    arrow_rows=["0100"] * len(times),
+                    column_codes=[1] * len(times),
+                )
+                return prep_models.ParsedSongPack(
+                    schema_version=prep_constants.SCHEMA_VERSION,
+                    normalized_bundle="b",
+                    normalized_id="s1",
+                    source_pack_relpath="b",
+                    source_simfile="s1.sm",
+                    metadata=prep_models.SimfileMetadata(
+                        title="s1",
+                        artist="a",
+                        subtitle="",
+                        music_filename="s1.ogg",
+                        offset_sec=0.0,
+                        initial_bpm=120.0,
+                        bpm_segments=[
+                            prep_models.BpmSegment(start_beat=0.0, bpm=120.0)
+                        ],
+                        selectable=True,
+                    ),
+                    charts=[c0, c1],
+                    default_chart_index=0,
+                    available_charts=[],
+                    audio_filename="s1.ogg",
+                    audio_source="music_tag",
+                    audio_resolved_relpath="b/s1/s1.ogg",
+                    warnings=[],
+                )
+
+            entries = [
+                training_index.TrainingIndexEntry(
+                    split="train",
+                    normalized_bundle="b",
+                    normalized_id="s1",
+                    chart_index=i,
+                    output_relpath="b/s1",
+                    difficulty="hard" if i == 0 else "medium",
+                    meter=8 if i == 0 else 6,
+                    num_steps=4,
+                    audio_relpath="b/s1/s1.ogg",
+                    chart_relpath="b/s1/s1.chart.json",
+                )
+                for i in (0, 1)
+            ]
+            pack = _make_pack([0.0, 0.5, 1.0, 1.5])
+            cfg_eager = dataset_config.DdclDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="mert",
+                mert_cache_suffix=".mert.npy",
+                n_frames_per_beat=4,
+                transient_cache_suffix=".tr.npy",
+                lazy_mert_cache_size=0,
+            )
+            cfg_lazy = dataclasses.replace(cfg_eager, lazy_mert_cache_size=4)
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), entries)],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+            ):
+                eager = dataset_charts.load_split_charts(cfg_eager, "train")
+                lazy = dataset_charts.load_split_charts(cfg_lazy, "train")
+
+            self.assertTrue(all(dataset_cache.is_lazy_transient_chart(c) for c in lazy))
+            # Shared-prefix buffer identity holds across equal-length charts of the same song.
+            self.assertTrue(
+                shared_prefix._same_optional_buffer(
+                    lazy[0].transient_features, lazy[1].transient_features
+                )
+            )
+            for ce, cl in zip(eager, lazy, strict=True):
+                assert ce.transient_features is not None
+                assert cl.transient_features is not None
+                self.assertEqual(
+                    ce.transient_features.dtype, cl.transient_features.dtype
+                )
+                self.assertEqual(
+                    ce.transient_features.shape, cl.transient_features.shape
+                )
+                np.testing.assert_array_equal(
+                    ce.transient_features, cl.transient_features
+                )
+
+            # Missing sidecar fails fast at load time in lazy mode.
+            (song_dir / "s1.tr.npy").unlink()
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), entries)],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                dataset_charts.load_split_charts(cfg_lazy, "train")
+
+            # Empty beats (max_group_beats == 0) passes typed empty array with no loader.
+            np.save(song_dir / "s1.tr.npy", tr_arr)
+            empty_pack = _make_pack([])
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), entries)],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=empty_pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts,
+                    "load_ddcl_chart",
+                    return_value=lazy[0],
+                    autospec=True,
+                ) as spy_load_chart,
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+            ):
+                lazy_empty = dataset_charts.load_split_charts(cfg_lazy, "train")
+            self.assertEqual(len(lazy_empty), 2)
+            for call in spy_load_chart.call_args_list:
+                self.assertIsNone(call.kwargs["lazy_transient_loader"])
+                empty_arg = call.kwargs["shared_transient_features"]
+                self.assertEqual(empty_arg.shape, (0, 24, 32))
+                self.assertEqual(empty_arg.dtype, np.float32)
+
+            # Also cover out-of-range chart_index in max_group_beats scan.
+            oor_entry = dataclasses.replace(entries[0], chart_index=99)
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [oor_entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts,
+                    "load_ddcl_chart",
+                    return_value=lazy_empty[0],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    len(dataset_charts.load_split_charts(cfg_lazy, "train")), 1
+                )

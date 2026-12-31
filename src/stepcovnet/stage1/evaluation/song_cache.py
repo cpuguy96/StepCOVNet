@@ -8,10 +8,11 @@ import warnings
 import numpy as np
 import torch
 
+from stepcovnet.slot48 import dataset_cache as ddcl_dataset_cache
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.stage1 import constants, datasets
 
-__all__ = ["SongEvalTensorCache", "chart_audio_identity"]
+__all__ = ["SongEvalTensorCache", "chart_audio_identity", "chart_transient_identity"]
 
 
 def chart_audio_identity(chart: ddcl_datasets.DdclChart) -> tuple[typing.Any, ...]:
@@ -23,6 +24,22 @@ def chart_audio_identity(chart: ddcl_datasets.DdclChart) -> tuple[typing.Any, ..
             return ("lazy", id(defaults[0]))
         return ("lazy_song", id(loader))
     return ("eager", id(chart.beat_audio))
+
+
+def chart_transient_identity(
+    chart: ddcl_datasets.DdclChart,
+) -> tuple[typing.Any, ...] | None:
+    """Return a transient identity key without triggering lazy disk loads."""
+    if ddcl_dataset_cache.is_lazy_transient_chart(chart):
+        cache, song_key, _ = ddcl_dataset_cache.extract_lazy_transient_meta(chart)
+        if cache is not None:
+            return ("lazy_transient", id(cache), song_key)
+        loader = object.__getattribute__(chart, "_transient_loader")
+        return ("lazy_transient_fn", id(loader))
+    arr = getattr(chart, "transient_features", None)
+    if arr is None:
+        return None
+    return ("eager_transient", _sidecar_base_identity(arr))
 
 
 def _sidecar_base_identity(arr: np.ndarray) -> tuple[typing.Any, ...]:
@@ -109,6 +126,10 @@ class SongEvalTensorCache:
         sidecar_reps: dict[
             tuple[str, tuple[typing.Any, ...]], tuple[np.ndarray, int]
         ] = {}
+        transient_counts: dict[tuple[typing.Any, ...], int] = {}
+        transient_reps: dict[
+            tuple[typing.Any, ...], tuple[ddcl_datasets.DdclChart, int]
+        ] = {}
 
         for ch in block_charts:
             ak = chart_audio_identity(ch)
@@ -117,8 +138,13 @@ class SongEvalTensorCache:
             prev_rep = audio_reps.get(ak)
             if prev_rep is None or n_b > prev_rep[1]:
                 audio_reps[ak] = (ch, n_b)
+            tr_key = chart_transient_identity(ch)
+            if tr_key is not None:
+                transient_counts[tr_key] = transient_counts.get(tr_key, 0) + 1
+                prev_tr = transient_reps.get(tr_key)
+                if prev_tr is None or n_b > prev_tr[1]:
+                    transient_reps[tr_key] = (ch, n_b)
             for name, arr in (
-                ("transient", getattr(ch, "transient_features", None)),
                 ("beat_act", ch.beat_activations),
                 ("struct_bar", getattr(ch, "struct_bar", None)),
             ):
@@ -133,9 +159,14 @@ class SongEvalTensorCache:
 
         self._audio_remaining = {k: c for k, c in audio_counts.items() if c >= 2}
         self._audio_reps = {k: audio_reps[k] for k in self._audio_remaining}
+        self._transient_remaining = {
+            k: c for k, c in transient_counts.items() if c >= 2
+        }
+        self._transient_reps = {k: transient_reps[k] for k in self._transient_remaining}
         self._sidecar_remaining = {k: c for k, c in sidecar_counts.items() if c >= 2}
         self._sidecar_reps = {k: sidecar_reps[k] for k in self._sidecar_remaining}
         self._audio_tensors: dict[tuple[typing.Any, ...], torch.Tensor] = {}
+        self._transient_tensors: dict[tuple[typing.Any, ...], torch.Tensor] = {}
         self._sidecar_tensors: dict[
             tuple[str, tuple[typing.Any, ...]], torch.Tensor
         ] = {}
@@ -181,6 +212,32 @@ class SongEvalTensorCache:
         raw = rep_chart.beat_audio[:max_b]
         uploaded = self._upload_tensor(raw, desired_dtype=self._target_audio_dtype)
         self._audio_tensors[ak] = uploaded
+        return uploaded
+
+    def _get_transient_base(
+        self,
+        chart: ddcl_datasets.DdclChart,
+        chart_arr: np.ndarray | None = None,
+    ) -> torch.Tensor | None:
+        tr_key = chart_transient_identity(chart)
+        if tr_key is None or tr_key not in self._transient_remaining:
+            return None
+        cached = self._transient_tensors.get(tr_key)
+        if cached is not None:
+            return cached
+        rep_chart, max_b = self._transient_reps[tr_key]
+        raw = (
+            chart_arr
+            if rep_chart is chart and chart_arr is not None
+            else getattr(rep_chart, "transient_features", None)
+        )
+        if raw is None:
+            return None
+        use_len = min(max_b, int(raw.shape[0]))
+        uploaded = self._upload_tensor(
+            raw[:use_len], desired_dtype=self._target_audio_dtype
+        )
+        self._transient_tensors[tr_key] = uploaded
         return uploaded
 
     def _get_sidecar_base(self, name: str, arr: np.ndarray) -> torch.Tensor | None:
@@ -237,14 +294,28 @@ class SongEvalTensorCache:
                 device=self._device, non_blocking=self._non_blocking
             ),
         }
+        tr_arr = getattr(chart, "transient_features", None)
+        if tr_arr is not None:
+            tr_base = self._get_transient_base(chart, tr_arr)
+            if tr_base is not None:
+                n_tr = min(usable, int(tr_arr.shape[0]), int(tr_base.shape[0]))
+                tensor_inputs["transient"] = _pad_or_slice_device_tensor(
+                    tr_base, n_tr, padded_len
+                )
+            else:
+                n_tr = min(usable, int(tr_arr.shape[0]))
+                buf = np.zeros((1, padded_len, *tr_arr.shape[1:]), dtype=tr_arr.dtype)
+                if n_tr > 0:
+                    buf[0, :n_tr] = tr_arr[:n_tr]
+                tensor_inputs["transient"] = self._upload_tensor(
+                    buf, desired_dtype=self._target_audio_dtype
+                )
         for name, arr in (
-            ("transient", getattr(chart, "transient_features", None)),
             ("beat_act", chart.beat_activations),
             ("struct_bar", getattr(chart, "struct_bar", None)),
         ):
             if arr is None:
                 continue
-            desired = self._target_audio_dtype if name == "transient" else torch.float32
             sc_base = self._get_sidecar_base(name, arr)
             if sc_base is not None:
                 n_s = min(usable, int(arr.shape[0]), int(sc_base.shape[0]))
@@ -256,7 +327,9 @@ class SongEvalTensorCache:
                 buf = np.zeros((1, padded_len, *arr.shape[1:]), dtype=arr.dtype)
                 if n_s > 0:
                     buf[0, :n_s] = arr[:n_s]
-                tensor_inputs[name] = self._upload_tensor(buf, desired_dtype=desired)
+                tensor_inputs[name] = self._upload_tensor(
+                    buf, desired_dtype=torch.float32
+                )
         return tensor_inputs, mask_cpu
 
     def release_charts(self, charts: typing.Sequence[ddcl_datasets.DdclChart]) -> None:
@@ -271,8 +344,16 @@ class SongEvalTensorCache:
                     self._audio_tensors.pop(ak, None)
                 else:
                     self._audio_remaining[ak] = left
+            tr_key = chart_transient_identity(ch)
+            if tr_key is not None and tr_key in self._transient_remaining:
+                left_t = self._transient_remaining[tr_key] - 1
+                if left_t <= 0:
+                    self._transient_remaining.pop(tr_key, None)
+                    self._transient_reps.pop(tr_key, None)
+                    self._transient_tensors.pop(tr_key, None)
+                else:
+                    self._transient_remaining[tr_key] = left_t
             for name, arr in (
-                ("transient", getattr(ch, "transient_features", None)),
                 ("beat_act", ch.beat_activations),
                 ("struct_bar", getattr(ch, "struct_bar", None)),
             ):
@@ -291,8 +372,11 @@ class SongEvalTensorCache:
     def clear(self) -> None:
         """Drop all retained device tensors and references immediately."""
         self._audio_tensors.clear()
+        self._transient_tensors.clear()
         self._sidecar_tensors.clear()
         self._audio_reps.clear()
+        self._transient_reps.clear()
         self._sidecar_reps.clear()
         self._audio_remaining.clear()
+        self._transient_remaining.clear()
         self._sidecar_remaining.clear()
