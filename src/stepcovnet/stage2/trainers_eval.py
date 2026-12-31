@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import pathlib
 import time
 from typing import Any
@@ -109,22 +110,63 @@ def run_epoch_validation_and_checkpoints(
     else:
         if ema is not None and not use_dual_ema:
             ema.apply_shadow(model)
-        val_report = evaluation.evaluate_selection_charts(
-            eval_model,
-            val_charts,
-            experiment,
-            device=target_device,
-            audio_corruption=constants.GROUNDING_NONE,
-            seed=run_cfg.seed,
-            precision=run_cfg.eval_precision,
-            ddcl_target_steps=val_ddcl_target_steps,
-        )
+        try:
+            val_report = evaluation.evaluate_selection_charts(
+                eval_model,
+                val_charts,
+                experiment,
+                device=target_device,
+                audio_corruption=constants.GROUNDING_NONE,
+                seed=run_cfg.seed,
+                precision=run_cfg.eval_precision,
+                ddcl_target_steps=val_ddcl_target_steps,
+            )
+        except BaseException:
+            if ema is not None and not use_dual_ema:
+                ema.restore(model)
+            raise
 
     micro = val_report["micro"]
     macro = val_report["macro"]
     v_loss = float(micro["loss"])
+    v_ppl = float(micro["ppl"])
     v_acc = float(micro["top1_acc"])
     v_hold = float(micro["hold_acc"])
+    ema_v_loss: float | None = (
+        float(ema_report["micro"]["loss"])
+        if (ema is not None and ema_report is not None)
+        else None
+    )
+    ema_v_ppl: float | None = (
+        float(ema_report["micro"]["ppl"])
+        if (ema is not None and ema_report is not None)
+        else None
+    )
+    if (
+        not math.isfinite(v_loss)
+        or not math.isfinite(v_ppl)
+        or (ema_v_loss is not None and not math.isfinite(ema_v_loss))
+        or (ema_v_ppl is not None and not math.isfinite(ema_v_ppl))
+    ):
+        if ema is not None and not use_dual_ema:
+            ema.restore(model)
+        val_s = time.perf_counter() - t_val0
+        elapsed = time.perf_counter() - epoch_t0
+        ema_bad_str = f" ema_val_loss={ema_v_loss}" if ema_v_loss is not None else ""
+        print(
+            f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
+            f"tr_ce={tr_ce:.4f} val_loss={v_loss} ppl={micro['ppl']:.3f} "
+            f"acc={v_acc:.4f}{ema_bad_str} lr={cur_lr:.2e} "
+            f"({elapsed:.1f}s data={data_s:.1f}s gpu={gpu_s:.1f}s val={val_s:.1f}s)",
+            flush=True,
+        )
+        raise RuntimeError(
+            f"Non-finite Stage-2 validation loss at epoch {epoch + 1}/"
+            f"{run_cfg.epoch}: val_loss={v_loss}{ema_bad_str} "
+            f"(eval_precision={run_cfg.eval_precision}, "
+            f"model={experiment.model.model_type}; "
+            "aborting early — prefer bf16/L4/TPU or fp32)."
+        )
 
     writer.add_scalar("val/loss", v_loss, epoch + 1)
     writer.add_scalar("val/ppl", float(micro["ppl"]), epoch + 1)
@@ -160,7 +202,7 @@ def run_epoch_validation_and_checkpoints(
     if ema is not None and ema_report is not None:
         ema_micro = ema_report["micro"]
         ema_macro = ema_report["macro"]
-        ema_v_loss = float(ema_micro["loss"])
+        assert ema_v_loss is not None
         ema_v_acc = float(ema_micro["top1_acc"])
         writer.add_scalar("val/ema_loss", ema_v_loss, epoch + 1)
         writer.add_scalar("val/ema_top1_acc", ema_v_acc, epoch + 1)

@@ -337,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             threshold=args.threshold,
             max_beats=experiment.dataset.max_beats,
             seed=experiment.run.seed,
+            batch_size=eval_batch_size,
             none_predictions=none_preds,
             beat_vocab_blend_weight=blend_weight,
             beat_vocab_temp=vocab_temp,

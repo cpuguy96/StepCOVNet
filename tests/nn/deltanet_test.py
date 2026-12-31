@@ -1105,3 +1105,378 @@ def test_deltanet_blhd_fla_fast_path_parity_and_fallback() -> None:
         deltanet._FLA_RUNTIME_DISABLED = orig_disabled
         deltanet._resolve_tc_dtype = orig_resolve_tc
         deltanet._cuda_shared_memory_per_block = orig_shmem
+
+
+def test_fla_custom_op_registration_autograd_and_compile_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify fla custom_op fwd/bwd ordering, compile tracing, and capability gate."""
+    import builtins
+    import types
+
+    monkeypatch.delenv("STEPCOVNET_DISABLE_FLA_DELTANET", raising=False)
+    orig_disabled = deltanet._FLA_RUNTIME_DISABLED
+    orig_fla = deltanet._fla_gated_delta_rule
+    orig_chunk = deltanet._fla_chunk_mod
+    orig_op = deltanet._fla_custom_op_fn
+    orig_shmem = deltanet._CUDA_SHARED_MEM_CACHE
+    orig_probe = deltanet._FLA_COMPILED_PROBE_CACHE
+    orig_supports = deltanet._supports_fla_deltanet
+    orig_can_input = deltanet._can_use_fla_for_input
+    orig_import = builtins.__import__
+    orig_import_module = deltanet.importlib.import_module
+
+    try:
+        deltanet._FLA_RUNTIME_DISABLED = False
+
+        # 1. _get_fla_chunk_mod handles ImportError, incomplete, and bad-signature modules.
+        def _missing_chunk(name: str, *a: object, **kw: object) -> object:
+            if name == "fla.ops.gated_delta_rule.chunk":
+                raise ImportError("no chunk")
+            return orig_import(name, *a, **kw)  # type: ignore[arg-type]
+
+        deltanet._fla_chunk_mod = deltanet._FLA_UNRESOLVED
+        monkeypatch.setattr(builtins, "__import__", _missing_chunk)
+        assert deltanet._get_fla_chunk_mod() is None
+        assert deltanet._get_fla_chunk_mod() is None
+
+        incomplete = types.SimpleNamespace(chunk_gated_delta_rule_fwd=object())
+        deltanet._fla_chunk_mod = deltanet._FLA_UNRESOLVED
+        monkeypatch.setattr(
+            deltanet.importlib,
+            "import_module",
+            lambda name: (
+                incomplete
+                if name == "fla.ops.gated_delta_rule.chunk"
+                else orig_import_module(name)
+            ),
+        )
+        assert deltanet._get_fla_chunk_mod() is None
+
+        bad_sig = types.SimpleNamespace(
+            chunk_gated_delta_rule_fwd=lambda q, k: (q, k),
+            chunk_gated_delta_rule_bwd=lambda q, k: (q, k),
+        )
+        deltanet._fla_chunk_mod = deltanet._FLA_UNRESOLVED
+        monkeypatch.setattr(
+            deltanet.importlib,
+            "import_module",
+            lambda name: (
+                bad_sig
+                if name == "fla.ops.gated_delta_rule.chunk"
+                else orig_import_module(name)
+            ),
+        )
+        assert deltanet._get_fla_chunk_mod() is None
+        assert deltanet._has_required_params(42, frozenset({"q"})) is False
+
+        # 2. Fake chunk module returning exact 9-tuple fwd and 8-tuple bwd (db, dg order).
+        fwd_calls: list[int] = []
+        bwd_calls: list[int] = []
+
+        def _fake_chunk_fwd(
+            *,
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            g: torch.Tensor,
+            beta: torch.Tensor,
+            scale: float,
+            initial_state: object,
+            output_final_state: bool,
+            chunk_size: int,
+        ) -> tuple[object, ...]:
+            del scale, initial_state, output_final_state
+            fwd_calls.append(chunk_size)
+            o = (
+                q
+                + 2.0 * k
+                + 3.0 * v
+                + g.unsqueeze(-1).to(v.dtype)
+                + beta.unsqueeze(-1).to(v.dtype)
+            )
+            mat_a = torch.zeros(
+                (q.shape[0], q.shape[1], q.shape[2], chunk_size), dtype=torch.float32
+            )
+            return (g.float().clone(), o, mat_a, None, None, g, None, None, None)
+
+        def _fake_chunk_bwd(
+            *,
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            g: torch.Tensor,
+            beta: torch.Tensor,
+            A: torch.Tensor,  # noqa: N803
+            scale: float,
+            initial_state: object,
+            do: torch.Tensor,
+            dht: object,
+            chunk_size: int,
+        ) -> tuple[object, ...]:
+            del scale, initial_state, dht
+            bwd_calls.append(chunk_size)
+            assert A.dtype == q.dtype
+            dq = do.clone()
+            dk = do * 2.0
+            dv = do * 3.0
+            # Return order matches fla-core: (dq, dk, dv, db, dg, dh0, dA_log, ddt_bias).
+            db = do.sum(dim=-1).to(beta.dtype) * 5.0
+            dg = do.sum(dim=-1).to(g.dtype) * 7.0
+            return (dq, dk, dv, db, dg, None, None, None)
+
+        fake_chunk = types.SimpleNamespace(
+            chunk_gated_delta_rule_fwd=_fake_chunk_fwd,
+            chunk_gated_delta_rule_bwd=_fake_chunk_bwd,
+        )
+        deltanet._fla_chunk_mod = deltanet._FLA_UNRESOLVED
+        monkeypatch.setattr(
+            deltanet.importlib,
+            "import_module",
+            lambda name: (
+                fake_chunk
+                if name == "fla.ops.gated_delta_rule.chunk"
+                else orig_import_module(name)
+            ),
+        )
+        assert deltanet._get_fla_chunk_mod() is fake_chunk
+
+        # When chunk_mod is None, _get_fla_custom_op caches None.
+        deltanet._fla_custom_op_fn = deltanet._FLA_UNRESOLVED
+        deltanet._fla_chunk_mod = None
+        assert deltanet._get_fla_custom_op() is None
+        assert deltanet._get_fla_custom_op() is None
+
+        # Register real custom_op backed by fake_chunk and exercise eager + compiled autograd.
+        deltanet._fla_chunk_mod = fake_chunk
+        deltanet._fla_custom_op_fn = deltanet._FLA_UNRESOLVED
+        custom_op = deltanet._get_fla_custom_op()
+        assert custom_op is not None
+        deltanet._fla_custom_op_fn = deltanet._FLA_UNRESOLVED
+        reused_op = deltanet._get_fla_custom_op()
+        assert reused_op is not None
+
+        q = torch.randn((1, 8, 2, 16), dtype=torch.float32, requires_grad=True)
+        k = torch.randn((1, 8, 2, 16), dtype=torch.float32, requires_grad=True)
+        v = torch.randn((1, 8, 2, 16), dtype=torch.float32, requires_grad=True)
+        g = torch.randn((1, 8, 2), dtype=torch.float32, requires_grad=True)
+        beta = torch.randn((1, 8, 2), dtype=torch.float32, requires_grad=True)
+        o, mat_a, g_out = custom_op(q, k, v, g, beta)
+        assert mat_a.dtype == q.dtype and mat_a.shape == (
+            1,
+            8,
+            2,
+            deltanet._FLA_CHUNK_SIZE,
+        )
+        assert g_out.dtype == torch.float32
+        grads_none = torch.autograd.grad(
+            g_out.sum(), (q, k, v, g, beta), allow_unused=True, retain_graph=True
+        )
+        assert all(gn is None for gn in grads_none)
+        grad_o = torch.ones_like(o)
+        dq, dk, dv, dg, db = torch.autograd.grad(
+            o, (q, k, v, g, beta), grad_outputs=grad_o
+        )
+        torch.testing.assert_close(dq, grad_o)
+        torch.testing.assert_close(dk, grad_o * 2.0)
+        torch.testing.assert_close(dv, grad_o * 3.0)
+        torch.testing.assert_close(dg, grad_o.sum(dim=-1) * 7.0)
+        torch.testing.assert_close(db, grad_o.sum(dim=-1) * 5.0)
+        assert fwd_calls[-1] == deltanet._FLA_CHUNK_SIZE
+        assert bwd_calls[-1] == deltanet._FLA_CHUNK_SIZE
+
+        # Trace through torch.compile(backend="aot_eager") with mixed bf16/fp32 inputs
+        # AND verify single-graph (0 graph breaks) whole-block AdaLNZeroBiDeltaBlock compile.
+        fake_fla_mod = types.SimpleNamespace(__name__="fla.ops.gated_delta_rule")
+        try:
+            torch._dynamo.reset()
+            compiled_op = torch.compile(
+                lambda qq, kk, vv, gg, bb: custom_op(qq, kk, vv, gg, bb)[0],
+                backend="aot_eager",
+            )
+            o_comp = compiled_op(q, k, v, g, beta)
+            o_comp.sum().backward()
+            torch.testing.assert_close(o_comp.detach(), o.detach())
+
+            q_bf = q.detach().to(torch.bfloat16).requires_grad_(True)
+            k_bf = k.detach().to(torch.bfloat16).requires_grad_(True)
+            v_bf = v.detach().to(torch.bfloat16).requires_grad_(True)
+            g_fp = g.detach().float().requires_grad_(True)
+            b_fp = beta.detach().float().requires_grad_(True)
+            o_bf, a_bf, g_bf = custom_op(q_bf, k_bf, v_bf, g_fp, b_fp)
+            assert o_bf.dtype == torch.bfloat16
+            assert a_bf.dtype == torch.bfloat16
+            assert g_bf.dtype == torch.float32
+            o_bf.float().sum().backward()
+            assert q_bf.grad is not None and g_fp.grad is not None
+
+            from stepcovnet.stage1.models.families import conformer_blocks
+
+            blk = conformer_blocks.AdaLNZeroBiDeltaBlock(
+                d_model=32, n_heads=2, cond_dim=32, chunk_size=16, dropout=0.0
+            )
+            deltanet._fla_gated_delta_rule = fake_fla_mod
+            deltanet._can_use_fla_for_input = lambda _x, _dh: (True, torch.bfloat16)  # type: ignore[assignment]
+            deltanet._supports_fla_deltanet = lambda _q, _v, *, blhd=False: (
+                True,
+                torch.bfloat16,
+            )  # type: ignore[assignment]
+            torch._dynamo.reset()
+            exp_res = torch._dynamo.explain(blk)(
+                torch.randn(2, 16, 32),
+                torch.randn(2, 32),
+                valid_mask=torch.ones(2, 16, dtype=torch.bool),
+                attn_mask=torch.zeros(2, 1, 16, 16),
+            )
+            assert exp_res.graph_count == 1
+            assert exp_res.graph_break_count == 0
+
+            # When _disable_compiled_wy_fallback is armed (Stage-1 whole-block compile)
+            # and fla is disabled, Dynamo must graph-break to eager WY instead of tracing WY.
+            blk.delta_fwd._disable_compiled_wy_fallback = True
+            blk.delta_bwd._disable_compiled_wy_fallback = True
+            deltanet._can_use_fla_for_input = lambda _x, _dh: (False, torch.float32)  # type: ignore[assignment]
+            deltanet._supports_fla_deltanet = lambda _q, _v, *, blhd=False: (
+                False,
+                torch.float32,
+            )  # type: ignore[assignment]
+            torch._dynamo.reset()
+            exp_wy_guard = torch._dynamo.explain(blk)(
+                torch.randn(2, 16, 32),
+                torch.randn(2, 32),
+                valid_mask=torch.ones(2, 16, dtype=torch.bool),
+                attn_mask=torch.zeros(2, 1, 16, 16),
+            )
+            assert exp_wy_guard.graph_break_count >= 1
+        finally:
+            deltanet._supports_fla_deltanet = orig_supports
+            deltanet._can_use_fla_for_input = orig_can_input
+            torch._dynamo.reset()
+
+        # 3. _run_fla_deltanet_scan dispatches via custom_op when fla_mod is real module.
+        deltanet._fla_gated_delta_rule = fake_fla_mod
+        out_scan = deltanet._run_fla_deltanet_scan(
+            torch.randn(1, 2, 8, 16),
+            torch.randn(1, 2, 8, 16),
+            torch.randn(1, 2, 8, 16),
+            torch.zeros(1, 2, 8),
+            torch.ones(1, 2, 8),
+            torch.float32,
+        )
+        assert out_scan.shape == (1, 2, 8, 16)
+        out_scan_blhd = deltanet._run_fla_deltanet_scan(
+            torch.randn(1, 8, 2, 16),
+            torch.randn(1, 8, 2, 16),
+            torch.randn(1, 8, 2, 16),
+            torch.zeros(1, 8, 2),
+            torch.ones(1, 8, 2),
+            torch.float32,
+            blhd=True,
+        )
+        assert out_scan_blhd.shape == (1, 8, 2, 16)
+
+        # 3b. _probe_fla_custom_op_once caches success, catches Triton/RuntimeError fallback,
+        # and propagates unrelated programmer errors.
+        deltanet._FLA_COMPILED_PROBE_CACHE = {}
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        cpu_dev = torch.device("cpu")
+        assert (
+            deltanet._probe_fla_custom_op_once(cpu_dev, 16, torch.float32, custom_op)
+            is True
+        )
+        assert (
+            deltanet._probe_fla_custom_op_once(cpu_dev, 16, torch.float32, custom_op)
+            is True
+        )
+
+        deltanet._FLA_COMPILED_PROBE_CACHE = {}
+
+        def _boom_rt(*_a: object) -> object:
+            raise RuntimeError("triton shared memory overflow")
+
+        assert (
+            deltanet._probe_fla_custom_op_once(cpu_dev, 16, torch.float32, _boom_rt)
+            is False
+        )
+        assert deltanet._FLA_RUNTIME_DISABLED is True
+        deltanet._FLA_RUNTIME_DISABLED = False
+        deltanet._FLA_COMPILED_PROBE_CACHE = {}
+
+        def _boom_val(*_a: object) -> object:
+            raise ValueError("unexpected bug")
+
+        with pytest.raises(ValueError, match="unexpected bug"):
+            deltanet._probe_fla_custom_op_once(cpu_dev, 16, torch.float32, _boom_val)
+
+        # 4. can_compile_bidelta_block_with_fla covers every guard branch.
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        deltanet._FLA_COMPILED_PROBE_CACHE = {}
+        cuda0 = torch.device("cuda", 0)
+        deltanet._CUDA_SHARED_MEM_CACHE = {0: 101376}
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 32, amp_dtype=torch.bfloat16, auto_resolve_amp=False
+            )
+            is True
+        )
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                torch.device("cpu"), 32, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 14, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 18, amp_dtype=None, auto_resolve_amp=False
+            )
+            is False
+        )
+        monkeypatch.setattr(
+            deltanet.runtime, "resolve_amp_dtype", lambda _p, _d: torch.bfloat16
+        )
+        assert deltanet.can_compile_bidelta_block_with_fla(cuda0, 32) is True
+        deltanet._CUDA_SHARED_MEM_CACHE = {0: 49152}
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 32, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+        deltanet._CUDA_SHARED_MEM_CACHE = {0: 101376}
+        deltanet._fla_gated_delta_rule = None
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 32, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+        deltanet._fla_gated_delta_rule = fake_fla_mod
+        deltanet._fla_custom_op_fn = None
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 32, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+        monkeypatch.setenv("STEPCOVNET_DISABLE_FLA_DELTANET", "1")
+        assert (
+            deltanet.can_compile_bidelta_block_with_fla(
+                cuda0, 32, amp_dtype=torch.bfloat16
+            )
+            is False
+        )
+    finally:
+        deltanet._FLA_RUNTIME_DISABLED = orig_disabled
+        deltanet._fla_gated_delta_rule = orig_fla
+        deltanet._fla_chunk_mod = orig_chunk
+        deltanet._fla_custom_op_fn = orig_op
+        deltanet._CUDA_SHARED_MEM_CACHE = orig_shmem
+        deltanet._FLA_COMPILED_PROBE_CACHE = orig_probe
+        deltanet._supports_fla_deltanet = orig_supports
+        deltanet._can_use_fla_for_input = orig_can_input

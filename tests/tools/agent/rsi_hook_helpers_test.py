@@ -289,3 +289,28 @@ def test_rsi_hook_long_train_hints_include_stage2a(tmp_path: pathlib.Path) -> No
     assert any(
         "RSI-HOOK:WATCH-TRAINING" in str(step) for step in res.get("injectSteps", [])
     )
+
+
+def test_detect_anomalies_flags_nan_or_inf_loss_and_ignores_benign_tokens() -> None:
+    for line in (
+        "[ep 001/030] tr_ce=nan val_loss=nan ppl=nan acc=0.0000",
+        "[ep 003/030] tr_loss=inf tr_ce=0.8123 lr=1.0e-4",
+        "[ep 004/030] ema_val_loss=-inf acc=0.5000",
+        "[ep 002/010] train_loss=NaN val_loss=0.1400",
+        "[ep 002/010] loss=+Inf",
+        "[ep 005/020] val_nll=nan kind=0.9000",
+        "[ep 005/020] train_nll=-inf, val_nll=0.3100",
+        "[eval] bce=inf total_loss=1.20",
+        "[ep 002/010] ema_loss=NaN)",
+        "[ep 002/010] val_ce=-nan val_bce=+inf ema_ppl=+nan.",
+        "ce=nan",
+        "{loss=inf}",
+    ):
+        assert "NAN_OR_INF_LOSS" in rh.detect_anomalies_in_text(line), line
+
+    for clean in (
+        "[ep 001/030] tr_ce=0.8123 val_loss=0.7653 ppl=2.150 acc=0.7212",
+        "loss=info nan_count=0 inf_time=1.2s device=nan",
+        "loss=nan-safe loss=inf/s val_loss=infinite",
+    ):
+        assert "NAN_OR_INF_LOSS" not in rh.detect_anomalies_in_text(clean), clean

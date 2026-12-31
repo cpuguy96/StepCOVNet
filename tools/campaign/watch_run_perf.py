@@ -96,7 +96,11 @@ def watch_log(
                     else:
                         new_completed = ""
                         pending_line = combined
-                    hits, lines, is_complete = scan_chunk(chunk)
+                    has_completion_in_pending = any(
+                        marker in pending_line for marker in _COMPLETION_MARKERS
+                    )
+                    scan_text = combined if has_completion_in_pending else new_completed
+                    hits, lines, is_complete = scan_chunk(scan_text)
                     if hits:
                         total_lines = len(lines)
                         shown = lines[:10]

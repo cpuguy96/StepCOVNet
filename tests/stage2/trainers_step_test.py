@@ -40,11 +40,30 @@ class SelectionTrainersStepTest(unittest.TestCase):
         self.assertIsNone(
             trainers_step.resolve_train_valid_mask(
                 {"valid_mask": vm_full},
+                need_valid=False,
+                is_tpu=False,
+                target_device=torch.device("cpu"),
+                keep_mask_for_compile=True,
+            )
+        )
+        self.assertIsNone(
+            trainers_step.resolve_train_valid_mask(
+                {"valid_mask": vm_full},
                 need_valid=True,
                 is_tpu=False,
                 target_device=torch.device("cpu"),
             )
         )
+        kept_compile = trainers_step.resolve_train_valid_mask(
+            {"valid_mask": vm_full},
+            need_valid=True,
+            is_tpu=False,
+            target_device=torch.device("cpu"),
+            keep_mask_for_compile=True,
+        )
+        self.assertIsNotNone(kept_compile)
+        assert kept_compile is not None
+        self.assertTrue(torch.equal(kept_compile, vm_full))
         self.assertIsNotNone(
             trainers_step.resolve_train_valid_mask(
                 {"valid_mask": vm_partial},

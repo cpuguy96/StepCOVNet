@@ -47,10 +47,25 @@ class ModelEMA:
         self._backup: dict[str, torch.Tensor] = {}
         self._tpu_update_cache: dict[tuple[torch.device, torch.dtype, int], Any] = {}
         self._tpu_compile_disabled = False
+        self._foreach_lerp_disabled = False
 
     @torch.no_grad()
-    def update(self, model: nn.Module) -> None:
-        """Update shadow weights from ``model`` parameters."""
+    def update(
+        self,
+        model: nn.Module,
+        *,
+        step_finite: torch.Tensor | None = None,
+    ) -> None:
+        """Update shadow weights from ``model`` parameters.
+
+        Args:
+            model: Source model whose trainable parameters update the shadow.
+            step_finite: Optional 0-d boolean/float scalar tensor on device.
+                When provided, scales the blend factor by ``step_finite`` via
+                zero-sync ``_foreach_lerp_`` (with list of 0-d scalar tensors)
+                so non-finite CUDA steps become no-ops for finite model weights
+                without a host sync.
+        """
         one_minus = 1.0 - self.momentum
         buckets: dict[
             tuple[torch.device, torch.dtype],
@@ -85,7 +100,8 @@ class ModelEMA:
         )
         for (dev, dt), (shadows, raw_srcs) in buckets.items():
             if (
-                dev.type == "tpu"
+                step_finite is None
+                and dev.type == "tpu"
                 and not self._tpu_compile_disabled
                 and len(shadows) > 1
                 and hasattr(torch, "compile")
@@ -119,8 +135,32 @@ class ModelEMA:
                 p_d if p_d.dtype == sh.dtype else p_d.to(dtype=sh.dtype)
                 for sh, p_d in zip(shadows, raw_srcs, strict=True)
             ]
+            if step_finite is not None:
+                eff_alpha = step_finite.to(device=dev, dtype=dt) * one_minus
+                if (
+                    dev.type in ("cpu", "cuda", "tpu")
+                    and not self._foreach_lerp_disabled
+                    and foreach_lerp is not None
+                    and len(shadows) > 1
+                ):
+                    try:
+                        # List of 0-d device tensors is zero-sync on CUDA (a bare
+                        # 0-d tensor triggers a synchronizing CUDA scalar read).
+                        foreach_lerp(shadows, srcs, [eff_alpha] * len(shadows))
+                        continue
+                    except RuntimeError as exc:
+                        print(
+                            f"[WARN] _foreach_lerp_ EMA update failed on {dev}; "
+                            f"falling back to per-tensor lerp_ ({exc})",
+                            flush=True,
+                        )
+                        self._foreach_lerp_disabled = True
+                for sh, src in zip(shadows, srcs, strict=True):
+                    sh.lerp_(src, eff_alpha)
+                continue
             if (
                 dev.type in ("cpu", "cuda", "tpu")
+                and not self._foreach_lerp_disabled
                 and foreach_lerp is not None
                 and len(shadows) > 1
             ):
@@ -151,7 +191,11 @@ class ModelEMA:
                 sh.lerp_(src, one_minus)
 
         for sh, src in scalar_pairs:
-            sh.lerp_(src, one_minus)
+            if step_finite is not None:
+                eff_alpha = step_finite.to(device=sh.device, dtype=sh.dtype) * one_minus
+                sh.lerp_(src, eff_alpha)
+            else:
+                sh.lerp_(src, one_minus)
 
     @torch.no_grad()
     def apply_shadow(self, model: nn.Module) -> None:

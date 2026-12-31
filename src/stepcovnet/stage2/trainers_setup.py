@@ -19,9 +19,22 @@ from torch import nn
 
 from stepcovnet import runtime
 from stepcovnet.core import ood_firewall
-from stepcovnet.stage2 import aleatoric_kd, config, constants, datasets, models
+from stepcovnet.stage2 import (
+    aleatoric_kd,
+    config,
+    constants,
+    datasets,
+    models,
+    trainers_compile,
+)
 from stepcovnet.stage2.datasets import aux_pooled_q8
 from stepcovnet.stage2.models import factory as model_factory
+
+configure_cuda_cpp_wrapper_for_compile = (
+    trainers_compile.configure_cuda_cpp_wrapper_for_compile
+)
+prewarm_deltanet_fla_for_compile = trainers_compile.prewarm_deltanet_fla_for_compile
+restore_inductor_cpp_wrapper = trainers_compile.restore_inductor_cpp_wrapper
 
 
 def iter_prefetched_batches(
@@ -577,12 +590,15 @@ def save_final_checkpoints_and_summary(
 __all__ = [
     "build_adamw_optimizer",
     "build_aleatoric_kd_config",
+    "configure_cuda_cpp_wrapper_for_compile",
     "cosine_lr",
     "iter_prefetched_batches",
     "load_init_weights",
     "load_validated_phase3_bundle",
     "load_validated_teacher_bundle",
+    "prewarm_deltanet_fla_for_compile",
     "resolve_steps_per_epoch",
+    "restore_inductor_cpp_wrapper",
     "save_final_checkpoints_and_summary",
     "save_resume_checkpoint",
     "should_tpu_sync_step",

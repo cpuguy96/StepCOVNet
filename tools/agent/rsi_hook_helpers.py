@@ -64,6 +64,11 @@ _ANOMALY_DEFS: tuple[tuple[str, str, int], ...] = (
     ("PERF_WARNING", r"\[PERF WARNING\]", 0),
     ("OVERTRAIN_WARN", r"\[OVERTRAIN-WARN\]", 0),
     (
+        "NAN_OR_INF_LOSS",
+        r"\b(?:[a-z0-9_]*(?:_loss|_nll|_ce|_bce|_ppl)|loss|nll|ce|bce|ppl)=[+-]?(?:nan|inf)(?=$|[\s,;)\].:\"'\}])",
+        re.IGNORECASE,
+    ),
+    (
         "SLOW_CI_OR_TEST_BUDGET",
         r"\[WARN\]\s+(?:slow CI (?:run|job)|Unit tests took\b)",
         0,

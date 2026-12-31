@@ -79,16 +79,16 @@ class Stage1EvalEntrypointTest(unittest.TestCase):
                 ),
                 mock.patch.object(
                     s1_eval.evaluation,
-                    "predict_chart_slots",
-                    return_value=fake_pred,
+                    "predict_charts_slots_and_holds",
+                    return_value=([fake_pred], None, None),
                     autospec=True,
-                ),
+                ) as spy_pred,
                 mock.patch.object(
                     s1_eval.evaluation,
                     "evaluate_slot48",
                     return_value=fake_report,
                     autospec=True,
-                ),
+                ) as spy_slot48,
                 mock.patch.object(
                     s1_eval.evaluation,
                     "report_as_dict",
@@ -100,7 +100,7 @@ class Stage1EvalEntrypointTest(unittest.TestCase):
                     "evaluate_audio_grounding",
                     return_value=fake_grounding,
                     autospec=True,
-                ),
+                ) as spy_grounding,
                 mock.patch.object(
                     s1_eval.diagnostics,
                     "error_breakdown_from_predictions",
@@ -111,6 +111,7 @@ class Stage1EvalEntrypointTest(unittest.TestCase):
                 # 1. Default eval_val_slot48.json
                 rc = s1_eval.main(["--config", str(cfg_path), "--device", "cpu"])
                 self.assertEqual(rc, 0)
+                self.assertEqual(spy_slot48.call_args.kwargs["batch_size"], 4)
                 slot_out = (
                     pathlib.Path(exp.run.model_output_dir) / "eval_val_slot48.json"
                 )
@@ -123,10 +124,14 @@ class Stage1EvalEntrypointTest(unittest.TestCase):
                         str(cfg_path),
                         "--device",
                         "cpu",
+                        "--batch_size",
+                        "6",
                         "--diagnose_grounding",
                     ]
                 )
                 self.assertEqual(rc, 0)
+                self.assertEqual(spy_pred.call_args.kwargs["batch_size"], 6)
+                self.assertEqual(spy_grounding.call_args.kwargs["batch_size"], 6)
                 g_out = (
                     pathlib.Path(exp.run.model_output_dir) / "eval_val_grounding.json"
                 )

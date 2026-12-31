@@ -201,6 +201,217 @@ class SelectionTrainersEvalTest(unittest.TestCase):
             self.assertTrue(ran_acc)
             self.assertAlmostEqual(state.best_val_acc, 0.99)
 
+            class _RecordingWriter:
+                def __init__(self) -> None:
+                    self.scalars: list[tuple[object, ...]] = []
+
+                def add_scalar(self, *args: object, **kwargs: object) -> None:
+                    self.scalars.append((args, kwargs))
+
+            # Non-finite raw or EMA validation loss must fail fast at epoch 0 BEFORE
+            # saving checkpoints, logging TB scalars, or mutating state (including -inf).
+            for idx, (raw_loss, ema_loss) in enumerate(
+                (
+                    (float("nan"), 1.0),
+                    (float("-inf"), 1.0),
+                    (1.0, float("-inf")),
+                    (1.0, float("inf")),
+                )
+            ):
+                fresh_dir = pathlib.Path(tmp) / f"nan_case_{idx}"
+                fresh_dir.mkdir(parents=True, exist_ok=True)
+                fresh_state = trainers_eval.EpochEvalState()
+                fresh_writer = _RecordingWriter()
+                lr_before = float(opt.param_groups[0]["lr"])
+                with (
+                    mock.patch.object(
+                        evaluation,
+                        "evaluate_selection_charts_with_ema",
+                        return_value=(
+                            _fake_report(raw_loss, 0.0),
+                            _fake_report(ema_loss, 0.0),
+                        ),
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError,
+                        r"Non-finite Stage-2 validation loss at epoch 1/4.*eval_precision=.*model=",
+                    ),
+                ):
+                    trainers_eval.run_epoch_validation_and_checkpoints(
+                        mdl,
+                        mdl,
+                        [],
+                        exp,
+                        epoch=0,
+                        epoch_t0=0.0,
+                        data_s=0.1,
+                        gpu_s=0.2,
+                        tr_total=1.0,
+                        tr_ce=1.0,
+                        cur_lr=1e-3,
+                        target_device=torch.device("cpu"),
+                        is_tpu=False,
+                        out_dir=fresh_dir,
+                        optimizer=opt,
+                        writer=fresh_writer,
+                        ema=ema,
+                        use_dual_ema=True,
+                        state=fresh_state,
+                    )
+                self.assertFalse((fresh_dir / "best.pt").exists())
+                self.assertFalse((fresh_dir / "best_acc.pt").exists())
+                self.assertFalse((fresh_dir / "best_ema.pt").exists())
+                self.assertEqual(fresh_state.best_val_loss, float("inf"))
+                self.assertEqual(fresh_state.best_val_acc, -1.0)
+                self.assertEqual(fresh_state.best_ema_val_loss, float("inf"))
+                self.assertEqual(fresh_state.best_ema_val_acc, -1.0)
+                self.assertEqual(fresh_state.plateau_bad_evals, 0)
+                self.assertEqual(fresh_state.es_bad_evals, 0)
+                self.assertFalse(fresh_state.stopped_early)
+                self.assertEqual(float(opt.param_groups[0]["lr"]), lr_before)
+                self.assertEqual(fresh_writer.scalars, [])
+
+            # Single-EMA path must restore live model weights before raising, and
+            # ema=None path must also raise cleanly without checkpoints/TB writes.
+            for use_ema_obj in (ema, None):
+                single_dir = (
+                    pathlib.Path(tmp)
+                    / f"nan_single_{'ema' if use_ema_obj is not None else 'none'}"
+                )
+                single_dir.mkdir(parents=True, exist_ok=True)
+                single_state = trainers_eval.EpochEvalState()
+                single_writer = _RecordingWriter()
+                if use_ema_obj is not None:
+                    with torch.no_grad():
+                        for p in mdl.parameters():
+                            p.add_(1.0)
+                live_before = [p.detach().clone() for p in mdl.parameters()]
+                lr_before_s = float(opt.param_groups[0]["lr"])
+                with (
+                    mock.patch.object(
+                        evaluation,
+                        "evaluate_selection_charts",
+                        return_value=_fake_report(float("nan"), 0.0),
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError, "Non-finite Stage-2 validation loss"
+                    ) as cm_err,
+                ):
+                    trainers_eval.run_epoch_validation_and_checkpoints(
+                        mdl,
+                        mdl,
+                        [],
+                        exp,
+                        epoch=0,
+                        epoch_t0=0.0,
+                        data_s=0.1,
+                        gpu_s=0.2,
+                        tr_total=1.0,
+                        tr_ce=1.0,
+                        cur_lr=1e-3,
+                        target_device=torch.device("cpu"),
+                        is_tpu=False,
+                        out_dir=single_dir,
+                        optimizer=opt,
+                        writer=single_writer,
+                        ema=use_ema_obj,
+                        use_dual_ema=False,
+                        state=single_state,
+                    )
+                self.assertNotIn("ema_val_loss=None", str(cm_err.exception))
+                for p_cur, p_ref in zip(mdl.parameters(), live_before, strict=True):
+                    self.assertTrue(torch.equal(p_cur.detach(), p_ref))
+                self.assertFalse((single_dir / "best.pt").exists())
+                self.assertFalse((single_dir / "best_acc.pt").exists())
+                self.assertEqual(single_state.best_val_loss, float("inf"))
+                self.assertEqual(single_state.best_val_acc, -1.0)
+                self.assertEqual(single_state.plateau_bad_evals, 0)
+                self.assertEqual(single_state.es_bad_evals, 0)
+                self.assertFalse(single_state.stopped_early)
+                self.assertEqual(float(opt.param_groups[0]["lr"]), lr_before_s)
+                self.assertEqual(single_writer.scalars, [])
+
+            # Single-EMA path restores live weights if evaluate_selection_charts raises,
+            # and non-finite ppl with finite loss also aborts before checkpoint/TB writes.
+            with torch.no_grad():
+                for p in mdl.parameters():
+                    p.add_(2.0)
+            live_exc = [p.detach().clone() for p in mdl.parameters()]
+            for use_ema_exc in (ema, None):
+                with (
+                    mock.patch.object(
+                        evaluation,
+                        "evaluate_selection_charts",
+                        side_effect=ValueError("eval crash"),
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(ValueError, "eval crash"),
+                ):
+                    trainers_eval.run_epoch_validation_and_checkpoints(
+                        mdl,
+                        mdl,
+                        [],
+                        exp,
+                        epoch=0,
+                        epoch_t0=0.0,
+                        data_s=0.1,
+                        gpu_s=0.2,
+                        tr_total=1.0,
+                        tr_ce=1.0,
+                        cur_lr=1e-3,
+                        target_device=torch.device("cpu"),
+                        is_tpu=False,
+                        out_dir=pathlib.Path(tmp) / "exc_dir",
+                        optimizer=opt,
+                        writer=_RecordingWriter(),
+                        ema=use_ema_exc,
+                        use_dual_ema=False,
+                        state=trainers_eval.EpochEvalState(),
+                    )
+                for p_cur, p_ref in zip(mdl.parameters(), live_exc, strict=True):
+                    self.assertTrue(torch.equal(p_cur.detach(), p_ref))
+
+            inf_ppl_report = _fake_report(1.0, 0.5)
+            inf_ppl_report["micro"]["ppl"] = float("inf")
+            for dual_reports in (
+                (inf_ppl_report, _fake_report(1.0, 0.5)),
+                (_fake_report(1.0, 0.5), inf_ppl_report),
+            ):
+                with (
+                    mock.patch.object(
+                        evaluation,
+                        "evaluate_selection_charts_with_ema",
+                        return_value=dual_reports,
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError, "Non-finite Stage-2 validation loss"
+                    ),
+                ):
+                    trainers_eval.run_epoch_validation_and_checkpoints(
+                        mdl,
+                        mdl,
+                        [],
+                        exp,
+                        epoch=0,
+                        epoch_t0=0.0,
+                        data_s=0.1,
+                        gpu_s=0.2,
+                        tr_total=1.0,
+                        tr_ce=1.0,
+                        cur_lr=1e-3,
+                        target_device=torch.device("cpu"),
+                        is_tpu=False,
+                        out_dir=pathlib.Path(tmp) / "inf_ppl_dir",
+                        optimizer=opt,
+                        writer=_RecordingWriter(),
+                        ema=ema,
+                        use_dual_ema=True,
+                        state=trainers_eval.EpochEvalState(),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

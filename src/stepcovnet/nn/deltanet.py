@@ -11,7 +11,9 @@ ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import inspect
 import os
 from typing import Any, cast
 
@@ -24,6 +26,38 @@ from stepcovnet.nn import norms as transformer
 
 _FLA_UNRESOLVED: Any = object()
 _fla_gated_delta_rule: Any = _FLA_UNRESOLVED
+_fla_chunk_mod: Any = _FLA_UNRESOLVED
+_fla_custom_op_fn: Any = _FLA_UNRESOLVED
+_FLA_CHUNK_SIZE = 64
+_FLA_COMPILED_PROBE_CACHE: dict[tuple[int, int, torch.dtype], bool] = {}
+_FLA_FWD_REQUIRED_PARAMS = frozenset(
+    (
+        "q",
+        "k",
+        "v",
+        "g",
+        "beta",
+        "scale",
+        "initial_state",
+        "output_final_state",
+        "chunk_size",
+    )
+)
+_FLA_BWD_REQUIRED_PARAMS = frozenset(
+    (
+        "q",
+        "k",
+        "v",
+        "g",
+        "beta",
+        "A",
+        "scale",
+        "initial_state",
+        "do",
+        "dht",
+        "chunk_size",
+    )
+)
 
 
 def _get_fla_gated_delta_rule() -> Any:
@@ -35,6 +69,179 @@ def _get_fla_gated_delta_rule() -> Any:
         except ImportError:
             _fla_gated_delta_rule = None
     return _fla_gated_delta_rule
+
+
+def _has_required_params(fn: Any, required: frozenset[str]) -> bool:
+    """Return True when ``fn`` accepts all keyword parameter names in ``required``."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return required.issubset(params.keys())
+
+
+def _get_fla_chunk_mod() -> Any:
+    """Import ``fla.ops.gated_delta_rule.chunk`` lazily after signature validation."""
+    global _fla_chunk_mod
+    if _fla_chunk_mod is _FLA_UNRESOLVED:
+        try:
+            mod = importlib.import_module("fla.ops.gated_delta_rule.chunk")
+            fwd_fn = getattr(mod, "chunk_gated_delta_rule_fwd", None)
+            bwd_fn = getattr(mod, "chunk_gated_delta_rule_bwd", None)
+            if (
+                callable(fwd_fn)
+                and callable(bwd_fn)
+                and _has_required_params(fwd_fn, _FLA_FWD_REQUIRED_PARAMS)
+                and _has_required_params(bwd_fn, _FLA_BWD_REQUIRED_PARAMS)
+            ):
+                _fla_chunk_mod = mod
+            else:
+                _fla_chunk_mod = None
+        except ImportError:
+            _fla_chunk_mod = None
+    return _fla_chunk_mod
+
+
+def _get_fla_custom_op() -> Any:
+    """Return a Dynamo-traceable ``torch.library.custom_op`` for ``fla-core``.
+
+    Wrapping ``chunk_gated_delta_rule_fwd`` and ``chunk_gated_delta_rule_bwd``
+    as opaque custom ops lets ``torch.compile`` fuse an entire
+    ``AdaLNZeroBiDeltaBlock`` (norm + QKV prep + bidirectional scan + RMSNorm +
+    output gate + Conformer conv + FFN) into one CUDA graph-free Inductor
+    region instead of 6 fragmented subgraphs separated by eager Triton calls.
+    """
+    global _fla_custom_op_fn
+    if _fla_custom_op_fn is not _FLA_UNRESOLVED:
+        return _fla_custom_op_fn
+    if _get_fla_chunk_mod() is None or not hasattr(
+        getattr(torch, "library", None), "custom_op"
+    ):
+        _fla_custom_op_fn = None
+        return None
+    existing_ns = getattr(torch.ops, "stepcovnet", None)
+    if existing_ns is not None and hasattr(existing_ns, "fla_gated_delta_rule_fwd"):
+        _fla_custom_op_fn = existing_ns.fla_gated_delta_rule_fwd
+        return _fla_custom_op_fn
+
+    @torch.library.custom_op(
+        "stepcovnet::fla_gated_delta_rule_fwd",
+        mutates_args=(),
+    )
+    def _fla_gdr_fwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        chunk_mod = _get_fla_chunk_mod()
+        assert chunk_mod is not None
+        dev_ctx = torch.cuda.device(q.device) if q.is_cuda else contextlib.nullcontext()
+        with dev_ctx:
+            g_out, o, mat_a, *_ = chunk_mod.chunk_gated_delta_rule_fwd(
+                q=q.contiguous(),
+                k=k.contiguous(),
+                v=v.contiguous(),
+                g=g.contiguous(),
+                beta=beta.contiguous(),
+                scale=1.0,
+                initial_state=None,
+                output_final_state=False,
+                chunk_size=_FLA_CHUNK_SIZE,
+            )
+        return o, mat_a.to(q.dtype), g_out
+
+    @_fla_gdr_fwd.register_fake
+    def _fla_gdr_fwd_fake(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g: torch.Tensor,
+        beta: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        del k, beta
+        return (
+            torch.empty_like(v),
+            q.new_empty(q.shape[0], q.shape[1], q.shape[2], _FLA_CHUNK_SIZE),
+            torch.empty_like(g, dtype=torch.float32),
+        )
+
+    @torch.library.custom_op(
+        "stepcovnet::fla_gated_delta_rule_bwd",
+        mutates_args=(),
+    )
+    def _fla_gdr_bwd(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g_out: torch.Tensor,
+        beta: torch.Tensor,
+        mat_a: torch.Tensor,
+        grad_o: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        chunk_mod = _get_fla_chunk_mod()
+        assert chunk_mod is not None
+        dev_ctx = torch.cuda.device(q.device) if q.is_cuda else contextlib.nullcontext()
+        with dev_ctx:
+            dq, dk, dv, db, dg, *_ = chunk_mod.chunk_gated_delta_rule_bwd(
+                q=q.contiguous(),
+                k=k.contiguous(),
+                v=v.contiguous(),
+                g=g_out.contiguous(),
+                beta=beta.contiguous(),
+                A=mat_a.contiguous(),
+                scale=1.0,
+                initial_state=None,
+                do=grad_o.contiguous(),
+                dht=None,
+                chunk_size=_FLA_CHUNK_SIZE,
+            )
+        return dq, dk, dv, dg, db
+
+    @_fla_gdr_bwd.register_fake
+    def _fla_gdr_bwd_fake(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        g_out: torch.Tensor,
+        beta: torch.Tensor,
+        mat_a: torch.Tensor,
+        grad_o: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        del mat_a, grad_o
+        return (
+            torch.empty_like(q),
+            torch.empty_like(k),
+            torch.empty_like(v),
+            torch.empty_like(g_out),
+            torch.empty_like(beta),
+        )
+
+    def _setup_context(
+        ctx: Any,
+        inputs: tuple[torch.Tensor, ...],
+        output: tuple[torch.Tensor, ...],
+    ) -> None:
+        q, k, v, _g, beta = inputs
+        _o, mat_a, g_out = output
+        ctx.set_materialize_grads(False)
+        ctx.save_for_backward(q, k, v, g_out, beta, mat_a)
+
+    def _backward(
+        ctx: Any,
+        grad_o: torch.Tensor | None,
+        _grad_a: torch.Tensor | None,
+        _grad_g: torch.Tensor | None,
+    ) -> tuple[torch.Tensor | None, ...]:
+        if grad_o is None:
+            return (None, None, None, None, None)
+        q, k, v, g_out, beta, mat_a = ctx.saved_tensors
+        return _fla_gdr_bwd(q, k, v, g_out, beta, mat_a, grad_o)
+
+    _fla_gdr_fwd.register_autograd(_backward, setup_context=_setup_context)
+    _fla_custom_op_fn = _fla_gdr_fwd
+    return _fla_custom_op_fn
 
 
 # fla-core chunk_gated_delta_rule_bwd_wy_dqkg requires 72 KiB shared memory at
@@ -169,6 +376,98 @@ def _can_use_fla_for_input(
     return ok, tc_dtype
 
 
+def _probe_fla_custom_op_once(
+    device: torch.device,
+    head_dim: int,
+    tc_dtype: torch.dtype,
+    custom_op: Any,
+) -> bool:
+    """Eagerly canary-probe ``fla`` fwd+bwd once before enabling whole-block compile.
+
+    Because Dynamo does not route custom-op runtime errors into Python
+    ``try/except`` fallbacks inside a compiled graph, this one-shot eager probe
+    verifies Triton shared-memory/compilation feasibility before opting into
+    whole-block ``AdaLNZeroBiDeltaBlock.compile(dynamic=None)``.
+    """
+    global _FLA_RUNTIME_DISABLED
+    dev_idx = 0 if device.index is None else int(device.index)
+    cache_key = (dev_idx, int(head_dim), tc_dtype)
+    cached = _FLA_COMPILED_PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    if not torch.cuda.is_available():
+        return True
+    try:
+        with torch.enable_grad():
+            q = torch.zeros(
+                (1, _FLA_CHUNK_SIZE, 1, int(head_dim)),
+                device=device,
+                dtype=tc_dtype,
+                requires_grad=True,
+            )
+            k = torch.zeros_like(q, requires_grad=True)
+            v = torch.zeros_like(q, requires_grad=True)
+            g = torch.zeros(
+                (1, _FLA_CHUNK_SIZE, 1),
+                device=device,
+                dtype=torch.float32,
+                requires_grad=True,
+            )
+            beta = torch.zeros_like(g, requires_grad=True)
+            o, _, _ = custom_op(q, k, v, g, beta)
+            torch.autograd.grad(o.sum(), (q, k, v, g, beta))
+        _FLA_COMPILED_PROBE_CACHE[cache_key] = True
+        return True
+    except Exception as exc:
+        if not _is_fla_fallback_error(exc):
+            raise
+        _FLA_RUNTIME_DISABLED = True
+        _FLA_COMPILED_PROBE_CACHE[cache_key] = False
+        return False
+
+
+def can_compile_bidelta_block_with_fla(
+    device: torch.device,
+    head_dim: int,
+    *,
+    amp_dtype: torch.dtype | None = None,
+    auto_resolve_amp: bool = True,
+) -> bool:
+    """Return True when whole ``AdaLNZeroBiDeltaBlock`` compile can use ``fla``.
+
+    Warms the shared-memory cache, lazy ``fla`` custom-op registration, and
+    one-shot eager Triton canary probe ahead of Dynamo tracing so whole-block
+    ``blk.compile(dynamic=None)`` never crashes on Triton shared-memory limits
+    or traces into the dynamic Kogge-Stone WY while-loop fallback.
+    """
+    if (
+        _FLA_RUNTIME_DISABLED
+        or device.type != "cuda"
+        or os.environ.get("STEPCOVNET_DISABLE_FLA_DELTANET", "").strip() == "1"
+    ):
+        return False
+    dh = int(head_dim)
+    if dh < 16 or (dh % 2) != 0:
+        return False
+    eff_dtype = (
+        runtime.resolve_amp_dtype("auto", device)
+        if amp_dtype is None and auto_resolve_amp
+        else amp_dtype
+    )
+    if eff_dtype not in (torch.float16, torch.bfloat16):
+        return False
+    if _cuda_shared_memory_per_block(device) < _min_fla_shared_mem_bytes(
+        dh, tc_dtype=eff_dtype
+    ):
+        return False
+    if _get_fla_gated_delta_rule() is None:
+        return False
+    custom_op = _get_fla_custom_op()
+    if custom_op is None:
+        return False
+    return _probe_fla_custom_op_once(device, dh, eff_dtype, custom_op)
+
+
 def _as_fla_tensor(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
     """Cast and make contiguous only when needed for ``fla-core`` kernels."""
     out = tensor if tensor.dtype == dtype else tensor.to(dtype)
@@ -200,14 +499,22 @@ def _run_fla_deltanet_scan(
         v_t = v.to(tc_dtype).transpose(1, 2).contiguous()
         g_t = log_a.float().transpose(1, 2).contiguous()
         b_t = beta.float().transpose(1, 2).contiguous()
-    o_t, _ = fla_mod.chunk_gated_delta_rule(
-        q_t,
-        k_t,
-        v_t,
-        g=g_t,
-        beta=b_t,
-        scale=1.0,
+    custom_op = (
+        _get_fla_custom_op()
+        if getattr(fla_mod, "__name__", "") == "fla.ops.gated_delta_rule"
+        else None
     )
+    if custom_op is not None:
+        o_t, _, _ = custom_op(q_t, k_t, v_t, g_t, b_t)
+    else:
+        o_t, _ = fla_mod.chunk_gated_delta_rule(
+            q_t,
+            k_t,
+            v_t,
+            g=g_t,
+            beta=b_t,
+            scale=1.0,
+        )
     o_out = cast(torch.Tensor, o_t)
     return o_out if blhd else o_out.transpose(1, 2).contiguous().float()
 
@@ -500,6 +807,35 @@ def _chunked_wy_deltanet_scan(
         return o_chunk.reshape(b, h, total_len, d_h)[:, :, :seq_len, :]
 
 
+@torch.compiler.disable
+def _run_eager_wy_deltanet_scan(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_a: torch.Tensor,
+    beta: torch.Tensor,
+    *,
+    chunk_size: int,
+    strict_tril_mask: torch.Tensor,
+    causal_tril_mask: torch.Tensor,
+    eye_c: torch.Tensor,
+    eye_dh: torch.Tensor,
+) -> torch.Tensor:
+    """Run ``_chunked_wy_deltanet_scan`` eagerly outside Dynamo when opted in."""
+    return _chunked_wy_deltanet_scan(
+        q,
+        k,
+        v,
+        log_a,
+        beta,
+        chunk_size=chunk_size,
+        strict_tril_mask=strict_tril_mask,
+        causal_tril_mask=causal_tril_mask,
+        eye_c=eye_c,
+        eye_dh=eye_dh,
+    )
+
+
 class ChunkedGatedDeltaNet(nn.Module):
     """Chunked parallel WY Gated DeltaNet with zero-grounding invariants.
 
@@ -574,6 +910,7 @@ class ChunkedGatedDeltaNet(nn.Module):
         self._compiled_prep: Any = None
         self._compiled_finish_output: Any = None
         self._compiled_scan: Any = None
+        self._disable_compiled_wy_fallback: bool = False
 
     @staticmethod
     def _l2_norm(x: torch.Tensor) -> torch.Tensor:
@@ -748,14 +1085,18 @@ class ChunkedGatedDeltaNet(nn.Module):
             v = v.transpose(1, 2)
             log_a = log_a.transpose(1, 2)
             beta = beta.transpose(1, 2)
-        scan_fn = (
-            self._compiled_scan
-            if (
-                self._compiled_scan is not None
-                and not torch.compiler.is_compiling()
-                and int(q.shape[2]) > 1
+        scan_fn: Any = (
+            _run_eager_wy_deltanet_scan
+            if (self._disable_compiled_wy_fallback and torch.compiler.is_compiling())
+            else (
+                self._compiled_scan
+                if (
+                    self._compiled_scan is not None
+                    and not torch.compiler.is_compiling()
+                    and int(q.shape[2]) > 1
+                )
+                else _chunked_wy_deltanet_scan
             )
-            else _chunked_wy_deltanet_scan
         )
         if scan_fn is self._compiled_scan:
             for tensor in (q, k, v, log_a, beta):

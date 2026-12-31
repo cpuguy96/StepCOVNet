@@ -152,6 +152,8 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                         str(cfg_path),
                         "--device",
                         "cpu",
+                        "--batch_size",
+                        "6",
                         "--split",
                         "val",
                         "--beat_hmm_alpha",
@@ -268,6 +270,8 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                         str(cfg_path),
                         "--device",
                         "cpu",
+                        "--batch_size",
+                        "6",
                         "--split",
                         "val",
                         "--beat_hmm_alpha",
@@ -316,6 +320,8 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             self.assertAlmostEqual(
                 spy_grounding.call_args.kwargs["self_cond_blend"], 0.75
             )
+            self.assertEqual(spy_pred.call_args.kwargs["batch_size"], 6)
+            self.assertEqual(spy_grounding.call_args.kwargs["batch_size"], 6)
             with np.load(npz_path, allow_pickle=False) as loaded:
                 self.assertIn("beat_transition_probs", loaded)
                 self.assertEqual(loaded["beat_transition_probs"].dtype, np.float16)

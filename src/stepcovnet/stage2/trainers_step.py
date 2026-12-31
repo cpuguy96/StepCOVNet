@@ -270,23 +270,27 @@ def resolve_train_valid_mask(
     need_valid: bool,
     is_tpu: bool,
     target_device: torch.device,
+    keep_mask_for_compile: bool = False,
 ) -> torch.Tensor | None:
-    """Transfer ``valid_mask`` only when needed, skipping unpadded CUDA batches.
+    """Transfer ``valid_mask`` only when needed, keeping compiled shapes uniform.
 
     Args:
         batch: Collated CPU batch dictionary containing ``"valid_mask"``.
         need_valid: Whether the active model uses ``valid_mask``.
         is_tpu: True when executing on TPU/XLA (keeps mask to avoid recompiles).
         target_device: Target accelerator device.
+        keep_mask_for_compile: True when ``train_model`` is ``torch.compile``d so
+            unpadded batches keep a tensor mask instead of toggling ``None`` vs
+            ``Tensor`` (which otherwise doubles cold Inductor graph compiles).
 
     Returns:
         Mask tensor moved to ``target_device``, or ``None`` when unneeded or
-        all tokens are valid on a non-TPU device.
+        all tokens are valid on an uncompiled non-TPU device.
     """
     if not need_valid:
         return None
     vm = batch["valid_mask"]
-    if not is_tpu and bool(vm.all()):
+    if not is_tpu and not keep_mask_for_compile and bool(vm.all()):
         return None
     return vm.to(target_device, non_blocking=True)
 

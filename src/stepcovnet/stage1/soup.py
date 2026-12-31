@@ -358,6 +358,7 @@ def soup_itgpt_checkpoints(
                 threshold=threshold,
                 max_beats=experiment.dataset.max_beats,
                 seed=experiment.run.seed,
+                batch_size=eval_batch_size,
                 none_predictions=none_preds,
                 self_cond_passes=int(self_cond_passes),
                 self_cond_mask_ratio=float(self_cond_mask_ratio),

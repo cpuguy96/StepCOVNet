@@ -11,6 +11,7 @@ import typing
 from collections.abc import Sequence
 
 import numpy as np
+import numpy.typing as npt
 
 from stepcovnet.core import peak_pick
 from stepcovnet.slot48 import constants as ddcl_constants
@@ -353,11 +354,25 @@ def report_as_dict(
     return payload
 
 
+def _is_lazy_empty_chart(chart: ddcl_datasets.DdclChart) -> bool:
+    """Return True when ``chart`` defers ``beat_audio`` loading via a lazy loader."""
+    try:
+        loader = object.__getattribute__(chart, "_beat_audio_loader")
+        raw_audio = object.__getattribute__(chart, "beat_audio")
+    except AttributeError:
+        return False
+    return (
+        loader is not None and isinstance(raw_audio, np.ndarray) and raw_audio.size == 0
+    )
+
+
 def corrupt_chart_audio(
     chart: ddcl_datasets.DdclChart,
     corruption: str,
     *,
     seed: int = DEFAULT_GROUNDING_SEED,
+    zero_audio_shape_tail: tuple[int, ...] | None = None,
+    zero_audio_dtype: npt.DTypeLike | None = None,
 ) -> ddcl_datasets.DdclChart:
     """Return a chart copy with ``beat_audio`` corrupted and metadata intact.
 
@@ -368,6 +383,11 @@ def corrupt_chart_audio(
         chart: Source beat-grid chart.
         corruption: One of :data:`CORRUPTION_KINDS` (``none``, ``shuffle``, ``zeros``).
         seed: RNG seed used when ``corruption == "shuffle"``.
+        zero_audio_shape_tail: Optional non-empty trailing ``beat_audio`` shape
+            (all dims after ``n_beats``) used with ``zero_audio_dtype`` to
+            allocate ``zeros`` for lazy charts without loading ``beat_audio``
+            from disk.
+        zero_audio_dtype: Optional dtype paired with ``zero_audio_shape_tail``.
 
     Returns:
         Chart with modified ``beat_audio`` (and ``beat_activations`` if
@@ -389,15 +409,29 @@ def corrupt_chart_audio(
             if chart.transient_features is not None
             else None
         )
+        if (
+            _is_lazy_empty_chart(chart)
+            and zero_audio_shape_tail is not None
+            and len(zero_audio_shape_tail) >= 1
+            and zero_audio_dtype is not None
+        ):
+            zeroed_audio = np.zeros(
+                (chart.n_beats, *zero_audio_shape_tail), dtype=zero_audio_dtype
+            )
+        else:
+            zeroed_audio = np.zeros_like(chart.beat_audio)
         return dataclasses.replace(
             chart,
-            beat_audio=np.zeros_like(chart.beat_audio),
+            beat_audio=zeroed_audio,
             beat_activations=zeroed_act,
             transient_features=zeroed_transient,
+            _beat_audio_loader=None,
+            _transient_loader=None,
         )
     if corruption == "shuffle":
         rng = np.random.default_rng(seed)
-        order = rng.permutation(chart.beat_audio.shape[0])
+        audio = chart.beat_audio
+        order = rng.permutation(audio.shape[0])
         shuffled_act = (
             chart.beat_activations[order].copy()
             if chart.beat_activations is not None
@@ -410,9 +444,11 @@ def corrupt_chart_audio(
         )
         return dataclasses.replace(
             chart,
-            beat_audio=chart.beat_audio[order].copy(),
+            beat_audio=audio[order].copy(),
             beat_activations=shuffled_act,
             transient_features=shuffled_transient,
+            _beat_audio_loader=None,
+            _transient_loader=None,
         )
     raise ValueError(f"unsupported corruption kind: {corruption!r}")
 

@@ -48,6 +48,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="Slot occupancy cutoff for diagnostic mode (default: 0.5).",
     )
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=4,
+        help="Length-bucketed evaluation batch size for nn.Module (default: 4).",
+    )
     return parser
 
 
@@ -90,16 +96,15 @@ def main(argv: list[str] | None = None) -> int:
     model_path = _resolve_model_path(experiment, args.model_path)
     model = trainers.load_placement_model(model_path, device=target_device)
     charts = datasets.load_split_charts(experiment.dataset, args.split)
+    eval_batch_size = max(1, int(args.batch_size))
     if args.diagnose_grounding or args.error_breakdown:
-        none_preds = [
-            evaluation.predict_chart_slots(
-                model,
-                chart,
-                max_beats=experiment.dataset.max_beats,
-                device=target_device,
-            )
-            for chart in charts
-        ]
+        none_preds, _, _ = evaluation.predict_charts_slots_and_holds(
+            model,
+            charts,
+            max_beats=experiment.dataset.max_beats,
+            device=target_device,
+            batch_size=eval_batch_size,
+        )
     else:
         none_preds = None
 
@@ -111,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             max_beats=experiment.dataset.max_beats,
             seed=experiment.run.seed,
             device=target_device,
+            batch_size=eval_batch_size,
             none_predictions=none_preds,
         )
         payload = grounding_report.as_dict()
@@ -129,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=experiment.run.seed,
             max_beats=experiment.dataset.max_beats,
             device=target_device,
+            batch_size=eval_batch_size,
         )
         payload = evaluation.report_as_dict(report, weights="eval")
         default_filename = "eval_val_slot48.json"

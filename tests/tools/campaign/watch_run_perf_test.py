@@ -493,3 +493,64 @@ def test_watch_run_perf_chunk_boundaries_and_partial_lines(
             )
             == 0
         )
+
+
+def test_watch_run_perf_exits_one_immediately_on_nan_or_inf_loss(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_file = tmp_path / "nan_run.log"
+    log_file.write_text(
+        "[ep 001/030] tr_ce=nan val_loss=nan ppl=nan acc=0.0000 "
+        "(1071.0s data=0.5s gpu=1032.6s val=37.8s)\n",
+        encoding="utf-8",
+    )
+    rc = watch_run_perf.watch_log(
+        log_file, interval_s=0.05, max_seconds=1.0, from_start=True
+    )
+    assert rc == 1
+    assert "NAN_OR_INF_LOSS" in capsys.readouterr().out
+
+    # Split-chunk live append across a token boundary ("val_nll=-i" + "nf\n").
+    split_log = tmp_path / "split_nan.log"
+    split_log.write_text("[ep 001/010] val_nll=0.4500\n", encoding="utf-8")
+
+    def _append_split_inf() -> None:
+        time.sleep(0.05)
+        with split_log.open("a", encoding="utf-8") as fh:
+            fh.write("[ep 002/010] val_nll=-i")
+        time.sleep(0.06)
+        with split_log.open("a", encoding="utf-8") as fh:
+            fh.write("nf kind=0.0000\n")
+
+    t = threading.Thread(target=_append_split_inf, daemon=True)
+    t.start()
+    rc_split = watch_run_perf.watch_log(
+        split_log, interval_s=0.04, max_seconds=2.0, stall_seconds=0.0
+    )
+    t.join(timeout=2.0)
+    assert rc_split == 1
+    assert "NAN_OR_INF_LOSS" in capsys.readouterr().out
+
+    # Negative split-chunk test: partial reads ending at "loss=inf" / "val_loss=nan"
+    # before "o\n" / "-safe\n" must NOT false-positive on EOF.
+    benign_split = tmp_path / "benign_split.log"
+    benign_split.write_text("[ep 001/010] val_loss=0.5000\n", encoding="utf-8")
+
+    def _append_benign_split() -> None:
+        time.sleep(0.05)
+        with benign_split.open("a", encoding="utf-8") as fh:
+            fh.write("status loss=inf")
+        time.sleep(0.06)
+        with benign_split.open("a", encoding="utf-8") as fh:
+            fh.write("o val_loss=nan")
+        time.sleep(0.06)
+        with benign_split.open("a", encoding="utf-8") as fh:
+            fh.write("-safe\nRemote training completed with exit code 0.\n")
+
+    t_ok = threading.Thread(target=_append_benign_split, daemon=True)
+    t_ok.start()
+    rc_ok = watch_run_perf.watch_log(
+        benign_split, interval_s=0.04, max_seconds=2.0, stall_seconds=0.0
+    )
+    t_ok.join(timeout=2.0)
+    assert rc_ok == 0

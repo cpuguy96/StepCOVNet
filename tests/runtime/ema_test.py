@@ -283,3 +283,104 @@ def test_model_ema_cross_device_and_tpu_compiled_paths() -> None:
     finally:
         torch._foreach_lerp_ = prev_foreach_lerp
         torch._foreach_mul_ = prev_foreach_mul
+
+
+def test_model_ema_zero_sync_step_finite_lerp_and_fallbacks() -> None:
+    """``step_finite`` gates EMA updates via list-scalar ``_foreach_lerp_`` and fallbacks."""
+    net = nn.Sequential(nn.Linear(3, 2, bias=True), nn.Linear(2, 2, bias=False))
+    with torch.no_grad():
+        for p in net.parameters():
+            p.fill_(1.0)
+    tracker = ema.ModelEMA(net, momentum=0.5)
+    with torch.no_grad():
+        for p in net.parameters():
+            p.fill_(5.0)
+
+    # step_finite=False must leave shadows bit-for-bit unchanged.
+    lerp_calls: list[object] = []
+    real_foreach_lerp = torch._foreach_lerp_
+
+    def _spy_foreach_lerp(
+        self_list: list[torch.Tensor],
+        other_list: list[torch.Tensor],
+        weight: object,
+    ) -> None:
+        lerp_calls.append(weight)
+        real_foreach_lerp(self_list, other_list, weight)  # type: ignore[arg-type]
+
+    try:
+        torch._foreach_lerp_ = _spy_foreach_lerp  # type: ignore[assignment]
+        tracker.update(net, step_finite=torch.tensor(False))
+        for sh in tracker.shadow.values():
+            torch.testing.assert_close(sh, torch.ones_like(sh))
+        # Must pass a list of 0-d tensors (not a bare tensor, which syncs CUDA).
+        assert isinstance(lerp_calls[-1], list)
+        assert len(lerp_calls[-1]) == 3
+
+        tracker.update(net, step_finite=torch.tensor(True))
+        for sh in tracker.shadow.values():
+            torch.testing.assert_close(sh, torch.full_like(sh, 3.0))
+
+        # _foreach_lerp_ RuntimeError warns once, latches disabled, and falls back to lerp_.
+        err_calls = 0
+
+        def _boom_foreach_lerp(*_a: object, **_kw: object) -> None:
+            nonlocal err_calls
+            err_calls += 1
+            raise RuntimeError("no lerp")
+
+        torch._foreach_lerp_ = _boom_foreach_lerp  # type: ignore[assignment]
+        tracker.update(net, step_finite=torch.tensor(True))
+        assert tracker._foreach_lerp_disabled is True
+        tracker.update(net, step_finite=torch.tensor(True))
+        assert err_calls == 1
+        # Latched _foreach_lerp_disabled also skips _foreach_lerp_ on step_finite=None.
+        tracker.update(net)
+        assert err_calls == 1
+    finally:
+        torch._foreach_lerp_ = real_foreach_lerp
+    for sh in tracker.shadow.values():
+        torch.testing.assert_close(sh, torch.full_like(sh, 4.75))
+
+    # Single-parameter model uses per-tensor lerp_ directly.
+    single = nn.Linear(2, 2, bias=False)
+    with torch.no_grad():
+        single.weight.fill_(2.0)
+    t_single = ema.ModelEMA(single, momentum=0.5)
+    with torch.no_grad():
+        single.weight.fill_(6.0)
+    t_single.update(single, step_finite=torch.tensor(False))
+    torch.testing.assert_close(t_single.shadow["weight"], torch.full((2, 2), 2.0))
+    t_single.update(single, step_finite=torch.tensor(True))
+    torch.testing.assert_close(t_single.shadow["weight"], torch.full((2, 2), 4.0))
+
+    # Cross-device scalar_pairs path honors step_finite too.
+    fake_dev = mock.create_autospec(torch.device, instance=True)
+    fake_dev.type = "tpu"
+
+    class _CrossParam:
+        requires_grad = True
+        dtype = torch.float32
+        device = fake_dev
+
+        def __init__(self, data: torch.Tensor) -> None:
+            self._data = data
+
+        def detach(self) -> _CrossParam:
+            return self
+
+        def to(self, *, device: object = None, dtype: object = None) -> torch.Tensor:
+            del device
+            return self._data if dtype is None else self._data.to(dtype=dtype)
+
+    cross_net = nn.Linear(2, 2, bias=False)
+    with torch.no_grad():
+        cross_net.weight.fill_(2.0)
+    t_cross = ema.ModelEMA(cross_net, momentum=0.5)
+    fake_mod = types.SimpleNamespace(
+        named_parameters=lambda: [("weight", _CrossParam(torch.full((2, 2), 6.0)))]
+    )
+    t_cross.update(fake_mod, step_finite=torch.tensor(False))  # type: ignore[arg-type]
+    torch.testing.assert_close(t_cross.shadow["weight"], torch.full((2, 2), 2.0))
+    t_cross.update(fake_mod, step_finite=torch.tensor(True))  # type: ignore[arg-type]
+    torch.testing.assert_close(t_cross.shadow["weight"], torch.full((2, 2), 4.0))

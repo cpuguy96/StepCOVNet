@@ -32,12 +32,15 @@ from stepcovnet.stage2.trainers_eval import (
 from stepcovnet.stage2.trainers_setup import (
     build_adamw_optimizer,
     build_aleatoric_kd_config,
+    configure_cuda_cpp_wrapper_for_compile,
     cosine_lr,
     iter_prefetched_batches,
     load_init_weights,
     load_validated_phase3_bundle,
     load_validated_teacher_bundle,
+    prewarm_deltanet_fla_for_compile,
     resolve_steps_per_epoch,
+    restore_inductor_cpp_wrapper,
     save_final_checkpoints_and_summary,
     save_resume_checkpoint,
     should_tpu_sync_step,
@@ -230,179 +233,230 @@ def train_selection(
     model.to(target_device)
 
     eff_compile = bool(compile_model or run_cfg.compile_model)
-    try:
-        train_model = runtime.compile_for_device(
-            model, target_device, enable=eff_compile, mode=run_cfg.compile_mode
+    eff_compile_mode = run_cfg.compile_mode
+    prev_cpp_wrapper: bool | None = None
+    if eff_compile:
+        n_fla_warmed = prewarm_deltanet_fla_for_compile(
+            model, target_device, amp_dtype=amp_dtype
         )
-    except (RuntimeError, TypeError) as exc:
+        if n_fla_warmed > 0:
+            print(
+                f"[selection] pre-warmed DeltaNet FLA custom op "
+                f"({n_fla_warmed} head_dim group(s), amp={amp_dtype})",
+                flush=True,
+            )
+            norm_mode = (
+                eff_compile_mode.strip().lower()
+                if isinstance(eff_compile_mode, str)
+                else None
+            )
+            downgraded_mode = {
+                "reduce-overhead": "default",
+                "max-autotune": "max-autotune-no-cudagraphs",
+            }.get(norm_mode or "")
+            if downgraded_mode is not None:
+                print(
+                    f"[selection] downgrading compile_mode '{norm_mode}' -> "
+                    f"'{downgraded_mode}' (DeltaNet FLA custom op is "
+                    "incompatible with CUDAGraphTrees capture)",
+                    flush=True,
+                )
+                eff_compile_mode = downgraded_mode
+        cppw_enabled, prev_cpp_wrapper = configure_cuda_cpp_wrapper_for_compile(
+            target_device, compile_mode=eff_compile_mode
+        )
+        if cppw_enabled:
+            print(
+                "[selection] enabled TorchInductor cpp_wrapper for "
+                f"non-CUDAGraph CUDA compile (mode={eff_compile_mode})",
+                flush=True,
+            )
+    writer: Any | None = None
+    try:
+        try:
+            train_model = runtime.compile_for_device(
+                model, target_device, enable=eff_compile, mode=eff_compile_mode
+            )
+        except (RuntimeError, TypeError) as exc:
+            print(
+                f"[WARN] torch.compile failed on {target_device} "
+                f"(mode={eff_compile_mode}); falling back to eager ({exc})",
+                flush=True,
+            )
+            train_model = model
+            restore_inductor_cpp_wrapper(prev_cpp_wrapper)
+            prev_cpp_wrapper = None
+        if is_tpu and mc_cfg.model_type in (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+            constants.MODEL_TYPE_K4_GLA,
+            constants.MODEL_TYPE_K4_DELTANET,
+            constants.MODEL_TYPE_K4_ITGPT,
+            *constants.DDCL_MODEL_TYPES,
+        ):
+            eval_model = runtime.compile_for_device(model, target_device)
+        else:
+            eval_model = model
+
+        use_dual_ema = float(run_cfg.ema_decay) > 0.0
+        ema = (
+            runtime.ModelEMA(model, momentum=float(run_cfg.ema_decay))
+            if use_dual_ema
+            else (
+                runtime.ModelEMA(model, momentum=float(run_cfg.ema_momentum))
+                if run_cfg.use_ema
+                else None
+            )
+        )
+        optimizer = build_adamw_optimizer(model, run_cfg, target_device)
+
+        log_dir = pathlib.Path(run_cfg.log_dir) if run_cfg.log_dir else out_dir / "tb"
+        writer = runtime.create_summary_writer(log_dir)
+
+        steps_per_epoch = resolve_steps_per_epoch(train_charts, experiment)
+        total_opt_steps = int(run_cfg.epoch) * steps_per_epoch
+
+        start_epoch = 0
+        global_step = 0
+        eval_state = EpochEvalState()
+
+        if will_resume:
+            state = torch.load(
+                resume_path,
+                map_location="cpu" if is_tpu else target_device,
+                weights_only=False,
+            )
+            model.load_state_dict(state["model"])
+            optimizer.load_state_dict(state["optimizer"])
+            if ema is not None and "ema" in state:
+                ema.load_state_dict(state["ema"], device=target_device)
+            start_epoch = int(state.get("epoch", 0))
+            global_step = int(state.get("global_step", 0))
+            eval_state.best_val_loss = float(state.get("best_val_loss", float("inf")))
+            eval_state.best_val_acc = float(state.get("best_val_acc", -1.0))
+            eval_state.best_ema_val_loss = float(
+                state.get("best_ema_val_loss", float("inf"))
+            )
+            eval_state.best_ema_val_acc = float(state.get("best_ema_val_acc", -1.0))
+            eval_state.plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
+            eval_state.es_bad_evals = int(state.get("es_bad_evals", 0))
+            del state
+            gc.collect()
+
+        n_params = sum(p.numel() for p in model.parameters())
         print(
-            f"[WARN] torch.compile failed on {target_device}; "
-            f"falling back to eager ({exc})",
+            f"[selection] model={mc_cfg.model_type} audio={ds_cfg.audio_feature_type} "
+            f"params={n_params:,} train_charts={len(train_charts)} "
+            f"val_charts={len(val_charts)} steps/ep={steps_per_epoch} "
+            f"device={target_device} amp={amp_dtype} compile={train_model is not model}",
             flush=True,
         )
-        train_model = model
-    if is_tpu and mc_cfg.model_type in (
-        constants.MODEL_TYPE_ITGPT,
-        constants.MODEL_TYPE_GLA,
-        constants.MODEL_TYPE_K4_GLA,
-        constants.MODEL_TYPE_K4_DELTANET,
-        constants.MODEL_TYPE_K4_ITGPT,
-        *constants.DDCL_MODEL_TYPES,
-    ):
-        eval_model = runtime.compile_for_device(model, target_device)
-    else:
-        eval_model = model
-
-    use_dual_ema = float(run_cfg.ema_decay) > 0.0
-    ema = (
-        runtime.ModelEMA(model, momentum=float(run_cfg.ema_decay))
-        if use_dual_ema
-        else (
-            runtime.ModelEMA(model, momentum=float(run_cfg.ema_momentum))
-            if run_cfg.use_ema
-            else None
+        print(
+            runtime.format_perf_meta_line(
+                stage="selection",
+                device=target_device,
+                amp_dtype=amp_dtype,
+                compiled=(train_model is not model),
+                batch_size=int(ds_cfg.batch_size),
+                steps_per_epoch=steps_per_epoch,
+                n_params=n_params,
+            ),
+            flush=True,
         )
-    )
-    optimizer = build_adamw_optimizer(model, run_cfg, target_device)
 
-    log_dir = pathlib.Path(run_cfg.log_dir) if run_cfg.log_dir else out_dir / "tb"
-    writer = runtime.create_summary_writer(log_dir)
-
-    steps_per_epoch = resolve_steps_per_epoch(train_charts, experiment)
-    total_opt_steps = int(run_cfg.epoch) * steps_per_epoch
-
-    start_epoch = 0
-    global_step = 0
-    eval_state = EpochEvalState()
-
-    if will_resume:
-        state = torch.load(
-            resume_path,
-            map_location="cpu" if is_tpu else target_device,
-            weights_only=False,
+        rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
+        rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
+        pin_mem = target_device.type == "cuda" and not chart_mod.is_low_ram_host()
+        tpu_sync_every = max(1, int(run_cfg.tpu_sync_every_steps))
+        compile_tail = bool(is_tpu and run_cfg.tpu_compile_step_tail)
+        compile_loss_tail = bool(
+            compile_tail and not (is_itgpt and int(mc_cfg.prophetnet_horizons) > 1)
         )
-        model.load_state_dict(state["model"])
-        optimizer.load_state_dict(state["optimizer"])
-        if ema is not None and "ema" in state:
-            ema.load_state_dict(state["ema"], device=target_device)
-        start_epoch = int(state.get("epoch", 0))
-        global_step = int(state.get("global_step", 0))
-        eval_state.best_val_loss = float(state.get("best_val_loss", float("inf")))
-        eval_state.best_val_acc = float(state.get("best_val_acc", -1.0))
-        eval_state.best_ema_val_loss = float(
-            state.get("best_ema_val_loss", float("inf"))
-        )
-        eval_state.best_ema_val_acc = float(state.get("best_ema_val_acc", -1.0))
-        eval_state.plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
-        eval_state.es_bad_evals = int(state.get("es_bad_evals", 0))
-        del state
-        gc.collect()
-
-    n_params = sum(p.numel() for p in model.parameters())
-    print(
-        f"[selection] model={mc_cfg.model_type} audio={ds_cfg.audio_feature_type} "
-        f"params={n_params:,} train_charts={len(train_charts)} "
-        f"val_charts={len(val_charts)} steps/ep={steps_per_epoch} "
-        f"device={target_device} amp={amp_dtype} compile={train_model is not model}",
-        flush=True,
-    )
-    print(
-        runtime.format_perf_meta_line(
-            stage="selection",
-            device=target_device,
-            amp_dtype=amp_dtype,
-            compiled=(train_model is not model),
-            batch_size=int(ds_cfg.batch_size),
-            steps_per_epoch=steps_per_epoch,
-            n_params=n_params,
-        ),
-        flush=True,
-    )
-
-    rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
-    rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
-    pin_mem = target_device.type == "cuda" and not chart_mod.is_low_ram_host()
-    tpu_sync_every = max(1, int(run_cfg.tpu_sync_every_steps))
-    compile_tail = bool(is_tpu and run_cfg.tpu_compile_step_tail)
-    compile_loss_tail = bool(
-        compile_tail and not (is_itgpt and int(mc_cfg.prophetnet_horizons) > 1)
-    )
-    if (
-        float(run_cfg.note_kind_aux_loss_weight) > 0.0
-        or float(run_cfg.train_ss_prob) > 0.0
-        or float(run_cfg.jump_phrase_ss_boost) > 0.0
-        or float(mc_cfg.jump_history_dropout_prob) > 0.0
-        or float(mc_cfg.hold_history_dropout_prob) > 0.0
-        or float(run_cfg.hold_legal_loss_weight) > 0.0
-        or float(run_cfg.hold_end_active_loss_weight) > 0.0
-        or float(run_cfg.stream_entry_jump_weight) > 0.0
-        or float(run_cfg.downbeat_jump_weight) > 0.0
-    ):
-        first_param = next(model.parameters(), None)
-        cache_dev = first_param.device if first_param is not None else target_device
-        if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
-            losses._get_note_kind_tables(cache_dev)
         if (
-            float(run_cfg.stream_entry_jump_weight) > 0.0
-            or float(run_cfg.downbeat_jump_weight) > 0.0
-        ):
-            losses_jump_ctx._get_is_jump_lut(cache_dev)
-        if (
-            float(run_cfg.train_ss_prob) > 0.0
+            float(run_cfg.note_kind_aux_loss_weight) > 0.0
+            or float(run_cfg.train_ss_prob) > 0.0
             or float(run_cfg.jump_phrase_ss_boost) > 0.0
             or float(mc_cfg.jump_history_dropout_prob) > 0.0
             or float(mc_cfg.hold_history_dropout_prob) > 0.0
             or float(run_cfg.hold_legal_loss_weight) > 0.0
             or float(run_cfg.hold_end_active_loss_weight) > 0.0
+            or float(run_cfg.stream_entry_jump_weight) > 0.0
+            or float(run_cfg.downbeat_jump_weight) > 0.0
         ):
-            scheduled_sampling.get_arrow_digits_table(cache_dev)
-        if (
-            float(run_cfg.jump_phrase_ss_boost) > 0.0
-            or float(mc_cfg.jump_history_dropout_prob) > 0.0
-        ):
-            scheduled_sampling.get_jump_tables(cache_dev)
-        if float(mc_cfg.hold_history_dropout_prob) > 0.0:
-            scheduled_sampling.get_hold_tables(cache_dev)
-    rdrop_w = float(run_cfg.rdrop_kl_weight)
-    loss_tail_fn = _compile_step_tail_fn(
-        _compute_loss_tail_impl, target_device, enable=compile_loss_tail
-    )
-    rdrop_tail_fn = _compile_step_tail_fn(
-        _compute_rdrop_tail_impl, target_device, enable=compile_tail
-    )
-    fused_rdrop_tail_fn = (
-        _compile_step_tail_fn(
-            compute_fused_rdrop_loss_tail, target_device, enable=compile_loss_tail
+            first_param = next(model.parameters(), None)
+            cache_dev = first_param.device if first_param is not None else target_device
+            if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
+                losses._get_note_kind_tables(cache_dev)
+            if (
+                float(run_cfg.stream_entry_jump_weight) > 0.0
+                or float(run_cfg.downbeat_jump_weight) > 0.0
+            ):
+                losses_jump_ctx._get_is_jump_lut(cache_dev)
+            if (
+                float(run_cfg.train_ss_prob) > 0.0
+                or float(run_cfg.jump_phrase_ss_boost) > 0.0
+                or float(mc_cfg.jump_history_dropout_prob) > 0.0
+                or float(mc_cfg.hold_history_dropout_prob) > 0.0
+                or float(run_cfg.hold_legal_loss_weight) > 0.0
+                or float(run_cfg.hold_end_active_loss_weight) > 0.0
+            ):
+                scheduled_sampling.get_arrow_digits_table(cache_dev)
+            if (
+                float(run_cfg.jump_phrase_ss_boost) > 0.0
+                or float(mc_cfg.jump_history_dropout_prob) > 0.0
+            ):
+                scheduled_sampling.get_jump_tables(cache_dev)
+            if float(mc_cfg.hold_history_dropout_prob) > 0.0:
+                scheduled_sampling.get_hold_tables(cache_dev)
+        rdrop_w = float(run_cfg.rdrop_kl_weight)
+        loss_tail_fn = _compile_step_tail_fn(
+            _compute_loss_tail_impl, target_device, enable=compile_loss_tail
         )
-        if (rdrop_w > 0.0 and run_cfg.fuse_rdrop_batch)
-        else compute_fused_rdrop_loss_tail
-    )
-    if rdrop_w > 0.0 and not run_cfg.fuse_rdrop_batch:
-        print(
-            "[PERF WARNING] rdrop_kl_weight > 0 with fuse_rdrop_batch=False "
-            "(running 2 separate forward/backward passes per step; set "
-            "run.fuse_rdrop_batch=true for faster training).",
-            flush=True,
+        rdrop_tail_fn = _compile_step_tail_fn(
+            _compute_rdrop_tail_impl, target_device, enable=compile_tail
         )
-    k4_mirror = (
-        K4BatchMirror(ds_cfg, target_device)
-        if (rdrop_w > 0.0 and run_cfg.k4_rdrop)
-        else None
-    )
-    eff_mtp_horizons = int(mc_cfg.mtp_horizons) if not is_itgpt else 0
-    logit_adjust_tau = float(run_cfg.logit_adjust_tau)
-    logit_bias_t: torch.Tensor | None = None
-    if logit_adjust_tau > 0.0:
-        prior_modes = ds_cfg.mirror_modes if ds_cfg.mirror_augment else (0,)
-        log_prior = losses.compute_selection_class_log_prior(
-            train_charts, mirror_modes=prior_modes
+        fused_rdrop_tail_fn = (
+            _compile_step_tail_fn(
+                compute_fused_rdrop_loss_tail, target_device, enable=compile_loss_tail
+            )
+            if (rdrop_w > 0.0 and run_cfg.fuse_rdrop_batch)
+            else compute_fused_rdrop_loss_tail
         )
-        logit_bias_t = (log_prior * logit_adjust_tau).to(target_device)
+        if rdrop_w > 0.0 and not run_cfg.fuse_rdrop_batch:
+            print(
+                "[PERF WARNING] rdrop_kl_weight > 0 with fuse_rdrop_batch=False "
+                "(running 2 separate forward/backward passes per step; set "
+                "run.fuse_rdrop_batch=true for faster training).",
+                flush=True,
+            )
+        k4_mirror = (
+            K4BatchMirror(ds_cfg, target_device)
+            if (rdrop_w > 0.0 and run_cfg.k4_rdrop)
+            else None
+        )
+        eff_mtp_horizons = int(mc_cfg.mtp_horizons) if not is_itgpt else 0
+        logit_adjust_tau = float(run_cfg.logit_adjust_tau)
+        logit_bias_t: torch.Tensor | None = None
+        if logit_adjust_tau > 0.0:
+            prior_modes = ds_cfg.mirror_modes if ds_cfg.mirror_augment else (0,)
+            log_prior = losses.compute_selection_class_log_prior(
+                train_charts, mirror_modes=prior_modes
+            )
+            logit_bias_t = (log_prior * logit_adjust_tau).to(target_device)
 
-    last_completed_epoch = start_epoch
-    steady_ep = start_epoch + 2
-    perf_warned: set[str] = set()
-    try:
+        keep_mask_for_compile = bool(
+            (train_model is not model)
+            and (not mc_cfg.use_abs_pos)
+            and mc_cfg.model_type
+            in (
+                constants.MODEL_TYPE_K4_DELTANET,
+                constants.MODEL_TYPE_K4_GLA,
+                constants.MODEL_TYPE_GLA,
+            )
+        )
+        last_completed_epoch = start_epoch
+        steady_ep = start_epoch + 2
+        perf_warned: set[str] = set()
         for epoch in range(start_epoch, int(run_cfg.epoch)):
             last_completed_epoch = epoch + 1
             t0 = time.perf_counter()
@@ -430,6 +484,7 @@ def train_selection(
             )
             tr_total_acc = torch.zeros((), dtype=torch.float32, device=target_device)
             tr_ce_acc = torch.zeros((), dtype=torch.float32, device=target_device)
+            finite_steps_acc = torch.zeros((), dtype=torch.int64, device=target_device)
 
             batch_iter = _iter_prefetched_batches(
                 train_charts,
@@ -548,6 +603,7 @@ def train_selection(
                         need_valid=need_valid,
                         is_tpu=is_tpu,
                         target_device=target_device,
+                        keep_mask_for_compile=keep_mask_for_compile,
                     )
                     aud_t: torch.Tensor | None = None
                     if include_seq_audio and "step_audio" in batch:
@@ -677,15 +733,26 @@ def train_selection(
                             compile_tpu=False,
                         )
 
+                    tot_det = total_loss.detach().float()
+                    ce_det = step0_loss.detach().float()
+                    step_finite = torch.isfinite(tot_det) & torch.isfinite(ce_det)
+
                     if ema is not None:
-                        ema.update(model)
+                        ema.update(
+                            model,
+                            step_finite=step_finite if use_scaler else None,
+                        )
                         if (not is_tpu) or should_tpu_sync_step(
                             step_idx, steps_per_epoch, tpu_sync_every
                         ):
                             runtime.mark_step(target_device)
 
-                    tr_total_acc = tr_total_acc + total_loss.detach().float()
-                    tr_ce_acc = tr_ce_acc + step0_loss.detach().float()
+                    zero_f = torch.zeros_like(tot_det)
+                    tr_total_acc = tr_total_acc + torch.where(
+                        step_finite, tot_det, zero_f
+                    )
+                    tr_ce_acc = tr_ce_acc + torch.where(step_finite, ce_det, zero_f)
+                    finite_steps_acc = finite_steps_acc + step_finite.to(torch.int64)
                     global_step += 1
                     if is_tpu:
                         del (
@@ -712,12 +779,31 @@ def train_selection(
             t_sync0 = time.perf_counter()
             if is_tpu:
                 runtime.synchronize(target_device)
-            tr_total = float(tr_total_acc.detach().cpu().item()) / float(
-                steps_per_epoch
-            )
-            tr_ce = float(tr_ce_acc.detach().cpu().item()) / float(steps_per_epoch)
+            finite_steps = int(finite_steps_acc.detach().cpu().item())
+            nonfinite_steps = int(steps_per_epoch) - finite_steps
             gpu_s += time.perf_counter() - t_sync0
             cur_lr = float(optimizer.param_groups[0]["lr"])
+            if nonfinite_steps > 0:
+                print(
+                    f"[PERF WARNING] epoch {epoch + 1}: "
+                    f"{nonfinite_steps}/{steps_per_epoch} non-finite training steps "
+                    "detected (possible fp16 overflow — prefer bf16/L4/TPU or fp32).",
+                    flush=True,
+                )
+            exceeds_budget = (
+                (nonfinite_steps > 0)
+                if not use_scaler
+                else (finite_steps <= 0 or nonfinite_steps * 10 > int(steps_per_epoch))
+            )
+            if exceeds_budget:
+                raise RuntimeError(
+                    f"Non-finite Stage-2 training loss at epoch {epoch + 1}/"
+                    f"{run_cfg.epoch}: {nonfinite_steps}/{steps_per_epoch} "
+                    f"non-finite steps (amp={amp_dtype}, model={mc_cfg.model_type}; "
+                    "aborting early — prefer bf16/L4/TPU or fp32)."
+                )
+            tr_total = float(tr_total_acc.detach().cpu().item()) / float(finite_steps)
+            tr_ce = float(tr_ce_acc.detach().cpu().item()) / float(finite_steps)
             writer.add_scalar("train/total_loss", tr_total, epoch + 1)
             writer.add_scalar("train/step0_ce", tr_ce, epoch + 1)
             writer.add_scalar("train/lr", cur_lr, epoch + 1)
@@ -830,7 +916,9 @@ def train_selection(
             best_ema_val_acc=eval_state.best_ema_val_acc,
         )
     finally:
-        writer.close()
+        if writer is not None:
+            writer.close()
+        restore_inductor_cpp_wrapper(prev_cpp_wrapper)
 
 
 __all__ = [
@@ -842,14 +930,17 @@ __all__ = [
     "compute_batch_losses",
     "compute_loss_tail",
     "compute_rdrop_tail",
+    "configure_cuda_cpp_wrapper_for_compile",
     "cosine_lr",
     "forward_step_loss",
     "iter_prefetched_batches",
     "load_init_weights",
     "load_validated_phase3_bundle",
     "load_validated_teacher_bundle",
+    "prewarm_deltanet_fla_for_compile",
     "resolve_steps_per_epoch",
     "resolve_train_valid_mask",
+    "restore_inductor_cpp_wrapper",
     "run_epoch_validation_and_checkpoints",
     "save_final_checkpoints_and_summary",
     "save_resume_checkpoint",

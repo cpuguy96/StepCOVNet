@@ -16,6 +16,42 @@ from stepcovnet.stage1 import constants
 from stepcovnet.stage1.evaluation import predict, types
 
 
+def _corrupt_chart_for_grounding(
+    chart: ddcl_datasets.DdclChart,
+    idx: int,
+    kind: str,
+    *,
+    seed: int,
+    per_chart_zero_spec: dict[int, tuple[tuple[int, ...], np.dtype[typing.Any]]],
+) -> ddcl_datasets.DdclChart:
+    """Corrupt one chart and reuse its exact ``(shape[1:], dtype)`` on ``zeros``.
+
+    Because ``CORRUPTION_KINDS`` evaluates ``shuffle`` before ``zeros``, recording
+    each chart's observed trailing audio shape and dtype during ``shuffle`` lets
+    lazy charts allocate ``zeros`` with zero redundant disk/SSD reads and zero
+    cross-chart shape/dtype assumptions.
+    """
+    if kind == "zeros":
+        spec = per_chart_zero_spec.get(idx)
+        if spec is not None:
+            return types.corrupt_chart_audio(
+                chart,
+                kind,
+                seed=seed,
+                zero_audio_shape_tail=spec[0],
+                zero_audio_dtype=spec[1],
+            )
+    corrupted = types.corrupt_chart_audio(chart, kind, seed=seed)
+    if kind == "shuffle":
+        audio = corrupted.beat_audio
+        if audio.ndim >= 2:
+            per_chart_zero_spec[idx] = (
+                tuple(int(d) for d in audio.shape[1:]),
+                audio.dtype,
+            )
+    return corrupted
+
+
 def evaluate_audio_grounding(
     model: nn.Module | types.SlotPredictor,
     charts: list[ddcl_datasets.DdclChart],
@@ -27,6 +63,7 @@ def evaluate_audio_grounding(
     seed: int = types.DEFAULT_GROUNDING_SEED,
     device: torch.device | None = None,
     amp_dtype: torch.dtype | None = None,
+    batch_size: int = 1,
     none_predictions: typing.Sequence[np.ndarray] | None = None,
     beat_vocab_blend_weight: float = 0.0,
     beat_vocab_temp: float = 1.0,
@@ -52,6 +89,11 @@ def evaluate_audio_grounding(
         seed: Base RNG seed for shuffling and null baselines.
         device: Optional inference device.
         amp_dtype: Optional autocast dtype (default fp32).
+        batch_size: Maximum charts scored per length-bucketed forward batch for
+            ``nn.Module`` models (controls both the full-split ``none`` pass
+            when ``none_predictions`` is None and bounded ``O(batch_size)``
+            corrupted chunks for ``shuffle``/``zeros``; default ``1`` keeps
+            ``O(1)`` streaming, and values ``<= 0`` clamp to ``1``).
         none_predictions: Optional precomputed uncorrupted predictions aligned
             with ``charts`` to avoid a redundant forward pass.
         beat_vocab_blend_weight: Optional decode-time beat-vocab log-odds blend
@@ -86,28 +128,60 @@ def evaluate_audio_grounding(
     sc_passes, sc_mask_ratio, sc_blend = predict.resolve_self_cond_args(
         self_cond_passes, self_cond_mask_ratio, self_cond_blend
     )
-    preds_by_kind: dict[str, list[np.ndarray]] = {}
-    if (
+    chunk_size = max(1, int(batch_size))
+    per_chart_zero_spec: dict[int, tuple[tuple[int, ...], np.dtype[typing.Any]]] = {}
+    needs_aux_predict = bool(
         float(beat_vocab_blend_weight) > 0.0
         or float(beat_hmm_alpha) > 0.0
         or sc_passes > 1
-    ):
+    )
+    use_module_predict = bool(needs_aux_predict or isinstance(model, nn.Module))
+    preds_by_kind: dict[str, list[np.ndarray]] = {}
+    if use_module_predict:
         for kind in types.CORRUPTION_KINDS:
             if kind == "none" and none_predictions is not None:
                 preds_by_kind[kind] = [
                     np.asarray(arr, dtype=np.float32) for arr in none_predictions
                 ]
+            elif kind == "none":
+                pred_all, _, _ = predict.predict_charts_slots_and_holds(
+                    model,
+                    charts,
+                    max_beats=max_beats,
+                    batch_size=chunk_size,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    beat_vocab_blend_weight=beat_vocab_blend_weight,
+                    beat_vocab_temp=beat_vocab_temp,
+                    beat_hmm_alpha=beat_hmm_alpha,
+                    beat_hmm_gamma=beat_hmm_gamma,
+                    beat_hmm_params=beat_hmm_params,
+                    beat_hmm_gamma_min=beat_hmm_gamma_min,
+                    beat_hmm_gamma_max=beat_hmm_gamma_max,
+                    beat_card_weight=beat_card_weight,
+                    self_cond_passes=sc_passes,
+                    self_cond_mask_ratio=sc_mask_ratio,
+                    self_cond_blend=sc_blend,
+                )
+                preds_by_kind[kind] = pred_all
             else:
                 kind_preds: list[np.ndarray] = []
-                for idx, chart in enumerate(charts):
-                    corrupted_chart = types.corrupt_chart_audio(
-                        chart, kind, seed=seed + idx
-                    )
-                    pred_one, _, _ = predict.predict_charts_slots_and_holds(
+                for start in range(0, len(charts), chunk_size):
+                    corrupted_chunk = [
+                        _corrupt_chart_for_grounding(
+                            charts[idx],
+                            idx,
+                            kind,
+                            seed=seed + idx,
+                            per_chart_zero_spec=per_chart_zero_spec,
+                        )
+                        for idx in range(start, min(len(charts), start + chunk_size))
+                    ]
+                    pred_chunk, _, _ = predict.predict_charts_slots_and_holds(
                         model,
-                        [corrupted_chart],
+                        corrupted_chunk,
                         max_beats=max_beats,
-                        batch_size=1,
+                        batch_size=chunk_size,
                         device=device,
                         amp_dtype=amp_dtype,
                         beat_vocab_blend_weight=beat_vocab_blend_weight,
@@ -122,7 +196,7 @@ def evaluate_audio_grounding(
                         self_cond_mask_ratio=sc_mask_ratio,
                         self_cond_blend=sc_blend,
                     )
-                    kind_preds.extend(pred_one)
+                    kind_preds.extend(pred_chunk)
                 preds_by_kind[kind] = kind_preds
     else:
         predictor = predict.as_predictor(model, device=device, amp_dtype=amp_dtype)
@@ -135,7 +209,13 @@ def evaluate_audio_grounding(
                 preds_by_kind[kind] = [
                     predict.predict_chart_slots(
                         predictor,
-                        types.corrupt_chart_audio(chart, kind, seed=seed + idx),
+                        _corrupt_chart_for_grounding(
+                            chart,
+                            idx,
+                            kind,
+                            seed=seed + idx,
+                            per_chart_zero_spec=per_chart_zero_spec,
+                        ),
                         max_beats=max_beats,
                     )
                     for idx, chart in enumerate(charts)
