@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import mmap
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from stepcovnet.slot48 import features as ddcl_features
 from stepcovnet.stage1 import constants
 
 __all__ = [
+    "apply_source_max_weight_caps",
     "compute_acoustic_balanced_chart_weights",
     "compute_density_subdiv_chart_weights",
     "is_lazy_chart",
@@ -280,3 +282,111 @@ def compute_acoustic_balanced_chart_weights(
     )
     out = np.array([song_weights[s_i] for s_i in chart_song_indices], dtype=np.float64)
     return out / max(float(np.mean(out)), 1e-12)
+
+
+def apply_source_max_weight_caps(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    base_weights: np.ndarray | None,
+    source_max_weight_frac: Mapping[str, float],
+) -> np.ndarray:
+    """Cap per-corpus total sampling weight fractions via exact water-filling.
+
+    Preserves all relative within-corpus weights (e.g. from density or
+    acoustic balancing) and proportional ratios across uncapped corpora while
+    guaranteeing each named corpus ``s`` contributes at most
+    ``source_max_weight_frac[s]`` of total sampling weight.
+
+    Args:
+        charts: Non-empty sequence of loaded DDCL charts with ``source_name``.
+        base_weights: Optional 1D non-negative per-chart weights (``None``
+            starts from uniform ``1.0`` weights).
+        source_max_weight_frac: Mapping from corpus ``source_name`` (e.g.
+            ``"multigenre_v2"``) to max fraction in ``(0.0, 1.0]``.
+
+    Returns:
+        Float64 array of capped non-negative sampling weights with shape
+        ``(len(charts),)`` preserving the original total weight sum.
+
+    Raises:
+        ValueError: If ``charts`` is empty, ``base_weights`` is invalid, cap
+            values are outside ``(0.0, 1.0]``, or active caps are infeasible
+            (cannot satisfy ``sum(caps) >= 1.0`` when covering all weight).
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    if base_weights is None:
+        weights = np.ones((len(charts),), dtype=np.float64)
+    else:
+        weights = np.asarray(base_weights, dtype=np.float64).copy()
+        if weights.ndim != 1 or len(weights) != len(charts):
+            raise ValueError(
+                f"base_weights must be 1D with length {len(charts)}, "
+                f"got shape {weights.shape}"
+            )
+        if not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
+            raise ValueError("base_weights must be finite and non-negative")
+    total_orig = float(weights.sum())
+    if total_orig <= 0.0:
+        raise ValueError("base_weights must have positive sum")
+    if not source_max_weight_frac:
+        return weights
+
+    norm_caps: dict[str, float] = {}
+    for raw_k, raw_v in source_max_weight_frac.items():
+        key = str(raw_k).strip()
+        val = float(raw_v)
+        if not key or not math.isfinite(val) or not (0.0 < val <= 1.0):
+            raise ValueError(
+                f"source_max_weight_frac[{raw_k!r}] must be a non-empty key with "
+                f"finite fraction in (0.0, 1.0], got {raw_v!r}"
+            )
+        norm_caps[key] = val
+
+    group_indices: dict[str, list[int]] = {}
+    for idx, ch in enumerate(charts):
+        src = str(getattr(ch, "source_name", "") or "")
+        group_indices.setdefault(src, []).append(idx)
+
+    group_w: dict[str, float] = {
+        src: float(weights[idxs].sum()) for src, idxs in group_indices.items()
+    }
+    present_groups = [src for src, w in group_w.items() if w > 0.0]
+    if all(src in norm_caps for src in present_groups):
+        cap_sum = sum(norm_caps[src] for src in present_groups)
+        if cap_sum + 1e-12 < 1.0:
+            raise ValueError(
+                "Infeasible source_max_weight_frac: sum of caps over active "
+                f"corpora is {cap_sum:.4f} < 1.0"
+            )
+
+    frozen: dict[str, float] = {}
+    for _ in range(len(norm_caps)):
+        free_mass = max(0.0, 1.0 - sum(frozen.values()))
+        free_groups = [src for src in present_groups if src not in frozen]
+        free_total = sum(group_w[src] for src in free_groups)
+        newly_frozen = [
+            src
+            for src in free_groups
+            if src in norm_caps
+            and (free_mass * group_w[src] / free_total) > norm_caps[src] + 1e-12
+        ]
+        if not newly_frozen:
+            break
+        for src in newly_frozen:
+            frozen[src] = norm_caps[src]
+
+    free_mass = max(0.0, 1.0 - sum(frozen.values()))
+    free_groups = [src for src in present_groups if src not in frozen]
+    free_total = sum(group_w[src] for src in free_groups)
+
+    out = weights.copy()
+    for src in present_groups:
+        target_frac = (
+            frozen[src]
+            if src in frozen
+            else (free_mass * group_w[src] / free_total if free_total > 0.0 else 0.0)
+        )
+        scale = (target_frac * total_orig) / group_w[src]
+        idxs = group_indices[src]
+        out[idxs] = weights[idxs] * scale
+    return out

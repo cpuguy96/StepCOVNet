@@ -1,0 +1,51 @@
+{
+  "output_relpath": "data/stage1_kd_teacher_v11/mv2_8m_50_50_train_probs.npz",
+  "summary_relpath": "data/stage1_kd_teacher_v11/summary.json",
+  "batch_size": 8,
+  "blend_mode": "probs",
+  "groups": [
+    {
+      "name": "dual_44k_hpss88",
+      "config": "configs/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_sc_holdact_mv2_l4.json",
+      "weight": 0.56,
+      "checkpoints": [
+        "experiments/colab/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_holdact_kdv10_padexp_l4/best_slot_f1.pt",
+        "models/release/stage1/s1_conformer_omar_muq_192d6l_44k_hpss88_abp015_oct10_multigenre_l4/best_slot_f1.pt",
+        "models/release/stage1/s1_axial2d_omar_muq_192d6l_44k_hpss88_abp015_oct10_sc_multigenre_l4/best_slot_f1.pt",
+        "models/release/stage1/s1_unet_deltanet_omar_muq_256d8l_44k_hpss88_abp015_oct10_sc_holdact_multigenre_l4/best_slot_f1.pt"
+      ],
+      "checkpoint_weights": [
+        0.2,
+        0.13,
+        0.11,
+        0.12
+      ]
+    },
+    {
+      "name": "trissl_44k_hpss88",
+      "config": "configs/stage1/loader_trissl_44k_hpss88_mv2.json",
+      "weight": 0.2,
+      "checkpoints": [
+        "experiments/colab/s1_unet_deltanet_trissl_256d8l_44k_hpss88_30ep_kdv10_padexp_l4/best_slot_f1.pt"
+      ],
+      "checkpoint_weights": [
+        1.0
+      ]
+    },
+    {
+      "name": "trissl_44k_nohpss",
+      "config": "configs/stage1/loader_trissl_44k_nohpss_mv2.json",
+      "weight": 0.24,
+      "checkpoints": [
+        "experiments/colab/s1_conformer_trissl_192d6l_44k_octave_padexp_l4/best_slot_f1.pt",
+        "models/release/stage1/s1_conformer_trissl_192d6l_44k_octave_jit0_multigenre_l4/best_slot_f1.pt",
+        "experiments/colab/s1_axial2d_trissl_192d6l_44k_octave_multigenre_l4/best_slot_f1.pt"
+      ],
+      "checkpoint_weights": [
+        0.1,
+        0.07,
+        0.07
+      ]
+    }
+  ]
+}

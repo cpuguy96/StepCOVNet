@@ -260,9 +260,53 @@ def compute_timing_local_ce_loss(
     return (center_ce * iso_mask).sum() / denom
 
 
+def compute_samebeat_subdiv_kl_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Compute masked intra-beat 48-slot subdivision KL divergence on active beats.
+
+    For each valid beat containing at least one ground-truth note, forms the
+    normalized intra-beat target distribution ``q = y / clamp(sum(y), min=1)``
+    over the 48 sub-beat slots and evaluates ``KL(q || softmax(logits))``.
+    Directly penalizes probability mass placed on wrong ``sameBeat``
+    subdivisions (e.g. ``16th_off`` vs ``24th`` vs ``swung16``) without
+    cross-beat leakage. Uses pure static-shape tensor ops (no ``.item()``,
+    zero graph breaks under ``torch.compile(fullgraph=True)`` and XLA/TPU).
+
+    Args:
+        logits: Raw slot logits ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with ``1`` on valid beats.
+
+    Returns:
+        Scalar float32 intra-beat subdivision KL loss (``0.0`` when no active
+        beats exist).
+    """
+    logits_fp32 = loss_weights.as_fp32(logits)
+    y_bin = (loss_weights.as_fp32(targets) > 0.5).to(dtype=torch.float32)
+    mask_fp32 = loss_weights.as_fp32(beat_mask)
+    y_sum = y_bin.sum(dim=-1, keepdim=True)
+    active_beat = ((y_sum.squeeze(-1) > 0.5) & (mask_fp32 > 0.5)).to(
+        dtype=torch.float32
+    )
+    q = y_bin / torch.clamp(y_sum, min=1.0)
+    log_q = torch.where(
+        y_bin > 0.5,
+        torch.log(torch.clamp(q, min=1e-7)),
+        torch.zeros_like(q),
+    )
+    log_p = nn_func.log_softmax(logits_fp32, dim=-1)
+    kl_per_beat = torch.sum(q * (log_q - log_p), dim=-1)
+    denom = torch.clamp(active_beat.sum(), min=1.0)
+    return (kl_per_beat * active_beat).sum() / denom
+
+
 __all__ = [
     "blur_1d_sigma1",
     "blur_1d_sigma2",
+    "compute_samebeat_subdiv_kl_loss",
     "compute_timing_emd_loss",
     "compute_timing_kernel_dice_loss",
     "compute_timing_local_ce_loss",

@@ -13,14 +13,17 @@ __all__ = [
     "DEFAULT_DRUMLESS_REL_DB",
     "DEFAULT_DRUM_DROPOUT_MAX_SPAN_BEATS",
     "DEFAULT_DRUM_DROPOUT_MIN_SPAN_BEATS",
+    "DEFAULT_INTRO_MAX_BEATS",
     "apply_stems_drum_dropout_aug",
     "compute_drumless_beat_weights",
+    "compute_intro_drumless_slot_weights",
 ]
 
 DEFAULT_DRUMLESS_MAX_DRUM_RATIO: float = 0.15
 DEFAULT_DRUMLESS_REL_DB: float = -18.0
 DEFAULT_DRUM_DROPOUT_MIN_SPAN_BEATS: int = 8
 DEFAULT_DRUM_DROPOUT_MAX_SPAN_BEATS: int = 64
+DEFAULT_INTRO_MAX_BEATS: int = 16
 
 _DB_BASE: float = 10.0
 _DB_AMPLITUDE_DIVISOR: float = 20.0
@@ -239,3 +242,107 @@ def apply_stems_drum_dropout_aug(
             tr_out[b_idx, start:end, :, ch_lo:ch_hi].zero_()
 
     return {**inputs, "transient": tr_out}
+
+
+def compute_intro_drumless_slot_weights(
+    inputs: dict[str, torch.Tensor],
+    slots: torch.Tensor,
+    mask: torch.Tensor,
+    *,
+    pos_weight: float = _UNIT_WEIGHT,
+    uncharted_neg_weight: float = _UNIT_WEIGHT,
+    max_beats: int = DEFAULT_INTRO_MAX_BEATS,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Compute melodic-intro positive and uncharted-intro negative BCE multipliers.
+
+    Inside ``beat < max_beats`` on valid beats:
+
+    - When ``pos_weight > 1.0`` and ``inputs["transient"]`` contains ``stems48``
+      channels, returns a ``(B, T, 1)`` positive-class multiplier equal to
+      ``pos_weight`` on beats whose mean ``stems48`` drum ``log_rms`` is
+      strictly below the song's valid-beat median (computed via static
+      ``sort`` + ``gather`` for ``torch.compile(fullgraph=True)`` and XLA/TPU
+      safety).
+    - When ``uncharted_neg_weight > 1.0``, returns a ``(B, T, 1)``
+      negative-class multiplier equal to ``uncharted_neg_weight`` on valid
+      intro beats strictly before the first ground-truth note.
+
+    Zero leakage: uses only training audio stem energy and ground-truth masks.
+
+    Args:
+        inputs: Model input dict containing optional ``"transient"`` tensor.
+        slots: Binary slot targets ``(B, T, 48)``.
+        mask: Valid-beat mask ``(B, T)``.
+        pos_weight: Positive-class BCE multiplier ``>= 1.0`` on low-drum-energy
+            intro beats (``1.0`` disables).
+        uncharted_neg_weight: Negative-class BCE multiplier ``>= 1.0`` on
+            uncharted intro beats before the first GT note (``1.0`` disables).
+        max_beats: Exclusive upper beat index eligible for intro weighting
+            (``0`` disables both).
+
+    Returns:
+        Tuple ``(intro_pos_weight, intro_neg_weight)`` of optional ``(B, T, 1)``
+        float32 tensors (``None`` for disabled components).
+
+    Raises:
+        ValueError: If ``pos_weight``, ``uncharted_neg_weight``, or ``max_beats``
+            are invalid.
+    """
+    pos_w_f = float(pos_weight)
+    if not math.isfinite(pos_w_f) or pos_w_f < _UNIT_WEIGHT:
+        raise ValueError(
+            f"intro_drumless_pos_weight must be finite and >= 1.0, got {pos_weight!r}"
+        )
+    neg_w_f = float(uncharted_neg_weight)
+    if not math.isfinite(neg_w_f) or neg_w_f < _UNIT_WEIGHT:
+        raise ValueError(
+            "intro_uncharted_neg_weight must be finite and >= 1.0, "
+            f"got {uncharted_neg_weight!r}"
+        )
+    if isinstance(max_beats, bool) or not isinstance(max_beats, int) or max_beats < 0:
+        raise ValueError(
+            f"intro_max_beats must be a non-negative int, got {max_beats!r}"
+        )
+    if (pos_w_f <= _UNIT_WEIGHT and neg_w_f <= _UNIT_WEIGHT) or max_beats == 0:
+        return None, None
+    if int(mask.shape[0]) == 0 or int(mask.shape[1]) == 0:
+        return None, None
+
+    n_beats = int(mask.shape[1])
+    valid_b = mask > _MASK_ACTIVE_THRESHOLD
+    beat_idx = torch.arange(n_beats, device=mask.device).unsqueeze(0)
+    in_intro = valid_b & (beat_idx < max_beats)
+    ones = torch.ones_like(mask, dtype=torch.float32)
+
+    intro_pos_out: torch.Tensor | None = None
+    if pos_w_f > _UNIT_WEIGHT:
+        transient = inputs.get("transient")
+        layout = _resolve_stems_layout(transient)
+        if layout is not None and transient is not None:
+            drum_rms_ch = layout[2][0][0]
+            with torch.no_grad():
+                beat_drum_rms = (
+                    transient[:, :n_beats, :, drum_rms_ch].float().mean(dim=-1)
+                )
+                inf_val = torch.full_like(beat_drum_rms, float("inf"))
+                masked_rms = torch.where(valid_b, beat_drum_rms, inf_val)
+                sorted_rms, _ = torch.sort(masked_rms, dim=1)
+                n_valid = valid_b.to(dtype=torch.int64).sum(dim=1)
+                mid_idx = torch.clamp(
+                    (n_valid - 1) // 2, min=0, max=n_beats - 1
+                ).unsqueeze(1)
+                song_med_rms = sorted_rms.gather(dim=1, index=mid_idx)
+                low_drum_intro = in_intro & (beat_drum_rms < song_med_rms)
+            intro_pos_out = torch.where(low_drum_intro, ones * pos_w_f, ones).unsqueeze(
+                -1
+            )
+
+    intro_neg_out: torch.Tensor | None = None
+    if neg_w_f > _UNIT_WEIGHT:
+        with torch.no_grad():
+            has_note = (slots > _MASK_ACTIVE_THRESHOLD).any(dim=-1) & valid_b
+            seen_note = has_note.to(dtype=torch.int32).cumsum(dim=1) > 0
+            uncharted_intro = in_intro & (~seen_note)
+        intro_neg_out = torch.where(uncharted_intro, ones * neg_w_f, ones).unsqueeze(-1)
+
+    return intro_pos_out, intro_neg_out

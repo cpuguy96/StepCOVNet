@@ -315,6 +315,7 @@ class DdclChart:
     active_hold_slots: np.ndarray | None = None
     jump_slots: np.ndarray | None = None
     hold_dur_slots: np.ndarray | None = None
+    source_name: str = ""
     _beat_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,

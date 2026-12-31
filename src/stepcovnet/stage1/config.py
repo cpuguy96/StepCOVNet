@@ -113,6 +113,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     superflux_cache_suffix: str = ""
     use_struct_bar: bool = False
     struct_bar_cache_suffix: str = ddcl_constants.STRUCT_BAR_CACHE_SUFFIX
+    source_max_weight_frac: dict[str, float] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -200,6 +201,32 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         self.exclude_difficulties = _serde.strip_strs(
             self.exclude_difficulties, lower=True
         )
+        raw_caps = self.source_max_weight_frac
+        if not isinstance(raw_caps, Mapping):
+            raise ValueError(
+                "source_max_weight_frac must be a mapping of source name to "
+                f"fraction in (0.0, 1.0], got {type(raw_caps).__name__}"
+            )
+        norm_caps: dict[str, float] = {}
+        for raw_key, raw_val in raw_caps.items():
+            cap_key = str(raw_key).strip()
+            if not cap_key:
+                raise ValueError(
+                    "source_max_weight_frac keys must be non-empty strings"
+                )
+            if isinstance(raw_val, bool) or not isinstance(raw_val, int | float):
+                raise ValueError(
+                    f"source_max_weight_frac[{cap_key!r}] must be a float in "
+                    f"(0.0, 1.0], got {raw_val!r}"
+                )
+            cap_val = float(raw_val)
+            if not math.isfinite(cap_val) or not (0.0 < cap_val <= 1.0):
+                raise ValueError(
+                    f"source_max_weight_frac[{cap_key!r}] must be finite and in "
+                    f"(0.0, 1.0], got {raw_val!r}"
+                )
+            norm_caps[cap_key] = cap_val
+        self.source_max_weight_frac = norm_caps
 
 
 @dataclasses.dataclass
@@ -805,6 +832,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     jump_event_pos_weight: float = 6.0
     jump_event_dice_weight: float = 0.25
     timing_local_ce_weight: float = 0.0
+    samebeat_subdiv_kl_weight: float = 0.0
     micro_neighbor_neg_weight: float = 1.0
     include_32nd_in_subdiv_dice: bool = False
     relative_density_loss_weight: float = 0.0
@@ -821,6 +849,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     audible_intro_neg_weight: float = 1.0
     audible_intro_max_beats: int = 32
     audible_intro_rel_db: float = -18.0
+    intro_drumless_pos_weight: float = 1.0
+    intro_uncharted_neg_weight: float = 1.0
+    intro_max_beats: int = 16
     drumless_beat_loss_weight: float = 1.0
     drumless_max_drum_ratio: float = 0.15
     drumless_rel_db: float = -18.0
@@ -1028,6 +1059,14 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_gt("jump_event_pos_weight", self.jump_event_pos_weight, 0.0)
         _serde.require_ge("jump_event_dice_weight", self.jump_event_dice_weight, 0.0)
         _serde.require_ge("timing_local_ce_weight", self.timing_local_ce_weight, 0.0)
+        if not math.isfinite(float(self.samebeat_subdiv_kl_weight)):
+            raise ValueError(
+                "samebeat_subdiv_kl_weight must be finite, got "
+                f"{self.samebeat_subdiv_kl_weight!r}"
+            )
+        _serde.require_ge(
+            "samebeat_subdiv_kl_weight", self.samebeat_subdiv_kl_weight, 0.0
+        )
         _serde.require_ge(
             "micro_neighbor_neg_weight", self.micro_neighbor_neg_weight, 1.0
         )
@@ -1072,6 +1111,22 @@ class ItgptRunConfig(_DataclassConfigMixin):
             raise ValueError(
                 "audible_intro_rel_db must be finite and <= 0.0, got "
                 f"{self.audible_intro_rel_db!r}"
+            )
+        for _intro_name, _intro_val in (
+            ("intro_drumless_pos_weight", self.intro_drumless_pos_weight),
+            ("intro_uncharted_neg_weight", self.intro_uncharted_neg_weight),
+        ):
+            if not math.isfinite(float(_intro_val)):
+                raise ValueError(f"{_intro_name} must be finite, got {_intro_val!r}")
+            _serde.require_ge(_intro_name, _intro_val, 1.0)
+        if (
+            isinstance(self.intro_max_beats, bool)
+            or not isinstance(self.intro_max_beats, int)
+            or self.intro_max_beats < 0
+        ):
+            raise ValueError(
+                "intro_max_beats must be a non-negative int, got "
+                f"{self.intro_max_beats!r}"
             )
         if not math.isfinite(float(self.drumless_beat_loss_weight)):
             raise ValueError(

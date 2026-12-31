@@ -515,6 +515,17 @@ def train_placement(
         chart_weights_arr = (
             acoustic_w if chart_weights_arr is None else chart_weights_arr * acoustic_w
         )
+    if experiment.dataset.source_max_weight_frac:
+        chart_weights_arr = datasets_mod.apply_source_max_weight_caps(
+            train_charts,
+            chart_weights_arr,
+            experiment.dataset.source_max_weight_frac,
+        )
+        print(
+            "Applied source_max_weight_frac caps: "
+            f"{dict(experiment.dataset.source_max_weight_frac)}",
+            flush=True,
+        )
     if chart_weights_arr is not None:
         train_loader_kwargs["chart_weights"] = chart_weights_arr
     if use_cuda_prefetch and train_workers == 0:

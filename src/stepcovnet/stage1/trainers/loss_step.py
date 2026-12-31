@@ -72,6 +72,7 @@ class LossFlags:
     tempo_octave_half_min_bpm: float = 120.0
     tempo_octave_double_max_bpm: float = 125.0
     timing_local_ce_weight: float = 0.0
+    samebeat_subdiv_kl_weight: float = 0.0
     use_low_density_pos_boost: bool = False
     hold_dur_loss_weight: float = 0.0
     use_hold_dur: bool = False
@@ -87,6 +88,9 @@ class LossFlags:
     audible_intro_neg_weight: float = 1.0
     audible_intro_max_beats: int = 32
     audible_intro_rel_db: float = -18.0
+    intro_drumless_pos_weight: float = 1.0
+    intro_uncharted_neg_weight: float = 1.0
+    intro_max_beats: int = 16
     drumless_beat_loss_weight: float = 1.0
     drumless_max_drum_ratio: float = 0.15
     drumless_rel_db: float = -18.0
@@ -281,6 +285,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         tempo_octave_half_min_bpm=float(m_cfg.tempo_octave_half_min_bpm),
         tempo_octave_double_max_bpm=float(m_cfg.tempo_octave_double_max_bpm),
         timing_local_ce_weight=float(r_cfg.timing_local_ce_weight),
+        samebeat_subdiv_kl_weight=float(r_cfg.samebeat_subdiv_kl_weight),
         use_low_density_pos_boost=bool(
             float(r_cfg.low_density_pos_boost) > 0.0
             and experiment.dataset.difficulty_source
@@ -300,6 +305,9 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         audible_intro_neg_weight=float(r_cfg.audible_intro_neg_weight),
         audible_intro_max_beats=int(r_cfg.audible_intro_max_beats),
         audible_intro_rel_db=float(r_cfg.audible_intro_rel_db),
+        intro_drumless_pos_weight=float(r_cfg.intro_drumless_pos_weight),
+        intro_uncharted_neg_weight=float(r_cfg.intro_uncharted_neg_weight),
+        intro_max_beats=int(r_cfg.intro_max_beats),
         drumless_beat_loss_weight=float(r_cfg.drumless_beat_loss_weight),
         drumless_max_drum_ratio=float(r_cfg.drumless_max_drum_ratio),
         drumless_rel_db=float(r_cfg.drumless_rel_db),
@@ -401,6 +409,8 @@ def build_step_callables(
         batch_subslot_offsets: torch.Tensor | None = None,
         batch_hold_dur_targets: torch.Tensor | None = None,
         batch_chart_density: torch.Tensor | None = None,
+        batch_intro_pos_weight: torch.Tensor | None = None,
+        batch_intro_neg_weight: torch.Tensor | None = None,
     ) -> torch.Tensor:
         eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
         eff_pos_w = pos_w_3d if pos_w_3d is not None else pos_w_3d_buf
@@ -437,6 +447,10 @@ def build_step_callables(
             crit_kwargs["hold_slots"] = batch_hold_slots
         if flags.use_low_density_pos_boost and batch_chart_density is not None:
             crit_kwargs["chart_density"] = batch_chart_density
+        if batch_intro_pos_weight is not None:
+            crit_kwargs["intro_pos_weight"] = batch_intro_pos_weight
+        if batch_intro_neg_weight is not None:
+            crit_kwargs["intro_neg_weight"] = batch_intro_neg_weight
         step_loss = criterion(logits_x, batch_slots, batch_mask, **crit_kwargs)
         if (
             flags.use_beat_aux
@@ -646,6 +660,14 @@ def build_step_callables(
                 + flags.timing_local_ce_weight
                 * losses.compute_timing_local_ce_loss(logits_x, batch_slots, batch_mask)
             )
+        if flags.samebeat_subdiv_kl_weight > 0.0:
+            step_loss = (
+                step_loss
+                + flags.samebeat_subdiv_kl_weight
+                * losses.compute_samebeat_subdiv_kl_loss(
+                    logits_x, batch_slots, batch_mask
+                )
+            )
         if (
             flags.use_subslot_offset
             and aux_x is not None
@@ -718,6 +740,8 @@ def build_step_callables(
         batch_subslot_offsets: torch.Tensor | None = None,
         batch_hold_dur_targets: torch.Tensor | None = None,
         batch_chart_density: torch.Tensor | None = None,
+        batch_intro_pos_weight: torch.Tensor | None = None,
+        batch_intro_neg_weight: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if flags.use_aux_forward:
             step_logits, step_aux = (
@@ -749,6 +773,8 @@ def build_step_callables(
             batch_subslot_offsets=batch_subslot_offsets,
             batch_hold_dur_targets=batch_hold_dur_targets,
             batch_chart_density=batch_chart_density,
+            batch_intro_pos_weight=batch_intro_pos_weight,
+            batch_intro_neg_weight=batch_intro_neg_weight,
         )
 
     def _build_self_cond_step(

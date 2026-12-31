@@ -333,6 +333,7 @@ def load_ddcl_chart(
         active_hold_slots=active_hold_slots,
         jump_slots=jump_slots,
         hold_dur_slots=hold_dur_slots,
+        source_name=pathlib.Path(data_root).name if data_root else "",
         _beat_audio_loader=beat_audio_loader,
     )
 

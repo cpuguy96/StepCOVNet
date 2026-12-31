@@ -18,6 +18,7 @@ from stepcovnet.stage1.datasets.packing import (
     sample_weight,
 )
 from stepcovnet.stage1.datasets.prefetch import (
+    apply_source_max_weight_caps,
     compute_acoustic_balanced_chart_weights,
     compute_density_subdiv_chart_weights,
     is_lazy_chart,
@@ -51,6 +52,7 @@ __all__ = [
     "DELTANET_PAD_ALIGN",
     "ItgptRandomChartDataset",
     "TPU_STATIC_PAD_BUCKETS",
+    "apply_source_max_weight_caps",
     "batch_generator",
     "build_dataloader",
     "compute_acoustic_balanced_chart_weights",

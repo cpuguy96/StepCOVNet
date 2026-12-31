@@ -272,6 +272,22 @@ def compute_batch_loss(
         else None
     )
     aux_beat_lw = intro_aug.combine_beat_loss_weights(intro_beat_lw, drumless_beat_lw)
+    intro_pos_w: torch.Tensor | None = None
+    intro_neg_w: torch.Tensor | None = None
+    if training and (
+        flags.intro_drumless_pos_weight > 1.0 or flags.intro_uncharted_neg_weight > 1.0
+    ):
+        intro_pos_w, intro_neg_w = drumless_aug.compute_intro_drumless_slot_weights(
+            inputs,
+            slots,
+            mask,
+            pos_weight=flags.intro_drumless_pos_weight,
+            uncharted_neg_weight=flags.intro_uncharted_neg_weight,
+            max_beats=flags.intro_max_beats,
+        )
+        if should_mark_dynamic:
+            runtime.mark_dynamic_dims(intro_pos_w, dynamic_dims)
+            runtime.mark_dynamic_dims(intro_neg_w, dynamic_dims)
     if training and flags.stems_drum_dropout_prob > 0.0:
         inputs = drumless_aug.apply_stems_drum_dropout_aug(
             inputs,
@@ -304,6 +320,10 @@ def compute_batch_loss(
         and "difficulty" in inputs
     ):
         loss_kw["batch_chart_density"] = inputs["difficulty"]
+    if intro_pos_w is not None:
+        loss_kw["batch_intro_pos_weight"] = intro_pos_w
+    if intro_neg_w is not None:
+        loss_kw["batch_intro_neg_weight"] = intro_neg_w
     draft_fn = common.resolve_facade_hook(
         "build_self_cond_draft_probs",
         augmentation.build_self_cond_draft_probs,

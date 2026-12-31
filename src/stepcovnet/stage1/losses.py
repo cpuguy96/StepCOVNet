@@ -36,6 +36,7 @@ mine_beat_vocab_patterns = beat_vocab_losses.mine_beat_vocab_patterns
 
 blur_1d_sigma1 = timing_losses.blur_1d_sigma1
 blur_1d_sigma2 = timing_losses.blur_1d_sigma2
+compute_samebeat_subdiv_kl_loss = timing_losses.compute_samebeat_subdiv_kl_loss
 compute_timing_emd_loss = timing_losses.compute_timing_emd_loss
 compute_timing_kernel_dice_loss = timing_losses.compute_timing_kernel_dice_loss
 compute_timing_local_ce_loss = timing_losses.compute_timing_local_ce_loss
@@ -358,6 +359,8 @@ class ItgptPlacementLoss(nn.Module):
         soft_ece_centers_2d: torch.Tensor | None = None,
         hold_slots: torch.Tensor | None = None,
         chart_density: torch.Tensor | None = None,
+        intro_pos_weight: torch.Tensor | None = None,
+        intro_neg_weight: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
@@ -378,6 +381,10 @@ class ItgptPlacementLoss(nn.Module):
             chart_density: Optional per-chart density tensor ``(batch, 1)`` or
                 ``(batch,)`` (e.g. ``inputs["difficulty"]`` when
                 ``difficulty_source == "density"``) for ``low_density_pos_boost``.
+            intro_pos_weight: Optional multiplicative positive-class BCE weight
+                ``(batch, beats, 1)`` (e.g. low-drum-energy melodic intro boost).
+            intro_neg_weight: Optional multiplicative negative-class BCE weight
+                ``(batch, beats, 1)`` (e.g. uncharted intro FP suppression).
 
         Returns:
             Scalar float32 loss tensor.
@@ -424,6 +431,9 @@ class ItgptPlacementLoss(nn.Module):
                 2.0 - dens_3d, min=0.0, max=1.5
             )
             pos_weight = dens_mult if pos_weight is None else pos_weight * dens_mult
+        if intro_pos_weight is not None:
+            ipw = as_fp32(intro_pos_weight)
+            pos_weight = ipw if pos_weight is None else pos_weight * ipw
         neg_weight: torch.Tensor | None = None
         if self.inside_hold_fp_neg_weight > 1.0 and hold_slots is not None:
             if int(hold_slots.shape[-1]) < 3:
@@ -443,6 +453,9 @@ class ItgptPlacementLoss(nn.Module):
                 micro_neighbor_neg_weight=self.micro_neighbor_neg_weight,
             )
             neg_weight = conf_neg_w if neg_weight is None else neg_weight * conf_neg_w
+        if intro_neg_weight is not None:
+            inw = as_fp32(intro_neg_weight)
+            neg_weight = inw if neg_weight is None else neg_weight * inw
         per_slot = bce_with_logits_elem(
             logits_fp32, targets_fp32, pos_weight=pos_weight, neg_weight=neg_weight
         )
@@ -936,6 +949,7 @@ __all__ = [
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
     "compute_relative_density_loss",
+    "compute_samebeat_subdiv_kl_loss",
     "compute_soft_ece_loss",
     "compute_subdiv_grouped_dice_loss",
     "compute_subslot_offset_loss",
