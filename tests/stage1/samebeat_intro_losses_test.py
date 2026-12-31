@@ -141,7 +141,7 @@ class TestSamebeatSubdivKlLoss:
                 z, y, m
             )
 
-        compiled = torch.compile(_fn, fullgraph=True)
+        compiled = torch.compile(_fn, backend="aot_eager", fullgraph=True)
         z_eager = torch.randn((2, 8, constants.N_SLOTS), requires_grad=True)
         z_comp = z_eager.detach().clone().requires_grad_(True)
         y = torch.zeros((2, 8, constants.N_SLOTS))
@@ -296,7 +296,7 @@ class TestComputeIntroDrumlessSlotWeights:
             )
             return crit(z, y, m, intro_pos_weight=pw, intro_neg_weight=nw)
 
-        compiled = torch.compile(_fn, fullgraph=True)
+        compiled = torch.compile(_fn, backend="aot_eager", fullgraph=True)
         base_loss = crit(logits, slots, mask)
         eager_loss = _fn(logits, tr, slots, mask)
         comp_loss = compiled(logits, tr, slots, mask)
@@ -374,6 +374,12 @@ class TestSourceMaxWeightCaps:
             prefetch.apply_source_max_weight_caps(charts, np.zeros(2), {})
         with pytest.raises(ValueError, match="non-empty key"):
             prefetch.apply_source_max_weight_caps(charts, None, {"a": 0.0})
+        with pytest.raises(ValueError, match="non-empty key"):
+            prefetch.apply_source_max_weight_caps(
+                charts,
+                None,
+                {"a": True},  # type: ignore[dict-item]
+            )
         with pytest.raises(ValueError, match="Infeasible"):
             prefetch.apply_source_max_weight_caps(charts, None, {"a": 0.3, "b": 0.3})
         with pytest.raises(ValueError, match="Infeasible"):
@@ -384,6 +390,11 @@ class TestSourceMaxWeightCaps:
 
 class TestConfigAndBatchLossIntegration:
     def test_config_validation_and_default_off_exact_parity(self) -> None:
+        with pytest.raises(ValueError, match="mapping"):
+            config.ItgptDatasetConfig(
+                training_index_path="x.json",
+                source_max_weight_frac=["mv2"],  # type: ignore[arg-type]
+            )
         with pytest.raises(ValueError, match="source_max_weight_frac"):
             config.ItgptDatasetConfig(
                 training_index_path="x.json",
@@ -405,6 +416,8 @@ class TestConfigAndBatchLossIntegration:
             config.ItgptRunConfig(samebeat_subdiv_kl_weight=float("inf"))
         with pytest.raises(ValueError, match="intro_drumless_pos_weight"):
             config.ItgptRunConfig(intro_drumless_pos_weight=0.9)
+        with pytest.raises(ValueError, match="finite"):
+            config.ItgptRunConfig(intro_drumless_pos_weight=float("nan"))
         with pytest.raises(ValueError, match="intro_max_beats"):
             config.ItgptRunConfig(intro_max_beats=-2)
 
@@ -422,7 +435,10 @@ class TestConfigAndBatchLossIntegration:
         mdl.eval()
 
         def _eval_batch(
-            exp: config.ItgptExperimentConfig, *, training: bool
+            exp: config.ItgptExperimentConfig,
+            *,
+            training: bool,
+            mark_dynamic: bool = False,
         ) -> torch.Tensor:
             flags = loss_step.compute_loss_flags(exp)
             crit = models.ItgptPlacementLoss(
@@ -469,12 +485,14 @@ class TestConfigAndBatchLossIntegration:
                 self_cond_rng=random.Random(0),
                 forward_and_loss_holder=[None],
                 training=training,
-                mark_dynamic_inputs=False,
+                mark_dynamic_inputs=mark_dynamic,
             )
 
         loss_off = _eval_batch(exp_off, training=True)
         loss_eval_on = _eval_batch(exp_on, training=False)
-        loss_train_on = _eval_batch(exp_on, training=True)
+        loss_train_on = _eval_batch(exp_on, training=True, mark_dynamic=False)
+        loss_train_on_dyn = _eval_batch(exp_on, training=True, mark_dynamic=True)
+        assert torch.equal(loss_train_on, loss_train_on_dyn)
         assert float(loss_train_on.item()) > float(loss_off.item())
         assert float(loss_eval_on.item()) > float(loss_off.item())  # samebeat KL active
 

@@ -334,6 +334,11 @@ def apply_source_max_weight_caps(
     norm_caps: dict[str, float] = {}
     for raw_k, raw_v in source_max_weight_frac.items():
         key = str(raw_k).strip()
+        if isinstance(raw_v, bool):
+            raise ValueError(
+                f"source_max_weight_frac[{raw_k!r}] must be a non-empty key with "
+                f"finite fraction in (0.0, 1.0], got {raw_v!r}"
+            )
         val = float(raw_v)
         if not key or not math.isfinite(val) or not (0.0 < val <= 1.0):
             raise ValueError(

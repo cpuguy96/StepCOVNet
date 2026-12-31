@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import tempfile
 import unittest
@@ -331,7 +332,9 @@ class LoopTest(unittest.TestCase):
             (out_dir / trainers.BACKUP_DIRNAME).mkdir(parents=True, exist_ok=True)
             (out_dir / trainers.BACKUP_DIRNAME / "stale").write_text("x")
             exp_full = config.ItgptExperimentConfig(
-                dataset=base_ds,
+                dataset=dataclasses.replace(
+                    base_ds, source_max_weight_frac={"toy": 1.0}
+                ),
                 model=base_model,
                 run=config.ItgptRunConfig(
                     epoch=2,

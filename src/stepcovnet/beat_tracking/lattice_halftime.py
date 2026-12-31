@@ -169,7 +169,7 @@ def should_double_halftime_window(
     env_hi = np.zeros(0, dtype=np.float64)
     t_hi_sec = np.zeros(0, dtype=np.float64)
     dt_hi = 0.0
-    if have_audio and (full_ratio >= 0.90 and cur_bpm > 95.0 or full_ratio >= 0.35):
+    if have_audio and full_ratio >= 0.35 and (full_ratio < 0.90 or cur_bpm > 95.0):
         if not highband_cache:
             assert y is not None and sr is not None
             highband_cache.append(
