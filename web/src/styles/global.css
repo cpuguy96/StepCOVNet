@@ -184,7 +184,7 @@ body {
     box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.18);
   }
 
-  /* Full-height grab target (40px mobile, 28px desktop via container h-10 sm:h-7) for Watch timeline scrubber */
+  /* Full-height grab target (44px mobile, 28px desktop via container h-11 sm:h-7) for Watch timeline scrubber */
   input[type="range"].sc-seek-range {
     background: transparent;
     height: 100%;

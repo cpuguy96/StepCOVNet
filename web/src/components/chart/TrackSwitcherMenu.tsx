@@ -153,7 +153,7 @@ export function TrackSwitcherMenu({
         aria-expanded={open}
         aria-controls={listId}
         title="Switch song"
-        className={`inline-flex items-center gap-1.5 min-w-0 max-w-full h-10 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-sm font-semibold transition cursor-pointer ${
+        className={`inline-flex items-center gap-1.5 min-w-0 max-w-full h-11 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-sm font-semibold transition cursor-pointer ${
           open
             ? "bg-[#1E293B] border-white/[0.22] text-[#F8FAFC]"
             : "bg-white/[0.04] border-white/[0.12] hover:bg-white/[0.08] hover:border-white/[0.22] text-[#F8FAFC]"

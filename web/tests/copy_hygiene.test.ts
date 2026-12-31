@@ -499,14 +499,16 @@ describe("Customer-facing website copy hygiene", () => {
     expect(diffMenuSrc).not.toContain("Select difficulty");
 
     // TrackSwitcherMenu hugs its title tightly inside a subtle bordered pill (never bg-transparent justify-between),
-    // keeps 40px mobile touch height, plain-English mid-run footer, and StudioWidget keeps honest upload label
-    expect(trackMenuSrc).toContain("h-10 sm:h-8");
+    // keeps 44px mobile touch height, plain-English mid-run footer, and StudioWidget keeps honest upload label + single mobile options trigger
+    expect(trackMenuSrc).toContain("h-11 sm:h-8");
     expect(trackMenuSrc).toContain("inline-flex items-center gap-1.5 min-w-0 max-w-full");
     expect(trackMenuSrc).toContain("border-white/[0.12]");
     expect(trackMenuSrc).not.toContain("bg-transparent hover:bg-white/[0.06]");
     expect(trackMenuSrc).toContain("Starts from the beginning");
     expect(trackMenuSrc).not.toContain("Restarts from 0:00");
-    expect(studioSrc).toContain("h-10 sm:h-8");
+    expect(studioSrc).toContain("h-11 sm:h-8");
+    expect(studioSrc).toContain('aria-label="Chart options and export"');
+    expect(studioSrc).toContain("sm:hidden w-11 h-11 min-h-[44px]");
     expect(studioSrc).toContain("Your song:");
 
     // Zen 1-Row MobilePlayTopBar: Top-Left Accuracy % only, Center Title + separated Difficulty / Lv N,
@@ -554,10 +556,38 @@ describe("Customer-facing website copy hygiene", () => {
     );
     expect(fullResultsSlice).not.toContain("setDesktopFullStage(false);\n                  onSelectTrack");
 
-    // Mobile touch targets (>=40px on transport; >=36px compact canvas stepper inside h-[38px], never 24px/28px)
-    expect(transportSrc).toContain("w-10 h-10 sm:w-8 sm:h-8");
+    // Mobile homepage (<640px, inlineLayout="web" with header menu controller) simplifies to 1 header row + single popover + calm canvas + sole 48px bottom Play CTA
+    const mobilePopoverSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "MobilePreviewOptionsPopover.tsx"),
+      "utf-8",
+    );
+    expect(previewerSrc).toContain(
+      'const compactMobileWeb =\n    inlineLayout === "web" && Boolean(onMobileOptionsOpenChange);',
+    );
+    expect(previewerSrc).toContain('compactMobileWeb\n                ? "hidden sm:block"');
+    expect(previewerSrc).toContain("{!compactMobileWeb && (");
+    expect(previewerSrc).toContain("<MobilePreviewOptionsPopover");
+    expect(previewerSrc).toContain('compactMobileWeb ? "hidden sm:inline-flex" : "inline-flex"');
+    expect(previewerSrc).toContain('compactMobileWeb && mode === "watch" ? "hidden sm:flex" : "flex"');
+    expect(previewerSrc).toContain("hideMobileExport={compactMobileWeb && hideDesktopExport}");
+    expect(previewerSrc).toContain("onMobilePlay={");
+    expect(mobilePopoverSrc).toContain("<DifficultyStepper");
+    expect(mobilePopoverSrc).toContain("Speed");
+    expect(mobilePopoverSrc).toContain("Direction");
+    expect(mobilePopoverSrc).toContain("Export (.zip)");
+    expect(mobilePopoverSrc).toContain("w-[180px]");
+    expect(mobilePopoverSrc).not.toContain("w-[180px] h-11");
+    expect(mobilePopoverSrc).toContain("w-11 h-11 min-h-[44px]");
+    expect(mobilePopoverSrc).toContain("min-h-[44px] h-11 rounded-md");
+    expect(mobilePopoverSrc).toContain("top-[66px]");
+
+    // Mobile touch targets (>=44px on transport + sole 48px Play CTA; >=36px compact studio canvas stepper, never 24px/28px)
+    expect(transportSrc).toContain("w-11 h-11 sm:w-8 sm:h-8");
+    expect(transportSrc).toContain("h-11 sm:h-7");
+    expect(transportSrc).toContain("sm:hidden btn-accent w-full h-12");
     expect(transportSrc).not.toContain("w-7 h-7");
     expect(previewerSrc).not.toContain("min-w-[24px]");
+    expect(previewerSrc).toContain("min-h-[44px] sm:min-h-0");
     expect(previewerSrc).toContain("h-[38px]");
     expect(previewerSrc).toContain("min-w-[36px] min-h-[36px]");
 

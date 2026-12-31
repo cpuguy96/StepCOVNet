@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import ChartPreviewer, { type StudioPlayMode } from "./chart/ChartPreviewer";
 import { TrackSwitcherMenu } from "./chart/TrackSwitcherMenu";
 import LiveGenerator, { type GeneratedChartResult } from "./LiveGenerator";
@@ -65,6 +65,9 @@ export default function StudioWidget({
     useState<GeneratedChartResult | null>(null);
   const [viewingUploaded, setViewingUploaded] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
+  const mobileOptionsMenuId = useId();
+  const mobileOptionsBtnRef = useRef<HTMLButtonElement | null>(null);
   const downloadZipRef = useRef<(() => void) | null>(null);
   const uploadedUrlRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -111,6 +114,7 @@ export default function StudioWidget({
   }, []);
 
   const openUploadTab = useCallback(() => {
+    setMobileOptionsOpen(false);
     setTab("upload");
   }, []);
 
@@ -157,9 +161,9 @@ export default function StudioWidget({
   };
 
   return (
-    <div className="sc-instrument rounded-2xl overflow-hidden">
+    <div className="sc-instrument rounded-2xl relative">
       {/* Single Compact Studio Header: Borderless Song Switcher + Upload/Export */}
-      <div className="px-3.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#080B12] flex items-center justify-between gap-2">
+      <div className="rounded-t-2xl px-2.5 sm:px-4 py-2 border-b border-white/[0.08] bg-[#080B12] flex items-center justify-between gap-2">
         {tab === "studio" ? (
           <>
             <TrackSwitcherMenu
@@ -178,7 +182,7 @@ export default function StudioWidget({
                   openUploadTab();
                 }}
                 title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
-                className="h-10 sm:h-8 px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <svg
                   width="13"
@@ -206,10 +210,41 @@ export default function StudioWidget({
                   </>
                 )}
                 {!UPLOAD_ENABLED && (
-                  <span className="text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">
+                  <span className="hidden min-[380px]:inline text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">
                     Soon
                   </span>
                 )}
+              </button>
+
+              <button
+                ref={mobileOptionsBtnRef}
+                type="button"
+                onClick={(e) => {
+                  if (e.detail > 0) e.currentTarget.blur();
+                  setMobileOptionsOpen((v) => !v);
+                }}
+                aria-label="Chart options and export"
+                aria-haspopup="dialog"
+                aria-expanded={mobileOptionsOpen}
+                aria-controls={mobileOptionsMenuId}
+                title="Options & export"
+                className={`sm:hidden w-11 h-11 min-h-[44px] rounded-lg border inline-flex items-center justify-center shrink-0 transition cursor-pointer ${
+                  mobileOptionsOpen
+                    ? "bg-[#1E293B] border-white/[0.22] text-[#F8FAFC]"
+                    : "bg-white/[0.04] border-white/[0.12] text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.08]"
+                }`}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <circle cx="5" cy="12" r="2" />
+                  <circle cx="12" cy="12" r="2" />
+                  <circle cx="19" cy="12" r="2" />
+                </svg>
               </button>
 
               <button
@@ -249,7 +284,7 @@ export default function StudioWidget({
                 if (e.detail > 0) e.currentTarget.blur();
                 setTab("studio");
               }}
-              className="h-10 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+              className="h-11 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
             >
               <svg
                 width="13"
@@ -313,7 +348,7 @@ export default function StudioWidget({
                 )}
                 <button
                   type="button"
-                  onClick={() => setTab("upload")}
+                  onClick={openUploadTab}
                   className="text-[#E2E8F0] hover:text-[#38BDF8] font-medium cursor-pointer"
                 >
                   New song
@@ -367,6 +402,10 @@ export default function StudioWidget({
             tracks={fullStageTracks}
             activeTrackId={activeTrackId}
             onSelectTrack={handleSelectTrackById}
+            mobileOptionsMenuId={mobileOptionsMenuId}
+            mobileOptionsTriggerRef={mobileOptionsBtnRef}
+            mobileOptionsOpen={mobileOptionsOpen}
+            onMobileOptionsOpenChange={setMobileOptionsOpen}
           />
         </div>
       )}

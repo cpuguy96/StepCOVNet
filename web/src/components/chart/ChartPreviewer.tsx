@@ -23,6 +23,7 @@ import {
 import { ChartResultsOverlay } from "./ChartResultsOverlay";
 import { ChartTransportRail } from "./ChartTransportRail";
 import { MobilePlayTopBar } from "./MobilePlayTopBar";
+import { MobilePreviewOptionsPopover } from "./MobilePreviewOptionsPopover";
 import { TrackSwitcherMenu } from "./TrackSwitcherMenu";
 import {
   applyAudioOffsetSec,
@@ -35,6 +36,8 @@ import {
   createFinishResultReporter,
   DEFAULT_SPEED,
   DEFAULT_VOLUME,
+  DIFF_DOT_COLORS,
+  DIFF_TONAL_TEXT,
   formatSpeed,
   MAX_SPEED,
   MIN_SPEED,
@@ -233,6 +236,10 @@ export default function ChartPreviewer({
   primaryCtaYields = false,
   onStagePhaseChange,
   onFullStageChange,
+  mobileOptionsMenuId,
+  mobileOptionsTriggerRef,
+  mobileOptionsOpen: controlledMobileOptionsOpen,
+  onMobileOptionsOpenChange,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
@@ -253,6 +260,12 @@ export default function ChartPreviewer({
   const [mobileOptionsSource, setMobileOptionsSource] = useState<
     "before" | "pause" | null
   >(null);
+  const compactMobileWeb =
+    inlineLayout === "web" && Boolean(onMobileOptionsOpenChange);
+  const mobilePreviewOpen = Boolean(controlledMobileOptionsOpen);
+  const closeMobilePreview = useCallback(() => {
+    onMobileOptionsOpenChange?.(false);
+  }, [onMobileOptionsOpenChange]);
   const [hudAccuracyPct, setHudAccuracyPct] = useState<number | null>(null);
   const [countdownStep, setCountdownStep] = useState<number | null>(null);
   const [countdownLabel, setCountdownLabel] = useState<"Get ready" | "Resuming">(
@@ -2815,6 +2828,12 @@ export default function ChartPreviewer({
     [simfile.charts],
   );
 
+  useEffect(() => {
+    if (fullStageActive || mode === "play") {
+      closeMobilePreview();
+    }
+  }, [fullStageActive, mode, closeMobilePreview]);
+
   return (
     <div
       ref={stageRootRef}
@@ -3008,7 +3027,9 @@ export default function ChartPreviewer({
           className={
             showDesktopFullChrome
               ? "px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0 flex items-center justify-between gap-3"
-              : ""
+              : compactMobileWeb
+                ? "hidden sm:block"
+                : ""
           }
         >
           {showDesktopFullChrome &&
@@ -3070,6 +3091,29 @@ export default function ChartPreviewer({
         </div>
       ) : null}
 
+      {/* Consolidated <640px Homepage Preview Options & Export Popover */}
+      {compactMobileWeb && !fullStageActive && !showInlineResults && (
+        <MobilePreviewOptionsPopover
+          open={mobilePreviewOpen}
+          id={mobileOptionsMenuId ?? "mobile-preview-options"}
+          triggerRef={mobileOptionsTriggerRef}
+          charts={diffChoices}
+          activeDifficulty={activeChart?.difficulty}
+          speed={speed}
+          scrollDirection={scrollDirection}
+          downloading={downloading}
+          onClose={closeMobilePreview}
+          onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
+          onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+          onSetDirection={(dir) => {
+            scrollDirectionRef.current = dir;
+            writeStoredScrollDirection(dir);
+            setScrollDirection(dir);
+          }}
+          onDownloadZip={handleDownloadZip}
+        />
+      )}
+
       {/* 4-Panel Scrolling Arrow Canvas + Context-Native Overlays */}
       <div
         ref={canvasContainerRef}
@@ -3098,42 +3142,57 @@ export default function ChartPreviewer({
                   <span aria-hidden="true" className="text-[#475569]">
                     ·
                   </span>
+                  {compactMobileWeb && (
+                    <span className="sm:hidden inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[activeChart.difficulty]}`}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className={`font-sans font-semibold ${DIFF_TONAL_TEXT[activeChart.difficulty]}`}
+                      >
+                        {activeChart.difficulty}
+                      </span>
+                    </span>
+                  )}
                   <span className="text-[#94A3B8] whitespace-nowrap">
                     Lv {activeChart.meter}
                   </span>
                 </>
               )}
             </div>
-            <div
-              className="pointer-events-auto ml-auto sm:hidden inline-flex items-center h-[38px] rounded-lg bg-[#090C12]/90 border border-white/[0.14] text-xs sc-mono overflow-hidden shrink-0"
-              role="group"
-              aria-label="Scroll speed"
-            >
-              <button
-                type="button"
-                disabled={speed <= MIN_SPEED}
-                onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
-                aria-label="Decrease scroll speed"
-                className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            {!compactMobileWeb && (
+              <div
+                className="pointer-events-auto ml-auto sm:hidden inline-flex items-center h-[38px] rounded-lg bg-[#090C12]/90 border border-white/[0.14] text-xs sc-mono overflow-hidden shrink-0"
+                role="group"
+                aria-label="Scroll speed"
               >
-                −
-              </button>
-              <span
-                aria-live="polite"
-                className="w-10 text-center text-[#F8FAFC] font-semibold select-none"
-              >
-                {formatSpeed(speed)}
-              </span>
-              <button
-                type="button"
-                disabled={speed >= MAX_SPEED}
-                onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
-                aria-label="Increase scroll speed"
-                className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-              >
-                +
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={speed <= MIN_SPEED}
+                  onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
+                  aria-label="Decrease scroll speed"
+                  className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  −
+                </button>
+                <span
+                  aria-live="polite"
+                  className="w-10 text-center text-[#F8FAFC] font-semibold select-none"
+                >
+                  {formatSpeed(speed)}
+                </span>
+                <button
+                  type="button"
+                  disabled={speed >= MAX_SPEED}
+                  onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
+                  aria-label="Increase scroll speed"
+                  className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            )}
           </div>
         )}
         <canvas
@@ -3215,7 +3274,7 @@ export default function ChartPreviewer({
                   e.currentTarget.blur();
                   applyMuted(false, true);
                 }}
-                className="pointer-events-auto max-w-full min-h-[40px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-white/[0.16] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="pointer-events-auto max-w-full min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-white/[0.16] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <svg
                   width="14"
@@ -3232,8 +3291,14 @@ export default function ChartPreviewer({
                   <line x1="23" y1="9" x2="17" y2="15" />
                   <line x1="17" y1="9" x2="23" y2="15" />
                 </svg>
-                <span className="hidden min-[340px]:inline">Tap for sound</span>
-                <span className="min-[340px]:hidden">Sound</span>
+                {compactMobileWeb ? (
+                  <span>Tap for sound</span>
+                ) : (
+                  <>
+                    <span className="hidden min-[340px]:inline">Tap for sound</span>
+                    <span className="min-[340px]:hidden">Sound</span>
+                  </>
+                )}
               </button>
             )}
 
@@ -3243,7 +3308,9 @@ export default function ChartPreviewer({
                 e.currentTarget.blur();
                 handleSelectPlayMode();
               }}
-              className={`pointer-events-auto ml-auto max-w-full min-h-[40px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`pointer-events-auto ml-auto max-w-full min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold ${
+                compactMobileWeb ? "hidden sm:inline-flex" : "inline-flex"
+              } items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 (primaryCtaYields && !desktopFullStage) || !isPlaying
                   ? "bg-[#1E293B] border border-white/[0.2] text-[#F8FAFC] hover:bg-[#26354D]"
                   : "btn-accent shadow-[0_8px_24px_rgba(37,99,235,0.4)]"
@@ -3292,7 +3359,9 @@ export default function ChartPreviewer({
             <div
               className={`pointer-events-none absolute inset-x-0 top-9 ${
                 mode === "watch" ? "bottom-14" : "bottom-2"
-              } z-10 flex items-center justify-center px-3`}
+              } z-10 ${
+                compactMobileWeb && mode === "watch" ? "hidden sm:flex" : "flex"
+              } items-center justify-center px-3`}
             >
               <button
                 type="button"
@@ -3557,6 +3626,12 @@ export default function ChartPreviewer({
             seekInputRef={seekInputRef}
             downloading={downloading}
             hideDesktopExport={hideDesktopExport || showDesktopFullChrome}
+            hideMobileExport={compactMobileWeb && hideDesktopExport}
+            onMobilePlay={
+              compactMobileWeb && mode === "watch"
+                ? handleSelectPlayMode
+                : undefined
+            }
             onTogglePlayback={() => void togglePlayback()}
             onSeekStart={handleSeekStart}
             onSeek={handleSeek}

@@ -29,8 +29,11 @@ import ChartPreviewer, {
   type GameResultsSummary,
 } from "../src/components/chart/ChartPreviewer";
 import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
+import { ChartTransportRail } from "../src/components/chart/ChartTransportRail";
 import { DifficultyStepper } from "../src/components/chart/DifficultyStepper";
+import { MobilePreviewOptionsPopover } from "../src/components/chart/MobilePreviewOptionsPopover";
 import { TrackSwitcherMenu } from "../src/components/chart/TrackSwitcherMenu";
+import StudioWidget from "../src/components/StudioWidget";
 import {
   DesktopFullPauseOverlay,
   DesktopInlinePauseCard,
@@ -1000,8 +1003,12 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(watchHtml).toContain("Play along");
     expect(watchHtml).not.toContain(">D F J K<");
     expect(watchHtml).toContain("Full screen");
-    // Strictly ONE #2563EB (btn-accent) primary CTA in parked Watch mode (no dual-blue competition)
+    // Strictly ONE #2563EB (btn-accent) primary CTA in standalone parked Watch mode (no dual-blue competition)
     expect((watchHtml.match(/\bbtn-accent\b/g) ?? []).length).toBe(1);
+    const studioWatchHtml = renderToStaticMarkup(
+      createElement(ChartPreviewer, { ...baseProps, inlineLayout: "studio" }),
+    );
+    expect((studioWatchHtml.match(/\bbtn-accent\b/g) ?? []).length).toBe(1);
 
     // Dirty DifficultyStepper strips conflicting difficulty border color so amber dirty border never loses CSS cascade on Hard
     const dirtyHardStepperHtml = renderToStaticMarkup(
@@ -1149,6 +1156,159 @@ describe("onExportZip custom export routing", () => {
       }),
     );
     expect(html).toContain("Export Chart");
+  });
+
+  it("simplifies <640px mobile web StudioWidget to 1 header row + single options menu + calm canvas + sole 48px bottom Play CTA while preserving Desktop & Studio", () => {
+    const sample = {
+      id: "demo",
+      title: "Cyberpunk Moonlight",
+      genre: "Synthwave",
+      bpm: 120,
+      durationSec: 48,
+      audioUrl: "/samples/demo.mp3",
+      smUrl: "/samples/demo.sm",
+      license: "CC0",
+    };
+    const webHtml = renderToStaticMarkup(
+      createElement(StudioWidget, {
+        samples: [sample],
+        initialSmBySample: { demo: MINIMAL_SM },
+      }),
+    );
+    // Single mobile header options+export button alongside Song + Upload
+    expect(webHtml).toContain('aria-label="Chart options and export"');
+    expect(webHtml).toContain("sm:hidden w-11 h-11 min-h-[44px]");
+    // ChartControlsBar is hidden on <640px mobile web (zero stacked mobile Watch|Play or Difficulty+Up/Down rows)
+    expect(webHtml).toContain('class="hidden sm:block"');
+    // Floating mobile canvas speed stepper is absent on mobile web homepage
+    expect(webHtml).not.toContain("h-[38px]");
+    // Quiet canvas difficulty readout is visible on mobile without needing a toolbar row
+    expect(webHtml).toContain("Hard");
+    expect(webHtml).toContain("Lv 5");
+    // Bottom Export Chart button is removed on StudioWidget and replaced by sole 48px Play CTA
+    expect(webHtml).not.toContain("Export Chart");
+    expect(webHtml).toContain("sm:hidden btn-accent w-full h-12");
+    // Strictly ONE visible btn-accent CTA per breakpoint in the active studio panel
+    // (excluding the hidden upload tab's Choose file button): desktop Watch (hidden sm:flex) + mobile Play (sm:hidden)
+    const studioPanelHtml = webHtml.split('<div class="hidden">')[0];
+    expect((studioPanelHtml.match(/\bbtn-accent\b/g) ?? []).length).toBe(2);
+    expect(studioPanelHtml).toContain("hidden sm:flex items-center justify-center");
+    expect((studioPanelHtml.match(/sm:hidden btn-accent\b/g) ?? []).length).toBe(1);
+
+    // MobilePreviewOptionsPopover consolidates Difficulty, Speed, Direction, and Export (.zip)
+    const closedHtml = renderToStaticMarkup(
+      createElement(MobilePreviewOptionsPopover, {
+        open: false,
+        id: "opts-test",
+        charts: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Hard", meter: 5 },
+        ],
+        activeDifficulty: "Hard",
+        speed: 1.0,
+        scrollDirection: "up",
+        downloading: false,
+        onClose: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(closedHtml).toBe("");
+
+    const openHtml = renderToStaticMarkup(
+      createElement(MobilePreviewOptionsPopover, {
+        open: true,
+        id: "opts-test",
+        charts: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Hard", meter: 5 },
+        ],
+        activeDifficulty: "Hard",
+        speed: 1.25,
+        scrollDirection: "down",
+        downloading: false,
+        onClose: () => {},
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(openHtml).toContain('id="opts-test"');
+    expect(openHtml).toContain("Hard");
+    expect(openHtml).toContain("Lv 5");
+    expect(openHtml).toContain("Speed");
+    expect(openHtml).toContain("1.25x");
+    expect(openHtml).toContain("Direction");
+    expect(openHtml).toContain("Up");
+    expect(openHtml).toContain("Down");
+    expect(openHtml).toContain("Export (.zip)");
+    expect(openHtml).toContain("w-[180px]");
+    expect(openHtml).toContain("min-h-[44px] h-11 rounded-md");
+    expect(openHtml).toContain("top-[66px]");
+
+    // ChartTransportRail keeps hideDesktopExport and hideMobileExport strictly orthogonal
+    const transportDesktopOnlyExportHtml = renderToStaticMarkup(
+      createElement(ChartTransportRail, {
+        mode: "watch",
+        isPlaying: false,
+        isMuted: true,
+        volume: 0.5,
+        volumeAdjustable: true,
+        currentTime: 0,
+        totalSec: 48,
+        downloading: false,
+        hideDesktopExport: false,
+        hideMobileExport: true,
+        onTogglePlayback: () => {},
+        onSeek: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(transportDesktopOnlyExportHtml).toContain("hidden sm:inline-flex");
+    expect(transportDesktopOnlyExportHtml).toContain("Export Chart");
+
+    // ChartTransportRail supports sole 48px Play CTA with hideMobileExport while preserving standalone Export
+    const transportWebHtml = renderToStaticMarkup(
+      createElement(ChartTransportRail, {
+        mode: "watch",
+        isPlaying: false,
+        isMuted: true,
+        volume: 0.5,
+        volumeAdjustable: true,
+        currentTime: 0,
+        totalSec: 48,
+        downloading: false,
+        hideDesktopExport: true,
+        hideMobileExport: true,
+        onMobilePlay: () => {},
+        onTogglePlayback: () => {},
+        onSeek: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(transportWebHtml).toContain("sm:hidden btn-accent w-full h-12");
+    expect(transportWebHtml).not.toContain("Export Chart");
+
+    // Desktop Studio (inlineLayout="studio") preserves ChartControlsBar & floating narrow fallback unchanged
+    const studioHtml = renderToStaticMarkup(
+      createElement(ChartPreviewer, {
+        title: "Studio Stage",
+        smText: MINIMAL_SM,
+        audioUrl: "https://example.com/audio.mp3",
+        audioFilename: "audio.mp3",
+        inlineLayout: "studio",
+        hideDesktopExport: true,
+      }),
+    );
+    expect(studioHtml).not.toContain('class="hidden sm:block"');
+    expect(studioHtml).not.toContain("sm:hidden btn-accent w-full h-12");
   });
 });
 

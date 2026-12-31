@@ -85,6 +85,11 @@ export interface ChartPreviewerProps {
   onStagePhaseChange?: (phase: "before" | "playing" | "paused" | "results") => void;
   /** Optional callback to open desktop full-screen state or read it externally. */
   onFullStageChange?: (fullStage: boolean) => void;
+  /** Optional mobile (`<640px`) header `⋯` menu coordination for compact web homepage preview. */
+  mobileOptionsMenuId?: string;
+  mobileOptionsTriggerRef?: RefObject<HTMLButtonElement | null>;
+  mobileOptionsOpen?: boolean;
+  onMobileOptionsOpenChange?: (open: boolean) => void;
 }
 
 export const MIN_SPEED = 0.5;

@@ -13,6 +13,10 @@ export interface ChartTransportRailProps {
   seekInputRef?: RefObject<HTMLInputElement | null>;
   downloading: boolean;
   hideDesktopExport: boolean;
+  /** Hide the mobile-only bottom Export button when Export lives inside the compact header menu. */
+  hideMobileExport?: boolean;
+  /** Primary `<640px` bottom Play CTA (launches full-screen mobile Play stage directly). */
+  onMobilePlay?: () => void;
   onTogglePlayback: () => void;
   onSeekStart?: () => void;
   onSeek: (e: ChangeEvent<HTMLInputElement>) => void;
@@ -34,6 +38,8 @@ export function ChartTransportRail({
   seekInputRef,
   downloading,
   hideDesktopExport,
+  hideMobileExport = false,
+  onMobilePlay,
   onTogglePlayback,
   onSeekStart,
   onSeek,
@@ -58,7 +64,7 @@ export function ChartTransportRail({
           }}
           aria-label={isPlaying ? "Pause song" : "Play song"}
           title={isPlaying ? "Pause" : "Play"}
-          className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] hover:bg-[#273549] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition"
+          className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] hover:bg-[#273549] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition"
         >
           {isPlaying ? (
             <svg
@@ -90,7 +96,7 @@ export function ChartTransportRail({
             {formatSec(currentTime)}
           </span>
           {mode === "play" ? (
-            <div className="flex-1 min-w-0 h-10 sm:h-7 flex items-center">
+            <div className="flex-1 min-w-0 h-11 sm:h-7 flex items-center">
               <div
                 role="progressbar"
                 aria-label="Song progress"
@@ -107,7 +113,7 @@ export function ChartTransportRail({
               </div>
             </div>
           ) : (
-            <div className="relative flex-1 min-w-0 h-10 sm:h-7 flex items-center">
+            <div className="relative flex-1 min-w-0 h-11 sm:h-7 flex items-center">
               <div
                 aria-hidden="true"
                 className="w-full h-1.5 rounded-full bg-white/[0.12] overflow-hidden pointer-events-none"
@@ -163,8 +169,8 @@ export function ChartTransportRail({
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
-                ? "w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
-                : "w-10 h-10 sm:w-8 sm:h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                ? "w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                : "w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
             }
           >
             {displayedVolume === 0 ? (
@@ -239,37 +245,67 @@ export function ChartTransportRail({
         </div>
       </div>
 
-      <button
-        type="button"
-        disabled={downloading}
-        onClick={(e) => {
-          if (e.detail > 0) e.currentTarget.blur();
-          onDownloadZip();
-        }}
-        title="Export this song & chart folder (.zip) for StepMania"
-        className={
-          hideDesktopExport
-            ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-        }
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      {onMobilePlay && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onMobilePlay();
+          }}
+          className="sm:hidden btn-accent w-full h-12 rounded-xl text-sm font-bold text-white shadow-[0_8px_24px_rgba(37,99,235,0.35)] cursor-pointer inline-flex items-center justify-center gap-2 transition"
         >
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="7 10 12 15 17 10" />
-          <line x1="12" y1="15" x2="12" y2="3" />
-        </svg>
-        <span>{downloading ? "Exporting…" : "Export Chart"}</span>
-      </button>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+            className="shrink-0"
+          >
+            <polygon points="12 2 16.5 7.5 7.5 7.5" />
+            <polygon points="12 22 16.5 16.5 7.5 16.5" />
+            <polygon points="2 12 7.5 7.5 7.5 16.5" />
+            <polygon points="22 12 16.5 7.5 16.5 16.5" />
+          </svg>
+          <span>Play</span>
+        </button>
+      )}
+
+      {!(hideDesktopExport && hideMobileExport) && (
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={(e) => {
+            if (e.detail > 0) e.currentTarget.blur();
+            onDownloadZip();
+          }}
+          title="Export this song & chart folder (.zip) for StepMania"
+          className={
+            hideDesktopExport
+              ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              : hideMobileExport
+                ? "hidden sm:inline-flex w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 items-center justify-center gap-1.5 whitespace-nowrap"
+                : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+          }
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>{downloading ? "Exporting…" : "Export Chart"}</span>
+        </button>
+      )}
     </div>
   );
 }
