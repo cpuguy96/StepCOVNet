@@ -170,6 +170,21 @@ class PresetsManifestTest(unittest.TestCase):
             self.assertEqual(len(loaded.stage2.models), 2)
             self.assertEqual(loaded.stage2.meta_stacker_path, "meta.pt")
 
+    def test_subslot_offset_scale_extra_kwarg_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = pathlib.Path(tmp)
+            preset = _make_sample_preset()
+            preset.stage1.extra_kwargs["subslot_offset_scale"] = 0.5
+            presets.save_preset(preset, pdir / "sub.json")
+            loaded = presets.load_preset("sub", presets_dir=pdir)
+            self.assertAlmostEqual(
+                float(loaded.stage1.extra_kwargs["subslot_offset_scale"]), 0.5
+            )
+            preset.stage1.extra_kwargs["subslot_offset_scale"] = -0.1
+            presets.save_preset(preset, pdir / "bad_sub.json")
+            with self.assertRaisesRegex(ValueError, "subslot_offset_scale"):
+                presets.load_preset("bad_sub", presets_dir=pdir)
+
     def test_validation_rejects_bad_schema_and_unknown_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             pdir = pathlib.Path(tmp)

@@ -163,16 +163,15 @@ def should_double_halftime_window(
     ):
         return False
     full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
-    if full_ratio >= 0.90:
-        return True
-    if (
-        cur_bpm <= 110.0
-        and 2.0 * cur_bpm <= 220.0
-        and full_ratio >= 0.35
-        and y is not None
-        and sr is not None
-    ):
+    have_audio = (
+        cur_bpm <= 110.0 and 2.0 * cur_bpm <= 220.0 and y is not None and sr is not None
+    )
+    env_hi = np.zeros(0, dtype=np.float64)
+    t_hi_sec = np.zeros(0, dtype=np.float64)
+    dt_hi = 0.0
+    if have_audio and (full_ratio >= 0.90 and cur_bpm > 95.0 or full_ratio >= 0.35):
         if not highband_cache:
+            assert y is not None and sr is not None
             highband_cache.append(
                 onset_envelope.compute_highband_onset_envelope(y, int(sr))
             )
@@ -186,59 +185,58 @@ def should_double_halftime_window(
             t_hi_sec = t_hi_full
         if t_hi_sec.size >= 64:
             dt_hi = float(t_hi_sec[1] - t_hi_sec[0])
-            if dt_hi > 0.0:
-                acc_hi, _ = lattice_core.onset_comb_profile(
-                    env_hi, t_hi_sec, dt_hi, cur_bpm
+    if full_ratio >= 0.90:
+        if 95.0 < cur_bpm <= 110.0 and dt_hi > 0.0:
+            return (
+                two_beat_highband_symmetry(env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins)
+                >= 0.80
+            )
+        return True
+    if have_audio and full_ratio >= 0.35 and dt_hi > 0.0:
+        acc_hi, _ = lattice_core.onset_comb_profile(env_hi, t_hi_sec, dt_hi, cur_bpm)
+        nb_hi = acc_hi.size
+        bh_hi = (int(round(b0 * nb_hi / n_bins)) + nb_hi // 2) % nb_hi
+        h_bh = max(float(acc_hi[(bh_hi + d) % nb_hi]) for d in (-2, -1, 0, 1, 2))
+        h_max = float(np.max(acc_hi))
+        h_med = float(np.median(acc_hi))
+        # Eliminate the 95 BPM 0.97 step cliff: allow h_bh/h_max >= 0.78
+        # up to 100 BPM when >2 kHz off-beat prominence (>= 1.8x median)
+        # is backed by 2-beat bar symmetry (>= 0.80), blocking genuine
+        # 95-100 BPM 4/4 kick/snare + 8th-hat tracks. Above 100 BPM
+        # (2x > 200 BPM), require near-equal full-band and high-band
+        # half-beat energy (>= 0.88) so normal 101-110 BPM pop/house
+        # grooves with crisp 8th hi-hats are not doubled to 202-220 BPM.
+        min_med_mult = 1.5 if cur_bpm <= 95.0 else 1.8
+        h_ratio = (h_bh / h_max) if h_max > 1e-6 else 0.0
+        if cur_bpm > HIGHBAND_STANDARD_MAX_BPM:
+            if (
+                h_max > 1e-6
+                and full_ratio >= HIGHBAND_FAST_MIN_FULL_RATIO
+                and h_ratio >= HIGHBAND_FAST_MIN_H_RATIO
+                and h_bh > min_med_mult * h_med
+                and two_beat_highband_symmetry(
+                    env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
                 )
-                nb_hi = acc_hi.size
-                bh_hi = (int(round(b0 * nb_hi / n_bins)) + nb_hi // 2) % nb_hi
-                h_bh = max(
-                    float(acc_hi[(bh_hi + d) % nb_hi]) for d in (-2, -1, 0, 1, 2)
-                )
-                h_max = float(np.max(acc_hi))
-                h_med = float(np.median(acc_hi))
-                # Eliminate the 95 BPM 0.97 step cliff: allow h_bh/h_max >= 0.78
-                # up to 100 BPM when >2 kHz off-beat prominence (>= 1.8x median)
-                # is backed by 2-beat bar symmetry (>= 0.80), blocking genuine
-                # 95-100 BPM 4/4 kick/snare + 8th-hat tracks. Above 100 BPM
-                # (2x > 200 BPM), require near-equal full-band and high-band
-                # half-beat energy (>= 0.88) so normal 101-110 BPM pop/house
-                # grooves with crisp 8th hi-hats are not doubled to 202-220 BPM.
-                min_med_mult = 1.5 if cur_bpm <= 95.0 else 1.8
-                h_ratio = (h_bh / h_max) if h_max > 1e-6 else 0.0
-                if cur_bpm > HIGHBAND_STANDARD_MAX_BPM:
-                    if (
-                        h_max > 1e-6
-                        and full_ratio >= HIGHBAND_FAST_MIN_FULL_RATIO
-                        and h_ratio >= HIGHBAND_FAST_MIN_H_RATIO
-                        and h_bh > min_med_mult * h_med
-                        and two_beat_highband_symmetry(
-                            env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
-                        )
-                        >= 0.80
-                    ):
-                        return True
-                elif h_max > 1e-6 and h_ratio >= 0.78 and h_bh > min_med_mult * h_med:
-                    if cur_bpm <= 95.0:
-                        return True
-                    if (
-                        two_beat_highband_symmetry(
-                            env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
-                        )
-                        >= 0.80
-                    ):
-                        return True
-                elif (
-                    h_max > 1e-6
-                    and full_ratio >= 0.65
-                    and h_ratio >= 0.64
-                    and h_bh > 2.0 * h_med
-                    and two_beat_highband_symmetry(
-                        env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
-                    )
-                    >= 0.90
-                ):
-                    return True
+                >= 0.80
+            ):
+                return True
+        elif h_max > 1e-6 and h_ratio >= 0.78 and h_bh > min_med_mult * h_med:
+            if cur_bpm <= 95.0:
+                return True
+            if (
+                two_beat_highband_symmetry(env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins)
+                >= 0.80
+            ):
+                return True
+        elif (
+            h_max > 1e-6
+            and full_ratio >= 0.65
+            and h_ratio >= 0.64
+            and h_bh > 2.0 * h_med
+            and two_beat_highband_symmetry(env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins)
+            >= 0.90
+        ):
+            return True
     return False
 
 

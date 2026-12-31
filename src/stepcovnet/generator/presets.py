@@ -88,6 +88,7 @@ VALID_STAGE1_EXTRA_KEYS: frozenset[str] = (
             "s1_bar_phase_tta",
             "s1_intro_preroll_beats",
             "s1_intro_threshold",
+            "subslot_offset_scale",
             "s1_beat_vocab_blend_weight",
             "s1_beat_hmm_alpha",
             "s1_beat_card_weight",
@@ -785,6 +786,15 @@ def load_preset(
     if "s1_intro_threshold" in s1_extra and s1_extra["s1_intro_threshold"] is not None:
         s1_extra["s1_intro_threshold"] = preset_validators.validate_s1_intro_threshold(
             s1_extra["s1_intro_threshold"]
+        )
+    if (
+        "subslot_offset_scale" in s1_extra
+        and s1_extra["subslot_offset_scale"] is not None
+    ):
+        s1_extra["subslot_offset_scale"] = (
+            preset_validators.validate_subslot_offset_scale(
+                s1_extra["subslot_offset_scale"]
+            )
         )
     raw_quiet = raw_s1.get("s1_quiet_rel_db")
     raw_s1_comb = raw_s1.get("combiner_path")

@@ -15,6 +15,7 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
+from stepcovnet.core import preset_validators
 from stepcovnet.stage1 import constants as itgpt_constants
 from stepcovnet.stage1 import trainers as itgpt_trainers
 from stepcovnet.stage1.inference import combiner as combiner_mod
@@ -352,15 +353,9 @@ def validate_subslot_offset_scale(subslot_offset_scale: float) -> float:
         Validated float scale.
 
     Raises:
-        ValueError: If ``subslot_offset_scale`` is negative or non-finite.
+        ValueError: If ``subslot_offset_scale`` is a bool, negative, or non-finite.
     """
-    scale = float(subslot_offset_scale)
-    if not np.isfinite(scale) or scale < 0.0:
-        raise ValueError(
-            "subslot_offset_scale must be finite and >= 0.0, "
-            f"got {subslot_offset_scale!r}"
-        )
-    return scale
+    return preset_validators.validate_subslot_offset_scale(subslot_offset_scale)
 
 
 def normalize_onset_weights(

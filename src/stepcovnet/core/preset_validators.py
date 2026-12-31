@@ -93,6 +93,33 @@ def validate_s1_intro_threshold(
     return val
 
 
+def validate_subslot_offset_scale(subslot_offset_scale: float) -> float:
+    """Validate and return a finite non-negative ``subslot_offset_scale``.
+
+    Args:
+        subslot_offset_scale: Multiplicative scale applied to clamped
+            ``[-0.5, 0.5]`` sub-slot offsets (``0.0`` disables sub-slot shifting).
+
+    Returns:
+        Validated float scale.
+
+    Raises:
+        ValueError: If ``subslot_offset_scale`` is a bool, negative, or non-finite.
+    """
+    if _is_bool_like(subslot_offset_scale):
+        raise ValueError(
+            "subslot_offset_scale must be finite and >= 0.0, "
+            f"got {subslot_offset_scale!r}"
+        )
+    scale = float(subslot_offset_scale)
+    if not math.isfinite(scale) or scale < 0.0:
+        raise ValueError(
+            "subslot_offset_scale must be finite and >= 0.0, "
+            f"got {subslot_offset_scale!r}"
+        )
+    return scale
+
+
 def validate_s2a_logodds_beta(beta: float) -> float:
     """Validate Stage-2A prior-normalized log-odds fusion weight ``beta >= 0``."""
     beta_f = float(beta)
@@ -270,5 +297,6 @@ __all__ = [
     "validate_s2a_jump_logodds_beta",
     "validate_s2a_logodds_beta",
     "validate_s2a_pool_weight",
+    "validate_subslot_offset_scale",
     "validate_trill_penalty",
 ]

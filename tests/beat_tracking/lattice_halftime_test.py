@@ -160,6 +160,43 @@ class LatticeHalftimeTest(unittest.TestCase):
             )
         )
 
+        # High full-band half-beat ratio (>= 0.90) in 95..110 BPM still requires
+        # 2-beat high-band bar symmetry >= 0.80 when audio is available.
+        y_asym_hi_half = np.zeros(n_samp, dtype=np.float32)
+        alt_main_amps = np.where(np.arange(bt.size) % 2 == 0, 0.25, 0.80)
+        _add_kick_and_hat(y_asym_hi_half, sr, bt, kick_amp=0.9, hat_amps=alt_main_amps)
+        _add_kick_and_hat(
+            y_asym_hi_half, sr, bt[:-1] + ibi_200, kick_amp=0.88, hat_amp=0.50
+        )
+        env_ah, t_ah = onset_envelope.compute_attack_onset_envelope(y_asym_hi_half, sr)
+        acc_ah, _ = lattice_core.onset_comb_profile(
+            env_ah, t_ah, float(t_ah[1] - t_ah[0]), 100.0
+        )
+        b0_ah = int(np.argmax(acc_ah))
+        bh_ah = (b0_ah + acc_ah.size // 2) % acc_ah.size
+        fr_ah = max(
+            float(acc_ah[(bh_ah + d) % acc_ah.size]) for d in (-2, -1, 0, 1, 2)
+        ) / max(float(acc_ah[b0_ah]), 1e-6)
+        self.assertGreaterEqual(fr_ah, 0.90)
+        ehi_ah, thi_ah = onset_envelope.compute_highband_onset_envelope(
+            y_asym_hi_half, sr
+        )
+        sym_ah = lattice_halftime.two_beat_highband_symmetry(
+            ehi_ah, thi_ah, float(thi_ah[1] - thi_ah[0]), 100.0, b0_ah, acc_ah.size
+        )
+        self.assertLess(sym_ah, 0.80)
+        self.assertFalse(
+            lattice_halftime.should_double_halftime_window(
+                100.0, env_ah, t_ah, [], y_asym_hi_half, sr
+            )
+        )
+        # Without audio (y=None), high full-band ratio still doubles.
+        self.assertTrue(
+            lattice_halftime.should_double_halftime_window(
+                100.0, env_ah, t_ah, [], None, None
+            )
+        )
+
     def test_maybe_halve_doubletime_halves_asymmetric_210_to_105(self) -> None:
         sr = 22050
         dur = 40.0

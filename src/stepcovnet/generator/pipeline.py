@@ -257,6 +257,7 @@ def generate_output_data(
     s1_bar_phase_tta: bool = False,
     s1_intro_preroll_beats: int = stage1_inference.DEFAULT_S1_INTRO_PREROLL_BEATS,
     s1_intro_threshold: float | None = None,
+    subslot_offset_scale: float = 0.0,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     s1_beat_card_weight: float = 0.0,
@@ -436,6 +437,7 @@ def generate_output_data(
         s1_intro_preroll_beats
     )
     s1_intro_thr = stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
+    subslot_scale = stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
     quiet_rel_db, quiet_win = stage1_inference.validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
@@ -597,6 +599,7 @@ def generate_output_data(
                 s1_bar_phase_tta=s1_bar_phase_tta,
                 s1_intro_preroll_beats=s1_intro_preroll,
                 s1_intro_threshold=s1_intro_thr,
+                subslot_offset_scale=subslot_scale,
                 s1_blend_w=s1_blend_w,
                 s1_hmm_a=s1_hmm_a,
                 hmm_params=hmm_params,
@@ -691,6 +694,8 @@ def generate_output_data(
         single_kw["s1_intro_preroll_beats"] = s1_intro_preroll
     if s1_intro_thr is not None:
         single_kw["s1_intro_threshold"] = s1_intro_thr
+    if subslot_scale > 0.0:
+        single_kw["subslot_offset_scale"] = subslot_scale
     if s1_blend_w > 0.0:
         single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:

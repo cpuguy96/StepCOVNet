@@ -281,6 +281,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--subslot_offset_scale",
+    type=float,
+    default=0.0,
+    help=(
+        "Scale applied to clamped [-0.5, +0.5] Stage-1 sub-slot timing offsets "
+        "(default: 0.0, disabled)."
+    ),
+)
+PARSER.add_argument(
     "--s1_beat_vocab_blend_weight",
     type=float,
     default=0.0,
@@ -1046,6 +1055,7 @@ def _validate_cli_scalar_args(args: argparse.Namespace) -> None:
     try:
         stage1_inference.validate_s1_intro_preroll_beats(args.s1_intro_preroll_beats)
         stage1_inference.validate_s1_intro_threshold(args.s1_intro_threshold)
+        stage1_inference.validate_subslot_offset_scale(args.subslot_offset_scale)
         stage1_inference.validate_s1_beat_card_weight(args.s1_beat_card_weight)
         stage1_inference.validate_s1_density_clamp_and_nms(
             args.s1_density_clamp_band,
@@ -1209,6 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
         s1_bar_phase_tta=args.s1_bar_phase_tta,
         s1_intro_preroll_beats=args.s1_intro_preroll_beats,
         s1_intro_threshold=args.s1_intro_threshold,
+        subslot_offset_scale=args.subslot_offset_scale,
         s1_beat_vocab_blend_weight=args.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=args.s1_beat_hmm_alpha,
         s1_beat_card_weight=args.s1_beat_card_weight,

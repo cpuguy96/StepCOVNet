@@ -37,6 +37,16 @@ def test_validate_s1_intro_threshold() -> None:
             preset_validators.validate_s1_intro_threshold(bad)  # type: ignore[arg-type]
 
 
+def test_validate_subslot_offset_scale() -> None:
+    assert preset_validators.validate_subslot_offset_scale(0.0) == 0.0
+    assert preset_validators.validate_subslot_offset_scale(0.5) == 0.5
+    assert preset_validators.validate_subslot_offset_scale(1.5) == 1.5
+
+    for bad in (True, False, np.bool_(True), -0.01, math.nan, math.inf):
+        with pytest.raises(ValueError, match="subslot_offset_scale"):
+            preset_validators.validate_subslot_offset_scale(bad)  # type: ignore[arg-type]
+
+
 def test_validate_s2a_weights_and_betas() -> None:
     assert preset_validators.validate_s2a_logodds_beta(0.0) == 0.0
     assert preset_validators.validate_s2a_logodds_beta(1.5) == 1.5

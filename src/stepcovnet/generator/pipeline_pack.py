@@ -59,6 +59,7 @@ def generate_pack_output_data(
     s1_bar_phase_tta: bool,
     s1_intro_preroll_beats: int = stage1_inference.DEFAULT_S1_INTRO_PREROLL_BEATS,
     s1_intro_threshold: float | None = None,
+    subslot_offset_scale: float = 0.0,
     s1_blend_w: float,
     s1_hmm_a: float,
     hmm_params: Any,
@@ -178,6 +179,9 @@ def generate_pack_output_data(
     intro_thr = stage1_inference.validate_s1_intro_threshold(s1_intro_threshold)
     if intro_thr is not None:
         pack_kw["s1_intro_threshold"] = intro_thr
+    subslot_scale = stage1_inference.validate_subslot_offset_scale(subslot_offset_scale)
+    if subslot_scale > 0.0:
+        pack_kw["subslot_offset_scale"] = subslot_scale
     if s1_blend_w > 0.0:
         pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:
