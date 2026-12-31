@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-02](2026-12-29/JRN-20261229-02.md) | 2026-12-29 01:12:00 | steering | Block coordinator receipt theater on perf-watch board warnings via PreToolUse NO-RECEIPT-THEATER hook and expand zero-ignore triage to BURN-WARN and STALE-AXIS |
 | [JRN-20261229-01](2026-12-29/JRN-20261229-01.md) | 2026-12-29 00:49:45 | steering | Fix swarm telemetry false positives, add live PreInvocation context-budget guard, and tighten push cadence to <=4 commits |
 | [JRN-20261228-09](2026-12-28/JRN-20261228-09.md) | 2026-12-28 22:34:20 | steering | Enforce proactive overtraining detection and checked-in precision-telemetry dashboard with coordinator screenshot inspection |
 | [JRN-20261228-08](2026-12-28/JRN-20261228-08.md) | 2026-12-28 23:23:00 | steering | Enforce autonomous monitoring of dispatched GitHub Actions workflows |

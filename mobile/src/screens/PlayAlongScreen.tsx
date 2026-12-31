@@ -254,9 +254,9 @@ export function PlayAlongScreen({
   const lastHudPaintMsRef = useRef<number>(0);
   const finishedRef = useRef<boolean>(false);
 
-  // Multi-source input tracking (multi-touch identifiers + pointer + keyboard)
+  // Multi-source input tracking (multi-touch identifiers + pointerId map + keyboard)
   const touchLanesRef = useRef<Map<number, LaneIndex>>(new Map());
-  const pointerLaneRef = useRef<LaneIndex | null>(null);
+  const pointerLanesRef = useRef<Map<number, LaneIndex>>(new Map());
   const keyLanesRef = useRef<Map<string, LaneIndex>>(new Map());
   const pressedVisualRef = useRef<[boolean, boolean, boolean, boolean]>([
     false,
@@ -331,7 +331,9 @@ export function PlayAlongScreen({
     for (const lane of touchLanesRef.current.values()) {
       if (lane === col) return true;
     }
-    if (pointerLaneRef.current === col) return true;
+    for (const lane of pointerLanesRef.current.values()) {
+      if (lane === col) return true;
+    }
     for (const lane of keyLanesRef.current.values()) {
       if (lane === col) return true;
     }
@@ -340,7 +342,7 @@ export function PlayAlongScreen({
 
   const releaseAllInputs = useCallback(() => {
     touchLanesRef.current.clear();
-    pointerLaneRef.current = null;
+    pointerLanesRef.current.clear();
     keyLanesRef.current.clear();
     pressedVisualRef.current = [false, false, false, false];
     const nowMs = performance.now();
@@ -355,9 +357,14 @@ export function PlayAlongScreen({
     pressedVisualRef.current[col] = true;
     pressedPressMsRef.current[col] = nowMs;
     void triggerTapHaptic(hapticsRef.current);
-    if (autoplay || phaseRef.current !== "playing") return;
+    if (
+      autoplay ||
+      (phaseRef.current !== "playing" && phaseRef.current !== "leadin")
+    ) {
+      return;
+    }
     const effectiveTime = applyAudioOffsetSec(
-      Math.max(0, songTimeRef.current),
+      songTimeRef.current,
       audioOffsetRef.current,
     );
     pressLane(gameStateRef.current, col, effectiveTime, nowMs);
@@ -379,7 +386,6 @@ export function PlayAlongScreen({
   const finishRun = useCallback(() => {
     if (finishedRef.current) return;
     finishedRef.current = true;
-    releaseAllInputs();
     const audio = audioRef.current;
     if (audio && !audio.paused) {
       audio.pause();
@@ -388,9 +394,11 @@ export function PlayAlongScreen({
       chartEndSec,
       audio && Number.isFinite(audio.duration) ? audio.duration : 0,
     );
+    // Finalize BEFORE releasing inputs so any active hold still held at audio end scores OK
     if (!autoplay) {
       finalizeGame(gameStateRef.current, endSec, performance.now());
     }
+    releaseAllInputs();
     const summary = autoplay
       ? {
           counts: {
@@ -793,6 +801,13 @@ export function PlayAlongScreen({
         const elapsedSec = Math.max(0, (nowMs - leadInStartPerfRef.current) / 1000);
         const t = leadInOffsetSecRef.current + elapsedSec;
         songTimeRef.current = t;
+        if (!autoplay) {
+          advanceGameTime(
+            gameStateRef.current,
+            applyAudioOffsetSec(t, audioOffsetRef.current),
+            nowMs,
+          );
+        }
         if (t >= 0) {
           songTimeRef.current = 0;
           phaseRef.current = "playing";
@@ -954,13 +969,19 @@ export function PlayAlongScreen({
     return () => window.cancelAnimationFrame(rafId);
   }, [autoplay, bpm, chartEndSec, chartLeadInSec, finishRun, liveScrollDirection, notes, parsed.bpms, parsed.offset, parsed.stops]);
 
-  // Pointer fallback for mouse/stylus desktop testing (ignore touch to prevent double-firing)
+  // Pointer fallback for mouse/stylus desktop testing (ignore touch & non-primary mouse buttons)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     if (phaseRef.current === "paused" || phaseRef.current === "results") return;
     const rect = e.currentTarget.getBoundingClientRect();
     const col = resolveTouchCol(e.clientX, rect.left, rect.width);
-    pointerLaneRef.current = col;
+    const prevCol = pointerLanesRef.current.get(e.pointerId);
+    if (prevCol !== undefined && prevCol !== col) {
+      pointerLanesRef.current.delete(e.pointerId);
+      triggerLaneUp(prevCol);
+    }
+    pointerLanesRef.current.set(e.pointerId, col);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -969,21 +990,11 @@ export function PlayAlongScreen({
     triggerLaneDown(col);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch" || pointerLaneRef.current === null) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nextCol = resolveTouchCol(e.clientX, rect.left, rect.width);
-    const prevCol = pointerLaneRef.current;
-    if (prevCol === nextCol) return;
-    pointerLaneRef.current = nextCol;
-    triggerLaneUp(prevCol);
-    triggerLaneDown(nextCol);
-  };
-
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch" || pointerLaneRef.current === null) return;
-    const col = pointerLaneRef.current;
-    pointerLaneRef.current = null;
+    if (e.pointerType === "touch") return;
+    const col = pointerLanesRef.current.get(e.pointerId);
+    if (col === undefined) return;
+    pointerLanesRef.current.delete(e.pointerId);
     triggerLaneUp(col);
   };
 
@@ -1105,9 +1116,9 @@ export function PlayAlongScreen({
       <div
         ref={playfieldRef}
         onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         className="flex-1 relative min-h-0 sc-touch-pad bg-[#06080C] overflow-hidden"
         aria-label="Playfield touch lanes"
       >

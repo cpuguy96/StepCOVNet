@@ -629,8 +629,8 @@ function toNonNegativeInt(value: number): number {
 /**
  * Shared Results summary math across Desktop Inline, Desktop Full-Screen/Studio,
  * Mobile Web, and Mobile App:
- * - Anchors `Notes Hit` strictly to `summary.totalNotes` (matching `Max Combo`)
- *   so unmatched extra taps counted in `counts.miss` never inflate the denominator.
+ * - Anchors `Notes Hit` strictly to `summary.totalNotes` (matching `Max Combo`),
+ *   keeping strict conservation even for legacy/malformed summaries where `counts.miss` exceeds missed notes.
  * - Derives `onBeatCount = hitsTotal - earlyCount - lateCount` (Marvelous hits
  *   excluded from early/late) so `Early + On beat + Late === hitsTotal` (100% of hits).
  */
@@ -685,8 +685,8 @@ export function computeTimingBreakdown(
 }
 
 /**
- * Formats the subtle Miss breakdown detail when unmatched extra taps
- * (wrong-lane, premature, or double-taps) added misses beyond missed notes.
+ * Defensive Miss breakdown detail for legacy/historical summaries where `counts.miss`
+ * exceeded missed notes (`extraTaps > 0`; always `undefined` under canonical per-lane judging).
  */
 export function formatMissDetail(
   missedNotes: number,

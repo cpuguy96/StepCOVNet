@@ -361,5 +361,41 @@ describe("MobilePlayCanvas geometry", () => {
     expect(touchMoveBody).not.toContain("triggerLaneDown(");
     expect(touchMoveBody).not.toContain("triggerLaneUp(");
     expect(touchMoveBody).not.toContain("resolveTouchCol(");
+
+    // Pointer fallback locks per pointerId without slide-to-switch onPointerMove and ignores non-primary mouse buttons
+    expect(src).not.toContain("handlePointerMove");
+    expect(src).not.toContain("onPointerMove");
+    expect(src).toContain("pointerLanesRef");
+    expect(src).toContain('e.pointerType === "mouse" && e.button !== 0');
+    expect(src).toContain("onLostPointerCapture={handlePointerUp}");
+
+    // Lead-in hits are judged identically to Web (unclamped signed songTimeRef.current + advanceGameTime in leadin)
+    const laneDownStart = src.indexOf("const triggerLaneDown =");
+    const laneDownEnd = src.indexOf("const triggerLaneUp =", laneDownStart);
+    expect(laneDownStart).toBeGreaterThan(-1);
+    expect(laneDownEnd).toBeGreaterThan(laneDownStart);
+    const laneDownBody = src.slice(laneDownStart, laneDownEnd);
+    expect(laneDownBody).toContain('phaseRef.current !== "playing" && phaseRef.current !== "leadin"');
+    expect(laneDownBody).toMatch(
+      /applyAudioOffsetSec\(\s*songTimeRef\.current\s*,\s*audioOffsetRef\.current\s*,?\s*\)/,
+    );
+    expect(laneDownBody).not.toContain("Math.max(0");
+
+    const leadInStart = src.indexOf('else if (curPhase === "leadin")');
+    const leadInEnd = src.indexOf('else if (curPhase === "countdown")', leadInStart);
+    expect(leadInStart).toBeGreaterThan(-1);
+    expect(leadInEnd).toBeGreaterThan(leadInStart);
+    expect(src.slice(leadInStart, leadInEnd)).toContain("advanceGameTime(");
+
+    // finishRun calls finalizeGame BEFORE releaseAllInputs (strictly bounded within finishRun)
+    const finishStart = src.indexOf("const finishRun =");
+    const finishEnd = src.indexOf("const startPlaybackRun =", finishStart);
+    expect(finishStart).toBeGreaterThan(-1);
+    expect(finishEnd).toBeGreaterThan(finishStart);
+    const finishBody = src.slice(finishStart, finishEnd);
+    const finalizeIdx = finishBody.indexOf("finalizeGame(");
+    const releaseIdx = finishBody.indexOf("releaseAllInputs()");
+    expect(finalizeIdx).toBeGreaterThan(-1);
+    expect(releaseIdx).toBeGreaterThan(finalizeIdx);
   });
 });

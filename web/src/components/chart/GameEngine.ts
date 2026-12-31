@@ -18,7 +18,7 @@ export const TIMING_WINDOWS_SEC = {
   perfect: 0.055,
   great: 0.1,
   good: 0.145,
-  miss: 0.165,
+  miss: 0.18,
 } as const;
 
 export const JUDGMENT_WEIGHTS: Record<Judgment, number> = {
@@ -43,8 +43,7 @@ export const JUDGMENT_META: Record<
 const HOLD_RELEASE_GRACE_SEC = 0.25;
 const ROLL_TIMEOUT_SEC = 0.45;
 const HOLD_COMPLETE_TOLERANCE_SEC = 0.06;
-const ROLL_POST_GRACE_SEC = 0.3;
-const GHOST_TAP_ACTIVE_WINDOW_SEC = 0.35;
+const TIMING_EPS_SEC = 1e-9;
 
 export interface NotePlayEntry {
   readonly id: number;
@@ -122,10 +121,6 @@ export interface GameState {
     NotePlayEntry | null,
     NotePlayEntry | null,
   ];
-  /** Song time when each lane last completed a roll (forgives trailing drum taps during tail/reaction window). */
-  lastRollEndSec: [number, number, number, number];
-  /** Latest note/tail timestamp across all non-skipped entries. */
-  maxChartEndSec: number;
   pressedLanes: [boolean, boolean, boolean, boolean];
   lanePressMs: [number, number, number, number];
   laneReleaseMs: [number, number, number, number];
@@ -199,21 +194,10 @@ export function createGameState(notes: readonly ParsedNote[]): GameState {
     rollExpiresSec: 0,
   }));
 
-  let maxChartEndSec = -Infinity;
-  for (const entry of entries) {
-    const end = Math.max(
-      entry.note.timeSec,
-      entry.note.endTimeSec ?? entry.note.timeSec,
-    );
-    if (end > maxChartEndSec) maxChartEndSec = end;
-  }
-
   return {
     entries,
     nextPendingCursor: 0,
     activeHolds: [null, null, null, null],
-    lastRollEndSec: [-Infinity, -Infinity, -Infinity, -Infinity],
-    maxChartEndSec,
     pressedLanes: [false, false, false, false],
     lanePressMs: [0, 0, 0, 0],
     laneReleaseMs: [0, 0, 0, 0],
@@ -244,7 +228,6 @@ export function resetGameForSeek(
 ): void {
   const cutoffSec = targetTimeSec <= 0.1 ? -Infinity : targetTimeSec - 0.05;
   let firstPending = state.entries.length;
-  let maxChartEndSec = -Infinity;
   for (let i = 0; i < state.entries.length; i++) {
     const entry = state.entries[i];
     entry.holdStatus = undefined;
@@ -254,11 +237,6 @@ export function resetGameForSeek(
       entry.status = "skipped";
     } else {
       entry.status = "pending";
-      const end = Math.max(
-        entry.note.timeSec,
-        entry.note.endTimeSec ?? entry.note.timeSec,
-      );
-      if (end > maxChartEndSec) maxChartEndSec = end;
       if (firstPending === state.entries.length) {
         firstPending = i;
       }
@@ -266,8 +244,6 @@ export function resetGameForSeek(
   }
   state.nextPendingCursor = firstPending;
   state.activeHolds = [null, null, null, null];
-  state.lastRollEndSec = [-Infinity, -Infinity, -Infinity, -Infinity];
-  state.maxChartEndSec = maxChartEndSec;
   state.pressedLanes = [false, false, false, false];
   state.lanePressMs = [0, 0, 0, 0];
   state.laneReleaseMs = [0, 0, 0, 0];
@@ -292,10 +268,10 @@ export function resetGameForSeek(
 }
 
 export function classifyDelta(absDeltaSec: number): Judgment | null {
-  if (absDeltaSec <= TIMING_WINDOWS_SEC.marvelous) return "marvelous";
-  if (absDeltaSec <= TIMING_WINDOWS_SEC.perfect) return "perfect";
-  if (absDeltaSec <= TIMING_WINDOWS_SEC.great) return "great";
-  if (absDeltaSec <= TIMING_WINDOWS_SEC.good) return "good";
+  if (absDeltaSec <= TIMING_WINDOWS_SEC.marvelous + TIMING_EPS_SEC) return "marvelous";
+  if (absDeltaSec <= TIMING_WINDOWS_SEC.perfect + TIMING_EPS_SEC) return "perfect";
+  if (absDeltaSec <= TIMING_WINDOWS_SEC.great + TIMING_EPS_SEC) return "great";
+  if (absDeltaSec <= TIMING_WINDOWS_SEC.good + TIMING_EPS_SEC) return "good";
   return null;
 }
 
@@ -304,7 +280,7 @@ export function advanceGameTime(
   timeSec: number,
   nowMs: number,
 ): void {
-  const missCutoff = timeSec - TIMING_WINDOWS_SEC.miss;
+  const missCutoff = timeSec - TIMING_WINDOWS_SEC.miss - TIMING_EPS_SEC;
 
   while (state.nextPendingCursor < state.entries.length) {
     const entry = state.entries[state.nextPendingCursor];
@@ -380,7 +356,6 @@ export function advanceGameTime(
       if (timeSec >= completeAt && completeAt <= entry.rollExpiresSec) {
         entry.holdStatus = "ok";
         state.activeHolds[col] = null;
-        state.lastRollEndSec[col] = endSec;
         state.okCount += 1;
         state.holdOkCount += 1;
         state.judgedCount += 1;
@@ -442,35 +417,40 @@ export function pressLane(
   let refreshedActiveHold = false;
   if (activeHold && activeHold.holdStatus === "active") {
     if (activeHold.note.kind === "roll") {
+      // Drumming an active roll consumes the press for that roll and never
+      // prematurely hits or early-misses a later note in the same column.
       activeHold.rollExpiresSec = timeSec + ROLL_TIMEOUT_SEC;
       state.laneBursts[col] = { color: "#F59E0B", atMs: nowMs };
-      refreshedActiveHold = true;
+      return null;
     } else if (activeHold.note.kind === "hold") {
       activeHold.holdLastHeldSec = timeSec;
       refreshedActiveHold = true;
     }
   }
 
-  // Find earliest pending note in this lane within the hit window
-  const maxTime = timeSec + TIMING_WINDOWS_SEC.good;
+  // Judge strictly against pending notes in THIS column (per-lane StepMania / ITG rules):
+  // - Earliest note within ±good (145ms) scores Marvelous / Perfect / Great / Good.
+  // - Otherwise earliest note within symmetric ±miss (145..180ms early or late) counts
+  //   as an early/late Miss (StepMania W5 / Boo) on that note without double-missing later.
+  // - Empty-lane presses (no note in this column within ±miss) are ignored with zero penalty.
+  const maxTime = timeSec + TIMING_WINDOWS_SEC.miss + TIMING_EPS_SEC;
   let target: NotePlayEntry | null = null;
-  let lateDeadzoneTarget: NotePlayEntry | null = null;
+  let deadzoneTarget: NotePlayEntry | null = null;
   for (let i = state.nextPendingCursor; i < state.entries.length; i++) {
     const entry = state.entries[i];
     if (entry.note.timeSec > maxTime) break;
     if (entry.status !== "pending" || entry.note.col !== col) continue;
     const delta = timeSec - entry.note.timeSec;
     const absDelta = Math.abs(delta);
-    if (absDelta <= TIMING_WINDOWS_SEC.good) {
+    if (absDelta <= TIMING_WINDOWS_SEC.good + TIMING_EPS_SEC) {
       target = entry;
       break;
     }
     if (
-      lateDeadzoneTarget === null &&
-      delta > TIMING_WINDOWS_SEC.good &&
-      delta <= TIMING_WINDOWS_SEC.miss
+      deadzoneTarget === null &&
+      absDelta <= TIMING_WINDOWS_SEC.miss + TIMING_EPS_SEC
     ) {
-      lateDeadzoneTarget = entry;
+      deadzoneTarget = entry;
     }
   }
 
@@ -478,14 +458,13 @@ export function pressLane(
     if (refreshedActiveHold) {
       return null;
     }
-    if (lateDeadzoneTarget !== null) {
-      state.lastRollEndSec[col] = -Infinity;
-      lateDeadzoneTarget.status = "missed";
+    if (deadzoneTarget !== null) {
+      deadzoneTarget.status = "missed";
       if (
-        lateDeadzoneTarget.note.kind === "hold" ||
-        lateDeadzoneTarget.note.kind === "roll"
+        deadzoneTarget.note.kind === "hold" ||
+        deadzoneTarget.note.kind === "roll"
       ) {
-        lateDeadzoneTarget.holdStatus = "ng";
+        deadzoneTarget.holdStatus = "ng";
       }
       state.counts.miss += 1;
       state.judgedCount += 1;
@@ -493,53 +472,7 @@ export function pressLane(
       state.milestoneCombo = null;
       state.lastJudgment = {
         judgment: "miss",
-        timing: "late",
-        atMs: nowMs,
-      };
-      state.laneBursts[col] = {
-        color: JUDGMENT_META.miss.color,
-        atMs: nowMs,
-      };
-      return "miss";
-    }
-    const sinceRoll = timeSec - state.lastRollEndSec[col];
-    if (
-      sinceRoll >= -HOLD_COMPLETE_TOLERANCE_SEC &&
-      sinceRoll <= ROLL_POST_GRACE_SEC
-    ) {
-      // Players rapidly drumming a roll naturally land 2-3 trailing taps across
-      // the 60ms early-completion tail and ~300ms human stop-reaction window;
-      // forgive same-lane trailing taps until the window expires or a new note
-      // on this lane is judged.
-      return null;
-    }
-
-    // Penalize empty / wrong-lane spam presses whenever gameplay is active,
-    // while forgiving pre-song warmup taps (>350ms before first note) and post-song taps.
-    let hasPendingNotes = false;
-    let noteNearNow = false;
-    for (let i = state.nextPendingCursor; i < state.entries.length; i++) {
-      const entry = state.entries[i];
-      if (entry.status !== "pending") continue;
-      hasPendingNotes = true;
-      if (entry.note.timeSec - timeSec <= GHOST_TAP_ACTIVE_WINDOW_SEC) {
-        noteNearNow = true;
-      }
-      break;
-    }
-    const withinChartEnd =
-      state.maxChartEndSec > -Infinity &&
-      timeSec <= state.maxChartEndSec + TIMING_WINDOWS_SEC.miss;
-    const hasActiveHold = state.activeHolds.some((h) => h !== null);
-    const chartActive = hasPendingNotes || hasActiveHold || withinChartEnd;
-    if (chartActive && (state.judgedCount > 0 || noteNearNow)) {
-      state.counts.miss += 1;
-      state.judgedCount += 1;
-      state.combo = 0;
-      state.milestoneCombo = null;
-      state.lastJudgment = {
-        judgment: "miss",
-        timing: null,
+        timing: timeSec < deadzoneTarget.note.timeSec ? "early" : "late",
         atMs: nowMs,
       };
       state.laneBursts[col] = {
@@ -557,7 +490,6 @@ export function pressLane(
   if (!judgment) return null;
 
   target.status = "hit";
-  state.lastRollEndSec[col] = -Infinity;
   state.counts[judgment] += 1;
   state.judgedCount += 1;
   state.weightedScore += JUDGMENT_WEIGHTS[judgment];
@@ -577,7 +509,7 @@ export function pressLane(
   }
 
   const timing: "early" | "late" | null =
-    absDelta <= TIMING_WINDOWS_SEC.marvelous
+    absDelta <= TIMING_WINDOWS_SEC.marvelous + TIMING_EPS_SEC
       ? null
       : deltaSec < 0
         ? "early"
@@ -609,9 +541,6 @@ export function pressLane(
     } else {
       // Ultra-short hold/roll completes visually with the head hit
       target.holdStatus = "ok";
-      if (target.note.kind === "roll") {
-        state.lastRollEndSec[col] = target.note.endTimeSec ?? target.note.timeSec;
-      }
     }
   }
 

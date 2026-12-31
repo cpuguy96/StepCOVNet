@@ -287,51 +287,182 @@ describe("GameEngine", () => {
     expect(pressLane(state, 0, 1.11, 1110)).toBe("marvelous");
     expect(state.combo).toBe(2);
 
-    // Late deadzone (0.145 < delta <= 0.165): records late miss immediately without double-missing on advance
+    // Late deadzone (0.145 < delta <= 0.180): records late miss immediately without double-missing on advance
     expect(pressLane(state, 1, 2.155, 2155)).toBe("miss");
+    expect(state.lastJudgment?.timing).toBe("late");
     expect(state.counts.miss).toBe(1);
     expect(state.combo).toBe(0);
-    advanceGameTime(state, 2.17, 2170);
+    advanceGameTime(state, 2.25, 2250);
     expect(state.counts.miss).toBe(1);
   });
 
-  it("penalizes wrong-lane and spam presses so mashing cannot rack up full combo", () => {
-    const notes = [
+  it("enforces StepMania/ITG per-lane rules: empty columns never miss, symmetric early/late miss on real notes, and strict note conservation", () => {
+    // 1. Pressing an empty column while notes exist in OTHER columns NEVER counts as a miss
+    //    or breaks combo (matches StepMania 5 / ITGmania / DDR / osu!mania).
+    const multiColState = createGameState([
       makeTap(1.0, 0),
-      makeTap(1.5, 1),
+      makeTap(1.0, 2), // jump on lanes 0 & 2 while lanes 1 & 3 are empty
+      makeTap(1.5, 3),
+      makeTap(2.0, 0),
+    ]);
+
+    // Pressing empty Down (col 1) or Right (col 3) right on the beat does NOT miss
+    expect(pressLane(multiColState, 1, 1.0, 1000)).toBeNull();
+    expect(pressLane(multiColState, 3, 1.0, 1000)).toBeNull();
+    expect(multiColState.counts.miss).toBe(0);
+    expect(multiColState.judgedCount).toBe(0);
+    expect(multiColState.pressedLanes[1]).toBe(true); // visual feedback still lights lane
+    releaseLane(multiColState, 1, 1020);
+    releaseLane(multiColState, 3, 1020);
+
+    // Hitting the actual jump arrows scores Marvelous cleanly
+    expect(pressLane(multiColState, 0, 1.0, 1000)).toBe("marvelous");
+    expect(pressLane(multiColState, 2, 1.0, 1000)).toBe("marvelous");
+    expect(multiColState.combo).toBe(2);
+
+    // Pressing empty Down (col 1) in a gap between notes or alongside col 3's note does NOT break combo
+    expect(pressLane(multiColState, 1, 1.25, 1250)).toBeNull();
+    expect(pressLane(multiColState, 1, 1.5, 1500)).toBeNull();
+    expect(multiColState.combo).toBe(2);
+    expect(pressLane(multiColState, 3, 1.5, 1500)).toBe("marvelous");
+    expect(multiColState.combo).toBe(3);
+
+    // Wrong-column press (pressing col 2 instead of col 0 at 2.0s) does NOT double-penalize:
+    // col 2 is ignored (0 misses), and col 0's unhit note misses once at 2.18s -> total misses = 1 (not 2)
+    expect(pressLane(multiColState, 2, 2.0, 2000)).toBeNull();
+    expect(multiColState.counts.miss).toBe(0);
+    finalizeGame(multiColState, 2.5, 2500);
+    const multiSummary = summarizeGame(multiColState);
+    expect(multiSummary.counts.miss).toBe(1);
+    expect(
+      multiSummary.counts.marvelous +
+        multiSummary.counts.perfect +
+        multiSummary.counts.great +
+        multiSummary.counts.good +
+        multiSummary.counts.miss,
+    ).toBe(multiSummary.totalNotes);
+
+    // 2. Empty-lane press while holding an active hold on another lane keeps hold & combo intact
+    const holdOtherLane = createGameState([
+      makeHold(1.0, 3.0, 0, "hold"),
       makeTap(2.0, 2),
-      makeTap(2.5, 3),
-      makeTap(3.0, 0),
-    ];
-    const quadState = createGameState(notes);
+    ]);
+    expect(pressLane(holdOtherLane, 0, 1.0, 1000)).toBe("marvelous");
+    expect(pressLane(holdOtherLane, 1, 1.5, 1500)).toBeNull(); // col 1 empty
+    expect(holdOtherLane.counts.miss).toBe(0);
+    expect(holdOtherLane.combo).toBe(1);
+    expect(holdOtherLane.activeHolds[0]?.holdStatus).toBe("active");
 
-    // Quad-mashing all 4 lanes on every beat hits the real note + triggers 3 wrong-lane misses each beat.
-    for (const n of notes) {
-      for (const col of [0, 1, 2, 3] as const) {
-        const res = pressLane(quadState, col, n.timeSec, Math.round(n.timeSec * 1000));
-        expect(res).toBe(col === n.col ? "marvelous" : "miss");
-        releaseLane(quadState, col);
-      }
-    }
-    const quadSummary = summarizeGame(quadState);
-    expect(quadSummary.fullCombo).toBe(false);
-    expect(quadSummary.counts.miss).toBe(15);
-    expect(quadSummary.combo).toBe(0);
-    expect(quadSummary.maxCombo).toBeLessThan(notes.length);
-    expect(quadSummary.accuracyPct).toBeCloseTo(25, 1);
-    expect(quadSummary.grade).toBe("D");
+    // 3. Symmetric early-miss (StepMania W5 / Boo: 145ms < |delta| <= 180ms) on a REAL note in THAT column:
+    //    - Pressing well outside ±180ms (e.g. 250ms early) is ignored (no miss)
+    //    - Pressing 160ms early consumes THAT note as an early miss without double-missing later
+    const earlyMissState = createGameState([
+      makeTap(1.0, 0),
+      makeTap(2.0, 0),
+      makeHold(3.0, 3.8, 1, "hold"),
+    ]);
+    expect(pressLane(earlyMissState, 0, 0.75, 750)).toBeNull(); // 250ms early -> outside 180ms
+    expect(earlyMissState.counts.miss).toBe(0);
+    expect(pressLane(earlyMissState, 0, 1.0, 1000)).toBe("marvelous");
+    expect(earlyMissState.combo).toBe(1);
 
-    // Rapidly mashing a lane in empty gaps between notes breaks combo and fails fullCombo.
-    const mashState = createGameState([makeTap(1.0, 0), makeTap(2.0, 0)]);
-    expect(pressLane(mashState, 0, 1.0, 1000)).toBe("marvelous");
-    expect(mashState.combo).toBe(1);
-    expect(pressLane(mashState, 0, 1.4, 1400)).toBe("miss");
-    expect(mashState.combo).toBe(0);
-    expect(pressLane(mashState, 0, 2.0, 2000)).toBe("marvelous");
-    expect(mashState.combo).toBe(1);
-    expect(summarizeGame(mashState).fullCombo).toBe(false);
+    // 160ms early on col 0's 2.0s note -> early miss, breaks combo, marks note missed
+    expect(pressLane(earlyMissState, 0, 1.84, 1840)).toBe("miss");
+    expect(earlyMissState.lastJudgment?.timing).toBe("early");
+    expect(earlyMissState.counts.miss).toBe(1);
+    expect(earlyMissState.combo).toBe(0);
+    // Passing 2.25s must NOT double-miss the 2.0s note
+    advanceGameTime(earlyMissState, 2.25, 2250);
+    expect(earlyMissState.counts.miss).toBe(1);
 
-    // Post-song presses after all notes finish do NOT ruin a legitimate Full Combo.
+    // 160ms early on a hold head marks holdStatus "ng" without double-counting ngCount
+    expect(pressLane(earlyMissState, 1, 2.84, 2840)).toBe("miss");
+    expect(earlyMissState.lastJudgment?.timing).toBe("early");
+    expect(earlyMissState.entries[2].holdStatus).toBe("ng");
+    expect(earlyMissState.ngCount).toBe(0);
+    finalizeGame(earlyMissState, 4.0, 4000);
+    expect(earlyMissState.counts.miss).toBe(2);
+    expect(
+      earlyMissState.counts.marvelous +
+        earlyMissState.counts.perfect +
+        earlyMissState.counts.great +
+        earlyMissState.counts.good +
+        earlyMissState.counts.miss,
+    ).toBe(earlyMissState.entries.length);
+
+    // 4. Skipped-note recovery: if Note 1 is in late deadzone (+160ms) while Note 2 is dead-on (0ms),
+    //    pressing hits Note 2 cleanly instead of wasting the tap on Note 1's late deadzone.
+    const recoveryState = createGameState([makeTap(1.0, 0), makeTap(1.16, 0)]);
+    expect(pressLane(recoveryState, 0, 1.16, 1160)).toBe("marvelous");
+    expect(recoveryState.entries[1].status).toBe("hit");
+    expect(recoveryState.entries[0].status).toBe("pending");
+    advanceGameTime(recoveryState, 1.2, 1200);
+    expect(recoveryState.entries[0].status).toBe("missed");
+    expect(recoveryState.counts.miss).toBe(1);
+    expect(recoveryState.counts.marvelous).toBe(1);
+
+    // 5. Drumming an active roll refreshes the roll without prematurely hitting or early-missing
+    //    a note right after the roll; trailing drum taps after the roll ends on an empty lane also never miss.
+    const rollNearTap = createGameState([
+      makeHold(1.0, 1.8, 0, "roll"),
+      makeTap(1.86, 0),
+    ]);
+    expect(pressLane(rollNearTap, 0, 1.0, 1000)).toBe("marvelous");
+    releaseLane(rollNearTap, 0);
+    // Keep roll alive past 1.45s timeout before drumming near its tail
+    expect(pressLane(rollNearTap, 0, 1.35, 1350)).toBeNull();
+    releaseLane(rollNearTap, 0);
+    // At 1.70s, roll is still active (completeAt = 1.74s) and next tap at 1.86s is 160ms away (early deadzone).
+    // Drumming at 1.70s MUST refresh the roll and NOT early-miss the 1.86s tap!
+    expect(pressLane(rollNearTap, 0, 1.7, 1700)).toBeNull();
+    releaseLane(rollNearTap, 0);
+    expect(rollNearTap.entries[1].status).toBe("pending");
+    expect(rollNearTap.counts.miss).toBe(0);
+    advanceGameTime(rollNearTap, 1.76, 1760);
+    expect(rollNearTap.okCount).toBe(1);
+    // Now hit the 1.86s tap cleanly, followed by a trailing empty tap at 2.0s (no next note -> null)
+    expect(pressLane(rollNearTap, 0, 1.86, 1860)).toBe("marvelous");
+    releaseLane(rollNearTap, 0);
+    expect(pressLane(rollNearTap, 0, 2.0, 2000)).toBeNull();
+    expect(rollNearTap.counts.miss).toBe(0);
+    expect(summarizeGame(rollNearTap).fullCombo).toBe(true);
+
+    // 6. Exact ±145ms (good) and ±180ms (miss) IEEE-754 boundaries + active-hold refresh suppressing early deadzone miss
+    const goodBoundaryState = createGameState([makeTap(1.0, 0), makeTap(2.0, 1)]);
+    expect(pressLane(goodBoundaryState, 0, 0.855, 855)).toBe("good"); // exact -145ms (never swallowed)
+    expect(goodBoundaryState.lastJudgment?.timing).toBe("early");
+    expect(pressLane(goodBoundaryState, 1, 2.145, 2145)).toBe("good"); // exact +145ms (never swallowed)
+    expect(goodBoundaryState.lastJudgment?.timing).toBe("late");
+    expect(goodBoundaryState.counts.good).toBe(2);
+
+    const boundaryState = createGameState([makeTap(1.0, 0), makeTap(2.0, 1)]);
+    expect(pressLane(boundaryState, 0, 0.819, 819)).toBeNull(); // -181ms -> outside ±180ms
+    expect(pressLane(boundaryState, 0, 0.82, 820)).toBe("miss"); // exact -180ms -> early miss
+    expect(boundaryState.lastJudgment?.timing).toBe("early");
+    expect(pressLane(boundaryState, 1, 2.18, 2180)).toBe("miss"); // exact +180ms -> late miss
+    expect(boundaryState.lastJudgment?.timing).toBe("late");
+    expect(boundaryState.counts.miss).toBe(2);
+
+    const holdRefreshNoEarlyMiss = createGameState([
+      makeHold(1.0, 2.0, 0, "hold"),
+      makeTap(2.09, 0),
+    ]);
+    expect(pressLane(holdRefreshNoEarlyMiss, 0, 1.0, 1000)).toBe("marvelous");
+    advanceGameTime(holdRefreshNoEarlyMiss, 1.85, 1850);
+    releaseLane(holdRefreshNoEarlyMiss, 0);
+    // Re-grabbing active hold at 1.92s (within 250ms grace, before completeAt=1.94s,
+    // and 170ms before next tap at 2.09s -> early deadzone) refreshes hold grace
+    // and MUST NOT early-miss the 2.09s tap!
+    expect(pressLane(holdRefreshNoEarlyMiss, 0, 1.92, 1920)).toBeNull();
+    expect(holdRefreshNoEarlyMiss.entries[1].status).toBe("pending");
+    expect(holdRefreshNoEarlyMiss.counts.miss).toBe(0);
+    advanceGameTime(holdRefreshNoEarlyMiss, 1.96, 1960);
+    expect(holdRefreshNoEarlyMiss.okCount).toBe(1);
+    releaseLane(holdRefreshNoEarlyMiss, 0);
+    expect(pressLane(holdRefreshNoEarlyMiss, 0, 2.09, 2090)).toBe("marvelous");
+    expect(summarizeGame(holdRefreshNoEarlyMiss).fullCombo).toBe(true);
+
+    // 7. Post-song presses never ruin a legitimate Full Combo
     const cleanState = createGameState([makeTap(1.0, 0), makeTap(1.5, 1)]);
     expect(pressLane(cleanState, 0, 1.0, 1000)).toBe("marvelous");
     expect(pressLane(cleanState, 1, 1.5, 1500)).toBe("marvelous");
@@ -339,125 +470,6 @@ describe("GameEngine", () => {
     expect(pressLane(cleanState, 2, 1.9, 1900)).toBeNull();
     expect(summarizeGame(cleanState).fullCombo).toBe(true);
     expect(cleanState.counts.miss).toBe(0);
-
-    // Multiple trailing drum taps across the 60ms early-completion tail and 300ms
-    // post-roll reaction window are forgiven on the roll lane, while taps after
-    // the 300ms window or on a wrong lane still break combo.
-    const rollEarlyGrace = createGameState([
-      makeHold(1.0, 1.8, 0, "roll"),
-      makeTap(3.0, 1),
-    ]);
-    expect(pressLane(rollEarlyGrace, 0, 1.0, 1000)).toBe("marvelous");
-    releaseLane(rollEarlyGrace, 0);
-    expect(pressLane(rollEarlyGrace, 0, 1.4, 1400)).toBeNull();
-    releaseLane(rollEarlyGrace, 0);
-    advanceGameTime(rollEarlyGrace, 1.76, 1760);
-    expect(rollEarlyGrace.okCount).toBe(1);
-    // Natural fast drumming across the visual tail (1.77s, 1.86s, 1.98s) must NOT miss.
-    expect(pressLane(rollEarlyGrace, 0, 1.77, 1770)).toBeNull();
-    releaseLane(rollEarlyGrace, 0);
-    expect(pressLane(rollEarlyGrace, 0, 1.86, 1860)).toBeNull();
-    releaseLane(rollEarlyGrace, 0);
-    expect(pressLane(rollEarlyGrace, 0, 1.98, 1980)).toBeNull();
-    releaseLane(rollEarlyGrace, 0);
-    expect(rollEarlyGrace.counts.miss).toBe(0);
-    expect(rollEarlyGrace.combo).toBe(1);
-    // Wrong-lane press right after the roll still misses immediately.
-    expect(pressLane(rollEarlyGrace, 2, 2.02, 2020)).toBe("miss");
-    expect(rollEarlyGrace.counts.miss).toBe(1);
-
-    const rollState = createGameState([
-      makeHold(1.0, 1.8, 0, "roll"),
-      makeTap(3.0, 1),
-    ]);
-    expect(pressLane(rollState, 0, 1.0, 1000)).toBe("marvelous");
-    releaseLane(rollState, 0);
-    expect(pressLane(rollState, 0, 1.35, 1350)).toBeNull();
-    releaseLane(rollState, 0);
-    advanceGameTime(rollState, 1.76, 1760);
-    expect(rollState.okCount).toBe(1);
-    expect(pressLane(rollState, 0, 1.85, 1850)).toBeNull();
-    expect(pressLane(rollState, 0, 1.95, 1950)).toBeNull();
-    expect(rollState.counts.miss).toBe(0);
-    expect(rollState.combo).toBe(1);
-    // Spam press after the 300ms post-roll window (> 2.10s) breaks combo.
-    expect(pressLane(rollState, 0, 2.15, 2150)).toBe("miss");
-    expect(rollState.counts.miss).toBe(1);
-    expect(rollState.combo).toBe(0);
-
-    // Ultra-short roll (<=50ms) also forgives immediate trailing drum taps on its lane.
-    const shortRollState = createGameState([
-      makeHold(1.0, 1.04, 1, "roll"),
-      makeTap(2.5, 0),
-    ]);
-    expect(pressLane(shortRollState, 1, 1.0, 1000)).toBe("marvelous");
-    releaseLane(shortRollState, 1);
-    expect(pressLane(shortRollState, 1, 1.12, 1120)).toBeNull();
-    expect(shortRollState.counts.miss).toBe(0);
-    expect(shortRollState.combo).toBe(1);
-
-    // Pre-song warmup (>350ms before first note) is forgiven; wrong-lane press <=350ms before first note misses.
-    const warmupState = createGameState([makeTap(1.0, 2)]);
-    expect(pressLane(warmupState, 0, 0.5, 500)).toBeNull();
-    expect(warmupState.counts.miss).toBe(0);
-    expect(pressLane(warmupState, 0, 0.75, 750)).toBe("miss");
-    expect(warmupState.counts.miss).toBe(1);
-    expect(summarizeGame(warmupState).fullCombo).toBe(false);
-
-    // Wrong-lane press while holding an active hold on another lane triggers a miss.
-    const holdWrongLane = createGameState([
-      makeHold(1.0, 3.0, 0, "hold"),
-      makeTap(2.0, 1),
-    ]);
-    expect(pressLane(holdWrongLane, 0, 1.0, 1000)).toBe("marvelous");
-    expect(pressLane(holdWrongLane, 3, 1.5, 1500)).toBe("miss");
-    expect(holdWrongLane.combo).toBe(0);
-
-    // Earlier long hold outliving a final tap keeps maxChartEndSec active even after the hold drops.
-    const longHoldEnd = createGameState([
-      makeHold(1.0, 4.0, 0, "hold"),
-      makeTap(2.0, 1),
-    ]);
-    expect(pressLane(longHoldEnd, 0, 1.0, 1000)).toBe("marvelous");
-    expect(pressLane(longHoldEnd, 1, 2.0, 2000)).toBe("marvelous");
-    releaseLane(longHoldEnd, 0);
-    advanceGameTime(longHoldEnd, 2.5, 2500); // hold NG, no pending notes left, but timeSec <= 4.0 + 0.165
-    expect(pressLane(longHoldEnd, 2, 3.5, 3500)).toBe("miss");
-    // Late-deadzone tap immediately after a roll still judges as late miss (not swallowed by roll grace).
-    const rollToTap = createGameState([
-      makeHold(1.0, 1.8, 0, "roll"),
-      makeTap(1.85, 0),
-    ]);
-    expect(pressLane(rollToTap, 0, 1.0, 1000)).toBe("marvelous");
-    releaseLane(rollToTap, 0);
-    expect(pressLane(rollToTap, 0, 1.4, 1400)).toBeNull();
-    releaseLane(rollToTap, 0);
-    advanceGameTime(rollToTap, 1.76, 1760);
-    expect(rollToTap.okCount).toBe(1);
-    expect(pressLane(rollToTap, 0, 2.005, 2005)).toBe("miss");
-    expect(rollToTap.lastJudgment?.timing).toBe("late");
-    expect(rollToTap.counts.miss).toBe(1);
-    // Subsequent spam press inside the old roll's 200ms window must NOT be forgiven
-    // because late-missing the tap cleared lastRollEndSec.
-    expect(pressLane(rollToTap, 0, 1.99, 1990)).toBe("miss");
-
-    // Hitting a tap right after a roll also clears lastRollEndSec so an extra spam
-    // tap inside [endSec, endSec + 0.20] is penalized as a miss.
-    const rollHitThenSpam = createGameState([
-      makeHold(1.0, 1.8, 0, "roll"),
-      makeTap(1.85, 0),
-      makeTap(3.0, 1),
-    ]);
-    expect(pressLane(rollHitThenSpam, 0, 1.0, 1000)).toBe("marvelous");
-    releaseLane(rollHitThenSpam, 0);
-    expect(pressLane(rollHitThenSpam, 0, 1.4, 1400)).toBeNull();
-    releaseLane(rollHitThenSpam, 0);
-    advanceGameTime(rollHitThenSpam, 1.76, 1760);
-    expect(rollHitThenSpam.okCount).toBe(1);
-    expect(pressLane(rollHitThenSpam, 0, 1.85, 1850)).toBe("marvelous");
-    expect(pressLane(rollHitThenSpam, 0, 1.92, 1920)).toBe("miss");
-    expect(rollHitThenSpam.counts.miss).toBe(1);
-    expect(rollHitThenSpam.combo).toBe(0);
   });
 
   it("handles mid-play backward seeks, back-to-back holds, ultra-short holds, and sub-frame hold re-press", () => {
