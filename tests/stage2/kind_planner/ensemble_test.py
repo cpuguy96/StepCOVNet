@@ -397,13 +397,13 @@ def test_lever2_tpu_conformer_config_loads_cleanly() -> None:
     assert m["n_heads"] == 6
     assert m["n_enc_layers"] == 6
     assert m["drop_path_rate"] == 0.14
-    assert m["self_cond_prob"] == 0.5
-    assert m["self_cond_dropout"] == 0.4
-    assert m["self_cond_mask_top_ratio"] == 0.4
+    assert m["self_cond_prob"] == 0.0
+    assert m["self_cond_dropout"] == 0.0
+    assert m["self_cond_mask_top_ratio"] == 0.0
     assert "conformer_interval" not in m
     assert "gla_chunk_size" not in m
     r = data["run"]
-    assert r["self_cond_masked_loss_weight"] == 1.5
+    assert r["self_cond_masked_loss_weight"] == 1.0
     assert r["samebeat_subdiv_kl_weight"] == 0.15
     assert r["intro_drumless_pos_weight"] == 1.8
     assert r["intro_uncharted_neg_weight"] == 1.5

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import pathlib
 import random
@@ -552,3 +553,19 @@ class TestConfigAndBatchLossIntegration:
         assert total_ckpts == 8
         assert math.isclose(padexp_w, 0.50, rel_tol=1e-9)
         assert math.isclose(mg_w, 0.50, rel_tol=1e-9)
+
+    def test_kdv11_and_tpu_stage1_configs_build_model(self) -> None:
+        stage1_dir = pathlib.Path(__file__).resolve().parents[2] / "configs" / "stage1"
+        cfg_paths = sorted(
+            set(stage1_dir.glob("*kdv11*.json")) | set(stage1_dir.glob("*tpu*.json"))
+        )
+        built = 0
+        for cfg_path in cfg_paths:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if "model" not in raw:
+                continue
+            exp = config.ItgptExperimentConfig.from_dict(raw)
+            model = model_builder.build_model(exp)
+            assert model is not None
+            built += 1
+        assert built >= 2

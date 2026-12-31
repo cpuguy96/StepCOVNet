@@ -42,17 +42,27 @@ _BOARD_WARN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\[(?:PERF WARNING|WARN|OVERTRAIN-WARN|BLOCK)\]"),
     ),
 )
+_NEGATED_LABEL_RE = r"(?:alarms|warns|warnings|status|alerts|ratchet)"
+_KNOWN_BOARD_TAG_SRC = (
+    r"\[(?:PERF WARNING|WARN|OVERTRAIN-WARN|BLOCK|STALE-AXIS|BURN-WARN"
+    r"|META-WARN(?::[^\[\]\n]+)?)\]"
+)
 _NEGATED_CLAUSE_END = r"[`*]*(?:\s*$|[,;.)|\]]|\s+\|)"
 _NEGATED_BOARD_PREFIX_RE = re.compile(
-    r"(?:^|(?:^|\s)(?:alarms|warns|warnings|status|alerts):\s+|[(\[|,;]\s*"
+    rf"(?:^|(?:^|\s){_NEGATED_LABEL_RE}:\s+|[(\[|,;]\s*"
     r"|(?:^|\s)[-*•]\s+|\band\s+)[`*]*(?:0|0x|no|zero|none)$",
     re.IGNORECASE,
 )
+_TRIM_CHARS = frozenset(" \t`*")
+_KNOWN_SLASH_TAG_RE = re.compile(_KNOWN_BOARD_TAG_SRC)
+_SLASH_NEXT_TAG_RE = re.compile(rf"/\s*[`*]*{_KNOWN_BOARD_TAG_SRC}")
 _NEGATED_PREFIX_TAIL_RE = re.compile(
     r"^(?:\s*$|[.)|\]]"
     rf"|[,;]\s*(?:$|[`*]*(?:(?:ok|healthy|clean|clear|meta-audit\s+ok)"
-    rf"{_NEGATED_CLAUSE_END}|(?:0x?|no|zero|none|\d+)[`*]*\s+[`*\[]"
-    rf"|(?:0x?|no|zero|none){_NEGATED_CLAUSE_END}))"
+    rf"{_NEGATED_CLAUSE_END}"
+    rf"|(?:{_NEGATED_LABEL_RE}:\s+)?(?:0x?|no|zero|none|\d+)[`*]*\s+"
+    rf"[`*]*{_KNOWN_BOARD_TAG_SRC}"
+    rf"|(?:{_NEGATED_LABEL_RE}:\s+)?(?:0x?|no|zero|none){_NEGATED_CLAUSE_END}))"
     r"|\band\s+[`*]*(?:0x?|no|zero|none)\b)",
     re.IGNORECASE,
 )
@@ -289,20 +299,67 @@ def _parse_board_messages(content: str) -> list[dict[str, Any]]:
     return [m for m in msgs if isinstance(m, dict)]
 
 
+def _rtrim(text: str, start: int, end: int) -> int:
+    """Return ``end`` moved left past spaces, tabs, backticks, and ``*``."""
+    while end > start and text[end - 1] in _TRIM_CHARS:
+        end -= 1
+    return end
+
+
+def _ltrim(text: str, pos: int, end: int) -> int:
+    """Return ``pos`` moved right past spaces, tabs, backticks, and ``*``."""
+    while pos < end and text[pos] in _TRIM_CHARS:
+        pos += 1
+    return pos
+
+
+def _unwrap_slash_tag_chain(
+    text: str,
+    line_start: int,
+    line_end: int,
+    p_end: int,
+    s_pos: int,
+) -> tuple[str, str, int]:
+    """Strip surrounding ``/``-separated known board warning tags in O(N) time."""
+    while p_end > line_start and text[p_end - 1] == "/":
+        prev_end = _rtrim(text, line_start, p_end - 1)
+        idx = text.rfind("[", line_start, prev_end)
+        if idx < 0 or _KNOWN_SLASH_TAG_RE.fullmatch(text, idx, prev_end) is None:
+            break
+        p_end = _rtrim(text, line_start, idx)
+    while (next_tag := _SLASH_NEXT_TAG_RE.match(text, s_pos, line_end)) is not None:
+        s_pos = _ltrim(text, next_tag.end(), line_end)
+    return (text[line_start:p_end], text[s_pos:line_end], s_pos)
+
+
 def _has_active_board_tag(text: str, pat: re.Pattern[str]) -> bool:
     """Return True when ``pat`` matches a tag not negated/zero-counted on its line."""
+    negated_until = -1
     for match in pat.finditer(text):
+        if match.start() < negated_until:
+            continue
         line_start = text.rfind("\n", 0, match.start()) + 1
         line_end = text.find("\n", match.end())
         if line_end < 0:
             line_end = len(text)
-        prefix = text[line_start : match.start()].rstrip(" \t`*")
-        suffix = text[match.end() : line_end].lstrip(" \t`*")
+        p_end = _rtrim(text, line_start, match.start())
+        s_pos = _ltrim(text, match.end(), line_end)
+        if _NEGATED_BOARD_SUFFIX_RE.search(text[s_pos:line_end]):
+            continue
+        if _KNOWN_SLASH_TAG_RE.fullmatch(text, match.start(), match.end()) is not None:
+            prefix, suffix, chain_end = _unwrap_slash_tag_chain(
+                text, line_start, line_end, p_end, s_pos
+            )
+        else:
+            prefix, suffix, chain_end = (
+                text[line_start:p_end],
+                text[s_pos:line_end],
+                s_pos,
+            )
         if _NEGATED_BOARD_PREFIX_RE.search(prefix) and _NEGATED_PREFIX_TAIL_RE.search(
             suffix
         ):
-            continue
-        if _NEGATED_BOARD_SUFFIX_RE.search(suffix):
+            negated_until = max(negated_until, chain_end)
             continue
         return True
     return False
