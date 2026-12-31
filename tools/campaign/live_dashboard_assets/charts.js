@@ -3,6 +3,8 @@
   "use strict";
 
   const PALETTE = ["#38bdf8", "#10b981", "#f59e0b", "#c084fc"];
+  const MIN_SPAN_FINE = 1 / 100000;
+  const MIN_SPAN_COARSE = 1 / 10000;
 
   function esc(val) {
     return String(val == null ? "" : val)
@@ -40,7 +42,7 @@
     }
     const W = 112, H = 32, pad = 3;
     const minV = Math.min(...vals), maxV = Math.max(...vals);
-    const span = Math.max(0.00001, maxV - minV);
+    const span = Math.max(MIN_SPAN_FINE, maxV - minV);
     const bestIdx = vals.indexOf(minV);
     const coords = vals.map((v, i) => [
       pad + (i / (vals.length - 1)) * (W - pad * 2),
@@ -69,7 +71,7 @@
     }
     const W = 240, H = 38, pad = 3;
     const minV = Math.min(...vals), maxV = Math.max(...vals);
-    const span = Math.max(0.0001, maxV - minV);
+    const span = Math.max(MIN_SPAN_COARSE, maxV - minV);
     const coords = vals.map((v, i) => [
       pad + (i / (vals.length - 1)) * (W - pad * 2),
       pad + (1 - (v - minV) / span) * (H - pad * 2),
@@ -114,7 +116,7 @@
       lo = Math.max(0.0, mn - pad);
       hi = Math.min(1.0, mx + pad);
     }
-    const spanY = Math.max(0.00001, hi - lo);
+    const spanY = Math.max(MIN_SPAN_FINE, hi - lo);
     const xAt = i => points.length === 1 ? ml + pw / 2 : ml + (i / (points.length - 1)) * pw;
     const yAt = v => mt + (1 - (v - lo) / spanY) * ph;
 
@@ -324,8 +326,8 @@
     const minY = Math.min(...allY), maxY = Math.max(...allY);
     const padY = Math.max((maxY - minY) * 0.14, 0.004);
     const loY = Math.max(0, minY - padY), hiY = maxY + padY;
-    const spanX = Math.max(0.0001, maxX - minX);
-    const spanY = Math.max(0.00001, hiY - loY);
+    const spanX = Math.max(MIN_SPAN_COARSE, maxX - minX);
+    const spanY = Math.max(MIN_SPAN_FINE, hiY - loY);
     const xPos = x => ml + ((x - minX) / spanX) * pw;
     const yPos = y => mt + (1 - (y - loY) / spanY) * ph;
 
