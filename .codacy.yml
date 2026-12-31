@@ -1,0 +1,11 @@
+---
+exclude_paths:
+  - "web/dist/**"
+  - "web/.astro/**"
+  - "web/public/**"
+  - "mobile/dist/**"
+  - "mobile/android/app/src/main/assets/**"
+  - "runs/**"
+  - "_tmp/**"
+  - "experiments/**"
+  - "data/**"
