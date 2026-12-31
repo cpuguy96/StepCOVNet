@@ -18,6 +18,38 @@ export interface PickedAudioFile {
   blob: Blob;
 }
 
+/**
+ * Detect user-initiated file-picker cancellation across Android SAF / iOS document
+ * picker (@capawesome/capacitor-file-picker rejects with "pickFiles canceled.")
+ * so cancelling a picker silently returns null instead of showing an error alert.
+ */
+export function isFilePickerCanceledError(err: unknown): boolean {
+  if (typeof err === "string") {
+    return /\bcancel(?:ed|led|lation)?\b/i.test(err);
+  }
+  if (!err || typeof err !== "object") return false;
+  const record = err as { name?: unknown; message?: unknown; code?: unknown };
+  if (record.name === "AbortError") return true;
+  if (typeof record.code === "string") {
+    const code = record.code.toUpperCase();
+    if (
+      code === "ABORT_ERR" ||
+      code === "ERR_CANCELED" ||
+      code === "CANCELED" ||
+      code === "CANCELLED"
+    ) {
+      return true;
+    }
+  }
+  if (
+    typeof record.message === "string" &&
+    /\bcancel(?:ed|led|lation)?\b/i.test(record.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function probeAudioDurationSec(blob: Blob): Promise<number> {
   if (typeof window === "undefined" || typeof Audio === "undefined") {
     return 0;
@@ -67,11 +99,17 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
   let rawMime: string;
 
   if (Capacitor.isNativePlatform()) {
-    const result = await FilePicker.pickFiles({
-      types: ["audio/*"],
-      limit: 1,
-      readData: false,
-    });
+    let result: Awaited<ReturnType<typeof FilePicker.pickFiles>>;
+    try {
+      result = await FilePicker.pickFiles({
+        types: ["audio/*"],
+        limit: 1,
+        readData: false,
+      });
+    } catch (err) {
+      if (isFilePickerCanceledError(err)) return null;
+      throw err;
+    }
     const picked = result.files[0];
     if (!picked) return null;
 
@@ -229,11 +267,17 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
   let rawMime: string;
 
   if (Capacitor.isNativePlatform()) {
-    const result = await FilePicker.pickFiles({
-      types: ["image/*"],
-      limit: 1,
-      readData: false,
-    });
+    let result: Awaited<ReturnType<typeof FilePicker.pickFiles>>;
+    try {
+      result = await FilePicker.pickFiles({
+        types: ["image/*"],
+        limit: 1,
+        readData: false,
+      });
+    } catch (err) {
+      if (isFilePickerCanceledError(err)) return null;
+      throw err;
+    }
     const picked = result.files[0];
     if (!picked) return null;
 

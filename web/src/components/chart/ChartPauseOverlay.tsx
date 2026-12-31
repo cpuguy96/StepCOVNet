@@ -63,7 +63,7 @@ export function MobileBeforeOverlay({
           type="button"
           onClick={onBack}
           aria-label="Back"
-          className="min-h-[44px] px-2.5 -ml-2 rounded-xl inline-flex items-center gap-1 text-sm font-medium text-[#CBD5E1] active:bg-white/[0.08] cursor-pointer transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 text-sm font-medium active:bg-white/[0.08] cursor-pointer transition"
         >
           <svg
             width="16"
@@ -337,9 +337,22 @@ export function MobilePauseOptionsOverlay({
             <button
               type="button"
               onClick={onBackToSongs}
-              className="w-full min-h-[44px] rounded-xl text-xs font-medium text-[#94A3B8] active:bg-white/[0.06] cursor-pointer"
+              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
             >
-              Back to songs
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+              <span>Back to songs</span>
             </button>
           </div>
         </div>
@@ -377,7 +390,7 @@ export function MobilePauseOptionsOverlay({
               setStagedTrackId(activeTrackId);
               onCloseOptions();
             }}
-            className="justify-self-start min-h-[44px] px-2 -ml-2 rounded-xl inline-flex items-center gap-1 text-xs font-medium text-[#CBD5E1] active:bg-white/[0.08] cursor-pointer"
+            className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1 text-xs font-medium active:bg-white/[0.08] cursor-pointer transition"
           >
             {!willRestart && (
               <svg

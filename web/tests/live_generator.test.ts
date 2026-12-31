@@ -42,8 +42,9 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(verifyingAuto.headline).not.toMatch(/generat/i);
     expect(verifyingAuto.ctaLabel).toBe("Verifying…");
     expect(getBusyStatusHint(25, "verifying", false)).not.toContain(
-      "Waking up the cloud GPU",
+      "Still building your chart",
     );
+    expect(getBusyStatusHint(25, "verifying", false)).not.toMatch(/cloud GPU/i);
 
     const verifyingInteractive = getDropzoneUiState("verifying", true);
     expect(verifyingInteractive.ariaDisabled).toBe(true);
@@ -53,8 +54,9 @@ describe("LiveGenerator upload lock while generating", () => {
       "security check above",
     );
     expect(getBusyStatusHint(25, "verifying", true)).not.toContain(
-      "Waking up the cloud GPU",
+      "Still building your chart",
     );
+    expect(getBusyStatusHint(25, "verifying", true)).not.toMatch(/cloud GPU/i);
   });
 
   it("disables dropzone affordances and switches copy while busy", () => {
@@ -73,7 +75,8 @@ describe("LiveGenerator upload lock while generating", () => {
 
     expect(getBusyStatusHint(0)).toContain("15-30s");
     expect(getBusyStatusHint(19)).toContain("15-30s");
-    expect(getBusyStatusHint(20)).toContain("Waking up the cloud GPU");
+    expect(getBusyStatusHint(20)).toContain("Still building your chart");
+    expect(getBusyStatusHint(20)).not.toMatch(/cloud GPU/i);
   });
 
   it("renders enabled dropzone when idle and coming-soon gate when disabled", () => {

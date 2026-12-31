@@ -1,10 +1,9 @@
+import { useState } from "react";
 import { formatSignedOffsetMs, formatSpeed } from "@chart/chartConstants";
+import { AudioSyncModal } from "../components/AudioSyncModal";
 import { formatBytes } from "../services/audioValidate";
 import {
-  DEFAULT_AUDIO_OFFSET_MS,
-  MAX_AUDIO_OFFSET_MS,
   MAX_SCROLL_SPEED,
-  MIN_AUDIO_OFFSET_MS,
   MIN_SCROLL_SPEED,
   SCROLL_SPEED_STEP,
 } from "../services/settingsStore";
@@ -33,107 +32,98 @@ export function SettingsScreen({
   onChangeScrollSpeed,
   onClearCache,
 }: SettingsScreenProps) {
+  const [calibratorOpen, setCalibratorOpen] = useState(false);
+
   return (
-    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-4">
-      <header className="pt-1">
+    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto">
+      <header className="pt-1 pb-4">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Settings
         </h1>
-        <p className="text-[13px] text-[#94A3B8] mt-1">
-          Gameplay defaults, timing calibration, and offline storage.
-        </p>
       </header>
 
-      {/* Gameplay Preferences */}
-      <section
-        aria-label="Gameplay settings"
-        className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4"
-      >
-        <div>
-          <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
-            Gameplay
-          </h2>
-          <p className="text-[13px] text-[#94A3B8] mt-0.5">
-            Downscroll drops arrows straight into bottom receptors under your thumbs.
-          </p>
-        </div>
+      {/* Frameless Gameplay section */}
+      <section aria-label="Gameplay settings" className="py-4 border-t border-white/[0.08] space-y-4">
+        <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+          Gameplay
+        </h2>
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#070A10] border border-white/[0.08]">
-          {(["down", "up"] as const).map((dir) => {
-            const active = settings.scrollDirection === dir;
-            return (
-              <button
-                key={dir}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onChangeScrollDirection(dir)}
-                className={`min-h-[44px] rounded-lg text-[14px] font-semibold border transition cursor-pointer ${
-                  active
-                    ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
-                    : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
-                }`}
-              >
-                {dir === "down" ? "Downscroll" : "Upscroll"}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.07]">
-          <div>
-            <div className="text-[14px] font-medium text-[#E2E8F0]">
-              Default Scroll Speed
-            </div>
-            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums">
-              0.5x to 3.0x in 0.25x steps
-            </div>
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[14px] font-medium text-[#E2E8F0]">
+            Direction
+          </span>
+          <div
+            role="group"
+            aria-label="Scroll direction"
+            className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl bg-[#0B0F17] border border-white/[0.1]"
+          >
+            {(["down", "up"] as const).map((dir) => {
+              const active = settings.scrollDirection === dir;
+              return (
+                <button
+                  key={dir}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangeScrollDirection(dir)}
+                  className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center gap-1 ${
+                    active
+                      ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
+                      : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
+                  }`}
+                >
+                  <span aria-hidden="true">{dir === "down" ? "↓" : "↑"}</span>
+                  <span>{dir === "down" ? "Down" : "Up"}</span>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex items-center gap-1.5">
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[14px] font-medium text-[#E2E8F0]">
+            Scroll Speed
+          </span>
+          <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#0B0F17] overflow-hidden">
             <button
               type="button"
-              aria-label="Decrease default scroll speed"
+              aria-label="Decrease scroll speed"
               disabled={settings.scrollSpeed <= MIN_SCROLL_SPEED}
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed - SCROLL_SPEED_STEP)
               }
-              className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+              className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35"
             >
-              -
+              −
             </button>
             <span
               aria-live="polite"
-              className="w-16 text-center text-[15px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+              className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
             >
               {formatSpeed(settings.scrollSpeed)}
             </span>
             <button
               type="button"
-              aria-label="Increase default scroll speed"
+              aria-label="Increase scroll speed"
               disabled={settings.scrollSpeed >= MAX_SCROLL_SPEED}
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed + SCROLL_SPEED_STEP)
               }
-              className="w-11 h-11 rounded-xl bg-[#131927] border border-white/[0.12] text-[20px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-35"
+              className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35"
             >
               +
             </button>
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-4 pt-3 border-t border-white/[0.07]">
-          <div>
-            <div className="text-[14px] font-medium text-[#E2E8F0]">
-              Pad Haptics
-            </div>
-            <p className="text-[12px] text-[#94A3B8] mt-0.5">
-              Light tap vibration while playing arrows.
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-[14px] font-medium text-[#E2E8F0]">
+            Vibration
+          </span>
           <button
             type="button"
             role="switch"
             aria-checked={settings.hapticsEnabled}
-            aria-label="Toggle pad haptics"
+            aria-label="Toggle vibration"
             onClick={() => onToggleHaptics(!settings.hapticsEnabled)}
             className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
           >
@@ -150,76 +140,33 @@ export function SettingsScreen({
         </div>
       </section>
 
-      {/* Audio / Visual Latency Offset */}
-      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4">
-        <div className="flex items-start justify-between gap-3">
+      {/* Frameless Audio Sync row -> opens Tap-to-Sync modal */}
+      <section aria-label="Audio sync" className="py-4 border-t border-white/[0.08]">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
-              Audio Offset
+            <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+              Audio Sync
             </h2>
-            <p className="text-[13px] text-[#94A3B8] mt-0.5">
-              Positive values delay arrows to match Bluetooth audio latency.
+            <p className="text-[13px] sc-mono tabular-nums text-[#94A3B8] mt-0.5">
+              {formatSignedOffsetMs(settings.audioOffsetMs)}
             </p>
           </div>
-          <span
-            aria-live="polite"
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
-          >
-            {formatSignedOffsetMs(settings.audioOffsetMs)}
-          </span>
-        </div>
-
-        <input
-          type="range"
-          min={MIN_AUDIO_OFFSET_MS}
-          max={MAX_AUDIO_OFFSET_MS}
-          step={5}
-          value={settings.audioOffsetMs}
-          aria-label="Audio offset in milliseconds"
-          onChange={(e) => onChangeOffset(Number(e.target.value))}
-          className="min-w-0 w-full"
-        />
-
-        <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8]">
-          <span>{MIN_AUDIO_OFFSET_MS} ms</span>
-          <span>0 ms</span>
-          <span>+{MAX_AUDIO_OFFSET_MS} ms</span>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
-            disabled={settings.audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
-            onClick={() => onChangeOffset(settings.audioOffsetMs - 5)}
-            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+            onClick={() => setCalibratorOpen(true)}
+            className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] active:bg-white/[0.08] cursor-pointer transition"
           >
-            -5 ms
-          </button>
-          <button
-            type="button"
-            disabled={settings.audioOffsetMs === DEFAULT_AUDIO_OFFSET_MS}
-            onClick={() => onChangeOffset(DEFAULT_AUDIO_OFFSET_MS)}
-            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40"
-          >
-            Reset
-          </button>
-          <button
-            type="button"
-            disabled={settings.audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
-            onClick={() => onChangeOffset(settings.audioOffsetMs + 5)}
-            className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
-          >
-            +5 ms
+            Calibrate
           </button>
         </div>
       </section>
 
-      {/* Offline Storage */}
-      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-3">
+      {/* Frameless Storage section */}
+      <section aria-label="Storage" className="py-4 border-t border-white/[0.08]">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
-              Offline Storage
+            <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+              Storage
             </h2>
             <p className="text-[13px] text-[#94A3B8] mt-0.5 sc-mono tabular-nums">
               {userSongCount} saved song{userSongCount === 1 ? "" : "s"} ({formatBytes(storageBytes)})
@@ -229,41 +176,39 @@ export function SettingsScreen({
             type="button"
             disabled={clearingCache}
             onClick={onClearCache}
-            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50"
           >
             {clearingCache ? "Clearing..." : "Clear Cache"}
           </button>
         </div>
-        <p className="text-[12px] text-[#94A3B8]">
-          Clearing cache only removes temporary export files. Your saved songs and starter tracks remain offline.
-        </p>
       </section>
 
-      {/* Free Quota & Privacy */}
-      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-3 text-[13px] text-[#94A3B8]">
-        <div>
-          <h2 className="text-[15px] font-semibold text-[#F8FAFC]">
-            Daily Free Quota
-          </h2>
-          <p className="mt-0.5 leading-relaxed">
-            New chart generation uses a shared daily free cloud quota. Playing starter tracks, saved charts, and exporting .sm ZIP folders are always free and offline.
-          </p>
-        </div>
+      {/* Quiet footer row */}
+      <footer className="py-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
+        <a
+          href="https://stepcov.net/privacy"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="min-h-[44px] inline-flex items-center text-[14px] font-medium text-[#7DD3FC] underline decoration-[#38BDF8]/40 underline-offset-4"
+        >
+          Privacy Policy
+        </a>
+        <span className="text-[12px] sc-mono text-[#94A3B8]">
+          StepCOVNet
+        </span>
+      </footer>
 
-        <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-3">
-          <a
-            href="https://stepcov.net/privacy"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[44px] inline-flex items-center text-[14px] font-medium text-[#7DD3FC] underline decoration-[#38BDF8]/40 underline-offset-4"
-          >
-            Privacy Policy
-          </a>
-          <span className="text-[12px] sc-mono text-[#94A3B8]">
-            StepCOVNet Mobile
-          </span>
-        </div>
-      </section>
+      {calibratorOpen && (
+        <AudioSyncModal
+          currentOffsetMs={settings.audioOffsetMs}
+          hapticsEnabled={settings.hapticsEnabled}
+          onSave={(nextMs) => {
+            onChangeOffset(nextMs);
+            setCalibratorOpen(false);
+          }}
+          onClose={() => setCalibratorOpen(false)}
+        />
+      )}
     </div>
   );
 }

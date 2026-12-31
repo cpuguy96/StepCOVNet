@@ -38,7 +38,7 @@ import {
   resolveTouchCol,
 } from "../components/MobilePlayCanvas";
 import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
-import { triggerTapHaptic } from "../services/haptics";
+import { triggerHoldCompleteHaptic, triggerTapHaptic } from "../services/haptics";
 import { shouldReplacePersonalBest } from "../services/libraryStore";
 import {
   MAX_AUDIO_OFFSET_MS,
@@ -77,6 +77,7 @@ export interface PlayAlongScreenProps {
   ) => void;
   onStatusToast: (msg: string) => void;
   onSelectDifficulty?: (difficulty: DifficultyName) => void;
+  onPlayManually?: (difficulty: DifficultyName) => void;
   onOpenSongSetup: () => void;
   onExit: () => void;
 }
@@ -181,6 +182,7 @@ export function PlayAlongScreen({
   onRecordResult,
   onStatusToast,
   onSelectDifficulty,
+  onPlayManually,
   onOpenSongSetup,
   onExit,
 }: PlayAlongScreenProps) {
@@ -262,6 +264,9 @@ export function PlayAlongScreen({
     false,
     false,
   ]);
+  const pressedPressMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const pressedReleaseMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const lastHoldFeedbackAtMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
 
   useEffect(() => {
     setAudioOffsetMs(initialAudioOffsetMs);
@@ -338,28 +343,34 @@ export function PlayAlongScreen({
     pointerLaneRef.current = null;
     keyLanesRef.current.clear();
     pressedVisualRef.current = [false, false, false, false];
+    const nowMs = performance.now();
     for (let c = 0; c < 4; c++) {
-      releaseLane(gameStateRef.current, c as LaneIndex);
+      pressedReleaseMsRef.current[c] = nowMs;
+      releaseLane(gameStateRef.current, c as LaneIndex, nowMs);
     }
   }, []);
 
   const triggerLaneDown = useCallback((col: LaneIndex) => {
+    const nowMs = performance.now();
     pressedVisualRef.current[col] = true;
+    pressedPressMsRef.current[col] = nowMs;
     void triggerTapHaptic(hapticsRef.current);
     if (autoplay || phaseRef.current !== "playing") return;
     const effectiveTime = applyAudioOffsetSec(
       Math.max(0, songTimeRef.current),
       audioOffsetRef.current,
     );
-    pressLane(gameStateRef.current, col, effectiveTime, performance.now());
+    pressLane(gameStateRef.current, col, effectiveTime, nowMs);
   }, [autoplay]);
 
   const triggerLaneUp = useCallback(
     (col: LaneIndex) => {
       if (isLaneHeldByAnyInput(col)) return;
+      const nowMs = performance.now();
       pressedVisualRef.current[col] = false;
+      pressedReleaseMsRef.current[col] = nowMs;
       if (!autoplay) {
-        releaseLane(gameStateRef.current, col);
+        releaseLane(gameStateRef.current, col, nowMs);
       }
     },
     [autoplay, isLaneHeldByAnyInput],
@@ -447,6 +458,9 @@ export function PlayAlongScreen({
       finishedRef.current = false;
       releaseAllInputs();
       gameStateRef.current = createGameState(notes);
+      lastHoldFeedbackAtMsRef.current = [0, 0, 0, 0];
+      pressedPressMsRef.current = [0, 0, 0, 0];
+      pressedReleaseMsRef.current = [0, 0, 0, 0];
       reporterRef.current.reset();
       resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
       setResultsSummary(null);
@@ -695,21 +709,11 @@ export function PlayAlongScreen({
       }
     };
 
+    // Lock each touch identifier to its initial lane on touchstart so slight thumb wobble
+    // never drops active holds or fires accidental ghost-tap misses on neighboring lanes.
     const handleTouchMove = (e: TouchEvent) => {
       if (phaseRef.current === "paused" || phaseRef.current === "results") return;
       e.preventDefault();
-      const rect = surface.getBoundingClientRect();
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        const t = e.changedTouches[i];
-        const nextCol = resolveTouchCol(t.clientX, rect.left, rect.width);
-        const prevCol = touchLanesRef.current.get(t.identifier);
-        if (prevCol === nextCol) continue;
-        touchLanesRef.current.set(t.identifier, nextCol);
-        if (prevCol !== undefined) {
-          triggerLaneUp(prevCol);
-        }
-        triggerLaneDown(nextCol);
-      }
     };
 
     const handleTouchEnd = (e: TouchEvent) => {
@@ -852,6 +856,15 @@ export function PlayAlongScreen({
         const effectiveTime = applyAudioOffsetSec(smoothed, audioOffsetRef.current);
         if (!autoplay) {
           advanceGameTime(gameStateRef.current, effectiveTime, nowMs);
+          for (let col = 0; col < 4; col++) {
+            const fb = gameStateRef.current.holdFeedback[col];
+            if (fb && fb.atMs > lastHoldFeedbackAtMsRef.current[col]) {
+              lastHoldFeedbackAtMsRef.current[col] = fb.atMs;
+              if (fb.result === "ok") {
+                void triggerHoldCompleteHaptic(hapticsRef.current);
+              }
+            }
+          }
         }
 
         const totalDur = Math.max(
@@ -908,6 +921,8 @@ export function PlayAlongScreen({
             gameState: autoplay ? null : gameStateRef.current,
             autoplay,
             pressedLanes: pressedVisualRef.current,
+            pressedPressMs: pressedPressMsRef.current,
+            pressedReleaseMs: pressedReleaseMsRef.current,
             nowMs,
             dpr,
             bgImage: bgImageRef.current,
@@ -1024,37 +1039,33 @@ export function PlayAlongScreen({
         <div className="sc-safe-top-bar" aria-hidden="true" />
         <div className="relative">
           <div className="min-h-[52px] px-3 py-1.5 flex items-center gap-2.5">
-            {/* Top-Left: Accuracy % only (no Ready filler or duplicate Combo) */}
-            <div className="min-w-[64px] shrink-0 text-left sc-mono tabular-nums">
-              <div
-                className={`text-[15px] font-bold leading-none ${
-                  !autoplay && hudAccuracy === null
-                    ? "text-[#94A3B8]"
-                    : "text-[#F8FAFC]"
-                }`}
-              >
-                {autoplay
-                  ? "Watch"
-                  : hudAccuracy !== null
-                    ? `${hudAccuracy.toFixed(1)}%`
-                    : "--.-%"}
-              </div>
+            {/* Top-Left: Accuracy % or unmistakable Autoplay pill badge */}
+            <div className="min-w-[68px] shrink-0 text-left sc-mono tabular-nums">
+              {autoplay ? (
+                <span className="inline-flex items-center px-2 py-1 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[12px] font-sans font-semibold text-[#7DD3FC] leading-none">
+                  Autoplay
+                </span>
+              ) : (
+                <div
+                  className={`text-[15px] font-bold leading-none ${
+                    hudAccuracy === null ? "text-[#94A3B8]" : "text-[#F8FAFC]"
+                  }`}
+                >
+                  {hudAccuracy !== null ? `${hudAccuracy.toFixed(1)}%` : "--.-%"}
+                </div>
+              )}
             </div>
 
-            {/* Center: Single-line Title + separated tonal Difficulty & mono Lv N */}
+            {/* Center: Single-line Title + real tonal Difficulty & mono Lv N (never overwritten by Autoplay) */}
             <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
               <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full leading-tight">
                 {song.title}
               </span>
               <div className="mt-1 inline-flex items-center gap-1.5 leading-none">
                 <span
-                  className={`text-[12px] font-semibold ${
-                    autoplay
-                      ? "text-[#CBD5E1]"
-                      : DIFF_TONAL_TEXT[activeDifficulty]
-                  }`}
+                  className={`text-[12px] font-semibold ${DIFF_TONAL_TEXT[activeDifficulty]}`}
                 >
-                  {autoplay ? "Watch" : activeDifficulty}
+                  {activeDifficulty}
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                   Lv {activeMeter}
@@ -1138,19 +1149,20 @@ export function PlayAlongScreen({
                 <h2 className="text-[19px] font-semibold text-[#F8FAFC] leading-snug break-words">
                   {song.title}
                 </h2>
-                <div className="inline-flex items-center justify-center gap-1.5">
+                <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
                   <span
-                    className={`text-[13px] font-semibold ${
-                      autoplay
-                        ? "text-[#CBD5E1]"
-                        : DIFF_TONAL_TEXT[activeDifficulty]
-                    }`}
+                    className={`text-[13px] font-semibold ${DIFF_TONAL_TEXT[activeDifficulty]}`}
                   >
-                    {autoplay ? "Watch" : activeDifficulty}
+                    {activeDifficulty}
                   </span>
                   <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                     Lv {activeMeter}
                   </span>
+                  {autoplay && (
+                    <span className="px-2 py-0.5 rounded-md bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[12px] font-semibold text-[#7DD3FC]">
+                      Autoplay
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1186,23 +1198,23 @@ export function PlayAlongScreen({
                 <button
                   type="button"
                   onClick={onExit}
-                  aria-label="Back to library"
-                  className="w-full min-h-[44px] rounded-xl text-[14px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center justify-center cursor-pointer transition"
+                  className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
                 >
-                  Library
+                  <BackIcon />
+                  <span>Back to library</span>
                 </button>
               </div>
             </div>
           ) : (
             <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-4 shadow-2xl">
-              <div className="grid grid-cols-[72px_1fr_72px] items-center">
+              <div className="grid grid-cols-[88px_1fr_88px] items-center">
                 <button
                   type="button"
                   onClick={() => {
                     setStagedDifficulty(activeDifficulty);
                     setPauseView("pause");
                   }}
-                  className="min-h-[44px] -ml-1 px-1 text-left text-[13px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
+                  className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition"
                 >
                   {!difficultyChanged && <BackIcon />}
                   <span>{difficultyChanged ? "Cancel" : "Back"}</span>
@@ -1368,6 +1380,7 @@ export function PlayAlongScreen({
           availableDifficulties={availableDifficulties}
           onPlayAgain={() => startPlaybackRun(false)}
           onSelectDifficulty={onSelectDifficulty}
+          onPlayManually={onPlayManually}
           onOpenSongSetup={onOpenSongSetup}
           onExportSm={() => void handleExportSm()}
           onExitLibrary={onExit}

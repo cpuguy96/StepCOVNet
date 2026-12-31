@@ -248,6 +248,30 @@ function traceHoldBodyPath(
   ctx.closePath();
 }
 
+export const CHART_LANE_BEAM_DECAY_MS = 140;
+export const CHART_LANE_MIN_FLASH_MS = 110;
+
+export function computeChartLanePressGlow(
+  pressed: boolean,
+  pressMs: number,
+  releaseMs: number,
+  nowMs: number,
+): number {
+  if (pressed) return 1;
+  const pressAge = pressMs > 0 ? nowMs - pressMs : Infinity;
+  const releaseAge = releaseMs > 0 ? nowMs - releaseMs : Infinity;
+  let glow = 0;
+  if (releaseAge >= 0 && releaseAge < CHART_LANE_BEAM_DECAY_MS) {
+    const t = 1 - releaseAge / CHART_LANE_BEAM_DECAY_MS;
+    glow = Math.max(glow, Math.pow(t, 1.5));
+  }
+  if (pressAge >= 0 && pressAge < CHART_LANE_MIN_FLASH_MS) {
+    const t = 1 - pressAge / CHART_LANE_MIN_FLASH_MS;
+    glow = Math.max(glow, Math.pow(t, 1.4));
+  }
+  return glow;
+}
+
 function drawHoldOrRollBody(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -329,6 +353,22 @@ function drawHoldOrRollBody(
     ctx.stroke();
   }
 
+  const tailR = Math.min(capR * 0.44, halfW * 0.54);
+  if (!dropped && bodyH > 6 && tailR >= 2.5) {
+    const tailInset = Math.max(tailR + 1, capR * 0.62);
+    const tailY = isDown ? topY + tailInset : y2 - tailInset;
+    ctx.beginPath();
+    ctx.arc(cx, tailY, tailR, 0, Math.PI * 2);
+    ctx.fillStyle = active
+      ? isRoll
+        ? "rgba(254, 243, 199, 0.85)"
+        : "rgba(167, 243, 208, 0.85)"
+      : isRoll
+        ? "rgba(253, 230, 138, 0.5)"
+        : "rgba(110, 231, 183, 0.5)";
+    ctx.fill();
+  }
+
   ctx.restore();
 
   // Outer hold/roll rim
@@ -338,7 +378,7 @@ function drawHoldOrRollBody(
     : isRoll
       ? "#F59E0B"
       : "#10B981";
-  ctx.lineWidth = active ? 2.4 : 1.8;
+  ctx.lineWidth = active ? 2.6 : 1.8;
   ctx.stroke();
   ctx.restore();
 }
@@ -645,6 +685,13 @@ interface CachedHorizonGradients {
   bottomFade: CanvasGradient;
   laneBeam: CanvasGradient;
   hitGlow: CanvasGradient;
+  holdBeam: CanvasGradient;
+  rollBeam: CanvasGradient;
+  okFlash: CanvasGradient;
+  ngFlash: CanvasGradient;
+  padCyan: CanvasGradient;
+  padHold: CanvasGradient;
+  padRoll: CanvasGradient;
 }
 
 const horizonGradientCache = new WeakMap<
@@ -692,17 +739,42 @@ function getHorizonGradients(
   bottomFade.addColorStop(0, "rgba(7, 10, 16, 0)");
   bottomFade.addColorStop(1, isDown ? "rgba(7, 10, 16, 0.96)" : "rgba(7, 10, 16, 0.88)");
 
+  const beamEnd = isDown ? 0 : H;
+  const buildBeam = (rgb: string, a0: number, a1: number, a2: number) => {
+    const g = ctx.createLinearGradient(0, receptorY, 0, beamEnd);
+    g.addColorStop(0, `rgba(${rgb}, ${a0})`);
+    g.addColorStop(0.38, `rgba(${rgb}, ${a1})`);
+    g.addColorStop(0.78, `rgba(${rgb}, ${a2})`);
+    g.addColorStop(1, `rgba(${rgb}, 0)`);
+    return g;
+  };
   const laneBeam = isDown
     ? ctx.createLinearGradient(0, Math.min(H, receptorY + 24), 0, 0)
     : ctx.createLinearGradient(0, receptorY - 24, 0, H);
-  laneBeam.addColorStop(0, "rgba(56, 189, 248, 0.22)");
-  laneBeam.addColorStop(0.55, "rgba(59, 130, 246, 0.08)");
+  laneBeam.addColorStop(0, "rgba(56, 189, 248, 0.36)");
+  laneBeam.addColorStop(0.42, "rgba(56, 189, 248, 0.16)");
+  laneBeam.addColorStop(0.8, "rgba(59, 130, 246, 0.05)");
   laneBeam.addColorStop(1, "rgba(59, 130, 246, 0)");
 
   const hitGlow = ctx.createLinearGradient(0, receptorY - 10, 0, receptorY + 10);
   hitGlow.addColorStop(0, "rgba(56, 189, 248, 0)");
   hitGlow.addColorStop(0.5, "rgba(56, 189, 248, 0.16)");
   hitGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+
+  const holdBeam = buildBeam("16, 185, 129", 0.42, 0.2, 0.05);
+  const rollBeam = buildBeam("245, 158, 11", 0.42, 0.2, 0.05);
+  const okFlash = buildBeam("16, 185, 129", 0.36, 0.14, 0.04);
+  const ngFlash = buildBeam("255, 59, 92", 0.36, 0.14, 0.04);
+
+  const buildPad = (rgb: string) => {
+    const g = ctx.createLinearGradient(0, receptorY, 0, H);
+    g.addColorStop(0, `rgba(${rgb}, 0.24)`);
+    g.addColorStop(1, `rgba(${rgb}, 0.08)`);
+    return g;
+  };
+  const padCyan = buildPad("56, 189, 248");
+  const padHold = buildPad("16, 185, 129");
+  const padRoll = buildPad("245, 158, 11");
 
   const next: CachedHorizonGradients = {
     H,
@@ -714,6 +786,13 @@ function getHorizonGradients(
     bottomFade,
     laneBeam,
     hitGlow,
+    holdBeam,
+    rollBeam,
+    okFlash,
+    ngFlash,
+    padCyan,
+    padHold,
+    padRoll,
   };
   horizonGradientCache.set(ctx, next);
   return next;
@@ -793,7 +872,8 @@ export function drawChartCanvas({
   const watchAnim =
     mode === "watch" ? computeWatchAutoAnim(notes, timeSec) : null;
 
-  // Lane rails & active press beams (shown in both Play Along and Watch autoplay)
+  // Lane rails & smooth decaying press beams, active hold conduits, and completion flashes
+  const laneGlows: [number, number, number, number] = [0, 0, 0, 0];
   for (let c = 0; c < 4; c++) {
     const lx = startX + c * laneW;
     ctx.fillStyle =
@@ -804,9 +884,96 @@ export function drawChartCanvas({
       mode === "play"
         ? Boolean(gameState?.pressedLanes[c])
         : Boolean(watchAnim?.pressed[c]);
-    if (laneLit) {
-      ctx.fillStyle = grads.laneBeam;
-      ctx.fillRect(lx + 1, 0, laneW - 2, H);
+    const glow =
+      mode === "play"
+        ? computeChartLanePressGlow(
+            laneLit,
+            gameState?.lanePressMs[c] ?? 0,
+            gameState?.laneReleaseMs[c] ?? 0,
+            nowMs,
+          )
+        : laneLit
+          ? 1
+          : 0;
+    laneGlows[c] = glow;
+
+    let laneHoldKind: "hold" | "roll" | null = null;
+    if (mode === "play") {
+      const holdEntry = gameState?.activeHolds[c];
+      if (holdEntry && holdEntry.holdStatus === "active") {
+        laneHoldKind = holdEntry.note.kind === "roll" ? "roll" : "hold";
+      }
+    } else if (watchAnim) {
+      laneHoldKind = watchAnim.activeHoldKind[c];
+    }
+
+    if (glow > 0.01) {
+      const beamRgb =
+        laneHoldKind === "roll"
+          ? "245, 158, 11"
+          : laneHoldKind === "hold"
+            ? "16, 185, 129"
+            : "56, 189, 248";
+      const beamGrad =
+        laneHoldKind === "roll"
+          ? grads.rollBeam
+          : laneHoldKind === "hold"
+            ? grads.holdBeam
+            : grads.laneBeam;
+      const padGrad =
+        laneHoldKind === "roll"
+          ? grads.padRoll
+          : laneHoldKind === "hold"
+            ? grads.padHold
+            : grads.padCyan;
+
+      ctx.save();
+      ctx.globalAlpha = glow;
+      ctx.fillStyle = beamGrad;
+      if (isDown) {
+        ctx.fillRect(lx + 1, 0, laneW - 2, receptorY);
+        ctx.fillStyle = padGrad;
+        ctx.fillRect(lx + 1, receptorY, laneW - 2, Math.max(0, H - receptorY));
+      } else {
+        ctx.fillRect(lx + 1, receptorY, laneW - 2, Math.max(0, H - receptorY));
+        ctx.fillStyle = `rgba(${beamRgb}, 0.16)`;
+        ctx.fillRect(lx + 1, 0, laneW - 2, receptorY);
+      }
+
+      if (!isDesktop || laneHoldKind !== null || glow < 0.99) {
+        ctx.strokeStyle = `rgba(${beamRgb}, 0.5)`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(lx + 1, receptorY);
+        ctx.lineTo(
+          lx + 1,
+          isDown
+            ? Math.max(0, receptorY * 0.16)
+            : Math.min(H, receptorY + (H - receptorY) * 0.84),
+        );
+        ctx.moveTo(lx + laneW - 1, receptorY);
+        ctx.lineTo(
+          lx + laneW - 1,
+          isDown
+            ? Math.max(0, receptorY * 0.16)
+            : Math.min(H, receptorY + (H - receptorY) * 0.84),
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (mode === "play" && gameState) {
+      const fb = gameState.holdFeedback[c];
+      const fbAge = fb ? nowMs - fb.atMs : Infinity;
+      if (fb && fbAge >= 0 && fbAge < 260) {
+        const fbFade = Math.pow(1 - fbAge / 260, 1.4);
+        ctx.save();
+        ctx.globalAlpha = fbFade;
+        ctx.fillStyle = fb.result === "ok" ? grads.okFlash : grads.ngFlash;
+        ctx.fillRect(lx + 1, 0, laneW - 2, H);
+        ctx.restore();
+      }
     }
 
     ctx.strokeStyle = "rgba(31,41,59,0.55)";
@@ -909,10 +1076,15 @@ export function drawChartCanvas({
     }
 
     if (activeHoldKind) {
+      const sparkY = !isDesktop
+        ? isDown
+          ? receptorY - arrowSize * 0.34
+          : receptorY + arrowSize * 0.34
+        : receptorY;
       drawActiveHoldSparks(
         ctx,
         cx,
-        receptorY,
+        sparkY,
         arrowSize,
         c,
         activeHoldKind,
@@ -920,6 +1092,24 @@ export function drawChartCanvas({
         edgeClearance,
         scrollDirection,
       );
+    }
+
+    const glow = laneGlows[c];
+    if (mode === "play" && glow > 0.01) {
+      const lx = startX + c * laneW;
+      const barColor =
+        activeHoldKind === "roll"
+          ? "#F59E0B"
+          : activeHoldKind === "hold"
+            ? "#10B981"
+            : burstColor && burstProgress >= 0 && burstProgress < 0.65
+              ? burstColor
+              : "#38BDF8";
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, 0.85 * glow);
+      ctx.fillStyle = barColor;
+      ctx.fillRect(lx + 2, receptorY - 2, laneW - 4, 4);
+      ctx.restore();
     }
 
     if (burstColor && burstProgress >= 0) {
@@ -975,7 +1165,7 @@ export function drawChartCanvas({
       ctx.restore();
     }
 
-    const scale = pressed ? 0.92 : 1.0;
+    const scale = isDesktop && pressed ? 0.94 : 1.0;
     const receptorSize = arrowSize * 1.03 * scale;
     const holdStroke =
       activeHoldKind === "roll"
@@ -985,19 +1175,32 @@ export function drawChartCanvas({
           : null;
     const holdFill =
       activeHoldKind === "roll"
-        ? "rgba(245, 158, 11, 0.28)"
+        ? "rgba(245, 158, 11, 0.38)"
         : activeHoldKind === "hold"
-          ? "rgba(16, 185, 129, 0.28)"
+          ? "rgba(16, 185, 129, 0.38)"
           : null;
+
+    if (mode === "play" && glow > 0.05) {
+      drawArrow(
+        ctx,
+        cx,
+        receptorY,
+        arrowSize * (1.1 + 0.08 * glow),
+        c as 0 | 1 | 2 | 3,
+        null,
+        holdStroke ?? "#7DD3FC",
+        0.48 * glow,
+      );
+    }
 
     const fillStyle =
       holdFill ??
-      (pressed
-        ? "rgba(56, 189, 248, 0.28)"
+      (glow > 0.05
+        ? `rgba(56, 189, 248, ${(0.1 + 0.32 * glow).toFixed(3)})`
         : mode === "play"
           ? "rgba(148, 163, 184, 0.1)"
           : "rgba(148, 163, 184, 0.06)");
-    const strokeStyle = holdStroke ?? (pressed ? "#38BDF8" : "#64748B");
+    const strokeStyle = holdStroke ?? (glow > 0.05 ? "#38BDF8" : "#64748B");
 
     drawArrow(
       ctx,
@@ -1520,8 +1723,10 @@ function drawPlayHud(
   scrollDirection: ScrollDirection = "up",
 ): void {
   const isDown = scrollDirection === "down";
-  const badgeOffset = Math.round(arrowSize * 0.62 + 12);
-  // Hold OK / NG micro-badges per lane
+  const badgeOffset = !isDesktop
+    ? Math.round(arrowSize * 1.12)
+    : Math.round(arrowSize * 0.62 + 12);
+  // Hold OK / NG micro-badges per lane (lifted well above thumb on mobile)
   for (let c = 0; c < 4; c++) {
     const fb = gameState.holdFeedback[c];
     if (!fb) continue;
@@ -1530,14 +1735,15 @@ function drawPlayHud(
     const cx = startX + (c + 0.5) * laneW;
     ctx.save();
     ctx.globalAlpha = age > 320 ? Math.max(0, 1 - (age - 320) / 160) : 1;
-    ctx.font = `800 ${Math.round(11 * uiScale)}px monospace`;
+    ctx.font = `800 ${Math.round((!isDesktop ? 14 : 11) * uiScale)}px monospace`;
     ctx.textAlign = "center";
-    ctx.fillStyle = fb.result === "ok" ? "#10B981" : "#FF3B5C";
-    ctx.fillText(
-      fb.result === "ok" ? "OK" : "NG",
-      cx,
-      isDown ? receptorY - badgeOffset : receptorY + badgeOffset,
-    );
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(7, 10, 16, 0.9)";
+    const label = fb.result === "ok" ? "OK" : "NG";
+    const by = isDown ? receptorY - badgeOffset : receptorY + badgeOffset;
+    ctx.strokeText(label, cx, by);
+    ctx.fillStyle = fb.result === "ok" ? "#34D399" : "#FF3B5C";
+    ctx.fillText(label, cx, by);
     ctx.restore();
   }
 

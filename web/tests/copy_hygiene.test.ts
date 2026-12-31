@@ -528,6 +528,23 @@ describe("Customer-facing website copy hygiene", () => {
     expect(pauseOverlaySrc).not.toContain("Will restart from 0:00");
     expect(pauseOverlaySrc).not.toContain("Restarts from 0:00");
     expect(pauseOverlaySrc).not.toContain(">Playback<");
+    expect(pauseOverlaySrc).toContain("Back to songs");
+    expect(pauseOverlaySrc).toContain(
+      "border border-white/[0.1] bg-[#0B0F17]/80",
+    );
+
+    // True-mobile auto-Downscroll via (pointer: coarse) and (hover: none), never hardcoded "up",
+    // and touch-gated hold-completion haptics respecting host onTapHaptic callbacks
+    expect(previewerSrc).toContain("resolveDefaultScrollDirection");
+    expect(previewerSrc).not.toContain('defaultScrollDirection = "up"');
+    expect(previewerSrc).toContain("lastLaneWasTouchRef.current[col]");
+    expect(previewerSrc).toContain("triggerHoldCompleteHaptic(onTapHapticRef.current)");
+
+    // Player-facing upload UI never exposes backend infrastructure copy ("cloud GPU", "audio deleted from server")
+    const liveGenSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "LiveGenerator.tsx"), "utf-8"),
+    );
+    expect(liveGenSrc).not.toMatch(/cloud\s+GPU|audio\s+deleted\s+from\s+server/i);
 
     // Layered .btn-accent and .sc-seek-range stay in @layer components; direct-tap playfield (no ChartTouchPads);
     // honest Watch Play along CTA (no fake <kbd>D F J K</kbd>), mid-song Resuming countdown,

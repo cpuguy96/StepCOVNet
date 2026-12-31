@@ -213,16 +213,16 @@ export function SongPrepSheet({
         </div>
       )}
 
-      {/* Quiet top bar */}
+      {/* Tactile top bar */}
       <header className="relative z-10 px-4 pt-safe-top pb-2 flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back to library"
-          className="min-w-[44px] h-11 px-2 -ml-2 rounded-xl text-[14px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer active:scale-95 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
         >
           <BackIcon />
-          <span>Library</span>
+          <span>Back</span>
         </button>
 
         {!song.isStarter && onEditSong ? (
@@ -327,7 +327,7 @@ export function SongPrepSheet({
               className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer text-white active:scale-[0.99] transition"
             >
               {autoplay ? <EyeIcon /> : <PlayIcon />}
-              <span>{autoplay ? "Watch" : "Play"}</span>
+              <span>{autoplay ? "Autoplay" : "Play"}</span>
             </button>
 
             <button
@@ -346,7 +346,12 @@ export function SongPrepSheet({
                     {scrollDirection === "down" ? "↓" : "↑"}
                   </span>{" "}
                   {scrollDirection === "down" ? "Down" : "Up"}
-                  {autoplay ? " · Watch" : ""}
+                  {autoplay && (
+                    <span className="text-[#7DD3FC] font-sans font-semibold">
+                      {" "}
+                      · Autoplay
+                    </span>
+                  )}
                 </span>
                 <svg
                   width="14"
@@ -376,11 +381,11 @@ export function SongPrepSheet({
           className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
         >
           <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-4 space-y-4 shadow-2xl">
-            <div className="grid grid-cols-[72px_1fr_72px] items-center">
+            <div className="grid grid-cols-[88px_1fr_88px] items-center">
               <button
                 type="button"
                 onClick={() => setOptionsOpen(false)}
-                className="min-h-[44px] -ml-1 px-1 text-left text-[13px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
+                className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition"
               >
                 <BackIcon />
                 <span>Back</span>
@@ -491,16 +496,16 @@ export function SongPrepSheet({
                 </div>
               )}
 
-              {/* Watch / Autoplay */}
+              {/* Autoplay */}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[14px] font-medium text-[#E2E8F0]">
-                  Watch (Autoplay)
+                  Autoplay
                 </span>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={autoplay}
-                  aria-label="Toggle autoplay watch mode"
+                  aria-label="Toggle autoplay"
                   onClick={() => setAutoplay((prev) => !prev)}
                   className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
                 >

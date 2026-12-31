@@ -10,13 +10,20 @@ import {
   formatMissDetail,
   formatPlainTimingSummary,
   isExportCancelledError,
+  isTouchFirstDevice,
   MAX_AUDIO_OFFSET_MS,
   MIN_AUDIO_OFFSET_MS,
   pickSuggestedDifficulty,
+  resolveDefaultScrollDirection,
   runCustomExportZip,
   SUGGESTED_OFFSET_THRESHOLD_MS,
+  triggerHoldCompleteHaptic,
   triggerTapHaptic,
 } from "../src/components/chart/chartConstants";
+import {
+  CHART_LANE_BEAM_DECAY_MS,
+  computeChartLanePressGlow,
+} from "../src/components/chart/ChartCanvasRenderer";
 import ChartPreviewer, {
   WEB_PLAY_COUNTDOWN_SEC,
   computeCountdownStep,
@@ -46,6 +53,7 @@ import { ChartResultsOverlay } from "../src/components/chart/ChartResultsOverlay
 import {
   createGameState,
   pressLane,
+  releaseLane,
   summarizeGame,
 } from "../src/components/chart/GameEngine";
 import type { ParsedNote } from "../src/components/chart/SmParser";
@@ -720,6 +728,10 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullMobileHtml).toContain("Exporting…");
     expect(fullMobileHtml).toContain("safe-area-inset-top");
     expect(fullMobileHtml).toContain("safe-area-inset-bottom");
+    // Mobile results Back & Export controls use tactile bordered obsidian surfaces
+    expect(fullMobileHtml).toContain(
+      "min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80",
+    );
 
     // Single-chart song hides difficulty selector cleanly
     const singleChartHtml = renderToStaticMarkup(
@@ -882,6 +894,9 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(mobileBeforeHtml).toContain('role="dialog"');
     expect(mobileBeforeHtml).toContain('aria-modal="true"');
     expect(mobileBeforeHtml).toContain("Back");
+    expect(mobileBeforeHtml).toContain(
+      "border border-white/[0.1] bg-[#0B0F17]/80",
+    );
     expect(mobileBeforeHtml).toContain(">Play<");
     expect(mobileBeforeHtml).toContain("Options");
     expect(mobileBeforeHtml).toContain("Easier difficulty");
@@ -943,6 +958,35 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(pauseOptsHtml).not.toContain("Changes here restart from 0:00");
     expect(pauseOptsHtml).toContain("Easier difficulty");
     expect(pauseOptsHtml).toContain("Resume");
+
+    // Mobile Pause root renders tactile bordered Back to songs button with leading left chevron
+    const pauseRootHtml = renderToStaticMarkup(
+      createElement(MobilePauseOptionsOverlay, {
+        mode: "pause",
+        source: "pause",
+        title: "Fight for Better Future",
+        charts,
+        activeDifficulty: "Hard",
+        meter: 8,
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: false,
+        onResume: () => {},
+        onRestart: () => {},
+        onBackToSongs: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onSetMuted: () => {},
+        onCommitChanges: () => {},
+      }),
+    );
+    expect(pauseRootHtml).toContain("Back to songs");
+    expect(pauseRootHtml).toContain("polyline points=\"15 18 9 12 15 6\"");
+    expect(pauseRootHtml).toContain(
+      "bg-[#0B0F18] border border-white/[0.1]",
+    );
   });
 
   it("renders ChartControlsBar with accessible difficulty picker and ChartPreviewer inline Watch/Play modes", () => {
@@ -1412,5 +1456,85 @@ describe("web Play Along 3-2-1 prep countdown helpers", () => {
     expect(computeCountdownStep(-0.2, 1.8)).toBe(1);
     expect(computeCountdownStep(5, 1.8)).toBe(3);
     expect(computeCountdownStep(Number.NaN, 1.8)).toBe(1);
+  });
+});
+
+describe("true-mobile auto-Downscroll, beam decay, and hold haptics", () => {
+  it("defaults to Downscroll strictly on coarse-pointer hover:none devices, never shrunk desktop", () => {
+    const originalWindow = globalThis.window;
+    try {
+      // Touch-first phone: (pointer: coarse) and (hover: none) -> true -> "down"
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          matchMedia: (q: string) => ({
+            matches: q === "(pointer: coarse) and (hover: none)",
+          }),
+        },
+        configurable: true,
+      });
+      expect(isTouchFirstDevice()).toBe(true);
+      expect(resolveDefaultScrollDirection()).toBe("down");
+      expect(resolveDefaultScrollDirection("up")).toBe("up");
+
+      // Desktop browser (even shrunk to 390px): mouse/trackpad fine pointer -> false -> "up"
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          matchMedia: () => ({ matches: false }),
+        },
+        configurable: true,
+      });
+      expect(isTouchFirstDevice()).toBe(false);
+      expect(resolveDefaultScrollDirection()).toBe("up");
+      expect(resolveDefaultScrollDirection("down")).toBe("down");
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true,
+      });
+    }
+  });
+
+  it("tracks laneReleaseMs in GameEngine and decays chart lane press beams smoothly", () => {
+    const state = createGameState([makeTap(1.0, 0)]);
+    pressLane(state, 0, 1.0, 1000);
+    expect(state.pressedLanes[0]).toBe(true);
+    expect(state.lanePressMs[0]).toBe(1000);
+    releaseLane(state, 0, 1020);
+    expect(state.pressedLanes[0]).toBe(false);
+    expect(state.laneReleaseMs[0]).toBe(1020);
+
+    expect(computeChartLanePressGlow(true, 1000, 0, 1050)).toBe(1);
+    expect(computeChartLanePressGlow(false, 1000, 1020, 1050)).toBeGreaterThan(0.5);
+    expect(
+      computeChartLanePressGlow(
+        false,
+        1000,
+        1020,
+        1020 + CHART_LANE_BEAM_DECAY_MS + 10,
+      ),
+    ).toBe(0);
+  });
+
+  it("fires medium hold-completion haptic callback or navigator.vibrate(14)", () => {
+    const vibrateSpy = vi.fn();
+    const originalVibrate = navigator.vibrate;
+    Object.defineProperty(navigator, "vibrate", {
+      value: vibrateSpy,
+      configurable: true,
+    });
+    try {
+      const customSpy = vi.fn();
+      triggerHoldCompleteHaptic(customSpy);
+      expect(customSpy).toHaveBeenCalledTimes(1);
+      expect(vibrateSpy).not.toHaveBeenCalled();
+
+      triggerHoldCompleteHaptic();
+      expect(vibrateSpy).toHaveBeenCalledWith(14);
+    } finally {
+      Object.defineProperty(navigator, "vibrate", {
+        value: originalVibrate,
+        configurable: true,
+      });
+    }
   });
 });

@@ -11,6 +11,26 @@ export type StagePhase = "before" | "playing" | "paused" | "results";
 
 export const SCROLL_DIRECTION_STORAGE_KEY = "stepcovnet_scroll_dir";
 
+/**
+ * Detect true touch-first mobile devices using W3C Media Queries Level 4
+ * `(pointer: coarse) and (hover: none)` — strictly excluding shrunk desktop
+ * browser windows (fine mouse/trackpad pointer + hover) and touch laptops
+ * whose primary pointer is still a mouse/trackpad.
+ */
+export function isTouchFirstDevice(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(pointer: coarse) and (hover: none)").matches;
+}
+
+export function resolveDefaultScrollDirection(
+  explicitDefault?: ScrollDirection,
+): ScrollDirection {
+  if (explicitDefault) return explicitDefault;
+  return isTouchFirstDevice() ? "down" : "up";
+}
+
 export function readStoredScrollDirection(
   fallback: ScrollDirection = "up",
 ): ScrollDirection {
@@ -484,6 +504,22 @@ export function triggerTapHaptic(onTapHaptic?: () => void): void {
   }
   try {
     navigator.vibrate?.(6);
+  } catch {
+    // Ignore vibration API errors in restricted browser contexts.
+  }
+}
+
+export function triggerHoldCompleteHaptic(onHoldHaptic?: () => void): void {
+  if (onHoldHaptic) {
+    try {
+      onHoldHaptic();
+    } catch {
+      // Ignore native haptic callback failures on unsupported devices.
+    }
+    return;
+  }
+  try {
+    navigator.vibrate?.(14);
   } catch {
     // Ignore vibration API errors in restricted browser contexts.
   }

@@ -21,6 +21,7 @@ import type {
   TabId,
 } from "./types/song";
 import {
+  isFilePickerCanceledError,
   pickAndValidateAudio,
   type PickedAudioFile,
   type PickedCoverImage,
@@ -82,7 +83,7 @@ export default function App() {
   const [customCover, setCustomCover] = useState<PickedCoverImage | null>(null);
   const [genElapsedSec, setGenElapsedSec] = useState<number>(0);
   const [genStatusHint, setGenStatusHint] = useState<string>(
-    "Usually 20-45s (up to ~90s if waking a cold cloud GPU).",
+    "Usually takes under a minute.",
   );
   const [genError, setGenError] = useState<string | null>(null);
   const [pendingJob, setPendingJob] = useState<PendingJobRecord | null>(null);
@@ -187,12 +188,12 @@ export default function App() {
       resumingRef.current = true;
       setGenPhase("generating");
       setGenError(null);
-      setGenStatusHint("Usually 20-45s (up to ~90s if waking a cold cloud GPU).");
+      setGenStatusHint("Usually takes under a minute.");
       try {
         const savedMeta = await resumePendingJob(record, {
           onSaving: () => {
             setGenPhase("saving");
-            setGenStatusHint("Saving your 5 charts and cover art for offline play.");
+            setGenStatusHint("Saving to your library...");
           },
         });
         setPendingJob(null);
@@ -248,7 +249,9 @@ export default function App() {
         setCustomCover(null);
       }
     } catch (err) {
-      setGenError(err instanceof Error ? err.message : "Could not read audio file.");
+      if (!isFilePickerCanceledError(err)) {
+        setGenError(err instanceof Error ? err.message : "Could not read audio file.");
+      }
     } finally {
       setGenPhase("idle");
     }
@@ -260,7 +263,7 @@ export default function App() {
     const effectiveArtist = customArtist.trim();
     setGenError(null);
     setGenPhase("uploading");
-    setGenStatusHint("Verifying and uploading your audio.");
+    setGenStatusHint("Uploading audio...");
     const stagingKey = `staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let localAudioPath: string | null = null;
     let customJacketPath: string | null = null;
@@ -433,7 +436,7 @@ export default function App() {
     setClearingCache(true);
     try {
       await libraryStore.clearCache();
-      showToast("Temporary export cache cleared.");
+      showToast("Cache cleared.");
     } finally {
       setClearingCache(false);
     }
@@ -678,6 +681,13 @@ export default function App() {
             handleLaunchPlay(activePlay.song, {
               ...activePlay.config,
               difficulty: nextDiff,
+            })
+          }
+          onPlayManually={(nextDiff) =>
+            handleLaunchPlay(activePlay.song, {
+              ...activePlay.config,
+              difficulty: nextDiff,
+              autoplay: false,
             })
           }
           onOpenSongSetup={() => {

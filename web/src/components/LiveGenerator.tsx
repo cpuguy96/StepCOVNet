@@ -55,9 +55,9 @@ export function getBusyStatusHint(
       : "Completing quick security check before uploading...";
   }
   if (elapsedSec >= 20) {
-    return "Waking up the cloud GPU and building your chart... first run takes ~45-90s";
+    return "Still building your chart. First song can take up to 90s.";
   }
-  return "Usually 15-30s (up to ~1 min if waking up a cold cloud GPU)";
+  return "Usually takes 15-30s (up to a minute on the first song).";
 }
 
 export function getDropzoneUiState(
@@ -119,7 +119,7 @@ export function getDropzoneUiState(
     ariaDisabled: false,
     tabIndex: 0,
     headline: "Drop your song here",
-    subtext: "MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio deleted immediately.",
+    subtext: "MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio is not kept.",
     ctaLabel: "Choose Audio File",
   };
 }
@@ -920,7 +920,7 @@ export default function LiveGenerator({
         {readyResult && (
           <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[#10B981] font-medium">
-              Chart ready · audio deleted from server
+              Chart ready
             </span>
             <div className="flex items-center gap-2">
               <button

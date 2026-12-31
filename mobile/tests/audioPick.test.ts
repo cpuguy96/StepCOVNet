@@ -18,7 +18,12 @@ vi.mock("@capawesome/capacitor-file-picker", () => ({
   },
 }));
 
-import { MAX_COVER_BYTES, pickAndValidateAudio, pickCoverImage } from "../src/services/audioPick";
+import {
+  MAX_COVER_BYTES,
+  isFilePickerCanceledError,
+  pickAndValidateAudio,
+  pickCoverImage,
+} from "../src/services/audioPick";
 
 const MP3_ID3_HEADER = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
 
@@ -130,9 +135,31 @@ describe("audioPick", () => {
     expect(picked?.ext).toBe("mp3");
   });
 
-  it("returns null when the user cancels picking", async () => {
+  it("returns null when the user cancels picking (empty result or native cancel error)", async () => {
     mockPickFiles.mockResolvedValue({ files: [] });
     expect(await pickAndValidateAudio()).toBeNull();
+
+    // Android SAF @capawesome/capacitor-file-picker rejects with "pickFiles canceled."
+    mockPickFiles.mockRejectedValue(new Error("pickFiles canceled."));
+    expect(await pickAndValidateAudio()).toBeNull();
+    expect(await pickCoverImage()).toBeNull();
+
+    mockPickFiles.mockRejectedValue({ code: "ERR_CANCELED", message: "User cancelled" });
+    expect(await pickAndValidateAudio()).toBeNull();
+    expect(await pickCoverImage()).toBeNull();
+
+    // Real I/O errors still propagate cleanly
+    expect(isFilePickerCanceledError(new Error("pickFiles canceled."))).toBe(true);
+    expect(isFilePickerCanceledError("Operation cancelled")).toBe(true);
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    expect(isFilePickerCanceledError(abortErr)).toBe(true);
+    expect(isFilePickerCanceledError(new Error("Permission denied"))).toBe(false);
+    expect(isFilePickerCanceledError(null)).toBe(false);
+
+    mockPickFiles.mockRejectedValue(new Error("Could not open picker"));
+    await expect(pickAndValidateAudio()).rejects.toThrow("Could not open picker");
+    await expect(pickCoverImage()).rejects.toThrow("Could not open picker");
   });
 
   it("pickCoverImage enforces <= 5 MB before fetch and rejects unsupported extensions", async () => {

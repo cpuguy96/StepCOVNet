@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createGameState } from "@chart/GameEngine";
 import type { ParsedNote } from "@chart/SmParser";
@@ -6,8 +8,10 @@ import {
   resolveStartCountdownFrame,
 } from "../src/screens/PlayAlongScreen";
 import {
+  LANE_BEAM_DECAY_MS,
   MOBILE_QUANT_COLORS,
   computeJudgmentY,
+  computeLanePressGlow,
   computeMobilePxPerBeat,
   computeMobileReceptorY,
   computeUpscrollThumbGuideY,
@@ -281,5 +285,81 @@ describe("MobilePlayCanvas geometry", () => {
       songTimeSec: 0,
       countdownStep: null,
     });
+  });
+
+  it("computes smooth decaying press beams and lifts hold OK/NG badges above thumbs without fake MARVELOUS in Autoplay", () => {
+    expect(computeLanePressGlow(true, 1000, 0, 1050)).toBe(1);
+    expect(computeLanePressGlow(false, 1000, 1010, 1040)).toBeGreaterThan(0.5);
+    expect(
+      computeLanePressGlow(false, 1000, 1010, 1010 + LANE_BEAM_DECAY_MS + 10),
+    ).toBe(0);
+
+    // Manual play: hold OK badge renders well above bottom receptor so thumbs never cover it
+    const playCtx = createMockCtx();
+    const state = createGameState(SAMPLE_NOTES);
+    state.holdFeedback[2] = { result: "ok", atMs: 1000 };
+    const downReceptorY = computeMobileReceptorY(760, "down");
+    drawMobilePlayCanvas({
+      ctx: playCtx,
+      width: 390,
+      height: 760,
+      timeSec: 2.0,
+      beatPos: 4.0,
+      bpm: 120,
+      speed: 1.0,
+      scrollDirection: "down",
+      notes: SAMPLE_NOTES,
+      gameState: state,
+      autoplay: false,
+      pressedLanes: [false, false, false, false],
+      pressedPressMs: [0, 0, 990, 0],
+      pressedReleaseMs: [0, 0, 1010, 0],
+      nowMs: 1040,
+    });
+    const playFillCalls = (
+      playCtx.fillText as unknown as ReturnType<typeof vi.fn>
+    ).mock.calls;
+    const okCall = playFillCalls.find((call) => call[0] === "OK");
+    expect(okCall).toBeDefined();
+    expect(Number(okCall![2])).toBeLessThan(downReceptorY - 50);
+
+    // Autoplay renders calm AUTOPLAY cue and never fakes player MARVELOUS judgments
+    const autoCtx = createMockCtx();
+    drawMobilePlayCanvas({
+      ctx: autoCtx,
+      width: 390,
+      height: 760,
+      timeSec: 0.52,
+      beatPos: 1.04,
+      bpm: 120,
+      speed: 1.0,
+      scrollDirection: "down",
+      notes: SAMPLE_NOTES,
+      gameState: null,
+      autoplay: true,
+      nowMs: 1000,
+    });
+    const autoTexts = (
+      autoCtx.fillText as unknown as ReturnType<typeof vi.fn>
+    ).mock.calls.map((call) => String(call[0]));
+    expect(autoTexts).toContain("AUTOPLAY");
+    expect(autoTexts).not.toContain("MARVELOUS");
+  });
+
+  it("locks each touch to its initial lane on touchmove and fires hold completion haptics in PlayAlongScreen", () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "screens", "PlayAlongScreen.tsx"),
+      "utf-8",
+    );
+    expect(src).toContain("triggerHoldCompleteHaptic");
+    const touchMoveStart = src.indexOf("const handleTouchMove =");
+    const touchMoveEnd = src.indexOf("const handleTouchEnd =", touchMoveStart);
+    expect(touchMoveStart).toBeGreaterThan(-1);
+    expect(touchMoveEnd).toBeGreaterThan(touchMoveStart);
+    const touchMoveBody = src.slice(touchMoveStart, touchMoveEnd);
+    expect(touchMoveBody).toContain("e.preventDefault()");
+    expect(touchMoveBody).not.toContain("triggerLaneDown(");
+    expect(touchMoveBody).not.toContain("triggerLaneUp(");
+    expect(touchMoveBody).not.toContain("resolveTouchCol(");
   });
 });

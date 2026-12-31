@@ -120,7 +120,7 @@ export async function fetchMobileChallenge(
   }
   const data = (await res.json()) as Partial<ChallengeResponse>;
   if (!data.nonce) {
-    throw makeApiError("Server did not return a verification nonce.", res.status, "server");
+    throw makeApiError("Could not verify your device. Please try again.", res.status, "server");
   }
   return {
     nonce: data.nonce,
@@ -184,7 +184,7 @@ export async function createMobileJob(
     if (res.status === 429) {
       throw makeApiError(
         apiMsg ||
-          "Daily free quota reached. You can still play all your saved offline charts and starter tracks.",
+          "Daily chart limit reached. Try again tomorrow, or play your saved songs.",
         429,
         "quota",
       );
@@ -198,7 +198,7 @@ export async function createMobileJob(
     }
     if (res.status === 503 || res.status === 404) {
       throw makeApiError(
-        apiMsg || "Cloud generator is temporarily unavailable. Try again shortly.",
+        apiMsg || "Chart service is busy. Please try again shortly.",
         res.status,
         "server",
       );
@@ -212,7 +212,7 @@ export async function createMobileJob(
 
   const body = (await res.json()) as { job_id?: string };
   if (!body.job_id) {
-    throw makeApiError("Server did not return a job ID.", res.status, "server");
+    throw makeApiError("Could not start chart generation. Please try again.", res.status, "server");
   }
   return { job_id: body.job_id };
 }

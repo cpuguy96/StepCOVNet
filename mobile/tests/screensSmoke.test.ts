@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -188,10 +190,28 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("1.25x");
     expect(html).toContain("Down");
     expect(html).toContain(">Play<");
+    expect(html).toContain(">Back<");
+    expect(html).toContain("border-white/[0.1] bg-[#0B0F17]/80");
+    expect(html).not.toContain(">Library<");
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("fixed inset-0");
     expect(html).not.toContain("Tap to choose");
     expect(html).not.toContain("uppercase");
+
+    const autoplayPrepHtml = renderToStaticMarkup(
+      createElement(SongPrepSheet, {
+        song: SAMPLE_SONGS[1],
+        personalBests: {},
+        defaultScrollSpeed: 1.0,
+        defaultScrollDirection: "down",
+        initialAutoplay: true,
+        onBack: () => {},
+        onPlay: () => {},
+      }),
+    );
+    expect(autoplayPrepHtml).toContain(">Autoplay<");
+    expect(autoplayPrepHtml).not.toContain(">Watch<");
+    expect(autoplayPrepHtml).not.toContain("Watch (Autoplay)");
 
     const easyPrepHtml = renderToStaticMarkup(
       createElement(SongPrepSheet, {
@@ -234,12 +254,14 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("text-[16px]");
     expect(html).toContain("Song Title");
     expect(html).toContain("Artist or Subtitle");
-    expect(html).toContain("Song Sync Offset");
+    expect(html).toContain("Song Timing");
     expect(html).toContain("+25 ms");
     expect(html).toContain("Save Changes");
-    expect(html).toContain("Export .sm ZIP");
+    expect(html).toContain("Export Chart (.zip)");
     expect(html).toContain("Reset Best Scores");
     expect(html).toContain("Delete Song");
+    expect(html).not.toContain("encoder delay");
+    expect(html).not.toContain("chart file");
   });
 
   it("renders SongEditSheet for starter track with zero fake/disabled inputs and clean attribution", () => {
@@ -254,7 +276,7 @@ describe("mobile screen smoke renders", () => {
     );
     expect(html).toContain("Song Info");
     expect(html).toContain("CC BY 4.0 Sample Attribution");
-    expect(html).toContain("Export .sm ZIP");
+    expect(html).toContain("Export Chart (.zip)");
     expect(html).not.toContain("<input");
     expect(html).not.toContain("Change Cover");
     expect(html).not.toContain("Save Changes");
@@ -336,7 +358,11 @@ describe("mobile screen smoke renders", () => {
         onExit: () => {},
       }),
     );
-    expect(autoHtml).toContain(">Watch<");
+    expect(autoHtml).toContain(">Autoplay<");
+    // Autoplay HUD must NEVER overwrite the real difficulty name with "Watch" or "Autoplay"
+    expect(autoHtml).toContain(">Hard<");
+    expect(autoHtml).toContain("Lv 8");
+    expect(autoHtml).not.toContain(">Watch<");
     expect(autoHtml).not.toContain("--.-%");
   });
 
@@ -438,11 +464,63 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("Suggested:");
     expect(html).not.toContain("Song Setup");
     expect(html).toContain("Export");
-    expect(html).toContain("Library");
+    expect(html).toContain(">Back<");
+    expect(html).toContain("Back to library");
+    expect(html).toContain("bg-[#0B0F18] border border-white/[0.1]");
+    expect(html).not.toContain(">Library<");
     expect(html).toContain("my-auto");
     expect(html).toContain("bg-[#06080C] flex flex-col");
     expect(html).not.toContain("bg-[#06080C]/95");
     expect(html).not.toContain("<footer");
+
+    // Autoplay finish renders honest Autoplay complete view (ZERO fake S / 100% / Full Combo win screen)
+    const autoplayDoneHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 52, perfect: 0, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          fullCombo: true,
+          combo: 52,
+          maxCombo: 52,
+          judgedCount: 52,
+          totalNotes: 52,
+          accuracyPct: 100,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: true,
+        isNewBest: false,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Hard", meter: 8 },
+        ],
+        onPlayAgain: () => {},
+        onPlayManually: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(autoplayDoneHtml).toContain("Autoplay complete");
+    expect(autoplayDoneHtml).toContain(">Hard<");
+    expect(autoplayDoneHtml).toContain("Lv 8");
+    expect(autoplayDoneHtml).toContain(">Play<");
+    expect(autoplayDoneHtml).toContain("Replay Autoplay");
+    expect(autoplayDoneHtml).toContain("Back to library");
+    expect(autoplayDoneHtml).not.toContain(">Watch<");
+    expect(autoplayDoneHtml).not.toContain("100.0%");
+    expect(autoplayDoneHtml).not.toContain("Full Combo");
+    expect(autoplayDoneHtml).not.toContain("Marvelous");
+    expect(autoplayDoneHtml).not.toContain(">S<");
   });
 
   it("keeps PlayResultsView free of calibration buttons on large negative meanOffsetMs and shows plain-English early summary", () => {
@@ -713,16 +791,16 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("my-song.mp3");
     expect(html).toContain("Song Title");
     expect(html).toContain("Artist (optional)");
-    expect(html).toContain("Auto cover art");
-    expect(html).toContain("Optional custom cover");
+    expect(html).toContain("Cover art");
+    expect(html).toContain("Default");
     expect(html).toContain('aria-label="Choose custom cover image"');
     expect(html).not.toContain("—");
     expect(html).not.toContain("pt-safe-top");
     expect(html).toContain("Generate Chart");
   });
 
-  it("renders GenerateScreen honest 3-step live pipeline with indeterminate bar and no fake timer completion", () => {
-    // Even at 56s elapsed while cloud GPU is still running, never falsely complete step 2 or show a fake percentage.
+  it("renders GenerateScreen honest 3-step live pipeline with indeterminate bar and player-first copy", () => {
+    // Even at 56s elapsed while chart creation is still running, never falsely complete step 2 or show backend jargon.
     const html = renderToStaticMarkup(
       createElement(GenerateScreen, {
         phase: "generating",
@@ -745,11 +823,12 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain("Uploading audio");
-    expect(html).toContain("Generating 5 charts on cloud GPU");
-    expect(html).toContain("Saving offline");
+    expect(html).toContain("Creating charts");
+    expect(html).toContain("Saving to Library");
     expect(html).toContain("sc-progress-indeterminate");
     expect(html).not.toContain("aria-valuenow");
-    expect(html).toContain("cold starts can take ~60-90s");
+    expect(html).toContain("Taking a moment to start up");
+    expect(html).not.toMatch(/cloud GPU|cold start/i);
     expect(html.match(/role="progressbar"/g)?.length).toBe(1);
 
     // Only once real saving begins should the bar fill deterministically to 100%
@@ -761,7 +840,7 @@ describe("mobile screen smoke renders", () => {
         customArtist: "",
         customCover: null,
         elapsedSec: 58,
-        statusHint: "Saving your 5 charts and cover art for offline play.",
+        statusHint: "Saving to your library...",
         errorMsg: null,
         pendingJob: null,
         onChangeTitle: () => {},
@@ -778,7 +857,7 @@ describe("mobile screen smoke renders", () => {
     expect(savingHtml).toContain('aria-valuenow="100"');
   });
 
-  it("renders GenerateScreen with pending-job resume banner and quota/privacy copy", () => {
+  it("renders GenerateScreen with pending-job resume banner and minimal privacy line", () => {
     const html = renderToStaticMarkup(
       createElement(GenerateScreen, {
         phase: "idle",
@@ -808,13 +887,14 @@ describe("mobile screen smoke renders", () => {
         onDiscardPending: () => {},
       }),
     );
-    expect(html).toContain("Unfinished chart ready to resume");
+    expect(html).toContain("Chart ready to resume");
     expect(html).toContain("Pending Track");
     expect(html).toContain("Select Audio File");
-    expect(html).toContain("No storage permission is required");
+    expect(html).toContain("Audio is removed after your chart is made.");
+    expect(html).not.toMatch(/ephemerally|storage permission|system picker|our servers/i);
   });
 
-  it("renders SettingsScreen with Gameplay card, audio offset, haptics switch, storage, and Privacy Policy link", () => {
+  it("renders frameless SettingsScreen with Gameplay, Audio Sync Calibrate, Storage, and Privacy Policy (zero raw sliders or backend filler)", () => {
     const html = renderToStaticMarkup(
       createElement(SettingsScreen, {
         settings: {
@@ -834,13 +914,67 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(html).toContain("Gameplay");
-    expect(html).toContain("Downscroll");
-    expect(html).toContain("Upscroll");
+    expect(html).toContain(">Down<");
+    expect(html).toContain(">Up<");
+    expect(html).toContain("Scroll Speed");
     expect(html).toContain("1.5x");
-    expect(html).toContain("+35 ms");
+    expect(html).toContain("−");
+    expect(html).toContain("Vibration");
     expect(html).toContain('role="switch"');
+    expect(html).toContain("Audio Sync");
+    expect(html).toContain("+35 ms");
+    expect(html).toContain(">Calibrate<");
+    expect(html).toContain("Storage");
     expect(html).toContain("2 saved songs (4.0 MB)");
     expect(html).toContain("https://stepcov.net/privacy");
     expect(html).not.toContain("pt-safe-top");
+    expect(html).not.toContain('type="range"');
+    expect(html).not.toMatch(/0\.25x steps|receptors|Daily Free Quota|Positive values|temporary export/i);
+  });
+
+  it("enforces minimalist mobile copy hygiene and tactile back/exit affordance across all mobile screens", () => {
+    const mobileSrc = path.resolve(process.cwd(), "src");
+    const filesToCheck = [
+      path.join(mobileSrc, "App.tsx"),
+      path.join(mobileSrc, "services", "cloudApi.ts"),
+      ...fs
+        .readdirSync(path.join(mobileSrc, "screens"))
+        .filter((f) => f.endsWith(".tsx"))
+        .map((f) => path.join(mobileSrc, "screens", f)),
+    ];
+
+    const forbidden: Array<[string, RegExp]> = [
+      ["cloud GPU", /\bcloud GPU\b/i],
+      ["cold starts", /\bcold starts?\b/i],
+      ["ephemerally", /\bephemerally\b/i],
+      ["storage permission", /\bstorage permission\b/i],
+      ["system picker", /\bsystem picker\b/i],
+      ["0.25x steps", /0\.25x steps/i],
+      ["encoder delay", /\bencoder delay\b/i],
+      ["Daily Free Quota", /\bDaily Free Quota\b/i],
+      ["Positive values delay", /Positive values delay arrows/i],
+      ["verification nonce", /\bverification nonce\b/i],
+      ["Watch (Autoplay)", /Watch \(Autoplay\)/],
+    ];
+
+    for (const filePath of filesToCheck) {
+      const raw = fs.readFileSync(filePath, "utf-8");
+      const cleaned = raw
+        .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+      for (const [label, re] of forbidden) {
+        expect(cleaned, `"${label}" leaked into ${path.basename(filePath)}`).not.toMatch(re);
+      }
+    }
+
+    // PlayAlongScreen Pause bottom button must be tactile bordered "<BackIcon /> Back to library" (never bare "Library")
+    const playAlongSrc = fs.readFileSync(
+      path.join(mobileSrc, "screens", "PlayAlongScreen.tsx"),
+      "utf-8",
+    );
+    expect(playAlongSrc).toContain("<span>Back to library</span>");
+    expect(playAlongSrc).toContain("bg-[#0B0F18] border border-white/[0.1]");
+    expect(playAlongSrc).not.toMatch(/>\s*Library\s*</);
   });
 });

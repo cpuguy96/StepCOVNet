@@ -7,7 +7,11 @@ import {
   ShareIcon,
   TrashIcon,
 } from "../components/Icons";
-import { pickCoverImage, type PickedCoverImage } from "../services/audioPick";
+import {
+  isFilePickerCanceledError,
+  pickCoverImage,
+  type PickedCoverImage,
+} from "../services/audioPick";
 import { personalBestKey } from "../services/libraryStore";
 import { parseSmOffsetSec, parseSmTag } from "../services/smEdit";
 import type { LibrarySong, PersonalBest } from "../types/song";
@@ -84,6 +88,7 @@ export function SongEditSheet({
   const [title, setTitle] = useState<string>(song.title);
   const [artist, setArtist] = useState<string>(initialArtist);
   const [offsetDeltaMs, setOffsetDeltaMs] = useState<number>(0);
+  const [timingOpen, setTimingOpen] = useState<boolean>(false);
   const [pickedCover, setPickedCover] = useState<PickedCoverImage | null>(null);
   const [coverError, setCoverError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState<boolean>(false);
@@ -130,6 +135,7 @@ export function SongEditSheet({
         setPickedCover(picked);
       }
     } catch (err) {
+      if (isFilePickerCanceledError(err)) return;
       setCoverError(
         err instanceof Error ? err.message : "Could not read selected image.",
       );
@@ -318,72 +324,73 @@ export function SongEditSheet({
                 />
               </div>
 
-              {/* Per-song sync offset (#OFFSET) fine-tuner */}
-              <div className="rounded-2xl bg-[#101624] border border-white/[0.08] p-3.5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="text-[14px] font-medium text-[#F8FAFC]">
-                      Song Sync Offset
+              {/* Collapsed per-song timing adjustment */}
+              <div className="rounded-2xl bg-[#101624] border border-white/[0.08] overflow-hidden">
+                <button
+                  type="button"
+                  aria-expanded={timingOpen}
+                  onClick={() => setTimingOpen((v) => !v)}
+                  className="w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <span className="text-[14px] font-medium text-[#E2E8F0]">
+                    Song Timing
+                  </span>
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      aria-live="polite"
+                      className="text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                    >
+                      {formatSignedOffsetMs(effectiveOffsetMs)}
+                    </span>
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      className={`text-[#94A3B8] transition-transform ${
+                        timingOpen ? "rotate-180" : ""
+                      }`}
+                    >
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </span>
+                </button>
+
+                {timingOpen && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.07] space-y-3">
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={offsetDeltaMs <= MIN_DELTA_MS}
+                        onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                      >
+                        −5 ms
+                      </button>
+                      <button
+                        type="button"
+                        disabled={offsetDeltaMs === 0}
+                        onClick={() => setOffsetDeltaMs(0)}
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40"
+                      >
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        disabled={offsetDeltaMs >= MAX_DELTA_MS}
+                        onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
+                      >
+                        +5 ms
+                      </button>
                     </div>
-                    <p className="text-[12px] text-[#94A3B8] mt-0.5">
-                      Saved inside this song&apos;s chart file for encoder delay.
-                    </p>
                   </div>
-                  <span
-                    aria-live="polite"
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[#070A10] border border-white/[0.1] text-[13px] font-semibold sc-mono tabular-nums text-[#38BDF8]"
-                  >
-                    {formatSignedOffsetMs(effectiveOffsetMs)}
-                  </span>
-                </div>
-
-                <input
-                  type="range"
-                  min={MIN_DELTA_MS}
-                  max={MAX_DELTA_MS}
-                  step={5}
-                  value={offsetDeltaMs}
-                  aria-label="Adjust song sync offset in milliseconds"
-                  onChange={(e) => setOffsetDeltaMs(clampDeltaMs(Number(e.target.value)))}
-                  className="w-full"
-                />
-
-                <div className="flex items-center justify-between text-[11px] sc-mono tabular-nums text-[#64748B]">
-                  <span>{MIN_DELTA_MS} ms</span>
-                  <span>
-                    {offsetDeltaMs === 0
-                      ? "No change"
-                      : `Shift ${formatSignedOffsetMs(offsetDeltaMs)}`}
-                  </span>
-                  <span>+{MAX_DELTA_MS} ms</span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={offsetDeltaMs <= MIN_DELTA_MS}
-                    onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
-                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
-                  >
-                    -5 ms
-                  </button>
-                  <button
-                    type="button"
-                    disabled={offsetDeltaMs === 0}
-                    onClick={() => setOffsetDeltaMs(0)}
-                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40"
-                  >
-                    Reset
-                  </button>
-                  <button
-                    type="button"
-                    disabled={offsetDeltaMs >= MAX_DELTA_MS}
-                    onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
-                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40"
-                  >
-                    +5 ms
-                  </button>
-                </div>
+                )}
               </div>
 
               <button
@@ -405,7 +412,7 @@ export function SongEditSheet({
               className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50"
             >
               <ShareIcon />
-              <span>{exporting ? "Exporting..." : "Export .sm ZIP"}</span>
+              <span>{exporting ? "Exporting..." : "Export Chart (.zip)"}</span>
             </button>
 
             {hasScores &&

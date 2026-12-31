@@ -26,6 +26,7 @@ export interface PlayResultsViewProps {
   availableDifficulties?: ReadonlyArray<DifficultyChoice>;
   onPlayAgain: () => void;
   onSelectDifficulty?: (difficulty: DifficultyName) => void;
+  onPlayManually?: (difficulty: DifficultyName) => void;
   onOpenSongSetup?: () => void;
   onExportSm: () => void;
   onExitLibrary: () => void;
@@ -71,6 +72,7 @@ export function PlayResultsView({
   availableDifficulties,
   onPlayAgain,
   onSelectDifficulty,
+  onPlayManually,
   onExportSm,
   onExitLibrary,
 }: PlayResultsViewProps) {
@@ -114,6 +116,24 @@ export function PlayResultsView({
   const diffChanged = pickedDiff !== difficulty;
 
   const handlePrimaryAction = () => {
+    if (autoplay) {
+      if (onPlayManually) {
+        onPlayManually(pickedDiff);
+      } else if (diffChanged && onSelectDifficulty) {
+        onSelectDifficulty(pickedDiff);
+      } else {
+        onPlayAgain();
+      }
+      return;
+    }
+    if (diffChanged && onSelectDifficulty) {
+      onSelectDifficulty(pickedDiff);
+    } else {
+      onPlayAgain();
+    }
+  };
+
+  const handleReplayAutoplay = () => {
     if (diffChanged && onSelectDifficulty) {
       onSelectDifficulty(pickedDiff);
     } else {
@@ -124,7 +144,7 @@ export function PlayResultsView({
   return (
     <div
       role="dialog"
-      aria-label="Play results"
+      aria-label={autoplay ? "Autoplay complete" : "Play results"}
       className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden"
     >
       {/* Safe top bar */}
@@ -133,7 +153,7 @@ export function PlayResultsView({
           type="button"
           onClick={onExitLibrary}
           aria-label="Back to library"
-          className="min-w-[44px] h-11 px-2 -ml-2 rounded-xl text-[14px] font-medium text-[#CBD5E1] hover:text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer active:scale-95 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
         >
           <BackIcon />
           <span>Back</span>
@@ -157,6 +177,70 @@ export function PlayResultsView({
 
       {/* Frameless vertical stack */}
       <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-safe-nav flex flex-col">
+        {autoplay ? (
+          /* Honest Autoplay completion view (never shows a fake S / 100% player win screen) */
+          <div className="my-auto w-full max-w-md mx-auto py-2 space-y-6">
+            <section className="space-y-2 text-center">
+              <div className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[12px] font-semibold text-[#7DD3FC]">
+                Autoplay
+              </div>
+              <h1 className="text-[22px] font-semibold text-[#F8FAFC] leading-snug break-words">
+                {songTitle}
+              </h1>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span
+                  className={`text-[13px] font-semibold ${DIFF_TONAL_TEXT[difficulty]}`}
+                >
+                  {difficulty}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                  Lv {meter}
+                </span>
+              </div>
+              <p className="text-[14px] text-[#94A3B8] pt-1">
+                Autoplay complete
+                {breakdown.totalNotes > 0 ? ` · ${breakdown.totalNotes} notes` : ""}
+              </p>
+            </section>
+
+            <div className="space-y-3">
+              {canSwitchDiff && availableDifficulties && (
+                <DifficultyStepper
+                  charts={availableDifficulties}
+                  selected={pickedDiff}
+                  onSelect={setPickedDiff}
+                />
+              )}
+
+              <button
+                type="button"
+                onClick={handlePrimaryAction}
+                className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
+              >
+                <PlayIcon />
+                <span>Play</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReplayAutoplay}
+                className="w-full min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition"
+              >
+                <RestartIcon />
+                <span>Replay Autoplay</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onExitLibrary}
+                className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <BackIcon />
+                <span>Back to library</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="my-auto w-full max-w-md mx-auto py-2 space-y-5">
           {/* Song Title + separated Difficulty / Lv N + Grade Ring */}
           <section className="flex items-center justify-between gap-4">
@@ -166,11 +250,9 @@ export function PlayResultsView({
               </h1>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
-                  className={`text-[13px] font-semibold ${
-                    autoplay ? "text-[#CBD5E1]" : DIFF_TONAL_TEXT[difficulty]
-                  }`}
+                  className={`text-[13px] font-semibold ${DIFF_TONAL_TEXT[difficulty]}`}
                 >
-                  {autoplay ? "Watch" : difficulty}
+                  {difficulty}
                 </span>
                 <span className="px-2 py-0.5 rounded-md bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                   Lv {meter}
@@ -439,12 +521,14 @@ export function PlayResultsView({
             <button
               type="button"
               onClick={onExitLibrary}
-              className="w-full min-h-[44px] rounded-xl text-[14px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] inline-flex items-center justify-center cursor-pointer transition"
+              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
             >
-              Library
+              <BackIcon />
+              <span>Back to library</span>
             </button>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

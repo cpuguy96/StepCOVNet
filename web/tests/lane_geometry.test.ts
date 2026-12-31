@@ -305,8 +305,9 @@ describe("Downscroll geometry & rendering", () => {
       fullStage: false,
       scrollDirection: "up",
     });
-    // 4 cached gradients created initially: topFade, bottomFade, laneBeam, hitGlow
-    expect(linearGradients.length).toBe(4);
+    // 11 cached gradients created initially (topFade, bottomFade, laneBeam, hitGlow,
+    // holdBeam, rollBeam, okFlash, ngFlash, padCyan, padHold, padRoll) — 0 per-frame allocations!
+    expect(linearGradients.length).toBe(11);
     const upLaneBeam = linearGradients[2];
     expect(upLaneBeam[3]).toBe(520); // radiates downward to bottom
 
@@ -327,7 +328,7 @@ describe("Downscroll geometry & rendering", () => {
       fullStage: false,
       scrollDirection: "up",
     });
-    expect(linearGradients.length).toBe(4);
+    expect(linearGradients.length).toBe(11);
 
     // Switching to downscroll must invalidate the cache and flip the lane beam upward
     fillTexts.length = 0;
@@ -347,8 +348,8 @@ describe("Downscroll geometry & rendering", () => {
       fullStage: false,
       scrollDirection: "down",
     });
-    expect(linearGradients.length).toBe(8);
-    const downLaneBeam = linearGradients[6];
+    expect(linearGradients.length).toBe(22);
+    const downLaneBeam = linearGradients[13];
     expect(downLaneBeam[3]).toBe(0); // radiates upward from bottom receptors
 
     const { arrowSize } = computeLaneGeometry(640, true, false, 520);

@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261231-01](journal/2026-12-31/JRN-20261231-01.md) | 2026-12-31 01:15:30 | steering | Enforce tactile mobile back buttons, silent file-picker cancels, minimalist player-first copy, HTMLAudioElement Bluetooth Audio Sync calibrator, true-mobile auto-Downscroll, crisp touch/hold feel, and honest Autoplay completion |
 | [JRN-20261230-01](journal/2026-12-30/JRN-20261230-01.md) | 2026-12-30 21:36:30 | steering | Simplify mobile (<640px) homepage preview card to 1 header row + single options/export popover + calm canvas + sole 48px bottom Play CTA |
 | [JRN-20261229-17](journal/2026-12-29/JRN-20261229-17.md) | 2026-12-30 00:25:00 | steering | Flatten inline ChartControlsBar to 2 balanced <640px rows with >=44px touch targets and zero orphan wrapped controls |
 | [JRN-20261229-16](journal/2026-12-29/JRN-20261229-16.md) | 2026-12-29 23:41:00 | steering | Enforce Results Notes Hit totalNotes denominator parity and 3-part Early/On beat/Late timing conservation across Web, Desktop Studio, and Mobile |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261229-02](journal/2026-12-29/JRN-20261229-02.md) | 2026-12-29 01:12:00 | steering | Block coordinator receipt theater on perf-watch board warnings via PreToolUse NO-RECEIPT-THEATER hook and expand zero-ignore triage to BURN-WARN and STALE-AXIS |
 | [JRN-20261229-01](journal/2026-12-29/JRN-20261229-01.md) | 2026-12-29 00:49:45 | steering | Fix swarm telemetry false positives, add live PreInvocation context-budget guard, and tighten push cadence to <=4 commits |
 | [JRN-20261228-09](journal/2026-12-28/JRN-20261228-09.md) | 2026-12-28 22:34:20 | steering | Enforce proactive overtraining detection and checked-in precision-telemetry dashboard with coordinator screenshot inspection |
-| [JRN-20261228-08](journal/2026-12-28/JRN-20261228-08.md) | 2026-12-28 23:23:00 | steering | Enforce autonomous monitoring of dispatched GitHub Actions workflows |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

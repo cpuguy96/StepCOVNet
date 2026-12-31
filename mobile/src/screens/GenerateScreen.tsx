@@ -9,6 +9,7 @@ import {
   PlayIcon,
 } from "../components/Icons";
 import {
+  isFilePickerCanceledError,
   pickCoverImage,
   type PickedAudioFile,
   type PickedCoverImage,
@@ -45,8 +46,8 @@ export interface GenerateScreenProps {
 
 const PIPELINE_STAGES = [
   "Uploading audio",
-  "Generating 5 charts on cloud GPU",
-  "Saving offline",
+  "Creating charts",
+  "Saving to Library",
 ] as const;
 
 export function resolvePipelineState(phase: GeneratePhase): {
@@ -179,6 +180,7 @@ export function GenerateScreen({
         onChangeCover(picked);
       }
     } catch (err) {
+      if (isFilePickerCanceledError(err)) return;
       setCoverError(
         err instanceof Error ? err.message : "Could not read selected image.",
       );
@@ -190,7 +192,7 @@ export function GenerateScreen({
   const pipeline = resolvePipelineState(phase);
   const effectiveHint =
     phase === "generating" && elapsedSec >= 25
-      ? "Still running on cloud GPU (cold starts can take ~60-90s)."
+      ? "Taking a moment to start up..."
       : statusHint;
   const safeDuration = Math.max(
     previewDuration,
@@ -204,9 +206,6 @@ export function GenerateScreen({
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Add Song
         </h1>
-        <p className="text-[13px] text-[#94A3B8] mt-1">
-          Preview your audio, customize details, and generate 5 playable charts saved offline.
-        </p>
       </header>
 
       {/* Pending-job auto-resume banner */}
@@ -217,7 +216,7 @@ export function GenerateScreen({
         >
           <div>
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
-              Unfinished chart ready to resume
+              Chart ready to resume
             </h2>
             <p className="text-[13px] text-[#CBD5E1] mt-0.5 truncate">
               {pendingJob.title}
@@ -229,7 +228,7 @@ export function GenerateScreen({
               onClick={onResumePending}
               className="btn-accent flex-1 min-h-[44px] px-4 rounded-xl text-[14px] font-semibold cursor-pointer"
             >
-              Resume Check
+              Resume
             </button>
             <button
               type="button"
@@ -368,12 +367,10 @@ export function GenerateScreen({
                 </div>
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
-                    {customCover ? customCover.filename : "Auto cover art"}
+                    {customCover ? customCover.filename : "Cover art"}
                   </div>
                   <div className="text-[12px] text-[#94A3B8] truncate">
-                    {customCover
-                      ? "Custom cover selected"
-                      : "Optional custom cover"}
+                    {customCover ? "Custom cover" : "Default"}
                   </div>
                 </div>
               </button>
@@ -488,7 +485,7 @@ export function GenerateScreen({
             </ol>
 
             <p className="text-[12px] text-[#94A3B8] leading-relaxed">
-              {effectiveHint} Screen stays awake while generating and resumes automatically if you switch apps.
+              {effectiveHint} Safe to switch apps while this runs.
             </p>
           </div>
         )}
@@ -503,16 +500,9 @@ export function GenerateScreen({
         </div>
       )}
 
-      {/* Privacy notice */}
-      <section className="rounded-2xl bg-[#0B0F17]/70 border border-white/[0.07] p-4 space-y-2 text-[13px] text-[#94A3B8] leading-relaxed">
-        <p className="text-[#CBD5E1] font-medium">Your audio stays private</p>
-        <p>
-          Only upload audio files you own or have permission to use. Uploaded audio is processed ephemerally to generate your chart and is not stored on our servers.
-        </p>
-        <p>
-          No storage permission is required. Android&apos;s system picker shares only the single file you select.
-        </p>
-      </section>
+      <p className="text-[12px] text-[#94A3B8] text-center px-2">
+        Audio is removed after your chart is made.
+      </p>
     </div>
   );
 }

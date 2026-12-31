@@ -128,6 +128,7 @@ export interface GameState {
   maxChartEndSec: number;
   pressedLanes: [boolean, boolean, boolean, boolean];
   lanePressMs: [number, number, number, number];
+  laneReleaseMs: [number, number, number, number];
   laneBursts: [
     LaneBurst | null,
     LaneBurst | null,
@@ -215,6 +216,7 @@ export function createGameState(notes: readonly ParsedNote[]): GameState {
     maxChartEndSec,
     pressedLanes: [false, false, false, false],
     lanePressMs: [0, 0, 0, 0],
+    laneReleaseMs: [0, 0, 0, 0],
     laneBursts: [null, null, null, null],
     holdFeedback: [null, null, null, null],
     lastJudgment: null,
@@ -268,6 +270,7 @@ export function resetGameForSeek(
   state.maxChartEndSec = maxChartEndSec;
   state.pressedLanes = [false, false, false, false];
   state.lanePressMs = [0, 0, 0, 0];
+  state.laneReleaseMs = [0, 0, 0, 0];
   state.laneBursts = [null, null, null, null];
   state.holdFeedback = [null, null, null, null];
   state.lastJudgment = null;
@@ -626,8 +629,17 @@ export function pressLane(
   return judgment;
 }
 
-export function releaseLane(state: GameState, col: LaneIndex): void {
+export function releaseLane(
+  state: GameState,
+  col: LaneIndex,
+  nowMs?: number,
+): void {
   state.pressedLanes[col] = false;
+  if (typeof nowMs === "number" && Number.isFinite(nowMs)) {
+    state.laneReleaseMs[col] = nowMs;
+  } else {
+    state.laneReleaseMs[col] = state.lanePressMs[col];
+  }
 }
 
 export function computeAccuracyPct(state: GameState): number {

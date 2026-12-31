@@ -152,6 +152,142 @@ export function computeJudgmentY(
   );
 }
 
+export const LANE_BEAM_DECAY_MS = 140;
+export const LANE_MIN_FLASH_MS = 110;
+
+/**
+ * Smoothly decaying press intensity in [0, 1] so quick taps always produce a crisp,
+ * unmistakable key-beam afterglow above the player's thumbs even on fast 1-frame touches.
+ */
+export function computeLanePressGlow(
+  pressed: boolean,
+  pressMs: number,
+  releaseMs: number,
+  nowMs: number,
+): number {
+  if (pressed) return 1;
+  const pressAge = pressMs > 0 ? nowMs - pressMs : Infinity;
+  const releaseAge = releaseMs > 0 ? nowMs - releaseMs : Infinity;
+  let glow = 0;
+  if (releaseAge >= 0 && releaseAge < LANE_BEAM_DECAY_MS) {
+    const t = 1 - releaseAge / LANE_BEAM_DECAY_MS;
+    glow = Math.max(glow, Math.pow(t, 1.5));
+  }
+  if (pressAge >= 0 && pressAge < LANE_MIN_FLASH_MS) {
+    const t = 1 - pressAge / LANE_MIN_FLASH_MS;
+    glow = Math.max(glow, Math.pow(t, 1.4));
+  }
+  return glow;
+}
+
+interface CachedMobileGradients {
+  H: number;
+  receptorY: number;
+  scrollDirection: ScrollDirection;
+  vignette: CanvasGradient;
+  laneBeam: CanvasGradient;
+  holdBeam: CanvasGradient;
+  rollBeam: CanvasGradient;
+  okFlash: CanvasGradient;
+  ngFlash: CanvasGradient;
+  padCyan: CanvasGradient;
+  padHold: CanvasGradient;
+  padRoll: CanvasGradient;
+  horizonFade: CanvasGradient;
+}
+
+const mobileGradientCache = new WeakMap<
+  CanvasRenderingContext2D,
+  CachedMobileGradients
+>();
+
+function buildMobileVerticalBeam(
+  ctx: CanvasRenderingContext2D,
+  y0: number,
+  y1: number,
+  rgb: string,
+  a0: number,
+  a1: number,
+  a2: number,
+): CanvasGradient {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, `rgba(${rgb}, ${a0})`);
+  g.addColorStop(0.38, `rgba(${rgb}, ${a1})`);
+  g.addColorStop(0.78, `rgba(${rgb}, ${a2})`);
+  g.addColorStop(1, `rgba(${rgb}, 0)`);
+  return g;
+}
+
+function getMobileGradients(
+  ctx: CanvasRenderingContext2D,
+  H: number,
+  receptorY: number,
+  scrollDirection: ScrollDirection,
+): CachedMobileGradients {
+  const existing = mobileGradientCache.get(ctx);
+  if (
+    existing &&
+    existing.H === H &&
+    existing.receptorY === receptorY &&
+    existing.scrollDirection === scrollDirection
+  ) {
+    return existing;
+  }
+  const isDown = scrollDirection === "down";
+  const beamEnd = isDown ? 0 : H;
+
+  const vignette = ctx.createLinearGradient(0, 0, 0, H);
+  vignette.addColorStop(0, "rgba(6, 8, 12, 0.88)");
+  vignette.addColorStop(0.28, "rgba(6, 8, 12, 0.68)");
+  vignette.addColorStop(0.75, "rgba(6, 8, 12, 0.72)");
+  vignette.addColorStop(1, "rgba(6, 8, 12, 0.92)");
+
+  const laneBeam = buildMobileVerticalBeam(ctx, receptorY, beamEnd, "56, 189, 248", 0.44, 0.22, 0.06);
+  const holdBeam = buildMobileVerticalBeam(ctx, receptorY, beamEnd, "16, 185, 129", 0.44, 0.22, 0.06);
+  const rollBeam = buildMobileVerticalBeam(ctx, receptorY, beamEnd, "245, 158, 11", 0.44, 0.22, 0.06);
+  const okFlash = buildMobileVerticalBeam(ctx, receptorY, beamEnd, "16, 185, 129", 0.38, 0.14, 0.04);
+  const ngFlash = buildMobileVerticalBeam(ctx, receptorY, beamEnd, "255, 59, 92", 0.38, 0.14, 0.04);
+
+  const buildPad = (rgb: string) => {
+    const g = ctx.createLinearGradient(0, receptorY, 0, H);
+    g.addColorStop(0, `rgba(${rgb}, 0.26)`);
+    g.addColorStop(1, `rgba(${rgb}, 0.08)`);
+    return g;
+  };
+  const padCyan = buildPad("56, 189, 248");
+  const padHold = buildPad("16, 185, 129");
+  const padRoll = buildPad("245, 158, 11");
+
+  const horizonFade = isDown
+    ? ctx.createLinearGradient(0, 0, 0, 56)
+    : ctx.createLinearGradient(0, H - 64, 0, H);
+  if (isDown) {
+    horizonFade.addColorStop(0, "rgba(6, 8, 12, 0.92)");
+    horizonFade.addColorStop(1, "rgba(6, 8, 12, 0)");
+  } else {
+    horizonFade.addColorStop(0, "rgba(6, 8, 12, 0)");
+    horizonFade.addColorStop(1, "rgba(6, 8, 12, 0.92)");
+  }
+
+  const next: CachedMobileGradients = {
+    H,
+    receptorY,
+    scrollDirection,
+    vignette,
+    laneBeam,
+    holdBeam,
+    rollBeam,
+    okFlash,
+    ngFlash,
+    padCyan,
+    padHold,
+    padRoll,
+    horizonFade,
+  };
+  mobileGradientCache.set(ctx, next);
+  return next;
+}
+
 export interface MobileRenderParams {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -166,6 +302,9 @@ export interface MobileRenderParams {
   autoplay: boolean;
   /** Live pressed lane states (always merged for tactile feedback in autoplay or pause). */
   pressedLanes?: readonly boolean[];
+  /** Optional timestamps (ms) of latest lane presses/releases for smooth beam afterglow. */
+  pressedPressMs?: readonly number[];
+  pressedReleaseMs?: readonly number[];
   nowMs: number;
   dpr?: number;
   /** Optional preloaded song artwork image drawn dimmed behind lanes. */
@@ -429,6 +568,22 @@ function drawHoldBody(
     }
     ctx.stroke();
   }
+  // Crisp glowing tail-end target marker clipped strictly inside the hold body cap
+  const tailR = Math.min(capR * 0.44, halfW * 0.54);
+  if (!dropped && bodyH > 6 && tailR >= 2.5) {
+    const tailInset = Math.max(tailR + 1, capR * 0.62);
+    const tailY = tailAtTop ? topY + tailInset : bottomY - tailInset;
+    ctx.beginPath();
+    ctx.arc(cx, tailY, tailR, 0, Math.PI * 2);
+    ctx.fillStyle = active
+      ? isRoll
+        ? "rgba(254, 243, 199, 0.85)"
+        : "rgba(167, 243, 208, 0.85)"
+      : isRoll
+        ? "rgba(253, 230, 138, 0.55)"
+        : "rgba(110, 231, 183, 0.55)";
+    ctx.fill();
+  }
   ctx.restore();
 
   ctx.strokeStyle = dropped
@@ -436,7 +591,7 @@ function drawHoldBody(
     : isRoll
       ? "#F59E0B"
       : "#10B981";
-  ctx.lineWidth = active ? 2.6 : 1.9;
+  ctx.lineWidth = active ? 2.8 : 1.9;
   ctx.stroke();
   ctx.restore();
 }
@@ -449,36 +604,47 @@ function drawHoldSparks(
   col: number,
   kind: "hold" | "roll",
   nowMs: number,
+  isDown: boolean,
 ): void {
   const isRoll = kind === "roll";
-  const glowR = Math.max(12, arrowSize * 0.88);
+  const sparkCenterY = isDown
+    ? receptorY - arrowSize * 0.34
+    : receptorY + arrowSize * 0.34;
+  const glowR = Math.max(14, arrowSize * 0.94);
   const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.018 + col);
 
   ctx.save();
-  const grad = ctx.createRadialGradient(cx, receptorY, 2, cx, receptorY, glowR);
+  const grad = ctx.createRadialGradient(
+    cx,
+    sparkCenterY,
+    2,
+    cx,
+    sparkCenterY,
+    glowR,
+  );
   if (isRoll) {
-    grad.addColorStop(0, `rgba(251, 191, 36, ${0.46 * pulse})`);
-    grad.addColorStop(0.55, `rgba(245, 158, 11, ${0.2 * pulse})`);
+    grad.addColorStop(0, `rgba(251, 191, 36, ${0.52 * pulse})`);
+    grad.addColorStop(0.55, `rgba(245, 158, 11, ${0.22 * pulse})`);
     grad.addColorStop(1, "rgba(245, 158, 11, 0)");
   } else {
-    grad.addColorStop(0, `rgba(52, 211, 153, ${0.46 * pulse})`);
-    grad.addColorStop(0.55, `rgba(16, 185, 129, ${0.2 * pulse})`);
+    grad.addColorStop(0, `rgba(52, 211, 153, ${0.52 * pulse})`);
+    grad.addColorStop(0.55, `rgba(16, 185, 129, ${0.22 * pulse})`);
     grad.addColorStop(1, "rgba(16, 185, 129, 0)");
   }
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(cx, receptorY, glowR, 0, Math.PI * 2);
+  ctx.arc(cx, sparkCenterY, glowR, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = isRoll ? "#FDE68A" : "#6EE7B7";
   for (let i = 0; i < 6; i++) {
     const phase = (nowMs * 0.0026 + i / 6 + col * 0.17) % 1;
     const angle = i * 1.0471975 + Math.sin(nowMs * 0.004 + i + col) * 0.35;
-    const dist = arrowSize * (0.22 + phase * 0.68);
+    const dist = arrowSize * (0.24 + phase * 0.72);
     const sx = cx + Math.cos(angle) * dist;
-    const sy = receptorY + Math.sin(angle) * dist * 0.72;
-    const radius = (1 - phase) * Math.max(2.2, arrowSize * 0.044) + 0.6;
-    ctx.globalAlpha = (1 - phase) * 0.92;
+    const sy = sparkCenterY + Math.sin(angle) * dist * 0.72;
+    const radius = (1 - phase) * Math.max(2.4, arrowSize * 0.048) + 0.7;
+    ctx.globalAlpha = (1 - phase) * 0.94;
     ctx.beginPath();
     ctx.arc(sx, sy, radius, 0, Math.PI * 2);
     ctx.fill();
@@ -559,6 +725,8 @@ export function drawMobilePlayCanvas({
   gameState,
   autoplay,
   pressedLanes,
+  pressedPressMs,
+  pressedReleaseMs,
   nowMs,
   dpr = 2,
   bgImage,
@@ -583,16 +751,15 @@ export function drawMobilePlayCanvas({
     drawCoverImage(ctx, bgImage, W, H);
   }
 
+  const grads = getMobileGradients(ctx, H, receptorY, scrollDirection);
+
   // Obsidian gradient vignette keeping arrows Razor-sharp
-  const vignette = ctx.createLinearGradient(0, 0, 0, H);
-  vignette.addColorStop(0, "rgba(6, 8, 12, 0.88)");
-  vignette.addColorStop(0.28, "rgba(6, 8, 12, 0.68)");
-  vignette.addColorStop(0.75, "rgba(6, 8, 12, 0.72)");
-  vignette.addColorStop(1, "rgba(6, 8, 12, 0.92)");
-  ctx.fillStyle = vignette;
+  ctx.fillStyle = grads.vignette;
   ctx.fillRect(0, 0, W, H);
 
-  // 4 gapless vertical lanes + bright press beams
+  // 4 gapless vertical lanes + smooth decaying press beams, active hold conduits,
+  // hold-completion flashes, and tactile lower touch cushions (all visible above/around thumbs)
+  const laneGlows: [number, number, number, number] = [0, 0, 0, 0];
   for (let c = 0; c < 4; c++) {
     const lx = c * laneW;
     ctx.fillStyle =
@@ -603,16 +770,94 @@ export function drawMobilePlayCanvas({
       ? Boolean(autoAnim?.pressed[c] || pressedLanes?.[c])
       : Boolean(gameState?.pressedLanes[c] || pressedLanes?.[c]);
 
-    if (isPressed) {
-      const beam = isDown
-        ? ctx.createLinearGradient(0, H, 0, 0)
-        : ctx.createLinearGradient(0, 0, 0, H);
-      beam.addColorStop(0, "rgba(56, 189, 248, 0.34)");
-      beam.addColorStop(0.28, "rgba(56, 189, 248, 0.18)");
-      beam.addColorStop(0.72, "rgba(59, 130, 246, 0.06)");
-      beam.addColorStop(1, "rgba(59, 130, 246, 0)");
-      ctx.fillStyle = beam;
-      ctx.fillRect(lx, 0, laneW, H);
+    const pressMs = Math.max(
+      gameState?.lanePressMs[c] ?? 0,
+      pressedPressMs?.[c] ?? 0,
+    );
+    const releaseMs = Math.max(
+      gameState?.laneReleaseMs[c] ?? 0,
+      pressedReleaseMs?.[c] ?? 0,
+    );
+    const glow = computeLanePressGlow(isPressed, pressMs, releaseMs, nowMs);
+    laneGlows[c] = glow;
+
+    let laneHoldKind: "hold" | "roll" | null = null;
+    if (autoplay && autoAnim) {
+      laneHoldKind = autoAnim.activeHoldKind[c];
+    } else if (gameState) {
+      const holdEntry = gameState.activeHolds[c];
+      if (holdEntry && holdEntry.holdStatus === "active") {
+        laneHoldKind = holdEntry.note.kind === "roll" ? "roll" : "hold";
+      }
+    }
+
+    if (glow > 0.01) {
+      const beamRgb =
+        laneHoldKind === "roll"
+          ? "245, 158, 11"
+          : laneHoldKind === "hold"
+            ? "16, 185, 129"
+            : "56, 189, 248";
+      const beamGrad =
+        laneHoldKind === "roll"
+          ? grads.rollBeam
+          : laneHoldKind === "hold"
+            ? grads.holdBeam
+            : grads.laneBeam;
+      const padGrad =
+        laneHoldKind === "roll"
+          ? grads.padRoll
+          : laneHoldKind === "hold"
+            ? grads.padHold
+            : grads.padCyan;
+
+      ctx.save();
+      ctx.globalAlpha = glow;
+      ctx.fillStyle = beamGrad;
+      if (isDown) {
+        ctx.fillRect(lx, 0, laneW, receptorY);
+        ctx.fillStyle = padGrad;
+        ctx.fillRect(lx + 1, receptorY, laneW - 2, Math.max(0, H - receptorY));
+      } else {
+        ctx.fillRect(lx, receptorY, laneW, Math.max(0, H - receptorY));
+        ctx.fillStyle = `rgba(${beamRgb}, 0.18)`;
+        ctx.fillRect(lx + 1, 0, laneW - 2, receptorY);
+      }
+
+      // Luminous inner lane rail borders shooting up/down above the thumb
+      ctx.strokeStyle = `rgba(${beamRgb}, 0.55)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lx + 1, receptorY);
+      ctx.lineTo(
+        lx + 1,
+        isDown
+          ? Math.max(0, receptorY * 0.16)
+          : Math.min(H, receptorY + (H - receptorY) * 0.84),
+      );
+      ctx.moveTo(lx + laneW - 1, receptorY);
+      ctx.lineTo(
+        lx + laneW - 1,
+        isDown
+          ? Math.max(0, receptorY * 0.16)
+          : Math.min(H, receptorY + (H - receptorY) * 0.84),
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Hold-completion (OK / NG) full-lane pulse clearly visible above the thumb
+    if (!autoplay && gameState) {
+      const fb = gameState.holdFeedback[c];
+      const fbAge = fb ? nowMs - fb.atMs : Infinity;
+      if (fb && fbAge >= 0 && fbAge < 260) {
+        const fbFade = Math.pow(1 - fbAge / 260, 1.4);
+        ctx.save();
+        ctx.globalAlpha = fbFade;
+        ctx.fillStyle = fb.result === "ok" ? grads.okFlash : grads.ngFlash;
+        ctx.fillRect(lx, 0, laneW, H);
+        ctx.restore();
+      }
     }
 
     if (c > 0) {
@@ -694,7 +939,26 @@ export function drawMobilePlayCanvas({
     }
 
     if (activeHoldKind) {
-      drawHoldSparks(ctx, cx, receptorY, arrowSize, c, activeHoldKind, nowMs);
+      drawHoldSparks(ctx, cx, receptorY, arrowSize, c, activeHoldKind, nowMs, isDown);
+    }
+
+    // Crisp luminous hit-line segment flash extending full lane width on both sides of the thumb
+    const glow = laneGlows[c];
+    if (glow > 0.01) {
+      const lx = c * laneW;
+      const barColor =
+        activeHoldKind === "roll"
+          ? "#F59E0B"
+          : activeHoldKind === "hold"
+            ? "#10B981"
+            : burstColor && burstProgress >= 0 && burstProgress < 0.65
+              ? burstColor
+              : "#38BDF8";
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, 0.85 * glow);
+      ctx.fillStyle = barColor;
+      ctx.fillRect(lx + 2, receptorY - 2, laneW - 4, 4);
+      ctx.restore();
     }
 
     if (burstColor && burstProgress >= 0) {
@@ -742,7 +1006,6 @@ export function drawMobilePlayCanvas({
       ctx.restore();
     }
 
-    const receptorScale = pressed ? 0.9 : 1.0;
     const holdStroke =
       activeHoldKind === "roll"
         ? "#F59E0B"
@@ -751,20 +1014,35 @@ export function drawMobilePlayCanvas({
           : null;
     const holdFill =
       activeHoldKind === "roll"
-        ? "rgba(245, 158, 11, 0.32)"
+        ? "rgba(245, 158, 11, 0.42)"
         : activeHoldKind === "hold"
-          ? "rgba(16, 185, 129, 0.32)"
+          ? "rgba(16, 185, 129, 0.42)"
           : null;
+
+    // Outer luminous halo peeking past the thumb pad when pressed (never shrinks out of sight)
+    if (glow > 0.05) {
+      drawArrow(
+        ctx,
+        cx,
+        receptorY,
+        arrowSize * (1.1 + 0.08 * glow),
+        c as LaneIndex,
+        null,
+        holdStroke ?? "#7DD3FC",
+        0.52 * glow,
+        dpr,
+      );
+    }
 
     drawArrow(
       ctx,
       cx,
       receptorY,
-      arrowSize * 1.02 * receptorScale,
+      arrowSize * 1.02,
       c as LaneIndex,
-      holdFill ?? (pressed ? "rgba(56, 189, 248, 0.32)" : "rgba(148, 163, 184, 0.12)"),
-      holdStroke ?? (pressed ? "#38BDF8" : "#64748B"),
-      0.96,
+      holdFill ?? (glow > 0.05 ? `rgba(56, 189, 248, ${(0.12 + 0.34 * glow).toFixed(3)})` : "rgba(148, 163, 184, 0.12)"),
+      holdStroke ?? (glow > 0.05 ? "#38BDF8" : "#64748B"),
+      0.98,
       dpr,
     );
   }
@@ -833,34 +1111,30 @@ export function drawMobilePlayCanvas({
   }
 
   // Soft edge horizon fade where incoming notes enter
+  ctx.fillStyle = grads.horizonFade;
   if (isDown) {
-    const fadeTop = ctx.createLinearGradient(0, 0, 0, 56);
-    fadeTop.addColorStop(0, "rgba(6, 8, 12, 0.92)");
-    fadeTop.addColorStop(1, "rgba(6, 8, 12, 0)");
-    ctx.fillStyle = fadeTop;
     ctx.fillRect(0, 0, W, 56);
   } else {
-    const fadeBot = ctx.createLinearGradient(0, H - 64, 0, H);
-    fadeBot.addColorStop(0, "rgba(6, 8, 12, 0)");
-    fadeBot.addColorStop(1, "rgba(6, 8, 12, 0.92)");
-    ctx.fillStyle = fadeBot;
     ctx.fillRect(0, H - 64, W, 64);
   }
 
-  // Hold OK / NG lane micro-badges
+  // Hold OK / NG lane badges lifted well above the thumb so completion is unmistakable
   for (let c = 0; c < 4; c++) {
     const cx = (c + 0.5) * laneW;
     const badgeY = isDown
-      ? receptorY - arrowSize * 0.72
-      : receptorY + arrowSize * 0.72;
+      ? receptorY - arrowSize * 1.12
+      : receptorY + arrowSize * 1.12;
     if (autoplay && autoAnim) {
       const age = autoAnim.holdOkAgeSec[c];
       if (age >= 0 && age <= 0.48) {
         ctx.save();
         ctx.globalAlpha = age > 0.3 ? Math.max(0, 1 - (age - 0.3) / 0.18) : 1;
-        ctx.font = "800 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.font = "800 15px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.textAlign = "center";
-        ctx.fillStyle = "#10B981";
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "rgba(6, 8, 12, 0.9)";
+        ctx.strokeText("OK", cx, badgeY);
+        ctx.fillStyle = "#34D399";
         ctx.fillText("OK", cx, badgeY);
         ctx.restore();
       }
@@ -871,35 +1145,33 @@ export function drawMobilePlayCanvas({
       if (age >= 0 && age <= 480) {
         ctx.save();
         ctx.globalAlpha = age > 300 ? Math.max(0, 1 - (age - 300) / 180) : 1;
-        ctx.font = "800 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.font = "800 15px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.textAlign = "center";
-        ctx.fillStyle = fb.result === "ok" ? "#10B981" : "#FF3B5C";
-        ctx.fillText(fb.result === "ok" ? "OK" : "NG", cx, badgeY);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "rgba(6, 8, 12, 0.9)";
+        const label = fb.result === "ok" ? "OK" : "NG";
+        ctx.strokeText(label, cx, badgeY);
+        ctx.fillStyle = fb.result === "ok" ? "#34D399" : "#FF3B5C";
+        ctx.fillText(label, cx, badgeY);
         ctx.restore();
       }
     }
   }
 
-  // Center-stage Judgment + Combo in the upper-middle sightline
-  if (autoplay && autoAnim) {
-    if (autoAnim.combo >= 1 && autoAnim.lastHitAgeSec >= 0 && autoAnim.lastHitAgeSec < 0.72) {
-      const ageMs = autoAnim.lastHitAgeSec * 1000;
-      const alpha = ageMs > 480 ? Math.max(0, 1 - (ageMs - 480) / 240) : 1;
-      const popScale = ageMs < 85 ? 1.15 - (ageMs / 85) * 0.15 : 1.0;
-      drawJudgmentText(
-        ctx,
-        W / 2,
-        judgeY,
-        "MARVELOUS",
-        "#38BDF8",
-        autoAnim.combo,
-        "AUTO",
-        "#7DD3FC",
-        alpha,
-        popScale,
-        "#F8FAFC",
-      );
-    }
+  // Center-stage Judgment + Combo (in Autoplay, render a calm AUTOPLAY label without fake player MARVELOUS/COMBO scoring)
+  if (autoplay) {
+    ctx.save();
+    ctx.translate(W / 2, judgeY);
+    ctx.globalAlpha = 0.45;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "800 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(6, 8, 12, 0.85)";
+    ctx.strokeText("AUTOPLAY", 0, 0);
+    ctx.fillStyle = "#7DD3FC";
+    ctx.fillText("AUTOPLAY", 0, 0);
+    ctx.restore();
   } else if (gameState?.lastJudgment) {
     const last = gameState.lastJudgment;
     const age = nowMs - last.atMs;

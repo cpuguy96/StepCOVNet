@@ -199,7 +199,7 @@ export function LibraryScreen({
           Add your own song
         </div>
         <p className="text-[12px] text-[#94A3B8] mt-0.5">
-          Generated charts save offline right here in My Songs.
+          Turn any song into a playable chart
         </p>
       </div>
       <span className="text-[#7DD3FC] shrink-0">
@@ -293,7 +293,7 @@ export function LibraryScreen({
 
       {loading && songs.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center text-[14px] text-[#94A3B8]">
-          Loading offline library...
+          Loading...
         </div>
       ) : (
         <div className="space-y-5">
@@ -323,9 +323,6 @@ export function LibraryScreen({
                     <h2 className="text-[14px] font-semibold text-[#E2E8F0]">
                       Starter Tracks
                     </h2>
-                    <span className="text-[12px] text-[#94A3B8]">
-                      Included offline
-                    </span>
                   </div>
                   <div className="space-y-2">{filteredStarterSongs.map(renderSongRow)}</div>
                 </section>

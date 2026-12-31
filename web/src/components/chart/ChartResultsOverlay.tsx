@@ -824,7 +824,7 @@ export function ChartResultsOverlay({
             type="button"
             onClick={onExit}
             aria-label={exitLabel}
-            className="min-h-[44px] px-2.5 -ml-2 rounded-xl text-[#CBD5E1] active:bg-white/[0.08] inline-flex items-center gap-1 text-sm font-medium cursor-pointer transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 text-sm font-medium cursor-pointer transition"
           >
             <svg
               width="16"
@@ -850,7 +850,7 @@ export function ChartResultsOverlay({
           disabled={downloading}
           onClick={onDownloadZip}
           title="Export this song & chart folder (.zip) for StepMania"
-          className="min-h-[44px] px-2.5 -mr-2 rounded-xl text-[#94A3B8] active:bg-white/[0.08] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
         >
           {exportIcon}
           <span>{downloading ? "Exporting…" : "Export"}</span>

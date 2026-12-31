@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261228-08](2026-12-28/JRN-20261228-08.md) | 2026-12-28 23:23:00 | steering | Enforce autonomous monitoring of dispatched GitHub Actions workflows |
 | [JRN-20261228-07](2026-12-28/JRN-20261228-07.md) | 2026-12-28 22:19:00 | steering | Enforce single-row uniform desktop toolbars, high-salience Start CTA, and >=40px mobile touch targets |
 | [JRN-20261228-06](2026-12-28/JRN-20261228-06.md) | 2026-12-28 22:06:35 | steering | Mandate dynamic progressive-disclosure live swarm dashboards delegated to a dedicated coder-dashboard worker with browser verification |
 | [JRN-20261228-05](2026-12-28/JRN-20261228-05.md) | 2026-12-28 20:23:59 | steering | Block fake PR #N and bare #<digits> GitHub auto-links in commit messages via commit-msg hook, PreToolUse guard, and swarm playbook scrub |

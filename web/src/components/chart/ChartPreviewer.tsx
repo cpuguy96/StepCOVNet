@@ -45,11 +45,13 @@ import {
   primeAudioElementForGesture,
   readStoredScrollDirection,
   resetAudioToStart,
+  resolveDefaultScrollDirection,
   resolveResumePositionSec,
   resolveTransportShortcut,
   runCustomExportZip,
   SPEED_STEP,
   stepTrackIndex,
+  triggerHoldCompleteHaptic,
   triggerTapHaptic,
   writeStoredScrollDirection,
   type ChartPreviewerProps,
@@ -227,7 +229,7 @@ export default function ChartPreviewer({
   jacketFilename,
   defaultDifficulty = "Hard",
   onDifficultyChange,
-  defaultScrollDirection = "up",
+  defaultScrollDirection,
   playMode,
   initialPlayMode,
   onPlayModeChange,
@@ -263,7 +265,7 @@ export default function ChartPreviewer({
 
   const [speed, setSpeed] = useState<number>(DEFAULT_SPEED);
   const [scrollDirection, setScrollDirection] = useState<ScrollDirection>(
-    defaultScrollDirection,
+    defaultScrollDirection ?? "up",
   );
   const scrollDirectionRef = useRef<ScrollDirection>(scrollDirection);
   scrollDirectionRef.current = scrollDirection;
@@ -330,6 +332,15 @@ export default function ChartPreviewer({
   const modeRef = useRef<StudioPlayMode>(mode);
   const clockRef = useRef<SmoothAudioClock>(createSmoothAudioClock());
   const canvasMetricsRef = useRef({ width: 520, height: 340, dpr: 1 });
+  const lastHoldFeedbackAtMsRef = useRef<[number, number, number, number]>([
+    0, 0, 0, 0,
+  ]);
+  const lastLaneWasTouchRef = useRef<[boolean, boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+    false,
+  ]);
   const laneSourcesRef = useRef<
     [Set<string>, Set<string>, Set<string>, Set<string>]
   >([new Set(), new Set(), new Set(), new Set()]);
@@ -546,7 +557,8 @@ export default function ChartPreviewer({
   }, [stopVolumeFade]);
 
   useEffect(() => {
-    const stored = readStoredScrollDirection(defaultScrollDirection);
+    const fallback = resolveDefaultScrollDirection(defaultScrollDirection);
+    const stored = readStoredScrollDirection(fallback);
     scrollDirectionRef.current = stored;
     setScrollDirection((prev) => (prev === stored ? prev : stored));
   }, [defaultScrollDirection]);
@@ -614,10 +626,11 @@ export default function ChartPreviewer({
   const releaseAllInputs = useCallback(() => {
     canvasPointersRef.current.clear();
     canvasTouchesRef.current.clear();
+    const nowMs = performance.now();
     for (let c = 0; c < 4; c++) {
       const col = c as LaneIndex;
       laneSourcesRef.current[col].clear();
-      releaseLane(gameStateRef.current, col);
+      releaseLane(gameStateRef.current, col, nowMs);
     }
   }, []);
 
@@ -1517,6 +1530,7 @@ export default function ChartPreviewer({
       const sources = laneSourcesRef.current[col];
       if (sources.has(sourceId)) return;
       sources.add(sourceId);
+      lastLaneWasTouchRef.current[col] = sourceId.startsWith("cvstouch:");
 
       const gs = gameStateRef.current;
       const nowMs = performance.now();
@@ -1545,7 +1559,7 @@ export default function ChartPreviewer({
       if (!sources.delete(sourceId)) return;
       if (sources.size > 0) return;
 
-      releaseLane(gameStateRef.current, col);
+      releaseLane(gameStateRef.current, col, performance.now());
       renderFrameRef.current();
     },
     [],
@@ -1886,6 +1900,15 @@ export default function ChartPreviewer({
         (prNow.active || (audio && !audio.paused))
       ) {
         advanceGameTime(gameStateRef.current, tSec, nowMs);
+        for (let col = 0; col < 4; col++) {
+          const fb = gameStateRef.current.holdFeedback[col];
+          if (fb && fb.atMs > lastHoldFeedbackAtMsRef.current[col]) {
+            lastHoldFeedbackAtMsRef.current[col] = fb.atMs;
+            if (fb.result === "ok" && lastLaneWasTouchRef.current[col]) {
+              triggerHoldCompleteHaptic(onTapHapticRef.current);
+            }
+          }
+        }
       }
 
       const mediaRunning =
