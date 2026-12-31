@@ -746,6 +746,8 @@
   "tests/stage1/packed_dual_ssl_test.py": 0.0032,
   "tests/stage1/packed_dual_ssl_test.py::PackedDualSslTest::test_fuse_beat_ssl_tensors_preserve_primary_layers_and_default_off": 3.725,
   "tests/stage1/perf_primitives_test.py::test_dilated_conv1d_last_channel_forward_and_backward_parity[3-2-False-True]": 0.095,
+  "tests/stage1/samebeat_intro_losses_test.py::TestComputeIntroDrumlessSlotWeights::test_fullgraph_compile_and_criterion_effect": 0.166,
+  "tests/stage1/samebeat_intro_losses_test.py::TestSamebeatSubdivKlLoss::test_fullgraph_compile_and_micro_neighbor_25": 0.949,
   "tests/stage1/scoreboard_test.py": 0.0048,
   "tests/stage1/shift_invariant_s1_test.py": 0.0156,
   "tests/stage1/soup_itgpt_checkpoints_test.py::SoupItgptCheckpointsTest::test_cli_end_to_end_eval_grounding_breakdown_val_probs_and_report": 0.333,

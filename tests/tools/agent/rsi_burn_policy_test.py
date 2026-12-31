@@ -58,7 +58,7 @@ class RsiBurnPolicyTest(unittest.TestCase):
                 {"name": "schedule", "args": {"CronExpression": "*/15 * * * *"}}
             )
         )
-        # First bounded TimerCondition watchdog (>=300s) is NOT polling.
+        # First bounded TimerCondition watchdog (300 <= dur < 600) is NOT polling.
         self.assertFalse(
             tracker.record(
                 {
@@ -70,14 +70,38 @@ class RsiBurnPolicyTest(unittest.TestCase):
                 }
             )
         )
-        # Re-arming the SAME target IS polling.
+        # Re-arming the SAME target at <600s IS polling.
+        self.assertTrue(
+            tracker.record(
+                {
+                    "name": "schedule",
+                    "args": {
+                        "DurationSeconds": 450,
+                        "TimerCondition": "cid/task-1",
+                    },
+                }
+            )
+        )
+        # Long bounded TimerCondition watchdogs (>=600s) allow up to 3 arms per target; 4th IS polling.
+        for _ in range(rsi_burn_policy.MAX_FREE_LONG_WATCHDOG_ARMS):
+            self.assertFalse(
+                tracker.record(
+                    {
+                        "name": "schedule",
+                        "args": {
+                            "DurationSeconds": 600,
+                            "TimerCondition": "cid/task-long",
+                        },
+                    }
+                )
+            )
         self.assertTrue(
             tracker.record(
                 {
                     "name": "schedule",
                     "args": {
                         "DurationSeconds": 600,
-                        "TimerCondition": "cid/task-1",
+                        "TimerCondition": "cid/task-long",
                     },
                 }
             )
@@ -114,7 +138,7 @@ class RsiBurnPolicyTest(unittest.TestCase):
         self.assertTrue(
             tracker.record({"name": "schedule", "args": {"DurationSeconds": '"bad\\"'}})
         )
-        self.assertEqual(tracker.poll_calls, 8)
+        self.assertEqual(tracker.poll_calls, 9)
 
     def test_detect_context_budget_warning_and_live_pre_invocation_hook(self) -> None:
         # Missing/empty path returns None cleanly.

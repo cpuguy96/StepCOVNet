@@ -16,6 +16,7 @@ CONTEXT_BUDGET_WARN_RATIO = 0.85
 MIN_WATCHDOG_SECONDS = 300
 MIN_COOLDOWN_SECONDS = 600
 MAX_FREE_COOLDOWN_TIMERS = 2
+MAX_FREE_LONG_WATCHDOG_ARMS = 3
 _MAX_HEAD_BYTES = 16_384
 
 _WORKER_ROLE_RE = re.compile(
@@ -144,9 +145,11 @@ class PollingTracker:
     - ``manage_task(Action="kill" | "list")`` is task cleanup/inventory (0 polls).
     - ``manage_task(Action="status" | "send_input" | missing)`` is polling (+1).
     - ``schedule(CronExpression=...)`` is a standing cron (0 polls).
-    - ``schedule(TimerCondition=<task/subagent>, DurationSeconds>=300)`` allows
-      1 bounded hang-guard arm per distinct target (required by
-      ``rsi_hang_guard``); re-arming the same target >=2x counts as polling.
+    - ``schedule(TimerCondition=<task/subagent>, DurationSeconds>=600)`` allows
+      up to ``MAX_FREE_LONG_WATCHDOG_ARMS`` (3) bounded hang-guard arms per
+      distinct target (required by ``rsi_hang_guard`` on long GPU runs);
+      ``300 <= DurationSeconds < 600`` allows 1 free arm per distinct target.
+      Re-arms beyond those caps count as polling.
     - Unconditioned ``schedule(DurationSeconds>=600)`` allows up to 2 long
       cooldown retries (e.g. Colab 503 backoff); tighter (<600s) or >2 retries
       count as polling.
@@ -182,7 +185,8 @@ class PollingTracker:
         ):
             seen = self._watchdog_arms.get(cond, 0) + 1
             self._watchdog_arms[cond] = seen
-            if seen == 1:
+            max_free = MAX_FREE_LONG_WATCHDOG_ARMS if dur >= MIN_COOLDOWN_SECONDS else 1
+            if seen <= max_free:
                 return False
             self.poll_calls += 1
             return True

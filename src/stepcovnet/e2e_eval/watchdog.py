@@ -10,6 +10,12 @@ import torch
 
 from stepcovnet.stage2 import evaluation as selection_eval
 
+_ABS_SLOW_MS_PER_STEP = 80.0
+_ABS_SLOW_MS_PER_STEP_PER_CHART = 10.0
+_ABS_SLOW_MS_PER_STEP_CAP = 200.0
+_ABS_SLOW_S2_SEC = 90.0
+_ABS_SLOW_S2_SEC_PER_CHART = 15.0
+
 
 def release_cuda_stage_cache(device: Any) -> None:
     """Free inactive CUDA allocator pools between Stage-1 and Stage-2 phases."""
@@ -155,7 +161,15 @@ class LivePerfWatchdog:
         if graph_captures_delta == 0:
             is_cuda = getattr(device, "type", None) == "cuda"
             ms_per_step_chart = ms_per_step / float(max(1, n_charts_flat))
-            is_abs_slow = is_cuda and (ms_per_step > 80.0 or s2_s > 90.0)
+            s2_s_chart = s2_s / float(max(1, n_charts_flat))
+            is_abs_slow = is_cuda and (
+                (
+                    ms_per_step > _ABS_SLOW_MS_PER_STEP
+                    and ms_per_step_chart > _ABS_SLOW_MS_PER_STEP_PER_CHART
+                )
+                or ms_per_step > _ABS_SLOW_MS_PER_STEP_CAP
+                or (s2_s > _ABS_SLOW_S2_SEC and s2_s_chart > _ABS_SLOW_S2_SEC_PER_CHART)
+            )
             bucket_key = int(bucket_len)
             bucket_hist = self.warm_s2_per_chart_by_bucket.get(bucket_key, [])
             med_chart = (
