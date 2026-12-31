@@ -525,7 +525,10 @@ def test_preset_sync_validation_and_error_guards() -> None:
             encoding="utf-8",
         )
         unsafe_res = preset_sync.sync_remote_presets(
-            overlay_dir=ov2, base_url=empty_mirror.as_uri(), force=True
+            overlay_dir=ov2,
+            bundled_presets_dir=tmp_p / "empty_bundled",
+            base_url=empty_mirror.as_uri(),
+            force=True,
         )
         assert unsafe_res.updated_presets == ()
 
