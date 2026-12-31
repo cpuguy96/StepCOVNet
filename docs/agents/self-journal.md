@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261231-03](journal/2026-12-31/JRN-20261231-03.md) | 2026-12-31 11:45:10 | steering | Enforce workspace=share clean reset hook, ban 0.00 CU local filler micro-sweeps, and forbid stripping campaign_ratchet.py on perf-watch rotation |
 | [JRN-20261231-02](journal/2026-12-31/JRN-20261231-02.md) | 2026-12-31 11:41:30 | fix | Align GameEngine and mobile playfield to canonical StepMania/ITG per-lane rules (zero empty-column misses, symmetric ±180 ms deadzone, active-roll protection, mobile lead-in & song-end hold parity) |
 | [JRN-20261231-01](journal/2026-12-31/JRN-20261231-01.md) | 2026-12-31 01:15:30 | steering | Enforce tactile mobile back buttons, silent file-picker cancels, minimalist player-first copy, HTMLAudioElement Bluetooth Audio Sync calibrator, true-mobile auto-Downscroll, crisp touch/hold feel, and honest Autoplay completion |
 | [JRN-20261230-03](journal/2026-12-30/JRN-20261230-03.md) | 2026-12-30 15:40:00 | perf | Batched Stage-1 grounding, DeltaNet FLA prewarm/CUDAGraph guard, and Stage-2 CUDA cpp_wrapper + uniform valid_mask |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261229-06](journal/2026-12-29/JRN-20261229-06.md) | 2026-12-29 16:05:00 | steering | Dual-stage WSL2 and Windows browser upload sandboxes before escalating protected-origin blocks |
 | [JRN-20261229-05](journal/2026-12-29/JRN-20261229-05.md) | 2026-12-29 15:29:00 | steering | Detect superseded git commits in offline push-state probe, fix dashboard stale-file precedence, and ban dismissing recurring false-positive alarms |
 | [JRN-20261229-04](journal/2026-12-29/JRN-20261229-04.md) | 2026-12-29 19:07:00 | steering | Fix iOS Safari/WKWebView chart playback breakage and require live playback + WebKit verification in web-ui-design |
-| [JRN-20261229-03](journal/2026-12-29/JRN-20261229-03.md) | 2026-12-29 03:27:29 | steering | Enforce corpus wave target completion gate (--strict_target + [QUOTA SHORTFALL]) before extraction and handoff |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

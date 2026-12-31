@@ -383,3 +383,197 @@ def test_hooks_json_and_rsi_hook_cli_enforce_swarm_and_subagent_guards() -> None
     out = json.loads(proc.stdout)
     assert out["decision"] == "deny"
     assert "SWARM-NEON-LOCKED-ROLE" in out["reason"]
+
+
+def test_swarm_share_workspace_requires_hard_reset_and_git_clean_fd() -> None:
+    # Bare git checkout -B on workspace="share" is denied (dirty parent repo leak).
+    stale_checkout = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "lane-gpu-11",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "brief": "git fetch origin master && git checkout -B lane-gpu-11 origin/master",
+        }
+    )
+    assert stale_checkout["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in stale_checkout["reason"]
+    assert "`lane-gpu-11`" in stale_checkout["reason"]
+
+    # Launching colab_run_remote.sh in workspace="share" without reset+clean is denied.
+    stale_colab = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "fork": "lane-gpu-11",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "tasks": [{"brief": "Run bash scripts/colab_run_remote.sh --gpu L4"}],
+        }
+    )
+    assert stale_colab["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in stale_colab["reason"]
+    assert "`lane-gpu-11`" in stale_colab["reason"]
+
+    # Missing git clean -fd (only reset --hard) and missing name/fork falls back to "worker".
+    missing_clean = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "tasks": [
+                "git reset --hard origin/master && git checkout -B x origin/master",
+                "",
+            ],
+        }
+    )
+    assert missing_clean["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in missing_clean["reason"]
+    assert "`worker`" in missing_clean["reason"]
+
+    # Multi-entry tasks: one compliant task must NOT mask a second stale task,
+    # and split reset/clean across different tasks must also be denied.
+    mixed_tasks = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "lane-gpu",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "tasks": [
+                "git fetch origin master && git reset --hard origin/master && git clean -fd && git checkout -B b1 origin/master",
+                "git fetch origin master && git checkout -B b2 origin/master",
+            ],
+        }
+    )
+    assert mixed_tasks["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in mixed_tasks["reason"]
+
+    split_across_tasks = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "lane-gpu",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "tasks": [
+                "git reset --hard origin/master && bash scripts/colab_run_remote.sh --gpu L4",
+                "git clean -fd && bash scripts/colab_run_remote.sh --gpu T4",
+            ],
+        }
+    )
+    assert split_across_tasks["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in split_across_tasks["reason"]
+
+    # Shared brief preamble carrying reset+clean covers every task in tasks=[...].
+    shared_preamble = rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "lane-gpu",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "brief": "git fetch origin master && git reset --hard origin/master && git clean -fd",
+            "tasks": [
+                "git checkout -B b1 origin/master && bash scripts/colab_run_remote.sh --gpu L4",
+                "git checkout -B b2 origin/master && bash scripts/colab_run_remote.sh --gpu T4",
+            ],
+        }
+    )
+    assert shared_preamble == {"decision": "allow"}
+
+    # Full reset --hard + clean -fd/-df/-fdq/-f -d/-d -f is allowed.
+    for clean_flag in ("-fd", "-df", "-fdq", "-f -d", "-d -f"):
+        ok = rsi_swarm_guard.check_swarm_tool_use(
+            {
+                "action": "add",
+                "name": "lane-gpu-11",
+                "model": "gemini-helium-low",
+                "workspace": "share",
+                "brief": (
+                    f"git fetch origin master && git reset --hard origin/master && "
+                    f"git clean {clean_flag} && git checkout -B lane-gpu-11 origin/master && "
+                    "bash scripts/colab_run_remote.sh --gpu L4"
+                ),
+            }
+        )
+        assert ok == {"decision": "allow"}
+
+    # Non-share workspace, empty brief/tasks, or unrelated plain brief is unaffected.
+    assert rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "lane-local-1",
+            "model": "gemini-helium-low",
+            "workspace": "inherit",
+            "brief": "git checkout -B local-branch origin/master",
+        }
+    ) == {"decision": "allow"}
+    assert rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "coder-1",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "brief": "Inspect dataset cache sizing.",
+        }
+    ) == {"decision": "allow"}
+    assert rsi_swarm_guard.check_swarm_tool_use(
+        {
+            "action": "add",
+            "name": "coder-2",
+            "model": "gemini-helium-low",
+            "workspace": "share",
+            "brief": "   ",
+        }
+    ) == {"decision": "allow"}
+
+    # Unmocked CLI subprocess roundtrip through scripts/rsi_hook.py (deny + allow).
+    deny_payload = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "swarm",
+                "args": {
+                    "action": "add",
+                    "name": "lane-gpu-11",
+                    "model": "gemini-helium-low",
+                    "workspace": "share",
+                    "brief": "git fetch origin master && git checkout -B lane-gpu-11 origin/master",
+                },
+            },
+        }
+    )
+    proc_deny = subprocess.run(
+        [sys.executable, str(_REPO_ROOT / "scripts" / "rsi_hook.py")],
+        input=deny_payload,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    out_deny = json.loads(proc_deny.stdout)
+    assert out_deny["decision"] == "deny"
+    assert "SWARM-SHARE-CLEAN-RESET" in out_deny["reason"]
+
+    allow_payload = json.dumps(
+        {
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "swarm",
+                "args": {
+                    "action": "add",
+                    "name": "lane-gpu-11",
+                    "model": "gemini-helium-low",
+                    "workspace": "share",
+                    "brief": (
+                        "git fetch origin master && git reset --hard origin/master && "
+                        "git clean -fd && git checkout -B lane-gpu-11 origin/master"
+                    ),
+                },
+            },
+        }
+    )
+    proc_allow = subprocess.run(
+        [sys.executable, str(_REPO_ROOT / "scripts" / "rsi_hook.py")],
+        input=allow_payload,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(proc_allow.stdout) == {"decision": "allow"}

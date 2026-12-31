@@ -10,6 +10,10 @@ Enforces StepCOVNet's Gemini Neon + Gemini Helium swarm model policy:
 - Requires an explicit ``Neon need: <reason>`` justification in ``brief`` (or
   every task entry when ``tasks`` is used without ``brief``) when spawning a
   Neon swarm worker.
+- Requires ``git reset --hard`` + ``git clean -fd`` (or equivalent ``-df`` /
+  ``-f -d``) on ``workspace="share"`` spawns that reference git checkout/switch,
+  ``origin/master``, or remote/training launch commands so inherited dirty files
+  cannot silently leave Colab/training on stale code.
 """
 
 from __future__ import annotations
@@ -56,6 +60,18 @@ _THIRD_PARTY_RE = re.compile(
 )
 _NEON_NEED_RE = re.compile(
     r"\bneon\s+need[*_`]*\s*:\s*[*_`]*\s*[A-Za-z0-9]",
+    re.IGNORECASE,
+)
+_SHARE_GIT_OR_LAUNCH_RE = re.compile(
+    r"\bgit\s+(?:checkout|switch)\b|\borigin/master\b|colab_run_remote\.sh|\bscripts/train_",
+    re.IGNORECASE,
+)
+_SHARE_CLEAN_RESET_RE = re.compile(
+    r"\bgit\s+reset\s+--hard\b",
+    re.IGNORECASE,
+)
+_SHARE_GIT_CLEAN_RE = re.compile(
+    r"\bgit\s+clean\s+(?:-[a-zA-Z]*(?:f[a-zA-Z]*d|d[a-zA-Z]*f)[a-zA-Z]*|-f\s+-d|-d\s+-f)\b",
     re.IGNORECASE,
 )
 _HELIUM_LOCKED_EXACT = frozenset({"monitor", "perf-watch", "perf_watch", "lane"})
@@ -108,12 +124,10 @@ def is_helium_locked_role(name: str) -> bool:
     return low in _HELIUM_LOCKED_EXACT or low.startswith(_HELIUM_LOCKED_PREFIXES)
 
 
-def _has_neon_need_justification(brief: str, tasks: Any) -> bool:
-    """Return True when ``brief`` (or every non-empty ``tasks`` entry) states ``Neon need:``."""
-    if _NEON_NEED_RE.search(brief):
-        return True
-    if brief.strip() or not isinstance(tasks, list) or not tasks:
-        return False
+def _extract_task_texts(tasks: Any) -> list[str]:
+    """Return non-empty task strings from a ``swarm(action='add')`` ``tasks`` arg."""
+    if not isinstance(tasks, list):
+        return []
     texts: list[str] = []
     for item in tasks:
         if isinstance(item, dict):
@@ -122,11 +136,56 @@ def _has_neon_need_justification(brief: str, tasks: Any) -> bool:
             text = str(item or "").strip()
         if text:
             texts.append(text)
+    return texts
+
+
+def _has_neon_need_justification(brief: str, tasks: Any) -> bool:
+    """Return True when ``brief`` (or every non-empty ``tasks`` entry) states ``Neon need:``."""
+    if _NEON_NEED_RE.search(brief):
+        return True
+    if brief.strip():
+        return False
+    texts = _extract_task_texts(tasks)
     return bool(texts) and all(_NEON_NEED_RE.search(t) for t in texts)
 
 
 def _deny(reason: str) -> dict[str, Any]:
     return {"decision": "deny", "reason": reason}
+
+
+def _check_share_workspace_clean_reset(
+    name: str,
+    fork: str,
+    workspace: str,
+    brief: str,
+    tasks: Any,
+) -> dict[str, Any] | None:
+    """Block ``workspace='share'`` briefs that risk stale dirty-worktree code."""
+    if workspace != "share":
+        return None
+    brief_clean = brief.strip()
+    task_texts = _extract_task_texts(tasks)
+    if task_texts:
+        units = [f"{brief_clean}\n{t}" if brief_clean else t for t in task_texts]
+    elif brief_clean:
+        units = [brief_clean]
+    else:
+        return None
+    for unit in units:
+        if not _SHARE_GIT_OR_LAUNCH_RE.search(unit):
+            continue
+        if not (
+            _SHARE_CLEAN_RESET_RE.search(unit) and _SHARE_GIT_CLEAN_RE.search(unit)
+        ):
+            target = name or fork or "worker"
+            return _deny(
+                f'[RSI-HOOK:SWARM-SHARE-CLEAN-RESET] `workspace="share"` worker `{target}` '
+                "inherits uncommitted dirty edits from the parent checkout, so bare "
+                "`git checkout -B ... origin/master` silently leaves stale code on disk. "
+                "Include `git fetch origin master && git reset --hard origin/master && "
+                "git clean -fd && git checkout -B <branch> origin/master` as Line 1 of `brief`."
+            )
+    return None
 
 
 def check_swarm_tool_use(args: dict[str, Any]) -> dict[str, Any]:
@@ -213,6 +272,17 @@ def check_swarm_tool_use(args: dict[str, Any]) -> dict[str, Any]:
                 "justification and single-deliverable down-tier/kill exit "
                 "condition in `brief` (or every `tasks` entry)."
             )
+
+    if action == "add":
+        share_denial = _check_share_workspace_clean_reset(
+            name=name,
+            fork=fork,
+            workspace=str(args.get("workspace") or "").strip().lower(),
+            brief=brief,
+            tasks=tasks,
+        )
+        if share_denial is not None:
+            return share_denial
 
     return {"decision": "allow"}
 
