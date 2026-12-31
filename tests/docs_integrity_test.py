@@ -814,6 +814,10 @@ def test_architecture_and_preset_parity_across_docs_and_svg() -> None:
         assert token.lower() in pipe_doc.lower(), (
             f"docs/research/PIPELINE_ARCHITECTURE.md missing {token!r}"
         )
+    if not fast_s2_shared_with_champ:
+        assert "shared ensemble-distilled stage 1 & 2b" not in pipe_doc.lower(), (
+            "docs/research/PIPELINE_ARCHITECTURE.md falsely claims Stage 2B is shared with Champion"
+        )
     assert _find_distillation_overclaim(pipe_doc) is None
 
     research_readme = _read_md_text(REPO_ROOT / "docs/research/README.md")

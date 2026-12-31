@@ -560,7 +560,7 @@ describe("Architecture diagram SVG craft & hygiene (resources/architecture.svg)"
     expect(fast.stage2.meta_stacker_path ?? null).toBeNull();
     expect(fast.stage2.decoding.selection_best_of_n).toBe(1);
 
-    // Config-backed Champion -> Fast shared KD-student lineage (Stage 1 & Stage 2B shared & KD-trained; Stage 2A solo/unshared)
+    // Config-backed Champion -> Fast KD-student lineage (Stage 1 shared & KD-trained; Stage 2B KD-trained; Stage 2A solo/unshared)
     const sha64Re = /^[0-9a-f]{64}$/i;
     const fastS1 = fast.stage1.models[0];
     const fastS2 = fast.stage2.models[0];
