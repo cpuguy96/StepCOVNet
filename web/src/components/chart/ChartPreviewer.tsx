@@ -199,6 +199,18 @@ export function resolveWebPreRollFrame(
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
+/**
+ * Choose focus target when exiting Full-Screen back to inline mode.
+ * In Play mode, focus the non-button stage container (`tabIndex={-1}`) instead of
+ * the `Full screen` button so immediately pressing `Space` starts/resumes playback
+ * instead of activating the button and bouncing back into Full-Screen.
+ */
+export function resolveExitFullStageFocusTarget(
+  mode: StudioPlayMode,
+): "stage-root" | "play-mode-btn" {
+  return mode === "play" ? "stage-root" : "play-mode-btn";
+}
+
 export default function ChartPreviewer({
   chartId,
   title,
@@ -2701,11 +2713,16 @@ export default function ChartPreviewer({
     if (!fullStageActive) {
       if (wasFullStageRef.current) {
         wasFullStageRef.current = false;
+        const focusTarget = resolveExitFullStageFocusTarget(modeRef.current);
         const nextFocusEl =
-          modeRef.current === "play"
-            ? fullStageBtnRef.current
+          focusTarget === "stage-root"
+            ? stageRootRef.current
             : playModeBtnRef.current;
-        if (nextFocusEl && nextFocusEl.isConnected && nextFocusEl.offsetParent !== null) {
+        if (
+          nextFocusEl &&
+          nextFocusEl.isConnected &&
+          (focusTarget === "stage-root" || nextFocusEl.offsetParent !== null)
+        ) {
           nextFocusEl.focus({ preventScroll: true });
         }
       }
@@ -2840,11 +2857,11 @@ export default function ChartPreviewer({
       role={fullStageActive && !hasInnerModal ? "dialog" : undefined}
       aria-modal={fullStageActive && !hasInnerModal ? true : undefined}
       aria-label={fullStageActive ? `${title} Play Along stage` : undefined}
-      tabIndex={fullStageActive ? -1 : undefined}
+      tabIndex={-1}
       className={
         fullStageActive
           ? "fixed inset-0 z-50 flex flex-col bg-[#06080C] h-[100dvh] w-full overscroll-none select-none focus:outline-none"
-          : "flex-1 min-h-0 flex flex-col gap-2.5"
+          : "flex-1 min-h-0 flex flex-col gap-2.5 focus:outline-none"
       }
     >
       <audio

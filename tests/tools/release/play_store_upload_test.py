@@ -4,9 +4,11 @@ import base64
 import hashlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +16,7 @@ import zipfile
 from unittest import mock
 
 import pytest
+import yaml
 
 from tools.release import play_store_upload
 
@@ -676,3 +679,43 @@ def test_remaining_openssl_json_and_api_error_branches(tmp_path: pathlib.Path) -
             play_store_upload.upload_aab_to_play_store(
                 aab_path=aab, service_account_json=sa_json
             )
+
+
+def test_release_mobile_workflow_warns_loudly_when_play_secret_missing(
+    tmp_path: pathlib.Path,
+) -> None:
+    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    wf_data = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "release-mobile.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    steps = wf_data["jobs"]["build-release-aab"]["steps"]
+    upload_step = next(
+        s for s in steps if s.get("name") == "Upload signed .aab to Google Play Console"
+    )
+    step_run = str(upload_step["run"])
+    assert "::notice::PLAY_SERVICE_ACCOUNT_JSON" not in step_run
+    assert "::warning title=Google Play upload skipped::" in step_run
+    assert "### Google Play Upload — Skipped" in step_run
+
+    bash_bin = shutil.which("bash")
+    if sys.platform != "win32" and bash_bin:
+        summary_file = tmp_path / "step_summary.md"
+        proc = subprocess.run(
+            [bash_bin, "-e", "-c", step_run],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PLAY_SERVICE_ACCOUNT_JSON": "",
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "::warning title=Google Play upload skipped::" in proc.stdout
+        summary_text = summary_file.read_text(encoding="utf-8")
+        assert "### Google Play Upload — Skipped" in summary_text
+        assert "PLAY_SERVICE_ACCOUNT_JSON" in summary_text
+        assert "mobile-release-aab" in summary_text

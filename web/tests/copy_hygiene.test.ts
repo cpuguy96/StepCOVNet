@@ -657,6 +657,28 @@ describe("Customer-facing website copy hygiene", () => {
     expect(pauseSrc).toContain('aria-keyshortcuts="Shift+R"');
     // DesktopFullPauseOverlay outer 616px modal card must not use overflow-hidden (clips custom listbox)
     expect(pauseSrc).not.toMatch(/max-w-\[616px\][^"]*overflow-hidden/);
+    // Full-Screen Pause clean Escape exits full height (Space resumes; never bind bare F since D F J K owns F)
+    expect(pauseSrc).toContain("resolveDesktopFullPauseEscapeAction");
+    expect(pauseSrc).toContain("songMenuOpen: menuActive");
+    expect(pauseSrc).toContain("onExitFullHeight()");
+    expect(pauseSrc).toContain('willRestart ? "Exit full height" : "Exit full height (Esc)"');
+    expect(pauseSrc).toContain('aria-keyshortcuts={willRestart ? undefined : "Escape"}');
+    expect(pauseSrc).toContain('title={willRestart ? "Undo staged changes (Esc)" : undefined}');
+    expect(pauseSrc).toContain("dialogRef.current?.focus()");
+    const previewerSrc = fs.readFileSync(
+      path.join(chartDir, "ChartPreviewer.tsx"),
+      "utf8",
+    );
+    expect(previewerSrc).toContain("resolveExitFullStageFocusTarget");
+    expect(previewerSrc).toContain("tabIndex={-1}");
+    const helpSrc = fs.readFileSync(
+      path.join(chartDir, "ControlsHelpButton.tsx"),
+      "utf8",
+    );
+    expect(helpSrc).toContain("Play / Resume");
+    expect(helpSrc).toContain(">Pause<");
+    expect(helpSrc).toContain("<KeyCap>Esc</KeyCap>");
+    expect(helpSrc).not.toContain("Play / Pause");
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

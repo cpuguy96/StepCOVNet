@@ -23,6 +23,7 @@ import ChartPreviewer, {
   computeSuggestedAudioOffsetMs as reexportedSuggestedOffset,
   computeWebPlayLeadInSec,
   computeWebPlayPrepSec,
+  resolveExitFullStageFocusTarget,
   resolveWebPreRollFrame,
   type ChartPreviewerProps,
   type FinishResultMeta,
@@ -39,6 +40,7 @@ import {
   DesktopInlinePauseCard,
   MobileBeforeOverlay,
   MobilePauseOptionsOverlay,
+  resolveDesktopFullPauseEscapeAction,
 } from "../src/components/chart/ChartPauseOverlay";
 import { ChartResultsOverlay } from "../src/components/chart/ChartResultsOverlay";
 import {
@@ -795,6 +797,9 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       }),
     );
     expect(fullPauseHtml).toContain("Exit full height");
+    expect(fullPauseHtml).toContain(">Esc<");
+    expect(fullPauseHtml).toContain('title="Exit full height (Esc)"');
+    expect(fullPauseHtml).toContain('aria-keyshortcuts="Escape"');
     expect(fullPauseHtml).toContain("Scroll Speed");
     expect(fullPauseHtml).toContain("Volume");
     expect(fullPauseHtml).toContain(">Space<");
@@ -807,6 +812,38 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullPauseHtml).toContain("Switching difficulty or song starts over");
     expect(fullPauseHtml).not.toContain("Changes here restart from 0:00");
     expect(fullPauseHtml).not.toContain(">Playback<");
+
+    // Two-step Escape unwinding in Full-Screen Desktop Pause:
+    // close Song listbox -> revert dirty staged edits -> exit full height (Space resumes).
+    expect(
+      resolveDesktopFullPauseEscapeAction({
+        songMenuOpen: true,
+        willRestart: true,
+      }),
+    ).toBe("close-song-menu");
+    expect(
+      resolveDesktopFullPauseEscapeAction({
+        songMenuOpen: true,
+        willRestart: false,
+      }),
+    ).toBe("close-song-menu");
+    expect(
+      resolveDesktopFullPauseEscapeAction({
+        songMenuOpen: false,
+        willRestart: true,
+      }),
+    ).toBe("revert-staged");
+    expect(
+      resolveDesktopFullPauseEscapeAction({
+        songMenuOpen: false,
+        willRestart: false,
+      }),
+    ).toBe("exit-full-height");
+
+    // Exiting full-screen Play mode focuses the non-button stage container (`tabIndex={-1}`)
+    // instead of the `Full screen` button so immediate `Space` resumes rather than re-expanding.
+    expect(resolveExitFullStageFocusTarget("play")).toBe("stage-root");
+    expect(resolveExitFullStageFocusTarget("watch")).toBe("play-mode-btn");
 
     // TrackSwitcherMenu hugs its song title inside a subtle bordered pill with grouped prev/next arrows
     const trackMenuHtml = renderToStaticMarkup(

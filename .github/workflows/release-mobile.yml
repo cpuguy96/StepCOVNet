@@ -394,7 +394,17 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]]; then
-            echo "::notice::PLAY_SERVICE_ACCOUNT_JSON secret is not configured; skipping automated Google Play upload. Download mobile-release-aab or add the secret per docs/MOBILE_RELEASE_GUIDE.md."
+            echo "::warning title=Google Play upload skipped::PLAY_SERVICE_ACCOUNT_JSON secret is not configured; built and signed mobile-release-aab artifact only (not uploaded to Google Play Console). Add PLAY_SERVICE_ACCOUNT_JSON per docs/MOBILE_RELEASE_GUIDE.md §4 to auto-upload future releases."
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Google Play Upload — Skipped"
+                echo ""
+                echo "- **Reason:** \`PLAY_SERVICE_ACCOUNT_JSON\` repository secret is not configured."
+                echo "- **Artifact built:** Download \`mobile-release-aab\` from this run to upload manually in Google Play Console."
+                echo "- **Automate future releases:** Add \`PLAY_SERVICE_ACCOUNT_JSON\` in **Settings → Secrets and variables → Actions** per \`docs/MOBILE_RELEASE_GUIDE.md\` §4."
+                echo ""
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
             exit 0
           fi
           shopt -s nullglob

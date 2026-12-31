@@ -164,9 +164,15 @@ export function ControlsHelpButton({
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <dt className="text-[#94A3B8]">Play / Pause</dt>
+              <dt className="text-[#94A3B8]">Play / Resume</dt>
               <dd>
                 <KeyCap>Space</KeyCap>
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[#94A3B8]">Pause</dt>
+              <dd>
+                <KeyCap>Esc</KeyCap>
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -187,7 +193,7 @@ export function ControlsHelpButton({
             </div>
             {inFullStage && (
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-[#94A3B8]">{exitLabel}</dt>
+                <dt className="text-[#94A3B8]">{exitLabel} (when paused)</dt>
                 <dd>
                   <KeyCap>Esc</KeyCap>
                 </dd>

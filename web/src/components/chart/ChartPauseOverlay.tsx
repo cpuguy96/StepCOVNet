@@ -814,10 +814,31 @@ export interface DesktopFullPauseOverlayProps {
   }) => void;
 }
 
+export type DesktopFullPauseEscapeAction =
+  | "close-song-menu"
+  | "revert-staged"
+  | "exit-full-height";
+
+/**
+ * Resolve Escape inside Full-Screen Desktop Pause:
+ * 1. Close an open Song listbox first.
+ * 2. Revert dirty staged difficulty/song edits before exiting.
+ * 3. Otherwise exit full height cleanly into Inline Pause (Space resumes).
+ */
+export function resolveDesktopFullPauseEscapeAction(state: {
+  songMenuOpen: boolean;
+  willRestart: boolean;
+}): DesktopFullPauseEscapeAction {
+  if (state.songMenuOpen) return "close-song-menu";
+  if (state.willRestart) return "revert-staged";
+  return "exit-full-height";
+}
+
 /**
  * Full-Screen Desktop 2-column landscape Pause & settings overlay (580-616px).
- * Covers the Zen HUD behind full-viewport --sc-scrim; Enter applies dirty staged edits,
- * Esc cancels staged edits or resumes cleanly, Exit full height returns to Inline Pause.
+ * Covers the Zen HUD behind full-viewport --sc-scrim; Space resumes cleanly,
+ * Enter applies dirty staged edits, and Esc closes the Song menu, reverts dirty
+ * staged edits, or exits full height into Inline Pause.
  */
 export function DesktopFullPauseOverlay({
   title,
@@ -870,6 +891,9 @@ export function DesktopFullPauseOverlay({
   }, [songMenuOpen, activeSongIdx]);
 
   const hasTracks = Boolean(tracks && tracks.length > 1);
+  useEffect(() => {
+    if (!hasTracks && songMenuOpen) setSongMenuOpen(false);
+  }, [hasTracks, songMenuOpen]);
   const selectedTrackIdx =
     hasTracks && tracks
       ? Math.max(
@@ -904,14 +928,38 @@ export function DesktopFullPauseOverlay({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-      if (songMenuOpen && tracks && tracks.length > 0) {
-        if (e.code === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isRangeInput =
+        tag === "INPUT" && (target as HTMLInputElement).type === "range";
+      const isFormField =
+        (!isRangeInput && tag === "INPUT") ||
+        tag === "SELECT" ||
+        tag === "TEXTAREA";
+      const menuActive = Boolean(songMenuOpen && hasTracks && tracks);
+
+      if (e.code === "Escape") {
+        if (!menuActive && isFormField) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const action = resolveDesktopFullPauseEscapeAction({
+          songMenuOpen: menuActive,
+          willRestart,
+        });
+        if (action === "close-song-menu") {
           setSongMenuOpen(false);
           songTriggerRef.current?.focus();
-          return;
+        } else if (action === "revert-staged") {
+          setStagedDiff(activeDifficulty);
+          setStagedTrackId(activeTrackId);
+          dialogRef.current?.focus();
+        } else {
+          onExitFullHeight();
         }
+        return;
+      }
+
+      if (menuActive && tracks) {
         if (e.code === "ArrowDown") {
           e.preventDefault();
           e.stopPropagation();
@@ -949,14 +997,6 @@ export function DesktopFullPauseOverlay({
           setSongMenuOpen(false);
         }
       }
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      const isRangeInput =
-        tag === "INPUT" && (target as HTMLInputElement).type === "range";
-      const isFormField =
-        (!isRangeInput && tag === "INPUT") ||
-        tag === "SELECT" ||
-        tag === "TEXTAREA";
       if (isFormField) return;
       if (e.code === "Tab" && dialogRef.current) {
         const focusables = Array.from(
@@ -977,17 +1017,6 @@ export function DesktopFullPauseOverlay({
             e.preventDefault();
             first.focus();
           }
-        }
-        return;
-      }
-      if (e.code === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (willRestart) {
-          setStagedDiff(activeDifficulty);
-          setStagedTrackId(activeTrackId);
-        } else {
-          onResume();
         }
         return;
       }
@@ -1017,7 +1046,9 @@ export function DesktopFullPauseOverlay({
     activeDifficulty,
     activeSongIdx,
     activeTrackId,
+    hasTracks,
     onApplyRestart,
+    onExitFullHeight,
     onResume,
     songMenuOpen,
     stagedDiff,
@@ -1116,7 +1147,9 @@ export function DesktopFullPauseOverlay({
                 if (e.detail > 0) e.currentTarget.blur();
                 onExitFullHeight();
               }}
-              className="w-full h-9 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              title={willRestart ? "Exit full height" : "Exit full height (Esc)"}
+              aria-keyshortcuts={willRestart ? undefined : "Escape"}
+              className="w-full h-9 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="13"
@@ -1128,6 +1161,7 @@ export function DesktopFullPauseOverlay({
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
+                className="shrink-0"
               >
                 <polyline points="4 14 10 14 10 20" />
                 <polyline points="20 10 14 10 14 4" />
@@ -1135,6 +1169,11 @@ export function DesktopFullPauseOverlay({
                 <line x1="3" y1="21" x2="10" y2="14" />
               </svg>
               <span>Exit full height</span>
+              {!willRestart && (
+                <kbd className="px-1.5 py-0.5 rounded bg-white/[0.08] text-xs sc-mono text-[#94A3B8] leading-none shrink-0">
+                  Esc
+                </kbd>
+              )}
             </button>
           </div>
         </div>
@@ -1501,6 +1540,8 @@ export function DesktopFullPauseOverlay({
                   disabled={!willRestart}
                   aria-hidden={!willRestart}
                   tabIndex={willRestart ? 0 : -1}
+                  title={willRestart ? "Undo staged changes (Esc)" : undefined}
+                  aria-keyshortcuts={willRestart ? "Escape" : undefined}
                   onClick={(e) => {
                     if (e.detail > 0) e.currentTarget.blur();
                     setStagedDiff(activeDifficulty);
