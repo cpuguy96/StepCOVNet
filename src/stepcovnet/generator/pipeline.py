@@ -301,6 +301,8 @@ def generate_output_data(
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
     selection_kind_planner_path: str | None = None,
+    selection_kind_planner_paths: collections.abc.Sequence[str] | None = None,
+    selection_kind_planner_weights: collections.abc.Sequence[float] | None = None,
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
@@ -453,6 +455,11 @@ def generate_output_data(
     )
     s2a_pool_mode = kind_planner_runtime.validate_s2a_pool_mode(
         selection_kind_planner_pool_mode
+    )
+    kp_paths, kp_weights = preset_validators.resolve_kind_planner_spec(
+        selection_kind_planner_path,
+        selection_kind_planner_paths,
+        selection_kind_planner_weights,
     )
     twist_penalty = kind_planner_runtime.validate_extreme_twist_penalty(
         selection_extreme_twist_penalty
@@ -633,6 +640,8 @@ def generate_output_data(
                 selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
                 band_mode=band_mode,
                 selection_kind_planner_path=selection_kind_planner_path,
+                selection_kind_planner_paths=selection_kind_planner_paths,
+                selection_kind_planner_weights=selection_kind_planner_weights,
                 selection_kind_planner_pool_weight=selection_kind_planner_pool_weight,
                 selection_kind_planner_pool_mode=s2a_pool_mode,
                 selection_kind_planner_logodds_beta=selection_kind_planner_logodds_beta,
@@ -792,21 +801,28 @@ def generate_output_data(
         or selection_drum_repeat_guard
         or drum_rep_bonus > 0.0
     )
-    if selection_kind_planner_path or need_stems48_single:
+    if kp_paths or need_stems48_single:
         s2_dev = arrow_models.model_device(
             preloaded.sel_ens
             if preloaded.sel_ens is not None
             else preloaded.sel_pair[0]  # type: ignore[index]
         )
-        if selection_kind_planner_path:
+        if kp_paths:
+            kp_target: str | tuple[str, ...] = (
+                kp_paths[0] if len(kp_paths) == 1 else kp_paths
+            )
+            kp_w_kw: dict[str, Any] = (
+                {"weights": kp_weights} if len(kp_paths) > 1 else {}
+            )
             s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
-                selection_kind_planner_path,
+                kp_target,
                 chart_specs=[("challenge", onsets, int(meter), float(target_density))],
                 beat_grid=beat_grid,
                 audio_path=audio_path,
                 preloaded=preloaded,
                 device=s2_dev,
                 use_mert_cache=use_mert_cache,
+                **kp_w_kw,
             )
             single_s2a_post = s2a_out.posteriors_by_diff.get("challenge")
             single_stems48 = s2a_out.stems48

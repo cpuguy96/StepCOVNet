@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
 import gc
 import logging
@@ -14,8 +15,11 @@ import torch
 from torch import nn
 from torch.nn import functional as fn
 
+from stepcovnet.core import preset_validators
 from stepcovnet.stage2 import constants as s2_const
 from stepcovnet.stage2.kind_planner import features as feat
+
+resolve_kind_planner_spec = preset_validators.resolve_kind_planner_spec
 
 N_ACTIVE_NOTE_KINDS = (
     s2_const.N_ACTIVE_NOTE_KINDS
@@ -611,10 +615,80 @@ def _canonical_planner_device_key(dev: torch.device) -> str:
     return str(dev)
 
 
-def kind_planner_feature_flags(
-    ckpt_path: str | pathlib.Path | None,
+def _resolve_ckpt_paths_arg(
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path] | None,
+    weights: collections.abc.Sequence[float] | None = None,
+) -> tuple[tuple[str, ...], tuple[float, ...]]:
+    """Resolve a single path, path sequence, or ``None`` with optional weights."""
+    if ckpt_path is None:
+        return resolve_kind_planner_spec(None, None, weights)
+    if isinstance(ckpt_path, (str, pathlib.Path)):
+        return resolve_kind_planner_spec(ckpt_path, None, weights)
+    return resolve_kind_planner_spec(None, ckpt_path, weights)
+
+
+def _sigmoid_f64(logits: np.ndarray) -> np.ndarray:
+    """Numerically stable float64 sigmoid matching Stage-2A inference clipping."""
+    return 1.0 / (1.0 + np.exp(-np.clip(logits.astype(np.float64), -40.0, 40.0)))
+
+
+def _blend_kind_planner_outputs(
+    member_outputs: collections.abc.Sequence[
+        tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float] | None]
+    ],
+    weights: collections.abc.Sequence[float],
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    tuple[float, float] | None,
+]:
+    """Blend per-member ``(log_p4, logit_ha, logit_jmp, chart_rates)`` in probability space."""
+    first_lp = member_outputs[0][0]
+    n_steps = int(first_lp.shape[0])
+    if n_steps == 0:
+        empty = np.zeros((0,), dtype=np.float32)
+        return (
+            empty,
+            empty,
+            empty,
+            np.zeros((0, STAGE2A_POSTERIOR_DIM), dtype=np.float32),
+            None,
+        )
+    p4_blend = np.zeros((n_steps, N_ACTIVE_NOTE_KINDS), dtype=np.float64)
+    p_ha_blend = np.zeros((n_steps,), dtype=np.float64)
+    p_jmp_blend = np.zeros((n_steps,), dtype=np.float64)
+    cr_w_sum = 0.0
+    cr_jmp_sum = 0.0
+    cr_hold_sum = 0.0
+    for (lp_m, ha_m, lj_m, cr_m), w_m in zip(member_outputs, weights, strict=True):
+        wf = float(w_m)
+        p4_blend += wf * np.exp(lp_m.astype(np.float64))
+        p_ha_blend += wf * _sigmoid_f64(ha_m)
+        p_jmp_blend += wf * _sigmoid_f64(lj_m)
+        if cr_m is not None:
+            cr_w_sum += wf
+            cr_jmp_sum += wf * float(cr_m[0])
+            cr_hold_sum += wf * float(cr_m[1])
+    lp_blend = np.log(np.clip(p4_blend, 1e-7, 1.0)).astype(np.float32)
+    p4_f32 = p4_blend.astype(np.float32)
+    p_ha_clip = np.clip(p_ha_blend, 1e-6, 1.0 - 1e-6)
+    ha_logit_blend = np.log(p_ha_clip / (1.0 - p_ha_clip)).astype(np.float32)
+    p_jmp_out = p_jmp_blend.astype(np.float32)
+    posteriors = pack_stage2a_posteriors(lp_blend, ha_logit_blend)
+    chart_rates = (
+        (float(cr_jmp_sum / cr_w_sum), float(cr_hold_sum / cr_w_sum))
+        if cr_w_sum > 0.0
+        else None
+    )
+    return p4_f32[:, 2], p4_f32[:, 3], p_jmp_out, posteriors, chart_rates
+
+
+def _single_kind_planner_feature_flags(
+    ckpt_path: str | pathlib.Path,
 ) -> dict[str, bool]:
-    """Return cached boolean feature flags for a Stage-2A checkpoint."""
+    """Return cached boolean feature flags for one Stage-2A checkpoint."""
     defaults = {
         "use_stems48": False,
         "use_accomp_hpss48": False,
@@ -623,8 +697,6 @@ def kind_planner_feature_flags(
         "drop_raw_meter": False,
         "use_pack_invariant_rhythm": False,
     }
-    if not ckpt_path:
-        return defaults
     resolved = pathlib.Path(ckpt_path).resolve()
     stat = resolved.stat()
     meta_key = (str(resolved), int(stat.st_mtime_ns), int(stat.st_size))
@@ -641,24 +713,47 @@ def kind_planner_feature_flags(
     return dict(flags)
 
 
+def kind_planner_feature_flags(
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path] | None,
+) -> dict[str, bool]:
+    """Return cached boolean feature flags (logical OR for multi-model ensembles)."""
+    defaults = {
+        "use_stems48": False,
+        "use_accomp_hpss48": False,
+        "use_spectral48_44k": False,
+        "use_chart_rate_head": False,
+        "drop_raw_meter": False,
+        "use_pack_invariant_rhythm": False,
+    }
+    paths, _ = _resolve_ckpt_paths_arg(ckpt_path)
+    if not paths:
+        return defaults
+    merged = dict(defaults)
+    for member_path in paths:
+        mflags = _single_kind_planner_feature_flags(member_path)
+        for k in merged:
+            merged[k] = merged[k] or mflags[k]
+    return merged
+
+
 def kind_planner_requires_stems48(
-    ckpt_path: str | pathlib.Path | None,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path] | None,
 ) -> bool:
-    """Return True if ``ckpt_path`` is a Stage-2A checkpoint with ``use_stems48=True``."""
+    """Return True if any Stage-2A checkpoint in ``ckpt_path`` sets ``use_stems48=True``."""
     return kind_planner_feature_flags(ckpt_path)["use_stems48"]
 
 
 def kind_planner_requires_accomp_hpss48(
-    ckpt_path: str | pathlib.Path | None,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path] | None,
 ) -> bool:
-    """Return True if ``ckpt_path`` sets ``use_accomp_hpss48=True``."""
+    """Return True if any Stage-2A checkpoint sets ``use_accomp_hpss48=True``."""
     return kind_planner_feature_flags(ckpt_path)["use_accomp_hpss48"]
 
 
 def kind_planner_requires_spectral48_44k(
-    ckpt_path: str | pathlib.Path | None,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path] | None,
 ) -> bool:
-    """Return True if ``ckpt_path`` sets ``use_spectral48_44k=True``."""
+    """Return True if any Stage-2A checkpoint sets ``use_spectral48_44k=True``."""
     return kind_planner_feature_flags(ckpt_path)["use_spectral48_44k"]
 
 
@@ -905,7 +1000,7 @@ def pack_stage2a_posteriors(
 
 @torch.no_grad()
 def predict_chart_kind_priors_and_posteriors(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     *,
     times_sec: np.ndarray,
     beat_grid: Any,
@@ -918,17 +1013,25 @@ def predict_chart_kind_priors_and_posteriors(
     accomp_hpss48: np.ndarray | None = None,
     spectral48_44k: np.ndarray | None = None,
     song_muq: np.ndarray | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict ``(p_hs, p_he, p_jump, posteriors_5d)`` in one Stage-2A forward pass.
+    """Predict ``(p_hs, p_he, p_jump, posteriors_5d)`` for one or more Stage-2A models.
 
     Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
-    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
+    plus ``beat_grid``-derived beats/BPM. When any checkpoint requires ``stems48``,
     ``accomp_hpss48``, or ``spectral48_44k``, callers must pass beat-grid-aligned
     arrays explicitly (never silently reading GT-grid disk caches).
+
+    When multiple checkpoints are passed, runs each member sequentially sharing
+    ``muq_arr`` and blends predictions in probability space using normalized
+    ``weights``. Single-model calls take the bit-exact unblended fast path.
 
     ``posteriors_5d`` has shape ``(N, 5)`` containing
     ``[log_p_tap, log_p_jump, log_p_hs, log_p_he, logit_hold_active]``.
     """
+    paths, norm_weights = _resolve_ckpt_paths_arg(ckpt_path, weights)
+    if not paths:
+        raise ValueError("ckpt_path must specify at least one Stage-2A checkpoint")
     t = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     n = int(t.shape[0])
     if n == 0:
@@ -945,18 +1048,21 @@ def predict_chart_kind_priors_and_posteriors(
         if device is not None
         else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
-    model = load_kind_planner(ckpt_path, dev)
-    if model.cfg.use_stems48 and stems48 is None:
+    models = [load_kind_planner(p, dev) for p in paths]
+    need_stems48 = any(bool(m.cfg.use_stems48) for m in models)
+    need_accomp_hpss48 = any(bool(m.cfg.use_accomp_hpss48) for m in models)
+    need_spectral48_44k = any(bool(m.cfg.use_spectral48_44k) for m in models)
+    if need_stems48 and stems48 is None:
         raise ValueError(
             "KindPlanner checkpoint requires stems48; pass beat_grid-aligned stems48 explicitly "
             "(never load GT-grid .stems48_44k.npy during live E2E)."
         )
-    if model.cfg.use_accomp_hpss48 and accomp_hpss48 is None:
+    if need_accomp_hpss48 and accomp_hpss48 is None:
         raise ValueError(
             "KindPlanner checkpoint requires accomp_hpss48; pass beat_grid-aligned "
             "accomp_hpss48 explicitly (never load GT-grid .accomp_hpss48.npy during live E2E)."
         )
-    if model.cfg.use_spectral48_44k and spectral48_44k is None:
+    if need_spectral48_44k and spectral48_44k is None:
         raise ValueError(
             "KindPlanner checkpoint requires spectral48_44k; pass beat_grid-aligned "
             "spectral48_44k explicitly (never load GT-grid .spectral48_44k.npy during live E2E)."
@@ -978,25 +1084,25 @@ def predict_chart_kind_priors_and_posteriors(
 
     stems_beats = beats
     any_slot48 = (
-        (model.cfg.use_stems48 and stems48 is not None)
-        or (model.cfg.use_accomp_hpss48 and accomp_hpss48 is not None)
-        or (model.cfg.use_spectral48_44k and spectral48_44k is not None)
+        (need_stems48 and stems48 is not None)
+        or (need_accomp_hpss48 and accomp_hpss48 is not None)
+        or (need_spectral48_44k and spectral48_44k is not None)
     )
-    if model.cfg.use_stems48 and stems48 is not None:
+    if need_stems48 and stems48 is not None:
         _validate_slot48_array(
             stems48,
             name="stems48",
             expected_channels=feat.STEMS48_44K_DIM,
             beat_grid=beat_grid,
         )
-    if model.cfg.use_accomp_hpss48 and accomp_hpss48 is not None:
+    if need_accomp_hpss48 and accomp_hpss48 is not None:
         _validate_slot48_array(
             accomp_hpss48,
             name="accomp_hpss48",
             expected_channels=feat.ACCOMP_HPSS48_DIM,
             beat_grid=beat_grid,
         )
-    if model.cfg.use_spectral48_44k and spectral48_44k is not None:
+    if need_spectral48_44k and spectral48_44k is not None:
         _validate_slot48_array(
             spectral48_44k,
             name="spectral48_44k",
@@ -1012,32 +1118,54 @@ def predict_chart_kind_priors_and_posteriors(
                 dtype=np.float64,
             )
 
-    log_p4, logit_ha, logit_jmp = _forward_chart_kind_outputs(
-        ckpt_path,
-        times_sec=t,
-        beats=beats,
-        bpm=bpm,
-        difficulty=difficulty,
-        meter=meter,
-        target_density=target_density,
-        muq_arr=muq_arr,
-        device=dev,
-        stems48=stems48,
-        accomp_hpss48=accomp_hpss48,
-        spectral48_44k=spectral48_44k,
-        stems_beats=stems_beats,
+    if len(paths) == 1:
+        log_p4, logit_ha, logit_jmp = _forward_chart_kind_outputs(
+            paths[0],
+            times_sec=t,
+            beats=beats,
+            bpm=bpm,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            muq_arr=muq_arr,
+            device=dev,
+            stems48=stems48,
+            accomp_hpss48=accomp_hpss48,
+            spectral48_44k=spectral48_44k,
+            stems_beats=stems_beats,
+        )
+        p4 = np.exp(log_p4).astype(np.float32, copy=False)
+        p_jmp = _sigmoid_f64(logit_jmp).astype(np.float32)
+        posteriors = pack_stage2a_posteriors(log_p4, logit_ha)
+        return p4[:, 2], p4[:, 3], p_jmp, posteriors
+
+    member_outputs = [
+        _forward_chart_kind_outputs_full(
+            p_m,
+            times_sec=t,
+            beats=beats,
+            bpm=bpm,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            muq_arr=muq_arr,
+            device=dev,
+            stems48=stems48,
+            accomp_hpss48=accomp_hpss48,
+            spectral48_44k=spectral48_44k,
+            stems_beats=stems_beats,
+        )
+        for p_m in paths
+    ]
+    p_hs, p_he, p_jmp, posteriors, _ = _blend_kind_planner_outputs(
+        member_outputs, norm_weights
     )
-    p4 = np.exp(log_p4).astype(np.float32, copy=False)
-    p_jmp = (
-        1.0 / (1.0 + np.exp(-np.clip(logit_jmp.astype(np.float64), -40.0, 40.0)))
-    ).astype(np.float32)
-    posteriors = pack_stage2a_posteriors(log_p4, logit_ha)
-    return p4[:, 2], p4[:, 3], p_jmp, posteriors
+    return p_hs, p_he, p_jmp, posteriors
 
 
 @torch.no_grad()
 def predict_chart_kind_posteriors(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     *,
     times_sec: np.ndarray,
     beat_grid: Any,
@@ -1050,6 +1178,7 @@ def predict_chart_kind_posteriors(
     accomp_hpss48: np.ndarray | None = None,
     spectral48_44k: np.ndarray | None = None,
     song_muq: np.ndarray | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> np.ndarray:
     """Predict leak-free ``(N, 5)`` ``[log_p_kind(4), logit_hold_active]`` posteriors."""
     _, _, _, posteriors = predict_chart_kind_priors_and_posteriors(
@@ -1065,13 +1194,14 @@ def predict_chart_kind_posteriors(
         accomp_hpss48=accomp_hpss48,
         spectral48_44k=spectral48_44k,
         song_muq=song_muq,
+        weights=weights,
     )
     return posteriors
 
 
 @torch.no_grad()
 def predict_chart_kind_posteriors_for_gt_chart(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     *,
     times_sec: np.ndarray,
     beats: np.ndarray,
@@ -1085,18 +1215,22 @@ def predict_chart_kind_posteriors_for_gt_chart(
     stems48: np.ndarray | None = None,
     accomp_hpss48: np.ndarray | None = None,
     spectral48_44k: np.ndarray | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> np.ndarray:
     """Predict offline GT-grid ``(N, 5)`` ``[log_p_kind(4), logit_hold_active]`` posteriors.
 
     Intended strictly for offline GT-grid Stage-2 validation/MetaStacker training where
     charts carry GT ``beats`` aligned with sibling sidecar caches.
     """
+    paths, norm_weights = _resolve_ckpt_paths_arg(ckpt_path, weights)
+    if not paths:
+        raise ValueError("ckpt_path must specify at least one Stage-2A checkpoint")
     dev = (
         torch.device(device)
         if device is not None
         else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
-    model = load_kind_planner(ckpt_path, dev)
+    models = [load_kind_planner(p, dev) for p in paths]
     if song_muq is None:
         muq_path = feat.resolve_muq_path(audio_path)
         if muq_path is None:
@@ -1109,44 +1243,65 @@ def predict_chart_kind_posteriors_for_gt_chart(
             else song_muq
         )
     eff_stems = stems48
-    if model.cfg.use_stems48 and eff_stems is None:
+    if any(bool(m.cfg.use_stems48) for m in models) and eff_stems is None:
         stems_path = feat.resolve_stems48_44k_path(audio_path)
         if stems_path is None:
             raise FileNotFoundError(f"Missing .stems48_44k.npy for {audio_path}")
         eff_stems = np.load(stems_path, mmap_mode="r")
     eff_hpss = accomp_hpss48
-    if model.cfg.use_accomp_hpss48 and eff_hpss is None:
+    if any(bool(m.cfg.use_accomp_hpss48) for m in models) and eff_hpss is None:
         hpss_path = feat.resolve_accomp_hpss48_path(audio_path)
         if hpss_path is None:
             raise FileNotFoundError(f"Missing .accomp_hpss48.npy for {audio_path}")
         eff_hpss = np.load(hpss_path, mmap_mode="r")
     eff_spec = spectral48_44k
-    if model.cfg.use_spectral48_44k and eff_spec is None:
+    if any(bool(m.cfg.use_spectral48_44k) for m in models) and eff_spec is None:
         spec_path = feat.resolve_spectral48_44k_path(audio_path)
         if spec_path is None:
             raise FileNotFoundError(f"Missing .spectral48_44k.npy for {audio_path}")
         eff_spec = np.load(spec_path, mmap_mode="r")
-    log_p4, logit_ha, _ = _forward_chart_kind_outputs(
-        ckpt_path,
-        times_sec=times_sec,
-        beats=beats,
-        bpm=bpm,
-        difficulty=difficulty,
-        meter=meter,
-        target_density=target_density,
-        muq_arr=muq_arr,
-        device=dev,
-        stems48=eff_stems,
-        accomp_hpss48=eff_hpss,
-        spectral48_44k=eff_spec,
-        stems_beats=beats,
-    )
-    return pack_stage2a_posteriors(log_p4, logit_ha)
+    if len(paths) == 1:
+        log_p4, logit_ha, _ = _forward_chart_kind_outputs(
+            paths[0],
+            times_sec=times_sec,
+            beats=beats,
+            bpm=bpm,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            muq_arr=muq_arr,
+            device=dev,
+            stems48=eff_stems,
+            accomp_hpss48=eff_hpss,
+            spectral48_44k=eff_spec,
+            stems_beats=beats,
+        )
+        return pack_stage2a_posteriors(log_p4, logit_ha)
+    member_outputs = [
+        _forward_chart_kind_outputs_full(
+            p_m,
+            times_sec=times_sec,
+            beats=beats,
+            bpm=bpm,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            muq_arr=muq_arr,
+            device=dev,
+            stems48=eff_stems,
+            accomp_hpss48=eff_hpss,
+            spectral48_44k=eff_spec,
+            stems_beats=beats,
+        )
+        for p_m in paths
+    ]
+    _, _, _, posteriors, _ = _blend_kind_planner_outputs(member_outputs, norm_weights)
+    return posteriors
 
 
 @torch.no_grad()
 def predict_chart_kind_priors(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     *,
     times_sec: np.ndarray,
     beat_grid: Any,
@@ -1156,14 +1311,17 @@ def predict_chart_kind_priors(
     target_density: float,
     device: str | torch.device | None = None,
     stems48: np.ndarray | None = None,
+    accomp_hpss48: np.ndarray | None = None,
+    spectral48_44k: np.ndarray | None = None,
     song_muq: np.ndarray | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict leak-free ``(p_hold_start, p_hold_end, p_jump)`` for one chart's onsets.
 
     Uses only wall-clock 100 Hz ``.muq.npy`` (preloaded ``song_muq`` or sibling file)
-    plus ``beat_grid``-derived beats/BPM. When the checkpoint requires ``stems48``,
-    callers must pass a ``beat_grid``-aligned ``stems48`` array explicitly (never
-    silently reading GT-grid disk caches).
+    plus ``beat_grid``-derived beats/BPM. When any checkpoint requires ``stems48``,
+    ``accomp_hpss48``, or ``spectral48_44k``, callers must pass beat-grid-aligned
+    arrays explicitly (never silently reading GT-grid disk caches).
     """
     p_hs, p_he, p_jmp, _ = predict_chart_kind_priors_and_posteriors(
         ckpt_path,
@@ -1175,7 +1333,10 @@ def predict_chart_kind_priors(
         target_density=target_density,
         device=device,
         stems48=stems48,
+        accomp_hpss48=accomp_hpss48,
+        spectral48_44k=spectral48_44k,
         song_muq=song_muq,
+        weights=weights,
     )
     return p_hs, p_he, p_jmp
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import collections.abc
 import math
 import numbers
+import pathlib
 import sys
 
 VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
@@ -276,6 +278,87 @@ def validate_learned_verifier_blend(value: object) -> float:
     return val
 
 
+def resolve_kind_planner_spec(
+    path: str | pathlib.Path | None,
+    paths: collections.abc.Sequence[str | pathlib.Path] | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
+) -> tuple[tuple[str, ...], tuple[float, ...]]:
+    """Resolve single or multi-model Stage-2A paths and normalized positive weights.
+
+    If ``paths`` is non-empty, it takes precedence over ``path``; otherwise
+    ``(path,)`` is used when non-empty; otherwise ``((), ())`` is returned.
+
+    Args:
+        path: Optional single Stage-2A checkpoint path.
+        paths: Optional sequence of Stage-2A checkpoint paths.
+        weights: Optional strictly positive finite ensemble weights (normalized
+            to sum to ``1.0``; uniform when omitted).
+
+    Returns:
+        Tuple ``(resolved_paths, normalized_weights)``.
+
+    Raises:
+        ValueError: If ``paths`` is a bare string, contains empty entries,
+            ``weights`` is passed with zero paths or mismatched length, or any
+            weight is boolean, non-finite, or ``<= 0``.
+    """
+    raw_paths: tuple[str, ...] = ()
+    if paths is not None:
+        if isinstance(paths, (str, pathlib.Path)):
+            raise ValueError(
+                "selection_kind_planner_paths must be a sequence of paths, not a string"
+            )
+        cleaned: list[str] = []
+        for idx, item in enumerate(paths):
+            text = str(item).strip()
+            if not text:
+                raise ValueError(
+                    f"selection_kind_planner_paths[{idx}] must be a non-empty path"
+                )
+            cleaned.append(text)
+        raw_paths = tuple(cleaned)
+
+    if raw_paths:
+        chosen = raw_paths
+    elif path is not None and str(path).strip():
+        chosen = (str(path).strip(),)
+    else:
+        if weights is not None:
+            raise ValueError(
+                "selection_kind_planner_weights requires at least one kind planner path"
+            )
+        return ((), ())
+
+    if weights is None:
+        n = len(chosen)
+        return chosen, tuple(1.0 / float(n) for _ in range(n))
+
+    if isinstance(weights, (str, bytes)):
+        raise ValueError(
+            "selection_kind_planner_weights must be a sequence of positive floats"
+        )
+    w_list = list(weights)
+    if len(w_list) != len(chosen):
+        raise ValueError(
+            f"selection_kind_planner_weights length ({len(w_list)}) must match "
+            f"kind planner paths ({len(chosen)})"
+        )
+    vals: list[float] = []
+    for idx, w in enumerate(w_list):
+        if _is_bool_like(w) or not isinstance(w, numbers.Real):
+            raise ValueError(
+                f"selection_kind_planner_weights[{idx}] must be a positive finite float, got {w!r}"
+            )
+        wf = float(w)
+        if not math.isfinite(wf) or wf <= 0.0:
+            raise ValueError(
+                f"selection_kind_planner_weights[{idx}] must be finite and > 0.0, got {w!r}"
+            )
+        vals.append(wf)
+    total = sum(vals)
+    return chosen, tuple(wf / total for wf in vals)
+
+
 __all__ = [
     "DEFAULT_LEARNED_VERIFIER_BLEND",
     "DEFAULT_LEARNED_VERIFIER_MODE",
@@ -284,6 +367,7 @@ __all__ = [
     "MAX_S1_INTRO_PREROLL_BEATS",
     "VALID_ENSEMBLE_BLEND_MODES",
     "VALID_LEARNED_VERIFIER_MODES",
+    "resolve_kind_planner_spec",
     "validate_cycle_penalty",
     "validate_drum_repeat_jack_bonus",
     "validate_fast_jack_max_ms",

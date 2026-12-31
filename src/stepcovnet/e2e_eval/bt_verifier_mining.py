@@ -185,11 +185,13 @@ def _filter_pack_decode_kwargs(raw_kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _resolve_song_stage2a_posteriors(
-    kp_path: str | None,
+    kp_path: str | collections.abc.Sequence[str] | None,
     song: e2e_types.E2eSongGroup,
     chart_indices: collections.abc.Sequence[int],
     preloaded: selection_audio.PreloadedSelectionAudio,
     device: Any,
+    *,
+    kp_weights: collections.abc.Sequence[float] | None = None,
 ) -> list[np.ndarray | None] | None:
     """Predict Stage-2A posteriors in collision-free waves per difficulty label."""
     if not kp_path:
@@ -205,6 +207,9 @@ def _resolve_song_stage2a_posteriors(
         waves[wave_idx].append((pos, chart_idx))
 
     results: list[np.ndarray | None] = [None] * len(chart_indices)
+    weight_kw: dict[str, Any] = (
+        {"weights": kp_weights} if kp_weights is not None else {}
+    )
     for wave in waves:
         specs = [
             (
@@ -222,6 +227,7 @@ def _resolve_song_stage2a_posteriors(
             audio_path=song.audio_path,
             preloaded=preloaded,
             device=device,
+            **weight_kw,
         )
         for pos, c_idx in wave:
             results[pos] = out.posteriors_by_diff.get(song.charts[c_idx].difficulty)
@@ -235,7 +241,8 @@ def mine_song_group_pairs(
     arrow_model: Any,
     decode_kwargs: dict[str, Any],
     guard_kwargs: collections.abc.Mapping[str, Any] | None = None,
-    kind_planner_path: str | None = None,
+    kind_planner_path: str | collections.abc.Sequence[str] | None = None,
+    kind_planner_weights: collections.abc.Sequence[float] | None = None,
     candidates_n: int = DEFAULT_CANDIDATES_N,
     min_margin: float = DEFAULT_MIN_MARGIN,
     max_cand_pairs: int = DEFAULT_MAX_CAND_PAIRS_PER_CHART,
@@ -280,7 +287,12 @@ def mine_song_group_pairs(
         song.audio_path, arrow_model, use_mert_cache=True
     )
     s2a_by_pos = _resolve_song_stage2a_posteriors(
-        kind_planner_path, song, chart_indices, preloaded, device
+        kind_planner_path,
+        song,
+        chart_indices,
+        preloaded,
+        device,
+        kp_weights=kind_planner_weights,
     )
     audio_feats = musicality_verifier.resolve_cached_musicality_audio(song.audio_path)
 
@@ -435,9 +447,22 @@ def mine_bt_verifier_pairs(
     cli_defaults = preset_loading.preset_cli_defaults(preset)
     raw_gen_kwargs = preset_loading.preset_generate_kwargs(preset)
     decode_kwargs = _filter_pack_decode_kwargs(raw_gen_kwargs)
-    kp_path = kind_planner_runtime.resolve_kind_planner_path(
-        cli_defaults.get("selection_kind_planner_path")
-    )
+    raw_kp_paths = cli_defaults.get("selection_kind_planner_paths")
+    if raw_kp_paths:
+        kp_paths, kp_weights = kind_planner_runtime.resolve_kind_planner_spec_paths(
+            None,
+            raw_kp_paths,
+            cli_defaults.get("selection_kind_planner_weights"),
+        )
+        kp_target: str | tuple[str, ...] | None = (
+            kp_paths[0] if len(kp_paths) == 1 else kp_paths
+        )
+        kp_w_arg: tuple[float, ...] | None = kp_weights if len(kp_paths) > 1 else None
+    else:
+        kp_target = kind_planner_runtime.resolve_kind_planner_path(
+            cli_defaults.get("selection_kind_planner_path")
+        )
+        kp_w_arg = None
     device = runtime.resolve_device(valid_cfg.device)
     s2_paths = cli_defaults.get("arrow_model_paths") or [
         cli_defaults["arrow_model_path"]
@@ -465,7 +490,8 @@ def mine_bt_verifier_pairs(
                 arrow_model=arrow_model,
                 decode_kwargs=decode_kwargs,
                 guard_kwargs=raw_gen_kwargs,
-                kind_planner_path=kp_path,
+                kind_planner_path=kp_target,
+                kind_planner_weights=kp_w_arg,
                 candidates_n=valid_cfg.candidates_n,
                 min_margin=valid_cfg.min_margin,
                 max_cand_pairs=valid_cfg.max_cand_pairs_per_chart,

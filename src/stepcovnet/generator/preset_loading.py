@@ -8,6 +8,7 @@ import importlib
 import pathlib
 from typing import Any
 
+from stepcovnet.core import preset_validators
 from stepcovnet.generator import presets
 
 _HASH_CHUNK_BYTES: int = 1024 * 1024
@@ -87,9 +88,13 @@ def preset_checkpoints_available(
             presets.resolve_checkpoint_path(
                 loaded.stage2.meta_stacker_path, base_dir=base_dir
             )
-        kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-        if kp_path:
-            presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
+        kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+            loaded.stage2.decoding.get("selection_kind_planner_path"),
+            loaded.stage2.decoding.get("selection_kind_planner_paths"),
+            loaded.stage2.decoding.get("selection_kind_planner_weights"),
+        )
+        for kp_path in kp_paths:
+            presets.resolve_checkpoint_path(kp_path, base_dir=base_dir)
         lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
         if lv_path:
             presets.resolve_checkpoint_path(str(lv_path), base_dir=base_dir)
@@ -149,6 +154,14 @@ def preset_cli_defaults(
         )
     elif "selection_kind_planner_path" in defaults:
         defaults["selection_kind_planner_path"] = None
+    raw_kp_paths = defaults.get("selection_kind_planner_paths")
+    if raw_kp_paths:
+        defaults["selection_kind_planner_paths"] = [
+            str(presets.resolve_checkpoint_path(str(p), base_dir=base_dir))
+            for p in raw_kp_paths
+        ]
+    elif "selection_kind_planner_paths" in defaults:
+        defaults["selection_kind_planner_paths"] = None
     raw_lv_path = defaults.get("selection_learned_verifier_path")
     if raw_lv_path:
         defaults["selection_learned_verifier_path"] = str(
@@ -254,8 +267,15 @@ def verify_preset_hashes(
             preset.stage2.meta_stacker_path, base_dir=base_dir
         )
         verify_file_sha256(ms_path, preset.stage2.meta_stacker_sha256)
-    kp_path = preset.stage2.decoding.get("selection_kind_planner_path")
-    if kp_path:
+    kp_multi = preset.stage2.decoding.get("selection_kind_planner_paths")
+    if kp_multi:
+        shas = preset.stage2.kind_planner_sha256s
+        for idx, kp_path in enumerate(kp_multi):
+            resolved_kp = presets.resolve_checkpoint_path(
+                str(kp_path), base_dir=base_dir
+            )
+            verify_file_sha256(resolved_kp, shas[idx] if shas is not None else "")
+    elif kp_path := preset.stage2.decoding.get("selection_kind_planner_path"):
         resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
         verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
     lv_path = preset.stage2.decoding.get("selection_learned_verifier_path")
@@ -375,11 +395,20 @@ def load_preset_stage2_model(
         if verify_sha256:
             verify_file_sha256(resolved, spec.sha256)
         paths.append(str(resolved))
-    if verify_sha256 and (
-        kp_path := preset.stage2.decoding.get("selection_kind_planner_path")
-    ):
-        resolved_kp = presets.resolve_checkpoint_path(str(kp_path), base_dir=base_dir)
-        verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
+    if verify_sha256:
+        kp_multi = preset.stage2.decoding.get("selection_kind_planner_paths")
+        if kp_multi:
+            shas = preset.stage2.kind_planner_sha256s
+            for idx, kp_path in enumerate(kp_multi):
+                resolved_kp = presets.resolve_checkpoint_path(
+                    str(kp_path), base_dir=base_dir
+                )
+                verify_file_sha256(resolved_kp, shas[idx] if shas is not None else "")
+        elif kp_path := preset.stage2.decoding.get("selection_kind_planner_path"):
+            resolved_kp = presets.resolve_checkpoint_path(
+                str(kp_path), base_dir=base_dir
+            )
+            verify_file_sha256(resolved_kp, preset.stage2.kind_planner_sha256)
     if verify_sha256 and (
         lv_path := preset.stage2.decoding.get("selection_learned_verifier_path")
     ):
@@ -461,6 +490,9 @@ def apply_preset_to_cli_args(
             defaults[k] = v
     s1_overridden = bool(explicit & {"onset_model_path", "onset_model_paths"})
     s2_overridden = bool(explicit & {"arrow_model_path", "arrow_model_paths"})
+    kp_overridden = bool(
+        explicit & {"selection_kind_planner_path", "selection_kind_planner_paths"}
+    )
     s1_model_keys = {
         "onset_model_path",
         "onset_model_paths",
@@ -477,12 +509,19 @@ def apply_preset_to_cli_args(
         "arrow_blend_mode",
         "arrow_meta_stacker_path",
     }
+    kp_model_keys = {
+        "selection_kind_planner_path",
+        "selection_kind_planner_paths",
+        "selection_kind_planner_weights",
+    }
     for key, val in defaults.items():
         if key in explicit:
             continue
         if s1_overridden and key in s1_model_keys:
             continue
         if s2_overridden and key in s2_model_keys:
+            continue
+        if kp_overridden and key in kp_model_keys:
             continue
         setattr(args, key, val)
     return args

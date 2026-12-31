@@ -189,6 +189,16 @@ def compute_suite_run_signature(
                     "selection_kind_planner_path": _path_stat_tag(
                         c.selection_kind_planner_path
                     ),
+                    "selection_kind_planner_paths": (
+                        [_path_stat_tag(p) for p in c.selection_kind_planner_paths]
+                        if c.selection_kind_planner_paths
+                        else None
+                    ),
+                    "selection_kind_planner_weights": (
+                        [float(w) for w in c.selection_kind_planner_weights]
+                        if c.selection_kind_planner_weights is not None
+                        else None
+                    ),
                     "selection_learned_verifier_path": _path_stat_tag(
                         c.selection_learned_verifier_path
                     ),
@@ -200,6 +210,16 @@ def compute_suite_run_signature(
                 **dataclasses.asdict(decoding),
                 "selection_kind_planner_path": _path_stat_tag(
                     decoding.selection_kind_planner_path
+                ),
+                "selection_kind_planner_paths": (
+                    [_path_stat_tag(p) for p in decoding.selection_kind_planner_paths]
+                    if decoding.selection_kind_planner_paths
+                    else None
+                ),
+                "selection_kind_planner_weights": (
+                    [float(w) for w in decoding.selection_kind_planner_weights]
+                    if decoding.selection_kind_planner_weights is not None
+                    else None
                 ),
                 "selection_learned_verifier_path": _path_stat_tag(
                     decoding.selection_learned_verifier_path

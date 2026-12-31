@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from stepcovnet.core import download_cancel, pretrained
+from stepcovnet.core import download_cancel, preset_validators, pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import sm as desktop_sm
@@ -116,9 +116,12 @@ def prune_superseded_release_checkpoints(
             rels.append(loaded.stage1.combiner_path)
         if loaded.stage2.meta_stacker_path:
             rels.append(loaded.stage2.meta_stacker_path)
-        kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-        if kp_path:
-            rels.append(str(kp_path))
+        kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+            loaded.stage2.decoding.get("selection_kind_planner_path"),
+            loaded.stage2.decoding.get("selection_kind_planner_paths"),
+            loaded.stage2.decoding.get("selection_kind_planner_weights"),
+        )
+        rels.extend(kp_paths)
         lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
         if lv_path:
             rels.append(str(lv_path))

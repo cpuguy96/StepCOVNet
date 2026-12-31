@@ -290,6 +290,8 @@ class E2eDecodingConfig:
     selection_s1_jump_prior_alpha: float = sampling.DEFAULT_S1_JUMP_PRIOR_ALPHA
     selection_s1_jump_prior_center: float = sampling.DEFAULT_S1_JUMP_PRIOR_CENTER
     selection_kind_planner_path: str | None = None
+    selection_kind_planner_paths: tuple[str, ...] | None = None
+    selection_kind_planner_weights: tuple[float, ...] | None = None
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA
     selection_kind_planner_jump_logodds_beta: float = (
         sampling.DEFAULT_S2A_JUMP_LOGODDS_BETA
@@ -337,6 +339,14 @@ class E2eDecodingConfig:
         preset_validators.DEFAULT_LEARNED_VERIFIER_BLEND
     )
     seed: int = 42
+
+    def kind_planner_spec(self) -> tuple[tuple[str, ...], tuple[float, ...]]:
+        """Return resolved Stage-2A ``(paths, normalized_weights)`` tuple."""
+        return preset_validators.resolve_kind_planner_spec(
+            self.selection_kind_planner_path,
+            self.selection_kind_planner_paths,
+            self.selection_kind_planner_weights,
+        )
 
     def keep_s1_priors_with_kind_planner(self) -> bool:
         """Return whether Stage-1 acoustic priors stay intact with Stage-2A.

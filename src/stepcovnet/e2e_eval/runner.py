@@ -244,8 +244,9 @@ def evaluate_e2e_pipeline(
     slot_prob_grids_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = (
         {} if float(cfg.joint_rerank_lambda) > 0.0 else None
     )
+    kp_paths, _ = cfg.kind_planner_spec()
     want_kind_planner_stems48 = (
-        kind_planner.kind_planner_requires_stems48(cfg.selection_kind_planner_path)
+        kind_planner.kind_planner_requires_stems48(kp_paths)
         or selection_audio.arrow_model_requires_stems48(arrow_model)
         or bool(cfg.selection_drum_repeat_guard)
         or float(cfg.selection_drum_repeat_jack_bonus) > 0.0
@@ -254,12 +255,10 @@ def evaluate_e2e_pipeline(
         {} if want_kind_planner_stems48 else None
     )
     want_kind_planner_accomp_hpss48 = kind_planner.kind_planner_requires_accomp_hpss48(
-        cfg.selection_kind_planner_path
+        kp_paths
     )
     want_kind_planner_spectral48_44k = (
-        kind_planner.kind_planner_requires_spectral48_44k(
-            cfg.selection_kind_planner_path
-        )
+        kind_planner.kind_planner_requires_spectral48_44k(kp_paths)
     )
     accomp_hpss48_by_song: dict[str, dict[str, np.ndarray | None]] | None = (
         {} if want_kind_planner_accomp_hpss48 else None
@@ -663,7 +662,7 @@ def evaluate_e2e_decoding_sweep(
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     jump_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     want_kind_planner_stems48 = any(
-        kind_planner.kind_planner_requires_stems48(c.selection_kind_planner_path)
+        kind_planner.kind_planner_requires_stems48(c.kind_planner_spec()[0])
         or bool(c.selection_drum_repeat_guard)
         or float(c.selection_drum_repeat_jack_bonus) > 0.0
         for c in decoding_configs
@@ -672,11 +671,11 @@ def evaluate_e2e_decoding_sweep(
         {} if want_kind_planner_stems48 else None
     )
     want_kind_planner_accomp_hpss48 = any(
-        kind_planner.kind_planner_requires_accomp_hpss48(c.selection_kind_planner_path)
+        kind_planner.kind_planner_requires_accomp_hpss48(c.kind_planner_spec()[0])
         for c in decoding_configs
     )
     want_kind_planner_spectral48_44k = any(
-        kind_planner.kind_planner_requires_spectral48_44k(c.selection_kind_planner_path)
+        kind_planner.kind_planner_requires_spectral48_44k(c.kind_planner_spec()[0])
         for c in decoding_configs
     )
     accomp_hpss48_by_song: dict[str, dict[str, np.ndarray | None]] | None = (

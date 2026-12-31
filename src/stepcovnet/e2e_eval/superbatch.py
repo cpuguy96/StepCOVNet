@@ -323,8 +323,11 @@ def evaluate_superbatch_with_decoding(
     ] = []
     s2a_pending_inputs: list[kind_planner_batch.KindPlannerChartInput] = []
     s2a_pending_flat_ranges: list[tuple[int, int]] = []
+    kp_paths, kp_weights = cfg.kind_planner_spec()
+    kp_target: str | tuple[str, ...] = kp_paths[0] if len(kp_paths) == 1 else kp_paths
+    kp_weight_kw: dict[str, Any] = {"weights": kp_weights} if len(kp_paths) > 1 else {}
     use_batched_s2a = bool(
-        cfg.selection_kind_planner_path
+        kp_paths
         and kind_planner.predict_chart_kind_priors_and_posteriors
         is kind_planner._UNPATCHED_PREDICT_CHART_KIND
     )
@@ -375,7 +378,7 @@ def evaluate_superbatch_with_decoding(
             superbatch_sweep.resolve_song_muq_for_kind_planner(
                 preloaded, song.audio_path, use_mert_cache=cfg.use_mert_cache
             )
-            if cfg.selection_kind_planner_path
+            if kp_paths
             else None
         )
         for mode in modes:
@@ -464,7 +467,7 @@ def evaluate_superbatch_with_decoding(
                     )
                 )
                 post_i: np.ndarray | None = None
-                if cfg.selection_kind_planner_path:
+                if kp_paths:
                     if use_batched_s2a:
                         s2a_pending_inputs.append(
                             kind_planner_batch.KindPlannerChartInput(
@@ -485,14 +488,14 @@ def evaluate_superbatch_with_decoding(
                             (start_flat, start_flat + len(seed_list))
                         )
                     else:
-                        extra_s2a_kw: dict[str, Any] = {}
+                        extra_s2a_kw: dict[str, Any] = dict(kp_weight_kw)
                         if mode_accomp_hpss48 is not None:
                             extra_s2a_kw["accomp_hpss48"] = mode_accomp_hpss48
                         if mode_spectral48_44k is not None:
                             extra_s2a_kw["spectral48_44k"] = mode_spectral48_44k
                         s2a_hp, s2a_he, s2a_jp, post_i = (
                             kind_planner.predict_chart_kind_priors_and_posteriors(
-                                cfg.selection_kind_planner_path,
+                                kp_target,
                                 times_sec=onsets,
                                 beat_grid=grid,
                                 audio_path=song.audio_path,
@@ -525,11 +528,12 @@ def evaluate_superbatch_with_decoding(
                     )
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
-    if s2a_pending_inputs and cfg.selection_kind_planner_path:
+    if s2a_pending_inputs and kp_paths:
         s2a_outputs = (
             kind_planner_batch.predict_charts_kind_priors_and_posteriors_batched(
-                cfg.selection_kind_planner_path,
+                kp_target,
                 s2a_pending_inputs,
+                **kp_weight_kw,
             )
         )
         replace_priors = not cfg.keep_s1_priors_with_kind_planner()
@@ -806,11 +810,14 @@ def evaluate_song_with_decoding(
             beat_tracking.BeatGrid,
         ]
     ] = []
+    kp_paths, kp_weights = cfg.kind_planner_spec()
+    kp_target: str | tuple[str, ...] = kp_paths[0] if len(kp_paths) == 1 else kp_paths
+    kp_weight_kw: dict[str, Any] = {"weights": kp_weights} if len(kp_paths) > 1 else {}
     song_muq = (
         superbatch_sweep.resolve_song_muq_for_kind_planner(
             preloaded, song.audio_path, use_mert_cache=cfg.use_mert_cache
         )
-        if cfg.selection_kind_planner_path
+        if kp_paths
         else None
     )
     for mode in modes:
@@ -897,15 +904,15 @@ def evaluate_song_with_decoding(
                 )
             )
             post_i: np.ndarray | None = None
-            if cfg.selection_kind_planner_path:
-                extra_s2a_kw: dict[str, Any] = {}
+            if kp_paths:
+                extra_s2a_kw: dict[str, Any] = dict(kp_weight_kw)
                 if mode_accomp_hpss48 is not None:
                     extra_s2a_kw["accomp_hpss48"] = mode_accomp_hpss48
                 if mode_spectral48_44k is not None:
                     extra_s2a_kw["spectral48_44k"] = mode_spectral48_44k
                 s2a_hp, s2a_he, s2a_jp, post_i = (
                     kind_planner.predict_chart_kind_priors_and_posteriors(
-                        cfg.selection_kind_planner_path,
+                        kp_target,
                         times_sec=onsets,
                         beat_grid=grid,
                         audio_path=song.audio_path,

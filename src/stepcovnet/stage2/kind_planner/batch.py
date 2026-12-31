@@ -163,50 +163,25 @@ def _prepare_chart_features(
     return rhythm, muq_feats, st_feats, hp_feats, sp_feats
 
 
-@torch.no_grad()
-def predict_charts_kind_outputs_batched(
+def _run_single_model_raw_batched(
     ckpt_path: str | pathlib.Path,
     items: collections.abc.Sequence[KindPlannerChartInput],
+    non_empty_indices: list[tuple[int, int]],
     *,
-    device: str | torch.device | None = None,
-    batch_size: int = 32,
-) -> list[KindPlannerPrediction]:
-    """Run length-sorted batched Stage-2A inference returning rich predictions."""
-    n_items = len(items)
-    if n_items == 0:
-        return []
-    results: list[KindPlannerPrediction | None] = [None] * n_items
-    non_empty_indices: list[tuple[int, int]] = []
-    for idx, item in enumerate(items):
-        n_steps = int(np.asarray(item.times_sec).size)
-        if n_steps == 0:
-            empty = np.zeros((0,), dtype=np.float32)
-            results[idx] = KindPlannerPrediction(
-                p_hs=empty,
-                p_he=empty,
-                p_jump=empty,
-                posteriors=np.zeros(
-                    (0, kind_planner.STAGE2A_POSTERIOR_DIM), dtype=np.float32
-                ),
-                predicted_chart_rates=None,
-            )
-        else:
-            non_empty_indices.append((idx, n_steps))
-    if not non_empty_indices:
-        return [r for r in results if r is not None]
-
-    dev = (
-        torch.device(device)
-        if device is not None
-        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    dev: torch.device,
+    batch_size: int,
+    muq_disk_cache: dict[str, np.ndarray],
+) -> dict[
+    int,
+    tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float] | None],
+]:
+    """Run one Stage-2A checkpoint over non-empty items returning raw logits/rates."""
     model = kind_planner.load_kind_planner(ckpt_path, dev)
     use_stems48 = bool(model.cfg.use_stems48)
     use_accomp_hpss48 = bool(model.cfg.use_accomp_hpss48)
     use_spectral48_44k = bool(model.cfg.use_spectral48_44k)
     drop_raw_meter = bool(model.cfg.drop_raw_meter)
     use_pack_invariant_rhythm = bool(model.cfg.use_pack_invariant_rhythm)
-    muq_disk_cache: dict[str, np.ndarray] = {}
 
     non_empty: list[
         tuple[
@@ -235,6 +210,10 @@ def predict_charts_kind_outputs_batched(
 
     non_empty.sort(key=lambda tup: tup[1])
     bs_cap = max(1, int(batch_size))
+    raw_by_idx: dict[
+        int,
+        tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float] | None],
+    ] = {}
     for start in range(0, len(non_empty), bs_cap):
         chunk = non_empty[start : start + bs_cap]
         bsz = len(chunk)
@@ -304,19 +283,81 @@ def predict_charts_kind_outputs_batched(
                 torch.sigmoid(out["chart_rate_logits"].float()).cpu().numpy()
             )
         for b_i, (orig_i, n_steps, _r, _m, _s, _h, _sp) in enumerate(chunk):
-            lp = log_p4_b[b_i, :n_steps]
-            ha = logit_ha_b[b_i, :n_steps]
-            lj = logit_jmp_b[b_i, :n_steps]
-            p4 = np.exp(lp).astype(np.float32, copy=False)
-            p_jmp = (
-                1.0 / (1.0 + np.exp(-np.clip(lj.astype(np.float64), -40.0, 40.0)))
-            ).astype(np.float32)
-            posteriors = kind_planner.pack_stage2a_posteriors(lp, ha)
             cr = (
                 (float(chart_rates_b[b_i, 0]), float(chart_rates_b[b_i, 1]))
                 if chart_rates_b is not None
                 else None
             )
+            raw_by_idx[orig_i] = (
+                log_p4_b[b_i, :n_steps],
+                logit_ha_b[b_i, :n_steps],
+                logit_jmp_b[b_i, :n_steps],
+                cr,
+            )
+    return raw_by_idx
+
+
+@torch.no_grad()
+def predict_charts_kind_outputs_batched(
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
+    items: collections.abc.Sequence[KindPlannerChartInput],
+    *,
+    device: str | torch.device | None = None,
+    batch_size: int = 32,
+    weights: collections.abc.Sequence[float] | None = None,
+) -> list[KindPlannerPrediction]:
+    """Run length-sorted batched Stage-2A inference (single model or ensemble).
+
+    When multiple checkpoints are provided, runs each member sequentially while
+    sharing ``muq_disk_cache`` across members and blends outputs in probability
+    space with normalized ``weights``. Single-model calls keep the bit-exact
+    unblended fast path.
+    """
+    paths, norm_weights = kind_planner.model._resolve_ckpt_paths_arg(ckpt_path, weights)
+    if not paths:
+        raise ValueError("ckpt_path must specify at least one Stage-2A checkpoint")
+    n_items = len(items)
+    if n_items == 0:
+        return []
+    results: list[KindPlannerPrediction | None] = [None] * n_items
+    non_empty_indices: list[tuple[int, int]] = []
+    for idx, item in enumerate(items):
+        n_steps = int(np.asarray(item.times_sec).size)
+        if n_steps == 0:
+            empty = np.zeros((0,), dtype=np.float32)
+            results[idx] = KindPlannerPrediction(
+                p_hs=empty,
+                p_he=empty,
+                p_jump=empty,
+                posteriors=np.zeros(
+                    (0, kind_planner.STAGE2A_POSTERIOR_DIM), dtype=np.float32
+                ),
+                predicted_chart_rates=None,
+            )
+        else:
+            non_empty_indices.append((idx, n_steps))
+    if not non_empty_indices:
+        return [r for r in results if r is not None]
+
+    dev = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    muq_disk_cache: dict[str, np.ndarray] = {}
+    if len(paths) == 1:
+        raw_single = _run_single_model_raw_batched(
+            paths[0],
+            items,
+            non_empty_indices,
+            dev=dev,
+            batch_size=batch_size,
+            muq_disk_cache=muq_disk_cache,
+        )
+        for orig_i, (lp, ha, lj, cr) in raw_single.items():
+            p4 = np.exp(lp).astype(np.float32, copy=False)
+            p_jmp = kind_planner.model._sigmoid_f64(lj).astype(np.float32)
+            posteriors = kind_planner.pack_stage2a_posteriors(lp, ha)
             results[orig_i] = KindPlannerPrediction(
                 p_hs=p4[:, 2],
                 p_he=p4[:, 3],
@@ -324,21 +365,48 @@ def predict_charts_kind_outputs_batched(
                 posteriors=posteriors,
                 predicted_chart_rates=cr,
             )
+        return [r for r in results if r is not None]
 
+    member_raw_dicts = [
+        _run_single_model_raw_batched(
+            member_path,
+            items,
+            non_empty_indices,
+            dev=dev,
+            batch_size=batch_size,
+            muq_disk_cache=muq_disk_cache,
+        )
+        for member_path in paths
+    ]
+    for orig_i, _n_steps in non_empty_indices:
+        p_hs, p_he, p_jmp, posteriors, cr = (
+            kind_planner.model._blend_kind_planner_outputs(
+                [md[orig_i] for md in member_raw_dicts],
+                norm_weights,
+            )
+        )
+        results[orig_i] = KindPlannerPrediction(
+            p_hs=p_hs,
+            p_he=p_he,
+            p_jump=p_jmp,
+            posteriors=posteriors,
+            predicted_chart_rates=cr,
+        )
     return [r for r in results if r is not None]
 
 
 @torch.no_grad()
 def predict_charts_kind_priors_and_posteriors_batched(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     items: collections.abc.Sequence[KindPlannerChartInput],
     *,
     device: str | torch.device | None = None,
     batch_size: int = 32,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Run length-sorted batched Stage-2A inference matching per-chart outputs exactly."""
+    """Run length-sorted batched Stage-2A inference matching per-chart outputs."""
     preds = predict_charts_kind_outputs_batched(
-        ckpt_path, items, device=device, batch_size=batch_size
+        ckpt_path, items, device=device, batch_size=batch_size, weights=weights
     )
     return [(p.p_hs, p.p_he, p.p_jump, p.posteriors) for p in preds]
 

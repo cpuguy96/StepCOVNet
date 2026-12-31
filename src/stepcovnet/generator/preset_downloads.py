@@ -199,8 +199,12 @@ def iter_manifest_entries(
         _record(manifest.stage1.combiner_path, manifest.stage1.combiner_sha256)
     if manifest.stage2.meta_stacker_path:
         _record(manifest.stage2.meta_stacker_path, manifest.stage2.meta_stacker_sha256)
-    kp_path = manifest.stage2.decoding.get("selection_kind_planner_path")
-    if kp_path:
+    kp_multi = manifest.stage2.decoding.get("selection_kind_planner_paths")
+    if kp_multi:
+        shas = manifest.stage2.kind_planner_sha256s
+        for idx, kp_item in enumerate(kp_multi):
+            _record(str(kp_item), shas[idx] if shas is not None else "")
+    elif kp_path := manifest.stage2.decoding.get("selection_kind_planner_path"):
         _record(str(kp_path), manifest.stage2.kind_planner_sha256)
     lv_path = manifest.stage2.decoding.get("selection_learned_verifier_path")
     if lv_path:

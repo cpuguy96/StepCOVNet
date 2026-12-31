@@ -625,6 +625,16 @@ def _build_decoding_from_args(args: Any) -> e2e_eval.E2eDecodingConfig:
             if getattr(args, "selection_kind_planner_path", None)
             else None
         ),
+        selection_kind_planner_paths=(
+            tuple(str(p).strip() for p in args.selection_kind_planner_paths)
+            if getattr(args, "selection_kind_planner_paths", None)
+            else None
+        ),
+        selection_kind_planner_weights=(
+            tuple(float(w) for w in args.selection_kind_planner_weights)
+            if getattr(args, "selection_kind_planner_weights", None) is not None
+            else None
+        ),
         selection_kind_planner_logodds_beta=float(
             getattr(
                 args,

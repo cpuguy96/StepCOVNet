@@ -236,7 +236,7 @@ def evaluate_sweep_superbatch_impl(
             if spectral48_44k_by_song is not None
             else None
         )
-        any_planner = any(bool(c.selection_kind_planner_path) for c in decoding_configs)
+        any_planner = any(bool(c.kind_planner_spec()[0]) for c in decoding_configs)
         song_muq = (
             resolve_song_muq_for_kind_planner(
                 preloaded, song.audio_path, use_mert_cache=base_cfg.use_mert_cache
@@ -305,34 +305,49 @@ def evaluate_sweep_superbatch_impl(
                     else None
                 )
                 planner_priors_cache: dict[
-                    str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+                    tuple[tuple[str, ...], tuple[float, ...] | None],
+                    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
                 ] = {}
                 for c_idx, cand_seeds in enumerate(seeds_per_cand):
                     cand_ovr = cand_ovrs[c_idx]
                     cand_cfg = decoding_configs[c_idx]
-                    cand_planner_path = cand_cfg.selection_kind_planner_path
-                    if cand_planner_path:
-                        planner_key = str(pathlib.Path(cand_planner_path).resolve())
+                    cand_kp_paths, cand_kp_weights = cand_cfg.kind_planner_spec()
+                    if cand_kp_paths:
+                        resolved_kp = tuple(
+                            str(pathlib.Path(p).resolve()) for p in cand_kp_paths
+                        )
+                        is_multi_kp = len(cand_kp_paths) > 1
+                        planner_key = (
+                            resolved_kp,
+                            cand_kp_weights if is_multi_kp else None,
+                        )
                         cached_priors = planner_priors_cache.get(planner_key)
                         if cached_priors is None:
                             cand_extra_kw: dict[str, Any] = {}
+                            if is_multi_kp:
+                                cand_extra_kw["weights"] = cand_kp_weights
                             if (
                                 mode_accomp_hpss48 is not None
                                 and kind_planner.kind_planner_requires_accomp_hpss48(
-                                    cand_planner_path
+                                    cand_kp_paths
                                 )
                             ):
                                 cand_extra_kw["accomp_hpss48"] = mode_accomp_hpss48
                             if (
                                 mode_spectral48_44k is not None
                                 and kind_planner.kind_planner_requires_spectral48_44k(
-                                    cand_planner_path
+                                    cand_kp_paths
                                 )
                             ):
                                 cand_extra_kw["spectral48_44k"] = mode_spectral48_44k
+                            cand_target: str | tuple[str, ...] = (
+                                cand_kp_paths[0]
+                                if len(cand_kp_paths) == 1
+                                else cand_kp_paths
+                            )
                             cached_priors = (
                                 kind_planner.predict_chart_kind_priors_and_posteriors(
-                                    cand_planner_path,
+                                    cand_target,
                                     times_sec=onsets,
                                     beat_grid=grid,
                                     audio_path=song.audio_path,

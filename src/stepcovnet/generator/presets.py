@@ -135,6 +135,8 @@ VALID_DECODING_KEYS: frozenset[str] = frozenset(
         "selection_s1_jump_prior_alpha",
         "selection_s1_jump_prior_center",
         "selection_kind_planner_path",
+        "selection_kind_planner_paths",
+        "selection_kind_planner_weights",
         "selection_kind_planner_logodds_beta",
         "selection_kind_planner_jump_logodds_beta",
         "selection_kind_planner_pool_weight",
@@ -228,6 +230,7 @@ class Stage2Spec:
     meta_stacker_path: str | None = None
     meta_stacker_sha256: str = ""
     kind_planner_sha256: str = ""
+    kind_planner_sha256s: list[str] | None = None
     learned_verifier_sha256: str = ""
     decoding: dict[str, Any] = dataclasses.field(default_factory=dict)
 
@@ -440,16 +443,22 @@ def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
     caps: set[str] = set()
     s1_paths = [m.path.lower() for m in preset.stage1.models]
     s2_paths = [m.path.lower() for m in preset.stage2.models]
-    kp_path = str(
-        preset.stage2.decoding.get("selection_kind_planner_path") or ""
-    ).lower()
+    kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+        preset.stage2.decoding.get("selection_kind_planner_path"),
+        preset.stage2.decoding.get("selection_kind_planner_paths"),
+        preset.stage2.decoding.get("selection_kind_planner_weights"),
+    )
+    kp_paths_lower = tuple(p.lower() for p in kp_paths)
     if any("48f" in p or "44k" in p for p in s1_paths):
         caps.add("stage1_48f")
     if preset.stage1.combiner_path:
         caps.add("stage1_combiner")
-    if any("44k" in p or "stems48" in p for p in (*s1_paths, kp_path)):
+    if any("44k" in p or "stems48" in p for p in (*s1_paths, *kp_paths_lower)):
         caps.add("stems48_44k")
-    if any("hpss88" in p or "accomp_hpss" in p or "sf92" in p for p in s1_paths):
+    if any(
+        "hpss88" in p or "accomp_hpss" in p or "sf92" in p
+        for p in (*s1_paths, *kp_paths_lower)
+    ):
         caps.add("accomp_hpss48")
     if any("sf92" in p or "superflux" in p for p in s1_paths):
         caps.add("superflux48")
@@ -459,7 +468,7 @@ def infer_preset_capabilities(preset: GenerationPreset) -> tuple[str, ...]:
         caps.add("drum_local_sim")
     if any("chroma_sim" in p or "chroma_contour_sim" in p for p in s2_paths):
         caps.add("chroma_contour_sim")
-    if kp_path:
+    if kp_paths_lower:
         caps.add("stage2a")
     if int(preset.stage2.decoding.get("selection_best_of_n", 1)) > 1:
         caps.add("best_of_n")
@@ -842,6 +851,61 @@ def load_preset(
             str(raw_kp).strip() if raw_kp else None
         )
     if (
+        "selection_kind_planner_paths" in s2_decoding
+        and s2_decoding["selection_kind_planner_paths"] is not None
+    ):
+        raw_kp_paths = s2_decoding["selection_kind_planner_paths"]
+        if not isinstance(raw_kp_paths, list):
+            raise ValueError(
+                f"Preset {path} field stage2.decoding.selection_kind_planner_paths "
+                f"must be a list or null, got {raw_kp_paths!r}."
+            )
+        cleaned_kp_paths: list[str] = []
+        for idx, item in enumerate(raw_kp_paths):
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"Preset {path} field stage2.decoding.selection_kind_planner_paths[{idx}] "
+                    f"must be a non-empty string, got {item!r}."
+                )
+            cleaned_kp_paths.append(item.strip())
+        s2_decoding["selection_kind_planner_paths"] = cleaned_kp_paths or None
+    if (
+        "selection_kind_planner_weights" in s2_decoding
+        and s2_decoding["selection_kind_planner_weights"] is not None
+    ):
+        raw_kp_weights = s2_decoding["selection_kind_planner_weights"]
+        if not isinstance(raw_kp_weights, list):
+            raise ValueError(
+                f"Preset {path} field stage2.decoding.selection_kind_planner_weights "
+                f"must be a list or null, got {raw_kp_weights!r}."
+            )
+    resolved_kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+        s2_decoding.get("selection_kind_planner_path"),
+        s2_decoding.get("selection_kind_planner_paths"),
+        s2_decoding.get("selection_kind_planner_weights"),
+    )
+    raw_kp_shas = raw_s2.get("kind_planner_sha256s")
+    if raw_kp_shas is None:
+        kind_planner_sha256s: list[str] | None = None
+    elif isinstance(raw_kp_shas, list) and all(isinstance(s, str) for s in raw_kp_shas):
+        kp_multi = s2_decoding.get("selection_kind_planner_paths")
+        if not kp_multi:
+            raise ValueError(
+                f"Preset {path} sets stage2.kind_planner_sha256s without "
+                "stage2.decoding.selection_kind_planner_paths."
+            )
+        if len(raw_kp_shas) != len(resolved_kp_paths):
+            raise ValueError(
+                f"Preset {path} stage2.kind_planner_sha256s length ({len(raw_kp_shas)}) "
+                f"must match selection_kind_planner_paths ({len(resolved_kp_paths)})."
+            )
+        kind_planner_sha256s = [s.strip().lower() for s in raw_kp_shas]
+    else:
+        raise ValueError(
+            f"Preset {path} field stage2.kind_planner_sha256s must be a list of strings "
+            f"or null, got {raw_kp_shas!r}."
+        )
+    if (
         "selection_kind_planner_pool_mode" in s2_decoding
         and s2_decoding["selection_kind_planner_pool_mode"] is not None
     ):
@@ -991,6 +1055,7 @@ def load_preset(
         meta_stacker_path=meta_stacker_path,
         meta_stacker_sha256=str(raw_s2.get("meta_stacker_sha256", "")).strip().lower(),
         kind_planner_sha256=str(raw_s2.get("kind_planner_sha256", "")).strip().lower(),
+        kind_planner_sha256s=kind_planner_sha256s,
         learned_verifier_sha256=learned_verifier_sha256,
         decoding=s2_decoding,
     )
@@ -1055,6 +1120,8 @@ def preset_to_dict(preset: GenerationPreset) -> dict[str, Any]:
         stage2_dict["meta_stacker_sha256"] = preset.stage2.meta_stacker_sha256
     if preset.stage2.kind_planner_sha256:
         stage2_dict["kind_planner_sha256"] = preset.stage2.kind_planner_sha256
+    if preset.stage2.kind_planner_sha256s is not None:
+        stage2_dict["kind_planner_sha256s"] = list(preset.stage2.kind_planner_sha256s)
     if preset.stage2.learned_verifier_sha256:
         stage2_dict["learned_verifier_sha256"] = preset.stage2.learned_verifier_sha256
 

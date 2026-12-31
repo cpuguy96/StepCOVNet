@@ -111,6 +111,8 @@ def generate_pack_output_data(
     selection_roll_threshold: float,
     seed: int,
     selection_kind_planner_path: str | None = None,
+    selection_kind_planner_paths: collections.abc.Sequence[str] | None = None,
+    selection_kind_planner_weights: collections.abc.Sequence[float] | None = None,
     selection_kind_planner_pool_weight: float = sampling.DEFAULT_S2A_POOL_WEIGHT,
     selection_kind_planner_pool_mode: str = kind_planner_runtime.DEFAULT_S2A_POOL_MODE,
     selection_kind_planner_logodds_beta: float = sampling.DEFAULT_S2A_LOGODDS_BETA,
@@ -254,13 +256,24 @@ def generate_pack_output_data(
         or selection_drum_repeat_guard
         or drum_rep_bonus > 0.0
     )
-    if selection_kind_planner_path or need_stems48_pack:
+    kp_paths, kp_weights = preset_validators.resolve_kind_planner_spec(
+        selection_kind_planner_path,
+        selection_kind_planner_paths,
+        selection_kind_planner_weights,
+    )
+    if kp_paths or need_stems48_pack:
         s2_dev = arrow_models.model_device(
             preloaded.sel_ens
             if preloaded.sel_ens is not None
             else preloaded.sel_pair[0]  # type: ignore[index]
         )
-        if selection_kind_planner_path:
+        if kp_paths:
+            kp_target: str | tuple[str, ...] = (
+                kp_paths[0] if len(kp_paths) == 1 else kp_paths
+            )
+            kp_w_kw: dict[str, Any] = (
+                {"weights": kp_weights} if len(kp_paths) > 1 else {}
+            )
             s2a_specs = [
                 (
                     preset.name,
@@ -273,13 +286,14 @@ def generate_pack_output_data(
                 for preset in presets
             ]
             s2a_out = kind_planner_runtime.predict_pack_stage2a_priors_and_posteriors(
-                selection_kind_planner_path,
+                kp_target,
                 chart_specs=s2a_specs,
                 beat_grid=beat_grid,
                 audio_path=audio_path,
                 preloaded=preloaded,
                 device=s2_dev,
                 use_mert_cache=use_mert_cache,
+                **kp_w_kw,
             )
             s2a_posteriors_by_diff = s2a_out.posteriors_by_diff
             pack_stems48 = s2a_out.stems48

@@ -18,7 +18,7 @@ import time
 import typing
 import uuid
 
-from stepcovnet.core import pretrained
+from stepcovnet.core import preset_validators, pretrained
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import launch as desktop_launch
 from stepcovnet.desktop import logs as desktop_logs
@@ -472,9 +472,12 @@ def _preset_resolved_paths(
         rels.append(loaded.stage1.combiner_path)
     if loaded.stage2.meta_stacker_path:
         rels.append(loaded.stage2.meta_stacker_path)
-    kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-    if kp_path:
-        rels.append(str(kp_path))
+    kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+        loaded.stage2.decoding.get("selection_kind_planner_path"),
+        loaded.stage2.decoding.get("selection_kind_planner_paths"),
+        loaded.stage2.decoding.get("selection_kind_planner_weights"),
+    )
+    rels.extend(kp_paths)
     lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
     if lv_path:
         rels.append(str(lv_path))
@@ -545,9 +548,12 @@ def _preset_file_stats(
         paths.append(loaded.stage1.combiner_path)
     if loaded.stage2.meta_stacker_path:
         paths.append(loaded.stage2.meta_stacker_path)
-    kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-    if kp_path:
-        paths.append(str(kp_path))
+    kp_paths, _ = preset_validators.resolve_kind_planner_spec(
+        loaded.stage2.decoding.get("selection_kind_planner_path"),
+        loaded.stage2.decoding.get("selection_kind_planner_paths"),
+        loaded.stage2.decoding.get("selection_kind_planner_weights"),
+    )
+    paths.extend(kp_paths)
     lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
     if lv_path:
         paths.append(str(lv_path))
@@ -1022,8 +1028,12 @@ def _collect_known_manifest_targets(
             entries.append(
                 (loaded.stage2.meta_stacker_path, loaded.stage2.meta_stacker_sha256)
             )
-        kp_path = loaded.stage2.decoding.get("selection_kind_planner_path")
-        if kp_path:
+        kp_multi = loaded.stage2.decoding.get("selection_kind_planner_paths")
+        if kp_multi:
+            shas = loaded.stage2.kind_planner_sha256s
+            for idx, kp_item in enumerate(kp_multi):
+                entries.append((str(kp_item), shas[idx] if shas is not None else ""))
+        elif kp_path := loaded.stage2.decoding.get("selection_kind_planner_path"):
             entries.append((str(kp_path), loaded.stage2.kind_planner_sha256))
         lv_path = loaded.stage2.decoding.get("selection_learned_verifier_path")
         if lv_path:

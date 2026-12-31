@@ -450,6 +450,14 @@ def validate_cli_args(
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    try:
+        preset_validators.resolve_kind_planner_spec(
+            getattr(args, "selection_kind_planner_path", None),
+            getattr(args, "selection_kind_planner_paths", None),
+            getattr(args, "selection_kind_planner_weights", None),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     raw_q_db = getattr(args, "s1_quiet_rel_db", None)
     try:
         validate_decoding_knobs(
@@ -701,7 +709,34 @@ def load_sweep_configs(
             raise ValueError(
                 f"Unknown decoding config field(s) in sweep: {sorted(unknown)}"
             )
+        if (
+            "selection_kind_planner_paths" in overrides
+            and overrides["selection_kind_planner_paths"] is not None
+        ):
+            raw_kp_paths = overrides["selection_kind_planner_paths"]
+            if isinstance(raw_kp_paths, (str, bytes)) or not isinstance(
+                raw_kp_paths, collections.abc.Sequence
+            ):
+                raise ValueError(
+                    "selection_kind_planner_paths in sweep must be a list of path strings"
+                )
+            overrides["selection_kind_planner_paths"] = tuple(
+                str(p) for p in raw_kp_paths
+            )
+        if (
+            "selection_kind_planner_weights" in overrides
+            and overrides["selection_kind_planner_weights"] is not None
+        ):
+            raw_kp_w = overrides["selection_kind_planner_weights"]
+            if isinstance(raw_kp_w, (str, bytes)) or not isinstance(
+                raw_kp_w, collections.abc.Sequence
+            ):
+                raise ValueError(
+                    "selection_kind_planner_weights in sweep must be a list of positive floats"
+                )
+            overrides["selection_kind_planner_weights"] = tuple(raw_kp_w)
         cfg = e2e_eval.E2eDecodingConfig(**{**base_cfg.__dict__, **overrides})
+        cfg.kind_planner_spec()
         validate_decoding_knobs(
             alpha=cfg.selection_s1_hold_prior_alpha,
             center=cfg.selection_s1_hold_prior_center,

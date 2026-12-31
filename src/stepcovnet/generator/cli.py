@@ -671,6 +671,26 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_kind_planner_paths",
+    nargs="+",
+    type=str,
+    default=None,
+    help=(
+        "Optional list of two or more Stage-2A BidirectionalNoteKindPlanner "
+        "checkpoint paths to blend in probability space."
+    ),
+)
+PARSER.add_argument(
+    "--selection_kind_planner_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help=(
+        "Optional positive ensemble weights matching "
+        "--selection_kind_planner_paths (uniform when omitted)."
+    ),
+)
+PARSER.add_argument(
     "--selection_kind_planner_pool_weight",
     type=float,
     default=sampling.DEFAULT_S2A_POOL_WEIGHT,
@@ -1006,6 +1026,11 @@ def _validate_cli_scalar_args(args: argparse.Namespace) -> None:
         )
         sampling.validate_drum_repeat_jack_bonus(args.selection_drum_repeat_jack_bonus)
         generator_presets.validate_s2a_pool_mode(args.selection_kind_planner_pool_mode)
+        preset_validators.resolve_kind_planner_spec(
+            args.selection_kind_planner_path,
+            args.selection_kind_planner_paths,
+            args.selection_kind_planner_weights,
+        )
         generator_presets.validate_extreme_twist_penalty(
             args.selection_extreme_twist_penalty
         )
@@ -1262,6 +1287,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,
         selection_kind_planner_path=args.selection_kind_planner_path,
+        selection_kind_planner_paths=args.selection_kind_planner_paths,
+        selection_kind_planner_weights=args.selection_kind_planner_weights,
         selection_kind_planner_pool_weight=args.selection_kind_planner_pool_weight,
         selection_kind_planner_pool_mode=args.selection_kind_planner_pool_mode,
         selection_kind_planner_logodds_beta=args.selection_kind_planner_logodds_beta,

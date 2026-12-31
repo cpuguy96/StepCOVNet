@@ -104,6 +104,16 @@ def compute_eval_config_fingerprint(
     decoding_dict["selection_kind_planner_path"] = _path_size_tag(
         decoding.selection_kind_planner_path
     )
+    decoding_dict["selection_kind_planner_paths"] = (
+        [_path_size_tag(p) for p in decoding.selection_kind_planner_paths]
+        if decoding.selection_kind_planner_paths
+        else None
+    )
+    decoding_dict["selection_kind_planner_weights"] = (
+        [float(w) for w in decoding.selection_kind_planner_weights]
+        if decoding.selection_kind_planner_weights is not None
+        else None
+    )
     decoding_dict["selection_learned_verifier_path"] = _path_size_tag(
         decoding.selection_learned_verifier_path
     )

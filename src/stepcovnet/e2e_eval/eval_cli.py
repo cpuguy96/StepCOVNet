@@ -698,6 +698,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_kind_planner_paths",
+        nargs="+",
+        type=str,
+        default=None,
+        help=(
+            "Optional list of two or more Stage-2A BidirectionalNoteKindPlanner "
+            "checkpoint paths to blend in probability space."
+        ),
+    )
+    parser.add_argument(
+        "--selection_kind_planner_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help=(
+            "Optional positive ensemble weights matching "
+            "--selection_kind_planner_paths (uniform when omitted)."
+        ),
+    )
+    parser.add_argument(
         "--selection_kind_planner_logodds_beta",
         type=float,
         default=sampling.DEFAULT_S2A_LOGODDS_BETA,

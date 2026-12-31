@@ -13,6 +13,7 @@ import torch
 
 from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
+from stepcovnet.core import preset_validators
 from stepcovnet.generator import presets, selection_audio
 from stepcovnet.slot48 import spectral48
 from stepcovnet.stage1 import inference as stage1_inference
@@ -131,6 +132,21 @@ def resolve_kind_planner_path(raw_path: str | None) -> str | None:
     return str(presets.resolve_checkpoint_path(stripped))
 
 
+def resolve_kind_planner_spec_paths(
+    raw_path: str | pathlib.Path | None,
+    raw_paths: collections.abc.Sequence[str | pathlib.Path] | None = None,
+    raw_weights: collections.abc.Sequence[float] | None = None,
+) -> tuple[tuple[str, ...], tuple[float, ...]]:
+    """Resolve single or multi-model Stage-2A paths against repo/app roots."""
+    paths, norm_weights = preset_validators.resolve_kind_planner_spec(
+        raw_path, raw_paths, raw_weights
+    )
+    if not paths:
+        return ((), ())
+    resolved = tuple(str(presets.resolve_checkpoint_path(p)) for p in paths)
+    return resolved, norm_weights
+
+
 def resolve_song_muq(
     preloaded: selection_audio.PreloadedSelectionAudio | None,
     audio_path: str,
@@ -216,7 +232,7 @@ def resolve_beat_synced_spectral48_44k(
 
 
 def predict_pack_stage2a_priors_and_posteriors(
-    ckpt_path: str | pathlib.Path,
+    ckpt_path: str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path],
     *,
     chart_specs: collections.abc.Sequence[tuple[str, np.ndarray, int, float]],
     beat_grid: beat_tracking.BeatGrid,
@@ -227,27 +243,49 @@ def predict_pack_stage2a_priors_and_posteriors(
     stems48: np.ndarray | None = None,
     accomp_hpss48: np.ndarray | None = None,
     spectral48_44k: np.ndarray | None = None,
+    weights: collections.abc.Sequence[float] | None = None,
 ) -> Stage2APackOutputs:
-    """Load Stage-2A once and run single-pass inference across ``chart_specs``.
+    """Load Stage-2A member(s) once and run inference across ``chart_specs``.
 
     Reuses already-extracted song MuQ features from ``preloaded`` (or sibling
     ``.muq.npy`` / local cache) and extracts beat-grid-aligned ``stems48_44k``,
-    ``accomp_hpss48``, and ``spectral48_44k`` at most once when required by the
-    checkpoint. MuQ-only checkpoints (e.g. ``fast.json``) never touch sidecars.
+    ``accomp_hpss48``, and ``spectral48_44k`` at most once when required by any
+    checkpoint in the ensemble. MuQ-only checkpoints never touch sidecars.
     """
-    resolved = str(presets.resolve_checkpoint_path(str(ckpt_path)))
+    if isinstance(ckpt_path, (str, pathlib.Path)):
+        raw_paths, norm_weights = preset_validators.resolve_kind_planner_spec(
+            ckpt_path, None, weights
+        )
+    else:
+        raw_paths, norm_weights = preset_validators.resolve_kind_planner_spec(
+            None, ckpt_path, weights
+        )
+    if not raw_paths:
+        raise ValueError("ckpt_path must specify at least one Stage-2A checkpoint")
+    resolved_paths = tuple(str(presets.resolve_checkpoint_path(p)) for p in raw_paths)
+    resolved = resolved_paths[0]
     dev = (
         torch.device(device)
         if device is not None
         else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
-    # Warm/reuse module-level cache so the checkpoint loads exactly once.
-    loaded_model = kind_planner.load_kind_planner(resolved, dev)
-    needs_stems48 = kind_planner.kind_planner_requires_stems48(resolved)
-    loaded_cfg = getattr(loaded_model, "cfg", None)
-    needs_accomp_hpss48 = bool(getattr(loaded_cfg, "use_accomp_hpss48", False))
-    needs_spectral48_44k = bool(getattr(loaded_cfg, "use_spectral48_44k", False))
-    needs_chart_rate_head = bool(getattr(loaded_cfg, "use_chart_rate_head", False))
+    # Warm/reuse module-level cache so each checkpoint loads exactly once.
+    loaded_models = [kind_planner.load_kind_planner(p, dev) for p in resolved_paths]
+    needs_stems48 = kind_planner.kind_planner_requires_stems48(
+        resolved_paths if len(resolved_paths) > 1 else resolved
+    )
+    needs_accomp_hpss48 = any(
+        bool(getattr(getattr(m, "cfg", None), "use_accomp_hpss48", False))
+        for m in loaded_models
+    )
+    needs_spectral48_44k = any(
+        bool(getattr(getattr(m, "cfg", None), "use_spectral48_44k", False))
+        for m in loaded_models
+    )
+    needs_chart_rate_head = any(
+        bool(getattr(getattr(m, "cfg", None), "use_chart_rate_head", False))
+        for m in loaded_models
+    )
     eff_stems48 = stems48
     if needs_stems48 and eff_stems48 is None:
         eff_stems48 = stage1_inference.resolve_beat_synced_stems48_44k(
@@ -286,6 +324,12 @@ def predict_pack_stage2a_priors_and_posteriors(
     post_by_diff: dict[str, np.ndarray] = {}
     probs_by_diff: dict[str, np.ndarray] = {}
     chart_rates_by_diff: dict[str, tuple[float, float]] = {}
+    target_arg: str | tuple[str, ...] = (
+        resolved if len(resolved_paths) == 1 else resolved_paths
+    )
+    weight_kw: dict[str, Any] = (
+        {"weights": norm_weights} if len(resolved_paths) > 1 else {}
+    )
     with torch.inference_mode():
         pred_fn = kind_planner.predict_chart_kind_priors_and_posteriors
         pred_is_default = getattr(pred_fn, "__module__", "") in {
@@ -293,7 +337,7 @@ def predict_pack_stage2a_priors_and_posteriors(
             kind_planner.model.__name__,
         }
         use_batched = pred_is_default and (
-            len(chart_specs) > 1 or needs_chart_rate_head
+            len(chart_specs) > 1 or needs_chart_rate_head or len(resolved_paths) > 1
         )
         if use_batched:
             batch_items = [
@@ -313,7 +357,7 @@ def predict_pack_stage2a_priors_and_posteriors(
             ]
             if needs_chart_rate_head:
                 rich_preds = kind_planner_batch.predict_charts_kind_outputs_batched(
-                    resolved, batch_items, device=dev
+                    target_arg, batch_items, device=dev, **weight_kw
                 )
                 spec_preds = list(
                     zip(
@@ -333,7 +377,7 @@ def predict_pack_stage2a_priors_and_posteriors(
                 )
             else:
                 raw_preds = kind_planner_batch.predict_charts_kind_priors_and_posteriors_batched(
-                    resolved, batch_items, device=dev
+                    target_arg, batch_items, device=dev, **weight_kw
                 )
                 spec_preds = list(
                     zip(
@@ -343,7 +387,7 @@ def predict_pack_stage2a_priors_and_posteriors(
                     )
                 )
         else:
-            extra_slot_kw: dict[str, Any] = {}
+            extra_slot_kw: dict[str, Any] = dict(weight_kw)
             if needs_accomp_hpss48:
                 extra_slot_kw["accomp_hpss48"] = eff_hpss48
             if needs_spectral48_44k:
@@ -351,7 +395,7 @@ def predict_pack_stage2a_priors_and_posteriors(
             spec_preds = []
             for spec in chart_specs:
                 p_hs, p_he, p_jmp, posteriors = pred_fn(
-                    resolved,
+                    target_arg,
                     times_sec=spec[1],
                     beat_grid=beat_grid,
                     audio_path=audio_path,
@@ -458,6 +502,7 @@ __all__ = [
     "rate_control_band_choices",
     "resolve_beat_synced_spectral48_44k",
     "resolve_kind_planner_path",
+    "resolve_kind_planner_spec_paths",
     "resolve_song_muq",
     "should_keep_s1_priors",
     "validate_extreme_twist_penalty",
