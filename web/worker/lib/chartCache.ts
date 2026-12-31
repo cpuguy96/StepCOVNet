@@ -19,7 +19,7 @@ const JOB_META_KEY_PREFIX = "jmeta:v1:";
 const LATEST_PRESET_KEY = "meta:preset_version";
 const SAFE_SHA256_RE = /^[0-9a-f]{64}$/;
 // 60 raw bytes (32B sha256 + 4B exp + 8B nonce + 16B HMAC-SHA256) -> 80 base64url chars
-const STATELESS_TOKEN_B64_RE = /^[A-Za-z0-9_-]{80}$/;
+const STATELESS_TOKEN_B64_RE = /^[\w-]{80}$/;
 const TOKEN_PAYLOAD_BYTES = 44;
 const TOKEN_RAW_BYTES = 60;
 const TOKEN_MAC_BYTES = 16;
@@ -129,7 +129,7 @@ export function sanitizeSmForCache(smText: string): string {
   const body = notesIdx >= 0 ? withoutBom.slice(notesIdx) : "";
 
   const sanitizedHeader = header.replace(
-    /^#([A-Za-z0-9_]+):(?:\\.|[^;\\])*;/gm,
+    /^#(\w+):(?:\\.|[^;\\])*;/gm,
     (fullMatch, rawTag: string) => {
       const upper = rawTag.toUpperCase();
       if (!STRIP_HEADER_TAGS.has(upper)) {

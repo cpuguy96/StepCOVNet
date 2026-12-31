@@ -32,9 +32,9 @@ export interface MobileJobsEnv extends ChartCacheEnv {
 
 export const MOBILE_NONCE_TTL_SEC = 300;
 const MOBILE_NONCE_PREFIX = "mob:nonce:";
-const SAFE_NONCE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const SAFE_NONCE_RE = /^[\w-]{16,128}$/;
 const DIGITS_ONLY_RE = /^\d+$/;
-const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const SAFE_JOB_ID_RE = /^[\w-]{4,128}$/;
 const POST_UPSTREAM_TIMEOUT_MS = 30_000;
 const POLL_UPSTREAM_TIMEOUT_MS = 15_000;
 

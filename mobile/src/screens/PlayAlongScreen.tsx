@@ -95,18 +95,18 @@ export const RESUME_COUNTDOWN_SEC = 1.8;
 /**
  * Decide whether an unmounting PlayAlongScreen effect should pause/reset the
  * audio element. When switching difficulties directly on the same song, the
- * sibling launch bumps `scUnlockToken` synchronously inside the tap gesture so
+ * sibling launch bumps `scUnlockSeq` synchronously inside the tap gesture so
  * the outgoing instance must preserve the new unlock state.
  */
 export function shouldReleaseAudioOnUnmount(
   ownsAudio: boolean,
-  currentUnlockToken: string | undefined,
-  ownedUnlockToken: string | undefined,
+  currentUnlockSeq: string | undefined,
+  ownedUnlockSeq: string | undefined,
 ): boolean {
   return (
     ownsAudio ||
-    !currentUnlockToken ||
-    currentUnlockToken === ownedUnlockToken
+    !currentUnlockSeq ||
+    currentUnlockSeq === ownedUnlockSeq
   );
 }
 
@@ -532,7 +532,7 @@ export function PlayAlongScreen({
   // Initialize audio element (reusing pre-unlocked element when provided) and launch run
   useEffect(() => {
     const audio = preUnlockedAudio ?? new Audio();
-    const ownedUnlockToken = audio.dataset.scUnlockToken;
+    const ownedUnlockSeq = audio.dataset.scUnlockSeq;
     ownsAudioRef.current = !preUnlockedAudio;
     audioRef.current = audio;
     audio.setAttribute("playsinline", "true");
@@ -561,8 +561,8 @@ export function PlayAlongScreen({
       if (
         shouldReleaseAudioOnUnmount(
           ownsAudioRef.current,
-          audio.dataset.scUnlockToken,
-          ownedUnlockToken,
+          audio.dataset.scUnlockSeq,
+          ownedUnlockSeq,
         )
       ) {
         delete audio.dataset.scUnlockState;

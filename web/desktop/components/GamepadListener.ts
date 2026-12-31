@@ -51,6 +51,7 @@ export function useDancePadGamepad(active: boolean): void {
       return;
     }
 
+    const prev = prevRef.current;
     let rafId = 0;
     const poll = () => {
       const pads = navigator.getGamepads();
@@ -68,7 +69,7 @@ export function useDancePadGamepad(active: boolean): void {
         }
       }
       for (let i = 0; i < 4; i++) {
-        if (combined[i] !== prevRef.current[i]) {
+        if (combined[i] !== prev[i]) {
           window.dispatchEvent(
             new KeyboardEvent(combined[i] ? "keydown" : "keyup", {
               code: LANE_KEY_CODES[i],
@@ -76,7 +77,7 @@ export function useDancePadGamepad(active: boolean): void {
               cancelable: true,
             }),
           );
-          prevRef.current[i] = combined[i];
+          prev[i] = combined[i];
         }
       }
       rafId = requestAnimationFrame(poll);
@@ -86,7 +87,7 @@ export function useDancePadGamepad(active: boolean): void {
     return () => {
       cancelAnimationFrame(rafId);
       for (let i = 0; i < 4; i++) {
-        if (prevRef.current[i]) {
+        if (prev[i]) {
           window.dispatchEvent(
             new KeyboardEvent("keyup", {
               code: LANE_KEY_CODES[i],
@@ -94,7 +95,7 @@ export function useDancePadGamepad(active: boolean): void {
               cancelable: true,
             }),
           );
-          prevRef.current[i] = false;
+          prev[i] = false;
         }
       }
     };

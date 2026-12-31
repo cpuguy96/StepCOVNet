@@ -128,7 +128,7 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_DURATION_SEC = 360;
 const MAX_POLL_ATTEMPTS = 90;
 const MAX_TRANSIENT_POLL_ERRORS = 3;
-const ALLOWED_EXT_RE = /\.(mp3|wav|ogg|flac|m4a)$/i;
+const ALLOWED_EXT_RE = /\.(?:mp3|wav|ogg|flac|m4a)$/i;
 const TURNSTILE_SITE_KEY =
   (import.meta.env.PUBLIC_TURNSTILE_SITE_KEY as string | undefined)?.trim() ||
   "";

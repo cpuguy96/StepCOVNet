@@ -168,7 +168,7 @@ function resizeRgba(src, srcW, srcH, dstW, dstH) {
       const w11 = fx * fy;
 
       const outA = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-      if (outA > 1e-5) {
+      if (outA > 0.00001) {
         for (let c = 0; c < 3; c++) {
           const premul =
             src[i00 + c] * a00 * w00 +

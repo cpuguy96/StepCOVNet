@@ -137,8 +137,9 @@ describe("SmParser", () => {
 });
 
 describe("SmPackager", () => {
-  it("sanitizes unsafe path characters and audio extensions", () => {
+  it("sanitizes unsafe path characters, control characters, and audio extensions", () => {
     expect(sanitizeSongName('My:Song/With*Chars?')).toBe("My_Song_With_Chars_");
+    expect(sanitizeSongName("Bad\x00/\x1fName\x07Here")).toBe("Bad_Name_Here");
     expect(sanitizeAudioFilename("track.MP3", "My Song")).toBe("My Song.mp3");
     expect(sanitizeAudioFilename("track.exe", "My Song")).toBe("My Song.ogg");
   });

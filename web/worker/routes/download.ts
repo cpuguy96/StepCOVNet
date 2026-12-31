@@ -155,7 +155,7 @@ const PLATFORMS = new Map<string, PlatformSpec>([
 ]);
 
 const SAFE_REPO_RE =
-  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})\/(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$/;
+  /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/(?!\.{1,2}$)[\w.-]{1,100}$/;
 
 function escapeHtml(text: string): string {
   return text

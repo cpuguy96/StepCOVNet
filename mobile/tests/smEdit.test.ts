@@ -34,8 +34,34 @@ describe("smEdit", () => {
     expect(parseSmOffsetSec("#OFFSET:not-a-number;")).toBe(0);
     expect(parseSmOffsetSec("#OFFSET:-0.000;")).toBe(0);
     expect(parseSmTag(BASE_SM, "TITLE")).toBe("Original Title");
+    expect(parseSmTag(BASE_SM, "title")).toBe("Original Title");
     expect(parseSmTag(BASE_SM, "ARTIST")).toBe("Original Artist");
     expect(parseSmTag(BASE_SM, "MISSING")).toBe("");
+    expect(parseSmTag("#SUBTITLE:Sub;\n#TITLE:Main;", "TITLE")).toBe("Main");
+    expect(parseSmTag("#TITLE:Unclosed", "TITLE")).toBe("");
+    // Unicode case-folding expansion (Turkish İ -> i + combining dot) must never shift subsequent tag slices
+    expect(
+      parseSmTag("#TITLE:İstanbul;\n#ARTIST:DJ Test;\n#OFFSET:-0.125;", "ARTIST"),
+    ).toBe("DJ Test");
+    expect(
+      parseSmOffsetSec("#TITLE:İstanbul;\n#ARTIST:DJ Test;\n#OFFSET:-0.125;"),
+    ).toBe(-0.125);
+    expect(parseSmOffsetSec("#TITLE:İİİ;\n#OFFSET:0.125;")).toBe(0.125);
+    // Comments with #foo:bar or unclosed preceding tags must not swallow subsequent tags
+    expect(
+      parseSmTag(
+        "// converted by tool #v2: https://example.com\n#TITLE:My Song;\n#ARTIST:DJ Test;",
+        "TITLE",
+      ),
+    ).toBe("My Song");
+    expect(
+      parseSmTag("#GENRE:Pop\n#ARTIST:Real Artist;", "ARTIST"),
+    ).toBe("Real Artist");
+    // Adversarial malformed headers must stay strictly linear time (no ReDoS backtracking)
+    const t0 = performance.now();
+    expect(parseSmTag("#".repeat(20_000) + ":", "TITLE")).toBe("");
+    expect(parseSmTag("#a:b".repeat(20_000), "TITLE")).toBe("");
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 
   it("sanitizes semicolons and CR/LF from tag values", () => {

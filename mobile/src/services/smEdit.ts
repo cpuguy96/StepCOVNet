@@ -43,10 +43,31 @@ function formatOffsetSec(offsetSec: number): string {
  */
 export function parseSmTag(smText: string, tagName: string): string {
   const { header } = splitHeaderAndBody(smText);
-  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`#${escaped}:([^;]*);`, "i");
-  const match = header.match(re);
-  return match ? match[1].trim() : "";
+  const target = tagName.toUpperCase();
+  const len = header.length;
+  let pos = 0;
+  let colonIdx = -1;
+
+  while (pos < len) {
+    const hashIdx = header.indexOf("#", pos);
+    if (hashIdx < 0) return "";
+    if (colonIdx <= hashIdx) {
+      colonIdx = header.indexOf(":", hashIdx + 1);
+      if (colonIdx < 0) return "";
+    }
+    const nextHashIdx = header.indexOf("#", hashIdx + 1);
+    if (nextHashIdx >= 0 && nextHashIdx < colonIdx) {
+      pos = nextHashIdx;
+      continue;
+    }
+    if (header.slice(hashIdx + 1, colonIdx).toUpperCase() === target) {
+      const semiIdx = header.indexOf(";", colonIdx + 1);
+      if (semiIdx < 0) return "";
+      return header.slice(colonIdx + 1, semiIdx).trim();
+    }
+    pos = colonIdx + 1;
+  }
+  return "";
 }
 
 /**
@@ -60,13 +81,26 @@ export function parseSmOffsetSec(smText: string): number {
   return Object.is(parsed, -0) ? 0 : parsed;
 }
 
+type EditableSmTag = "TITLE" | "ARTIST" | "OFFSET";
+
+function editableTagPattern(tagName: EditableSmTag): RegExp {
+  switch (tagName) {
+    case "TITLE":
+      return /#TITLE:[^;]*;/i;
+    case "ARTIST":
+      return /#ARTIST:[^;]*;/i;
+    case "OFFSET":
+      return /#OFFSET:[^;]*;/i;
+  }
+}
+
 function upsertHeaderTag(
   header: string,
-  tagName: string,
+  tagName: EditableSmTag,
   value: string,
   eol: string,
 ): string {
-  const re = new RegExp(`#${tagName}:[^;]*;`, "i");
+  const re = editableTagPattern(tagName);
   const replacement = `#${tagName}:${value};`;
   if (re.test(header)) {
     return header.replace(re, () => replacement);

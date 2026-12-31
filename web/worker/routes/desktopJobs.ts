@@ -20,8 +20,7 @@ import type { JobPollEnv, JobsEnv } from "./jobs";
 export const DESKTOP_TURNSTILE_ACTION = "desktop_generate";
 
 const DIGITS_ONLY_RE = /^\d+$/;
-const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
-const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/;
+const SAFE_JOB_ID_RE = /^[\w-]{4,128}$/;
 const POST_UPSTREAM_TIMEOUT_MS = 30_000;
 const POLL_UPSTREAM_TIMEOUT_MS = 15_000;
 
@@ -39,7 +38,19 @@ interface CorsCheckResult {
 }
 
 export function isLoopbackDesktopOrigin(origin: string): boolean {
-  return LOOPBACK_ORIGIN_RE.test(origin.trim());
+  const trimmed = origin.trim();
+  let hostPort: string;
+  if (trimmed.startsWith("http://127.0.0.1")) {
+    hostPort = trimmed.slice("http://127.0.0.1".length);
+  } else if (trimmed.startsWith("http://localhost")) {
+    hostPort = trimmed.slice("http://localhost".length);
+  } else {
+    return false;
+  }
+  if (hostPort === "") return true;
+  if (!hostPort.startsWith(":")) return false;
+  const port = hostPort.slice(1);
+  return port.length >= 1 && port.length <= 5 && DIGITS_ONLY_RE.test(port);
 }
 
 function checkDesktopCors(request: Request): CorsCheckResult {

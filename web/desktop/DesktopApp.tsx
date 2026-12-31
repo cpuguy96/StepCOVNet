@@ -344,7 +344,7 @@ export default function DesktopApp() {
         },
       );
     },
-    [pushToast],
+    [pushToast, refreshModels],
   );
 
   // Initial bootstrap + queue SSE subscription
@@ -462,7 +462,7 @@ export default function DesktopApp() {
       accelUnsubRef.current?.();
       logUnsubRef.current?.();
     };
-  }, [attachJobStream, pushToast]);
+  }, [applyModels, attachJobStream, pushToast, refreshModels]);
 
   // Live SSE console log subscription while Console Logs drawer is open
   useEffect(() => {

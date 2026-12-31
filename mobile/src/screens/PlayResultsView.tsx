@@ -81,7 +81,6 @@ export function PlayResultsView({
     setPickedDiff(difficulty);
   }, [difficulty]);
 
-  const { counts } = summary;
   const theme = GRADE_THEME[summary.grade];
   const rawAcc = Number.isFinite(summary.accuracyPct) ? summary.accuracyPct : 0;
   const clampedAcc = Math.max(0, Math.min(100, rawAcc));

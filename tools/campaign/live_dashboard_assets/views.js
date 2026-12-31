@@ -84,7 +84,7 @@
       : "RAM --";
 
     const burn = state.burn || {};
-    const eqM = typeof burn.eq_per_hr === "number" && burn.eq_per_hr > 0 ? `${(burn.eq_per_hr / 1e6).toFixed(2)}M eq/h` : "";
+    const eqM = typeof burn.eq_per_hr === "number" && burn.eq_per_hr > 0 ? `${(burn.eq_per_hr / 1000000).toFixed(2)}M eq/h` : "";
     const cacheStr = typeof burn.cache_hit_pct === "number" && burn.cache_hit_pct > 0 ? ` · ${burn.cache_hit_pct.toFixed(0)}% cache` : "";
     const oodN = ((state.e2e && state.e2e.ood_reports) || []).length;
     document.getElementById("navMeta").textContent = [eqM + cacheStr, oodN ? `${oodN} OOD firewalled` : ""].filter(Boolean).join(" · ");
@@ -496,28 +496,30 @@
     else if (ui.songSort === "worst") songs = songs.slice().sort((a, b) => a.cand_e2e - b.cand_e2e);
     else songs = songs.slice().sort((a, b) => a.delta_bps - b.delta_bps);
 
+    const renderDiffSongRow = (r) => {
+      const open = ui.expandedSongKey === r.song_key;
+      let detailRow = "";
+      if (open) {
+        const keys = Object.keys(r.cand_metrics || {});
+        const chips = keys.map(k => {
+          const bv = r.base_metrics ? r.base_metrics[k] : null;
+          const cv = r.cand_metrics[k];
+          return `<span class="badge badge-muted">${esc(k)}: ${bv != null ? esc(bv) : "--"} → ${esc(cv)}</span>`;
+        }).join(" ");
+        detailRow = `<tr class="song-detail-row"><td colspan="5"><div style="display:flex;flex-wrap:wrap;gap:6px">${chips}</div></td></tr>`;
+      }
+      return `<tr class="clickable" data-song-key="${esc(r.song_key)}">
+        <td>${esc(r.song_key)}</td>
+        <td>${r.base_e2e.toFixed(4)}</td>
+        <td><strong>${r.cand_e2e.toFixed(4)}</strong></td>
+        <td class="${r.delta_bps >= 0 ? "pos" : "neg"}">${r.delta_bps >= 0 ? "+" : ""}${r.delta_bps.toFixed(1)}</td>
+        <td>${esc(r.driver)}</td>
+      </tr>${detailRow}`;
+    };
+
     document.getElementById("songDiffCounts").textContent = `${songs.length} songs shown · click any row for breakdown`;
     bodyEl.innerHTML = songs.length
-      ? songs.map(r => {
-          const open = ui.expandedSongKey === r.song_key;
-          let detailRow = "";
-          if (open) {
-            const keys = Object.keys(r.cand_metrics || {});
-            const chips = keys.map(k => {
-              const bv = r.base_metrics ? r.base_metrics[k] : null;
-              const cv = r.cand_metrics[k];
-              return `<span class="badge badge-muted">${esc(k)}: ${bv != null ? esc(bv) : "--"} → ${esc(cv)}</span>`;
-            }).join(" ");
-            detailRow = `<tr class="song-detail-row"><td colspan="5"><div style="display:flex;flex-wrap:wrap;gap:6px">${chips}</div></td></tr>`;
-          }
-          return `<tr class="clickable" data-song-key="${esc(r.song_key)}">
-            <td>${esc(r.song_key)}</td>
-            <td>${r.base_e2e.toFixed(4)}</td>
-            <td><strong>${r.cand_e2e.toFixed(4)}</strong></td>
-            <td class="${r.delta_bps >= 0 ? "pos" : "neg"}">${r.delta_bps >= 0 ? "+" : ""}${r.delta_bps.toFixed(1)}</td>
-            <td>${esc(r.driver)}</td>
-          </tr>${detailRow}`;
-        }).join("")
+      ? songs.map(renderDiffSongRow).join("")
       : `<tr><td colspan="5" style="text-align:center;color:var(--muted)">No matching per-song entries in both reports</td></tr>`;
   }
 

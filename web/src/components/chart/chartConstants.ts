@@ -18,7 +18,9 @@ export function readStoredScrollDirection(
   try {
     const raw = window.localStorage.getItem(SCROLL_DIRECTION_STORAGE_KEY);
     if (raw === "up" || raw === "down") return raw;
-  } catch {}
+  } catch {
+    // Ignore storage access errors in restricted browsing modes.
+  }
   return fallback;
 }
 
@@ -26,7 +28,9 @@ export function writeStoredScrollDirection(direction: ScrollDirection): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(SCROLL_DIRECTION_STORAGE_KEY, direction);
-  } catch {}
+  } catch {
+    // Ignore storage access errors in restricted browsing modes.
+  }
 }
 
 export interface FinishResultMeta {
@@ -468,12 +472,16 @@ export function triggerTapHaptic(onTapHaptic?: () => void): void {
   if (onTapHaptic) {
     try {
       onTapHaptic();
-    } catch {}
+    } catch {
+      // Ignore native haptic callback failures on unsupported devices.
+    }
     return;
   }
   try {
     navigator.vibrate?.(6);
-  } catch {}
+  } catch {
+    // Ignore vibration API errors in restricted browser contexts.
+  }
 }
 
 export interface FinishResultReporter {

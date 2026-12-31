@@ -32,7 +32,7 @@
     expandedSongKey: "",
     drawerMode: "",
     drawerRunId: "",
-    drawerToken: 0,
+    drawerSeq: 0,
     _filteredExperiments: [],
 
     updateAgo() {
@@ -100,7 +100,7 @@
     },
 
     openDrawer(title, sub, bodyHtml, actionCfg) {
-      this.drawerToken += 1;
+      this.drawerSeq += 1;
       if (this.logTimer) {
         clearTimeout(this.logTimer);
         this.logTimer = null;
@@ -119,11 +119,11 @@
       }
       document.getElementById("drawerBackdrop").classList.remove("hidden");
       document.getElementById("inspectorDrawer").classList.remove("hidden");
-      return this.drawerToken;
+      return this.drawerSeq;
     },
 
     closeDrawer() {
-      this.drawerToken += 1;
+      this.drawerSeq += 1;
       this.drawerMode = "";
       this.drawerRunId = "";
       if (this.logTimer) {
@@ -175,7 +175,7 @@
         name,
         `${m.state} · ${m.model_display_name || ""} · ctx ${Math.round(m.ctx_pct || 0)}% (${m.ctx_used || 0}/${m.ctx_limit || 0})`,
         `<div class="stat-box"><div class="stat-k">Active Assignment / Plan Task</div><div style="margin-top:4px">${esc(m.task || "Standing by")}</div></div>
-         <div class="stat-box"><div class="stat-k">Workspace &amp; Burn</div><div class="mono" style="margin-top:4px;font-size:11.5px">mode=${esc(m.workspace_mode || "inherit")} · calls/h=${m.calls_per_hr != null ? m.calls_per_hr : "--"} · eq/h=${m.eq_per_hr != null ? (m.eq_per_hr / 1e6).toFixed(2) + "M" : "--"}</div></div>
+         <div class="stat-box"><div class="stat-k">Workspace &amp; Burn</div><div class="mono" style="margin-top:4px;font-size:11.5px">mode=${esc(m.workspace_mode || "inherit")} · calls/h=${m.calls_per_hr != null ? m.calls_per_hr : "--"} · eq/h=${m.eq_per_hr != null ? (m.eq_per_hr / 1000000).toFixed(2) + "M" : "--"}</div></div>
          <div><h3 class="panel-title" style="margin-bottom:6px">Recent Posts</h3><div style="display:flex;flex-direction:column;gap:6px">${postsHtml}</div></div>`
       );
     },
@@ -185,7 +185,7 @@
       const baselines = (this.state && this.state.e2e && this.state.e2e.baselines_by_suite) || {};
       const baseId = report.baseline_id || baselines[report.suite] || report.id;
       this.drawerMode = "e2e";
-      const token = this.openDrawer(
+      const reqSeq = this.openDrawer(
         report.label,
         `Loading E2E diff vs ${baseId}...`,
         `<div class="mono" style="color:var(--muted)">Fetching /api/diff...</div>`,
@@ -203,10 +203,10 @@
       );
       try {
         const res = await fetch(`/api/diff?base=${encodeURIComponent(baseId)}&cand=${encodeURIComponent(report.id)}`, { cache: "no-store" });
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const diff = await res.json();
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         const bars = (diff.metric_deltas || []).slice(0, 10).map(d =>
           `<div class="exp-row-top mono" style="padding:4px 0;border-bottom:1px solid var(--border)">
             <span>${esc(d.label)}</span>
@@ -220,7 +220,7 @@
         document.getElementById("drawerBody").innerHTML = `<div><h3 class="panel-title" style="margin-bottom:6px">Metric Deltas</h3>${bars}</div>
           <div><h3 class="panel-title" style="margin-bottom:6px">Biggest Song Regressions</h3>${worst}</div>`;
       } catch (err) {
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         document.getElementById("drawerBody").innerHTML = `<div class="neg mono">Failed to load diff: ${esc(err.message)}</div>`;
       }
     },
@@ -233,19 +233,19 @@
       }
       this.drawerMode = "log";
       this.drawerRunId = runId;
-      const token = this.openDrawer(`Live Log · ${runId}`, "Streaming tail (120 lines)...", `<pre class="log-terminal" id="logTerminalPre">Loading...</pre>`);
-      await this.pollLogOnce(token);
+      const reqSeq = this.openDrawer(`Live Log · ${runId}`, "Streaming tail (120 lines)...", `<pre class="log-terminal" id="logTerminalPre">Loading...</pre>`);
+      await this.pollLogOnce(reqSeq);
     },
 
-    async pollLogOnce(token) {
-      if (token !== this.drawerToken || this.drawerMode !== "log" || !this.drawerRunId) return;
+    async pollLogOnce(reqSeq) {
+      if (reqSeq !== this.drawerSeq || this.drawerMode !== "log" || !this.drawerRunId) return;
       const runId = this.drawerRunId;
       try {
         const res = await fetch(`/api/log?id=${encodeURIComponent(runId)}&lines=120`, { cache: "no-store" });
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         const pre = document.getElementById("logTerminalPre");
         if (pre && this.drawerRunId === runId) {
           const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
@@ -254,12 +254,12 @@
           document.getElementById("drawerSub").textContent = `${data.source || runId} · ${data.lines.length} lines`;
         }
       } catch (err) {
-        if (token !== this.drawerToken) return;
+        if (reqSeq !== this.drawerSeq) return;
         const pre = document.getElementById("logTerminalPre");
         if (pre) pre.textContent = `Log unavailable: ${err.message}`;
       }
-      if (token === this.drawerToken && this.drawerMode === "log" && this.drawerRunId === runId) {
-        this.logTimer = setTimeout(() => this.pollLogOnce(token), 3000);
+      if (reqSeq === this.drawerSeq && this.drawerMode === "log" && this.drawerRunId === runId) {
+        this.logTimer = setTimeout(() => this.pollLogOnce(reqSeq), 3000);
       }
     },
 

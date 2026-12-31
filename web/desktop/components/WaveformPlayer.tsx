@@ -211,7 +211,6 @@ export function WaveformPlayer({
         ref={audioRef}
         src={authedUrl}
         preload="metadata"
-        playsInline
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);

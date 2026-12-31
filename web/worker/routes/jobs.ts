@@ -32,7 +32,7 @@ export interface JobsEnv extends JobPollEnv {
 const TURNSTILE_EXPECTED_ACTION = "generate_chart";
 
 const DIGITS_ONLY_RE = /^\d+$/;
-const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const SAFE_JOB_ID_RE = /^[\w-]{4,128}$/;
 const POST_UPSTREAM_TIMEOUT_MS = 30_000;
 const POLL_UPSTREAM_TIMEOUT_MS = 15_000;
 

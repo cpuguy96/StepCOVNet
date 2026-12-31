@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DifficultyStepper } from "./DifficultyStepper";
 import { DifficultyStrip } from "./DifficultyStrip";
 import {
@@ -140,7 +140,10 @@ export function ChartResultsOverlay({
   );
 
   const timing = formatPlainTimingSummary(resultsSummary.meanOffsetMs);
-  const charts = availableDifficulties ?? [];
+  const charts = useMemo(
+    () => availableDifficulties ?? [],
+    [availableDifficulties],
+  );
   const activePick = pickedDiff ?? difficulty;
   const isSameAsPlayed = !activePick || activePick === difficulty;
   const showDiffSelector = Boolean(charts.length > 1 && onSelectNextDifficulty);

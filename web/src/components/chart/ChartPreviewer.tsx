@@ -1391,7 +1391,7 @@ export default function ChartPreviewer({
       Number.isFinite(audio.duration) &&
       audio.duration > 0
         ? audio.duration
-        : (activeChart?.durationSec ?? 0);
+        : activeChartDurationRef.current;
     setDuration(resolvedDur);
     finishReporterRef.current.reset();
     setResultsSummary(null);
@@ -2833,6 +2833,7 @@ export default function ChartPreviewer({
         src={audioUrl}
         loop={mode === "watch"}
         preload="auto"
+        // eslint-disable-next-line react/no-unknown-property -- iOS Safari inline media hint
         playsInline
         className="hidden"
         onLoadedMetadata={(e) => {

@@ -39,8 +39,14 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
     expect(isLoopbackDesktopOrigin("http://127.0.0.1:41234")).toBe(true);
     expect(isLoopbackDesktopOrigin("http://localhost:5173")).toBe(true);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1")).toBe(true);
+    expect(isLoopbackDesktopOrigin("http://localhost")).toBe(true);
+    expect(isLoopbackDesktopOrigin("  http://localhost:8080  ")).toBe(true);
     expect(isLoopbackDesktopOrigin("https://evil.example.com")).toBe(false);
+    expect(isLoopbackDesktopOrigin("https://localhost:5173")).toBe(false);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1.evil.com")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:8080/path")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:123456")).toBe(false);
   });
 
   it("rejects non-loopback CORS origins and handles preflight OPTIONS", async () => {

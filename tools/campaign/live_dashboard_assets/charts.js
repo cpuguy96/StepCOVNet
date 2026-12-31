@@ -40,7 +40,7 @@
     }
     const W = 112, H = 32, pad = 3;
     const minV = Math.min(...vals), maxV = Math.max(...vals);
-    const span = Math.max(1e-5, maxV - minV);
+    const span = Math.max(0.00001, maxV - minV);
     const bestIdx = vals.indexOf(minV);
     const coords = vals.map((v, i) => [
       pad + (i / (vals.length - 1)) * (W - pad * 2),
@@ -69,7 +69,7 @@
     }
     const W = 240, H = 38, pad = 3;
     const minV = Math.min(...vals), maxV = Math.max(...vals);
-    const span = Math.max(1e-4, maxV - minV);
+    const span = Math.max(0.0001, maxV - minV);
     const coords = vals.map((v, i) => [
       pad + (i / (vals.length - 1)) * (W - pad * 2),
       pad + (1 - (v - minV) / span) * (H - pad * 2),
@@ -114,7 +114,7 @@
       lo = Math.max(0.0, mn - pad);
       hi = Math.min(1.0, mx + pad);
     }
-    const spanY = Math.max(1e-5, hi - lo);
+    const spanY = Math.max(0.00001, hi - lo);
     const xAt = i => points.length === 1 ? ml + pw / 2 : ml + (i / (points.length - 1)) * pw;
     const yAt = v => mt + (1 - (v - lo) / spanY) * ph;
 
@@ -274,7 +274,6 @@
     const fgMuted = cssVar("--muted", "#8b9bb4");
     const gridCol = cssVar("--grid-line", "rgba(148,163,184,0.12)");
     const good = cssVar("--good", "#10b981");
-    const warn = cssVar("--warn", "#f59e0b");
     const bad = cssVar("--bad", "#ff3b5c");
 
     const validRuns = (runs || []).filter(r => r && r.epochs && r.epochs.length);
@@ -325,8 +324,8 @@
     const minY = Math.min(...allY), maxY = Math.max(...allY);
     const padY = Math.max((maxY - minY) * 0.14, 0.004);
     const loY = Math.max(0, minY - padY), hiY = maxY + padY;
-    const spanX = Math.max(1e-4, maxX - minX);
-    const spanY = Math.max(1e-5, hiY - loY);
+    const spanX = Math.max(0.0001, maxX - minX);
+    const spanY = Math.max(0.00001, hiY - loY);
     const xPos = x => ml + ((x - minX) / spanX) * pw;
     const yPos = y => mt + (1 - (y - loY) / spanY) * ph;
 
@@ -388,7 +387,7 @@
       const bestEp = item.run.best_ep;
       const bestPt = item.valPts.find(p => p.ep === bestEp);
       if (bestPt) {
-        const bx = xPos(bestPt.x), by = yPos(bestPt.y);
+        const bx = xPos(bestPt.x);
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle = good;

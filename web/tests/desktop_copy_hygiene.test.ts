@@ -11,7 +11,7 @@ function collectDesktopFiles(dir = DESKTOP_DIR): Array<{ relPath: string; conten
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       results.push(...collectDesktopFiles(full));
-    } else if (/\.(tsx|ts|html)$/.test(entry.name)) {
+    } else if (/\.(?:tsx|ts|html)$/.test(entry.name)) {
       results.push({
         relPath: path.relative(process.cwd(), full),
         content: fs.readFileSync(full, "utf-8"),

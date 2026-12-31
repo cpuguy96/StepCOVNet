@@ -6,12 +6,20 @@
  *   a single ready-to-unzip `.zip` via lazily loaded JSZip without re-implementing artwork in TS.
  */
 
-const UNSAFE_PATH_CHARS_RE = /[\\/:*?"<>|;\x00-\x1f]+/g;
+const UNSAFE_PATH_CHARS_RE = /[\\/:*?"<>|;]+/g;
+
+function replaceControlChars(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    out += raw.charCodeAt(i) <= 0x1f ? "/" : raw.charAt(i);
+  }
+  return out;
+}
 
 export function sanitizeSongName(raw: string, fallback = "StepCOVNet_Song"): string {
-  const cleaned = raw
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+  const cleaned = replaceControlChars(
+    raw.normalize("NFKD").replace(/[\u0300-\u036f]/g, ""),
+  )
     .replace(UNSAFE_PATH_CHARS_RE, "_")
     .replace(/\s+/g, " ")
     .trim()
@@ -39,6 +47,23 @@ export function base64ToUint8Array(b64: string): Uint8Array {
  * Replace or insert `#MUSIC:`, `#JACKET:`, `#BANNER:`, and `#BACKGROUND:` tags
  * inside a StepMania `.sm` string.
  */
+type SmHeaderTag = "TITLE" | "MUSIC" | "JACKET" | "BANNER" | "BACKGROUND";
+
+function headerTagPattern(tag: SmHeaderTag): RegExp {
+  switch (tag) {
+    case "TITLE":
+      return /^#TITLE:[^;]*;/im;
+    case "MUSIC":
+      return /^#MUSIC:[^;]*;/im;
+    case "JACKET":
+      return /^#JACKET:[^;]*;/im;
+    case "BANNER":
+      return /^#BANNER:[^;]*;/im;
+    case "BACKGROUND":
+      return /^#BACKGROUND:[^;]*;/im;
+  }
+}
+
 export function patchSmHeaders(
   smText: string,
   options: {
@@ -52,14 +77,14 @@ export function patchSmHeaders(
 ): string {
   let result = smText;
 
-  const upsertTag = (tag: string, rawValue: string) => {
+  const upsertTag = (tag: SmHeaderTag, rawValue: string) => {
     const value = rawValue.replace(/[;\r\n]/g, " ").trim();
-    const re = new RegExp(`^#${tag}:[^;]*;`, "im");
+    const re = headerTagPattern(tag);
     if (re.test(result)) {
       result = result.replace(re, () => `#${tag}:${value};`);
     } else if (/^#TITLE:[^;]*;/im.test(result)) {
       result = result.replace(
-        /(^#TITLE:[^;]*;)/im,
+        /^#TITLE:[^;]*;/im,
         (matched) => `${matched}\n#${tag}:${value};`,
       );
     } else {
@@ -67,8 +92,8 @@ export function patchSmHeaders(
     }
   };
 
-  const clearTagIfPresent = (tag: string) => {
-    const re = new RegExp(`^#${tag}:[^;]*;`, "im");
+  const clearTagIfPresent = (tag: SmHeaderTag) => {
+    const re = headerTagPattern(tag);
     if (re.test(result)) {
       result = result.replace(re, () => `#${tag}:;`);
     }

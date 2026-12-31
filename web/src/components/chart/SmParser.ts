@@ -67,9 +67,33 @@ function stripComments(raw: string): string {
   return raw.replace(/\/\/[^\r\n]*/g, "");
 }
 
-function readTag(text: string, tag: string): string {
-  const re = new RegExp(`#${tag}:([\\s\\S]*?);`, "i");
-  const match = text.match(re);
+type ParsedSmHeaderTag =
+  | "TITLE"
+  | "ARTIST"
+  | "MUSIC"
+  | "OFFSET"
+  | "BPMS"
+  | "STOPS";
+
+function readTagPattern(tag: ParsedSmHeaderTag): RegExp {
+  switch (tag) {
+    case "TITLE":
+      return /#TITLE:([\s\S]*?);/i;
+    case "ARTIST":
+      return /#ARTIST:([\s\S]*?);/i;
+    case "MUSIC":
+      return /#MUSIC:([\s\S]*?);/i;
+    case "OFFSET":
+      return /#OFFSET:([\s\S]*?);/i;
+    case "BPMS":
+      return /#BPMS:([\s\S]*?);/i;
+    case "STOPS":
+      return /#STOPS:([\s\S]*?);/i;
+  }
+}
+
+function readTag(text: string, tag: ParsedSmHeaderTag): string {
+  const match = text.match(readTagPattern(tag));
   return match ? match[1].trim() : "";
 }
 
@@ -271,7 +295,7 @@ export function parseSm(smText: string): ParsedSimfile {
       const rows = measures[mIdx]
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => line.length >= 4 && /^[01234MKL]+$/i.test(line));
+        .filter((line) => line.length >= 4 && /^[0-4MKL]+$/i.test(line));
       if (rows.length === 0) continue;
 
       for (let rIdx = 0; rIdx < rows.length; rIdx++) {

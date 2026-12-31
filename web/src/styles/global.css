@@ -109,7 +109,7 @@ body {
 @layer components {
   .btn-accent {
     background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
-    color: #ffffff;
+    color: #fff;
     border: 1px solid rgba(125, 211, 252, 0.35);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.22),
@@ -130,6 +130,7 @@ body {
   .btn-accent:active {
     transform: translateY(0.5px);
   }
+
   /* Precision DAW-style timeline slider */
   input[type="range"] {
     -webkit-appearance: none;
@@ -220,6 +221,7 @@ body {
   100% {
     transform: scaleY(0.35);
   }
+
   50% {
     transform: scaleY(1);
   }

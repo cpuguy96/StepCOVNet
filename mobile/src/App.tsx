@@ -91,7 +91,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const resumingRef = useRef<boolean>(false);
   const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUnlockTokenRef = useRef<number>(0);
+  const audioUnlockSeqRef = useRef<number>(0);
   const launchCounterRef = useRef<number>(0);
   const customCoverUrlRef = useRef<string | undefined>(undefined);
 
@@ -456,8 +456,8 @@ export default function App() {
         } catch {
           // ignore seek before metadata ready
         }
-        const token = String(++audioUnlockTokenRef.current);
-        audio.dataset.scUnlockToken = token;
+        const unlockSeq = String(++audioUnlockSeqRef.current);
+        audio.dataset.scUnlockSeq = unlockSeq;
         // PlayAlongScreen always starts with a Get ready 3-2-1 prep countdown, so grant
         // gesture activation silently here and start audible playback cleanly at t = 0.
         audio.dataset.scUnlockState = "priming";
@@ -466,7 +466,7 @@ export default function App() {
           .play()
           .then(() => {
             if (
-              audio.dataset.scUnlockToken === token &&
+              audio.dataset.scUnlockSeq === unlockSeq &&
               audio.dataset.scUnlockState === "priming"
             ) {
               audio.pause();
@@ -480,7 +480,7 @@ export default function App() {
             }
           })
           .catch(() => {
-            if (audio.dataset.scUnlockToken === token) {
+            if (audio.dataset.scUnlockSeq === unlockSeq) {
               audio.muted = false;
               delete audio.dataset.scUnlockState;
             }

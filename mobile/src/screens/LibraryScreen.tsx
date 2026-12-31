@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { GRADE_COLORS, formatSec } from "@chart/chartConstants";
 import type { LibrarySong, PersonalBest } from "../types/song";
 import { personalBestKey } from "../services/libraryStore";
@@ -63,21 +63,24 @@ export function LibraryScreen({
   const starterSongs = useMemo(() => songs.filter((s) => s.isStarter), [songs]);
 
   const normalizedQuery = query.trim().toLowerCase();
-  const matchesQuery = (song: LibrarySong) => {
-    if (!normalizedQuery) return true;
-    return (
-      song.title.toLowerCase().includes(normalizedQuery) ||
-      song.subtitle.toLowerCase().includes(normalizedQuery)
-    );
-  };
+  const matchesQuery = useCallback(
+    (song: LibrarySong) => {
+      if (!normalizedQuery) return true;
+      return (
+        song.title.toLowerCase().includes(normalizedQuery) ||
+        song.subtitle.toLowerCase().includes(normalizedQuery)
+      );
+    },
+    [normalizedQuery],
+  );
 
   const filteredUserSongs = useMemo(
     () => userSongs.filter(matchesQuery),
-    [normalizedQuery, userSongs],
+    [matchesQuery, userSongs],
   );
   const filteredStarterSongs = useMemo(
     () => starterSongs.filter(matchesQuery),
-    [normalizedQuery, starterSongs],
+    [matchesQuery, starterSongs],
   );
 
   const showSearch = songs.length > 3;

@@ -667,12 +667,12 @@ describe("mobile screen smoke renders", () => {
     expect(singleChartHtml).not.toContain("NaN%");
   });
 
-  it("preserves newer sibling audio unlock token during same-song difficulty switch while releasing on normal exit", () => {
-    // Same-song difficulty switch bumped scUnlockToken from "1" to "2" on shared audio -> preserve it
+  it("preserves newer sibling audio unlock sequence during same-song difficulty switch while releasing on normal exit", () => {
+    // Same-song difficulty switch bumped scUnlockSeq from "1" to "2" on shared audio -> preserve it
     expect(shouldReleaseAudioOnUnmount(false, "2", "1")).toBe(false);
-    // Normal exit (token unchanged) -> release audio
+    // Normal exit (sequence unchanged) -> release audio
     expect(shouldReleaseAudioOnUnmount(false, "1", "1")).toBe(true);
-    // Shared audio with no token -> release audio
+    // Shared audio with no sequence -> release audio
     expect(shouldReleaseAudioOnUnmount(false, undefined, undefined)).toBe(true);
     // Privately owned audio element -> always release
     expect(shouldReleaseAudioOnUnmount(true, "2", "1")).toBe(true);

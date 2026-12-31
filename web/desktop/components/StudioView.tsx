@@ -287,10 +287,14 @@ export function StudioView({
     !needsOfflineInstall &&
     !onlineDurationTooLong;
 
-  const selectedDiffs: DifficultyName[] =
-    Array.isArray(prefs.settings.difficulties) && prefs.settings.difficulties.length > 0
-      ? prefs.settings.difficulties
-      : [...ALL_DIFFICULTIES];
+  const selectedDiffs: DifficultyName[] = useMemo(
+    () =>
+      Array.isArray(prefs.settings.difficulties) &&
+      prefs.settings.difficulties.length > 0
+        ? prefs.settings.difficulties
+        : [...ALL_DIFFICULTIES],
+    [prefs.settings.difficulties],
+  );
   const allDiffsSelected = selectedDiffs.length === ALL_DIFFICULTIES.length;
 
   const currentGenerateConfig: StudioGenerateConfig = useMemo(

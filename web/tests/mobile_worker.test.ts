@@ -241,8 +241,8 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
   it("generates cryptographically random 32-byte base64url nonces", () => {
     const n1 = generateMobileNonce();
     const n2 = generateMobileNonce();
-    expect(n1).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(n2).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(n1).toMatch(/^[\w-]{43}$/);
+    expect(n2).toMatch(/^[\w-]{43}$/);
     expect(n1).not.toBe(n2);
   });
 
@@ -539,7 +539,7 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
       nonce: string;
       expires_in_sec: number;
     };
-    expect(body.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(body.nonce).toMatch(/^[\w-]{43}$/);
     expect(body.expires_in_sec).toBe(MOBILE_NONCE_TTL_SEC);
     expect(store.get(`mob:nonce:${body.nonce}`)).toEqual({
       value: "1",

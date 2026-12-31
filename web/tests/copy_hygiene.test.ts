@@ -15,7 +15,7 @@ function collectSourceFiles(
     const rel = path.join(relBase, entry.name);
     if (entry.isDirectory()) {
       results.push(...collectSourceFiles(full, rel));
-    } else if (/\.(astro|tsx|ts)$/.test(entry.name)) {
+    } else if (/\.(?:astro|tsx|ts)$/.test(entry.name)) {
       results.push({
         relPath: rel,
         content: fs.readFileSync(full, "utf-8"),
