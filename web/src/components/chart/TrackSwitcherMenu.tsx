@@ -216,7 +216,7 @@ export function TrackSwitcherMenu({
                     setOpen(false);
                     onSelectTrack(track.id);
                   }}
-                  className={`w-full min-h-[40px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                  className={`w-full min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                     selected
                       ? "bg-[#1E293B] border border-white/[0.16] text-[#F8FAFC] font-semibold"
                       : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"

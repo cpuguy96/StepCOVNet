@@ -698,6 +698,70 @@ describe("Customer-facing website copy hygiene", () => {
     expect(helpSrc).not.toContain("Play / Pause");
   });
 
+  it("enforces >=12px readable typography, >=44px mobile touch targets, uniform h-8 desktop speed buttons, and full-stage background inert occlusion across web/src", () => {
+    const files = readUserFacingFiles();
+    expect(files.length).toBeGreaterThanOrEqual(15);
+
+    const sub12PxRe = /\btext-\[(?:[1-9]|1[01])(?:\.\d+)?px\]/;
+    const sub12RemRe = /\btext-\[0?\.(?:[0-6]\d*|7[0-4]\d*)rem\]/;
+    const sub44MinHRe = /(?<![:\w-])min-h-\[(?:38|39|4[0-3])(?:\.\d+)?px\]/;
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripCodeComments(content);
+      expect(
+        cleaned,
+        `Sub-12px px typography token found in ${relPath}`,
+      ).not.toMatch(sub12PxRe);
+      expect(
+        cleaned,
+        `Sub-12px rem typography token found in ${relPath}`,
+      ).not.toMatch(sub12RemRe);
+      expect(
+        cleaned,
+        `Undersized mobile touch floor (<44px) found in ${relPath}`,
+      ).not.toMatch(sub44MinHRe);
+    }
+
+    const pauseSrc = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(pauseSrc).not.toContain("grid-cols-2 p-0.5 rounded-lg h-11");
+    expect(pauseSrc).toContain("min-h-[44px] h-11 text-xs");
+
+    const controlsSrc = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(controlsSrc).not.toContain("w-6 h-7");
+    expect(controlsSrc).toContain("w-6 h-8");
+
+    const previewerSrc = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(previewerSrc).toContain('child.setAttribute("inert", "")');
+    expect(previewerSrc).toContain('child.setAttribute("aria-hidden", "true")');
+    expect(previewerSrc).toContain('el.removeAttribute("inert")');
+    expect(previewerSrc).toContain('el.removeAttribute("aria-hidden")');
+    expect(previewerSrc).toContain("isExemptSibling");
+
+    // Keep "Live Studio" inside a single inline span so flex alignment on <a> never collapses the space into "LiveStudio"
+    const layoutSrc = fs.readFileSync(
+      path.join(WEB_SRC, "layouts", "BaseLayout.astro"),
+      "utf-8",
+    );
+    expect(layoutSrc).toContain(
+      '<span><span class="hidden sm:inline">Live </span>Studio</span>',
+    );
+  });
+
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
     const figuresDir = path.resolve(WEB_SRC, "..", "..", "paper", "figures");
     const publicPaperDir = path.resolve(WEB_SRC, "..", "public", "paper");

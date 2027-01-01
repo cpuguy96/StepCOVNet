@@ -2801,6 +2801,56 @@ export default function ChartPreviewer({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
+    // Occlude background page siblings (header, footer, hero, sidebar) from
+    // assistive tech and pointer/focus while the full-screen stage dialog is open,
+    // without silencing live toast regions or occluding portaled modals/tooltips.
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "LINK", "NOSCRIPT"]);
+    const isExemptSibling = (el: HTMLElement): boolean => {
+      if (SKIP_TAGS.has(el.tagName)) return true;
+      const role = el.getAttribute("role");
+      if (
+        role === "status" ||
+        role === "alert" ||
+        role === "dialog" ||
+        role === "alertdialog" ||
+        el.hasAttribute("aria-live") ||
+        el.getAttribute("aria-modal") === "true" ||
+        el.classList.contains("sc-tooltip")
+      ) {
+        return true;
+      }
+      return Boolean(
+        el.querySelector(
+          '[aria-live], [role="status"], [role="alert"], [aria-modal="true"]',
+        ),
+      );
+    };
+    const occludedSiblings: Array<{
+      el: HTMLElement;
+      prevInertAttr: string | null;
+      prevAriaHidden: string | null;
+    }> = [];
+    let curNode: HTMLElement | null = stageRootRef.current;
+    while (curNode && curNode.parentElement && curNode !== document.body) {
+      for (const child of Array.from(curNode.parentElement.children)) {
+        if (
+          child !== curNode &&
+          child instanceof HTMLElement &&
+          !isExemptSibling(child)
+        ) {
+          occludedSiblings.push({
+            el: child,
+            prevInertAttr: child.getAttribute("inert"),
+            prevAriaHidden: child.getAttribute("aria-hidden"),
+          });
+          if ("inert" in child) child.inert = true;
+          child.setAttribute("inert", "");
+          child.setAttribute("aria-hidden", "true");
+        }
+      }
+      curNode = curNode.parentElement;
+    }
+
     const onStageKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
         if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
@@ -2868,6 +2918,20 @@ export default function ChartPreviewer({
     window.addEventListener("keydown", onStageKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
+      for (const { el, prevInertAttr, prevAriaHidden } of occludedSiblings) {
+        if (prevInertAttr === null) {
+          if ("inert" in el) el.inert = false;
+          el.removeAttribute("inert");
+        } else {
+          if ("inert" in el) el.inert = true;
+          el.setAttribute("inert", prevInertAttr);
+        }
+        if (prevAriaHidden === null) {
+          el.removeAttribute("aria-hidden");
+        } else {
+          el.setAttribute("aria-hidden", prevAriaHidden);
+        }
+      }
       window.removeEventListener("keydown", onStageKeyDown);
     };
   }, [fullStageActive]);

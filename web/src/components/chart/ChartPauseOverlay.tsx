@@ -446,12 +446,12 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Direction</span>
-            <div className="shrink-0 w-[180px] grid grid-cols-2 p-0.5 rounded-lg h-11 bg-[#070A10] border border-white/[0.12]">
+            <div className="shrink-0 w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
               <button
                 type="button"
                 aria-pressed={scrollDirection === "up"}
                 onClick={() => onSetDirection("up")}
-                className={`rounded-md text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
                   scrollDirection === "up"
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -464,7 +464,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={scrollDirection === "down"}
                 onClick={() => onSetDirection("down")}
-                className={`rounded-md text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
                   scrollDirection === "down"
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -478,12 +478,12 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Sound</span>
-            <div className="shrink-0 w-[180px] grid grid-cols-2 p-0.5 rounded-lg h-11 bg-[#070A10] border border-white/[0.12]">
+            <div className="shrink-0 w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
               <button
                 type="button"
                 aria-pressed={!isMuted}
                 onClick={() => onSetMuted(false)}
-                className={`rounded-md text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
                   !isMuted
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -495,7 +495,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={isMuted}
                 onClick={() => onSetMuted(true)}
-                className={`rounded-md text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
                   isMuted
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"

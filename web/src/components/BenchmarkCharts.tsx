@@ -612,8 +612,8 @@ function HeroComparisonGraph() {
                 onKeyDown={(e) => handleBenchTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-[#38BDF8]/50 shadow-sm transition cursor-pointer whitespace-nowrap"
-                    : "min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap"
+                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-[#38BDF8]/50 shadow-sm transition cursor-pointer whitespace-nowrap"
+                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap"
                 }
               >
                 {view.tabLabel}
@@ -765,7 +765,7 @@ function HeroComparisonGraph() {
           {/* Mathematically Aligned Horizontal Axis Scale */}
           <div className="px-3.5 grid grid-cols-1 sm:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_3.75rem] gap-2 sm:gap-4 pt-0.5">
             <div className="hidden sm:block" />
-            <div className="relative h-4 sc-mono text-[11px] text-[#94A3B8] tabular-nums">
+            <div className="relative h-4 sc-mono text-xs text-[#94A3B8] tabular-nums">
               {activeView.ticks.map((tick) => {
                 const alignClass =
                   tick.pos === 0
@@ -875,7 +875,7 @@ export default function BenchmarkCharts() {
           <button
             type="button"
             data-lightbox-index="7"
-            className="min-h-[40px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer"
           >
             Full architecture diagram
           </button>
@@ -1032,7 +1032,7 @@ export default function BenchmarkCharts() {
                     <div className="h-full w-[82%] rounded-full bg-gradient-to-r from-[#2563EB] to-[#38BDF8]" />
                   </div>
                 </div>
-                <div className="pt-1 text-[11px] text-[#94A3B8]">
+                <div className="pt-1 text-xs text-[#94A3B8]">
                   Hand-timed human grid reference: 81.3%
                 </div>
               </div>
@@ -1056,24 +1056,24 @@ export default function BenchmarkCharts() {
               </div>
               <div className="grid grid-cols-2 gap-3 pt-0.5">
                 <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
-                  <div className="sc-mono text-[11px] text-[#94A3B8]">
+                  <div className="sc-mono text-xs text-[#94A3B8]">
                     Arrow match
                   </div>
                   <div className="sc-display text-xl font-bold text-[#F8FAFC] tabular-nums mt-1">
                     65.2%
                   </div>
-                  <div className="sc-mono text-[11px] text-[#34D399] tabular-nums mt-0.5">
+                  <div className="sc-mono text-xs text-[#34D399] tabular-nums mt-0.5">
                     +9.4 pts vs. no memory
                   </div>
                 </div>
                 <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
-                  <div className="sc-mono text-[11px] text-[#94A3B8]">
+                  <div className="sc-mono text-xs text-[#94A3B8]">
                     Hold accuracy
                   </div>
                   <div className="sc-display text-xl font-bold text-[#F8FAFC] tabular-nums mt-1">
                     55.0%
                   </div>
-                  <div className="sc-mono text-[11px] text-[#34D399] tabular-nums mt-0.5">
+                  <div className="sc-mono text-xs text-[#34D399] tabular-nums mt-0.5">
                     +13.3 pts vs. no memory
                   </div>
                 </div>

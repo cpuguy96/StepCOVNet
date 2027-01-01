@@ -165,7 +165,7 @@ export function ChartControlsBar({
               onStepSpeed(-SPEED_STEP);
             }}
             aria-label="Decrease scroll speed"
-            className="w-6 h-7 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
             <svg
               width="10"
@@ -194,7 +194,7 @@ export function ChartControlsBar({
               onStepSpeed(SPEED_STEP);
             }}
             aria-label="Increase scroll speed"
-            className="w-6 h-7 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
           >
             <svg
               width="10"

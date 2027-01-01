@@ -129,12 +129,12 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#161E31] border border-[#38BDF8]/55 text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
-                    : "min-h-[40px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
+                    ? "min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#161E31] border border-[#38BDF8]/55 text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
+                    : "min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
                 }
               >
                 <span
-                  className={`sc-mono text-[11px] ${
+                  className={`sc-mono text-xs ${
                     selected ? "text-[#38BDF8]" : "text-[#94A3B8]"
                   }`}
                 >
@@ -221,7 +221,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             type="button"
             data-lightbox-index={activeIdx}
             aria-label={`Expand Figure ${activeIdx + 1}: ${activeFig.title}`}
-            className="sm:hidden min-h-[40px] px-3 py-2 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] transition cursor-pointer inline-flex items-center gap-1.5"
+            className="sm:hidden min-h-[44px] px-3 py-2 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] transition cursor-pointer inline-flex items-center gap-1.5"
           >
             <span>Expand</span>
           </button>
@@ -229,7 +229,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             href={activeFig.src}
             target="_blank"
             rel="noopener noreferrer"
-            className="py-2 sm:py-0 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-[#38BDF8] transition whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center py-2 sm:py-0 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-[#38BDF8] transition whitespace-nowrap"
           >
             Open full image
           </a>

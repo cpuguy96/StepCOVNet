@@ -181,6 +181,7 @@ export default function StudioWidget({
                   if (e.detail > 0) e.currentTarget.blur();
                   openUploadTab();
                 }}
+                aria-label={UPLOAD_ENABLED ? undefined : "Upload song (coming soon)"}
                 title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
                 className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
@@ -210,7 +211,7 @@ export default function StudioWidget({
                   </>
                 )}
                 {!UPLOAD_ENABLED && (
-                  <span className="hidden min-[380px]:inline text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">
+                  <span className="hidden sm:inline text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">
                     Soon
                   </span>
                 )}

@@ -9,7 +9,7 @@ export interface ControlsHelpButtonProps {
 
 function KeyCap({ children }: { children: string }) {
   return (
-    <kbd className="inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded bg-white/[0.08] border border-white/[0.15] text-[10px] sc-mono font-semibold text-[#E2E8F0] leading-none">
+    <kbd className="inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded bg-white/[0.08] border border-white/[0.15] text-xs sc-mono font-semibold text-[#E2E8F0] leading-none">
       {children}
     </kbd>
   );
@@ -139,7 +139,7 @@ export function ControlsHelpButton({
                 setOpen(false);
               }}
               aria-label="Close keyboard controls"
-              className="text-[11px] text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+              className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
             >
               Close
             </button>
