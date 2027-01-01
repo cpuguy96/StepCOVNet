@@ -136,13 +136,19 @@ describe("audioSyncCalibrator", () => {
     ).toBe(true);
 
     const modalSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "src", "components", "AudioSyncModal.tsx"),
+      path.resolve(import.meta.dirname, "..", "src", "components", "AudioSyncModal.tsx"),
       "utf-8",
     );
-    expect(modalSrc).toContain("if (!isAudioElementPlayable(audio) || audioErrorRef.current) return;");
-    expect(modalSrc).toContain('App.addListener("backButton"');
-    expect(modalSrc).toContain('e.key === "Escape"');
-    expect(modalSrc).toContain("if (e.detail === 0) recordTap()");
+    const cleanedModalSrc = modalSrc
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(cleanedModalSrc).toContain(
+      "if (!isAudioElementPlayable(audio) || audioErrorRef.current) return;",
+    );
+    expect(cleanedModalSrc).toMatch(
+      /useBackHandler\(\s*BACK_PRIORITY\.MODAL,[\s\S]{0,120}?handleClose\(\)/,
+    );
+    expect(cleanedModalSrc).toContain("if (e.detail === 0) recordTap()");
     expect(modalSrc).toMatch(/>\s*Retry\s*<\/button>/);
     expect(modalSrc).toContain("audio.load();");
   });

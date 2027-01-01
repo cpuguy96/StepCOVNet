@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { GRADE_COLORS, formatSec } from "@chart/chartConstants";
 import type { LibrarySong, PersonalBest } from "../types/song";
 import { personalBestKey } from "../services/libraryStore";
+import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import {
   CloseIcon,
   MoreHorizontalIcon,
@@ -48,6 +49,13 @@ function difficultyRangeLabel(song: LibrarySong): string | null {
   return min === max ? `Lv ${min}` : `Lv ${min}-${max}`;
 }
 
+export function shouldLibraryBackClearSearch(
+  showSearch: boolean,
+  query: string,
+): boolean {
+  return showSearch && query.trim().length > 0;
+}
+
 export function LibraryScreen({
   songs,
   personalBests,
@@ -84,6 +92,23 @@ export function LibraryScreen({
   );
 
   const showSearch = songs.length > 3;
+
+  // Clear hidden search query if songs are deleted down to <= 3 so it can never filter invisibly
+  useEffect(() => {
+    if (!showSearch && query.length > 0) {
+      setQuery("");
+    }
+  }, [query.length, showSearch]);
+
+  // Swiping back (or Escape) clears an active visible Library search filter before leaving the app
+  useBackHandler(
+    BACK_PRIORITY.TAB_SUBSTATE,
+    () => {
+      setQuery("");
+      return true;
+    },
+    shouldLibraryBackClearSearch(showSearch, query),
+  );
 
   const visibleCount =
     filter === "user"

@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App } from "@capacitor/app";
-import { Capacitor } from "@capacitor/core";
 import { formatSignedOffsetMs } from "@chart/chartConstants";
 import {
   advanceSmoothAudioClock,
@@ -16,6 +14,7 @@ import {
   computeVisualBeatPulse,
   createMetronomeWavBlob,
 } from "../services/audioSyncCalibrator";
+import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { triggerTapHaptic } from "../services/haptics";
 import {
   DEFAULT_AUDIO_OFFSET_MS,
@@ -304,38 +303,11 @@ export function AudioSyncModal({
     onClose();
   }, [onClose, stopMetronome]);
 
-  // Dismiss cleanly on Escape (desktop/hardware keyboards) and Android hardware Back button
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        handleClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleClose]);
-
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    let removed = false;
-    let removeFn: (() => Promise<void>) | null = null;
-    void App.addListener("backButton", () => {
-      if (!removed) {
-        handleClose();
-      }
-    }).then((handle) => {
-      if (removed) {
-        void handle.remove();
-      } else {
-        removeFn = () => handle.remove();
-      }
-    });
-    return () => {
-      removed = true;
-      if (removeFn) void removeFn();
-    };
-  }, [handleClose]);
+  // Dismiss cleanly on Android back gesture and Escape via centralized stack
+  useBackHandler(BACK_PRIORITY.MODAL, () => {
+    handleClose();
+    return true;
+  });
 
   const handleSave = () => {
     stopMetronome();

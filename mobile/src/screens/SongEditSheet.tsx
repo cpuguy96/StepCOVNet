@@ -12,6 +12,7 @@ import {
   pickCoverImage,
   type PickedCoverImage,
 } from "../services/audioPick";
+import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { personalBestKey } from "../services/libraryStore";
 import { parseSmOffsetSec, parseSmTag } from "../services/smEdit";
 import type { LibrarySong, PersonalBest } from "../types/song";
@@ -53,6 +54,23 @@ function revokeBlobUrl(url: string | undefined): void {
   ) {
     URL.revokeObjectURL(url);
   }
+}
+
+export type SongEditBackAction =
+  | "absorb"
+  | "cancel-delete"
+  | "cancel-reset"
+  | "close";
+
+export function resolveSongEditBackAction(state: {
+  saving: boolean;
+  confirmDelete: boolean;
+  confirmReset: boolean;
+}): SongEditBackAction {
+  if (state.saving) return "absorb";
+  if (state.confirmDelete) return "cancel-delete";
+  if (state.confirmReset) return "cancel-reset";
+  return "close";
 }
 
 export function SongEditSheet({
@@ -111,6 +129,26 @@ export function SongEditSheet({
     };
   }, []);
 
+  // Android back swipe & Escape: cancel destructive confirm prompts first, then close sheet
+  useBackHandler(BACK_PRIORITY.EDIT_SHEET, () => {
+    const action = resolveSongEditBackAction({
+      saving,
+      confirmDelete,
+      confirmReset,
+    });
+    if (action === "absorb") return true;
+    if (action === "cancel-delete") {
+      setConfirmDelete(false);
+      return true;
+    }
+    if (action === "cancel-reset") {
+      setConfirmReset(false);
+      return true;
+    }
+    onClose();
+    return true;
+  });
+
   const currentArtUrl =
     pickedCover?.previewUrl ||
     song.jacketUrl ||
@@ -166,9 +204,10 @@ export function SongEditSheet({
       {/* Frosted tap-to-close backdrop */}
       <button
         type="button"
+        disabled={saving}
         aria-label="Close song sheet"
         onClick={onClose}
-        className="sc-sheet-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm cursor-pointer"
+        className="sc-sheet-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm cursor-pointer disabled:cursor-default"
       />
 
       {/* Slide-up panel */}
@@ -185,9 +224,10 @@ export function SongEditSheet({
           </h2>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label="Close"
-            className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 active:scale-95 transition"
           >
             <CloseIcon />
           </button>
@@ -442,7 +482,10 @@ export function SongEditSheet({
               ) : (
                 <button
                   type="button"
-                  onClick={() => setConfirmReset(true)}
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    setConfirmReset(true);
+                  }}
                   className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer"
                 >
                   <RotateCcwIcon />
@@ -478,7 +521,10 @@ export function SongEditSheet({
               ) : (
                 <button
                   type="button"
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => {
+                    setConfirmReset(false);
+                    setConfirmDelete(true);
+                  }}
                   className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#FF5C77] active:bg-white/[0.04] cursor-pointer"
                 >
                   <TrashIcon />

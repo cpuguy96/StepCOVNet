@@ -1,6 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
-import { App } from "@capacitor/app";
-import { Capacitor } from "@capacitor/core";
+import { useMemo, useState } from "react";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
   GRADE_COLORS,
@@ -16,6 +14,7 @@ import {
   PlayIcon,
   ShareIcon,
 } from "../components/Icons";
+import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { personalBestKey } from "../services/libraryStore";
 import {
   MAX_AUDIO_OFFSET_MS,
@@ -127,32 +126,19 @@ export function SongPrepSheet({
   const [autoplay, setAutoplay] = useState<boolean>(initialAutoplay);
   const [optionsOpen, setOptionsOpen] = useState<boolean>(false);
 
-  // Dismiss Before -> Options cleanly on Escape or Android hardware Back button.
-  useEffect(() => {
-    if (!optionsOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Escape") {
-        e.preventDefault();
-        setOptionsOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    let removed = false;
-    let removeBack: (() => Promise<void>) | null = null;
-    if (Capacitor.isNativePlatform()) {
-      void App.addListener("backButton", () => {
-        if (!removed) setOptionsOpen(false);
-      }).then((handle) => {
-        if (removed) void handle.remove();
-        else removeBack = () => handle.remove();
-      });
-    }
-    return () => {
-      removed = true;
-      window.removeEventListener("keydown", onKeyDown);
-      if (removeBack) void removeBack();
-    };
-  }, [optionsOpen]);
+  // Android back swipe & Escape: dismiss Before -> Options first, then return to Library.
+  useBackHandler(
+    BACK_PRIORITY.MODAL,
+    () => {
+      setOptionsOpen(false);
+      return true;
+    },
+    optionsOpen,
+  );
+  useBackHandler(BACK_PRIORITY.SONG_PREP, () => {
+    onBack();
+    return true;
+  });
 
   const activeOption =
     options.find((o) => o.difficulty === selectedDiff) ?? options[0];

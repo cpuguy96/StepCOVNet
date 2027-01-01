@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261231-05](journal/2026-12-31/JRN-20261231-05.md) | 2026-12-31 21:55:00 | fix | Centralize Android swipe-back navigation across all mobile screens, sheets, modals, and root tabs |
 | [JRN-20261231-04](journal/2026-12-31/JRN-20261231-04.md) | 2026-12-31 11:51:03 | steering | Block first-person declarative self-deferrals at Stop and surface Stage-2 decode time, [CACHE-ASYMMETRY], and [DECODE-COUNT-MISMATCH] in E2E before/after scoreboards |
 | [JRN-20261231-03](journal/2026-12-31/JRN-20261231-03.md) | 2026-12-31 11:45:10 | steering | Enforce workspace=share clean reset hook, ban 0.00 CU local filler micro-sweeps, and forbid stripping campaign_ratchet.py on perf-watch rotation |
 | [JRN-20261231-02](journal/2026-12-31/JRN-20261231-02.md) | 2026-12-31 11:41:30 | fix | Align GameEngine and mobile playfield to canonical StepMania/ITG per-lane rules (zero empty-column misses, symmetric ±180 ms deadzone, active-roll protection, mobile lead-in & song-end hold parity) |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261229-08](journal/2026-12-29/JRN-20261229-08.md) | 2026-12-29 17:12:00 | steering | Enforce holistic 4-edge ergonomics, both-direction playfield symmetry, concise sentence-case verbs, unified Results stepper parity, and pre-presentation sweep gate |
 | [JRN-20261229-07](journal/2026-12-29/JRN-20261229-07.md) | 2026-12-29 16:34:00 | steering | Enforce unified cross-platform UI design system, clean Pause-to-Options separation, direct-tap lanes, zero-shift rails, and player-focused copy |
 | [JRN-20261229-06](journal/2026-12-29/JRN-20261229-06.md) | 2026-12-29 16:05:00 | steering | Dual-stage WSL2 and Windows browser upload sandboxes before escalating protected-origin blocks |
-| [JRN-20261229-05](journal/2026-12-29/JRN-20261229-05.md) | 2026-12-29 15:29:00 | steering | Detect superseded git commits in offline push-state probe, fix dashboard stale-file precedence, and ban dismissing recurring false-positive alarms |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -26,6 +26,11 @@ import {
   type PickedAudioFile,
   type PickedCoverImage,
 } from "./services/audioPick";
+import {
+  BACK_PRIORITY,
+  installBackNavigationRoot,
+  useBackHandler,
+} from "./services/backNavigation";
 import { createMobileJob } from "./services/cloudApi";
 import { exportSongAsSmZip, isShareCanceledError } from "./services/exportSm";
 import {
@@ -135,6 +140,19 @@ export default function App() {
       setLoadingLibrary(false);
     }
   }, []);
+
+  // Single permanent native Android back-gesture + Escape key coordinator
+  useEffect(() => installBackNavigationRoot(), []);
+
+  // Android Material 3 bottom-nav rule: swiping back on non-home tabs returns to Library
+  useBackHandler(
+    BACK_PRIORITY.ROOT_TAB,
+    () => {
+      setActiveTab("library");
+      return true;
+    },
+    activeTab !== "library",
+  );
 
   // Initial load
   useEffect(() => {

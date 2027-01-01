@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
 import { KeepAwake } from "@capacitor-community/keep-awake";
@@ -37,6 +36,7 @@ import {
   drawMobilePlayCanvas,
   resolveTouchCol,
 } from "../components/MobilePlayCanvas";
+import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
 import { triggerHoldCompleteHaptic, triggerTapHaptic } from "../services/haptics";
 import { shouldReplacePersonalBest } from "../services/libraryStore";
@@ -82,13 +82,32 @@ export interface PlayAlongScreenProps {
   onExit: () => void;
 }
 
-type StagePhase =
+export type StagePhase =
   | "start-countdown"
   | "leadin"
   | "playing"
   | "paused"
   | "countdown"
   | "results";
+
+export type PauseView = "pause" | "options";
+
+export type PlayAlongBackAction =
+  | "exit"
+  | "close-options"
+  | "resume"
+  | "pause";
+
+export function resolvePlayAlongBackAction(
+  phase: StagePhase,
+  pauseView: PauseView,
+): PlayAlongBackAction {
+  if (phase === "results") return "exit";
+  if (phase === "paused") {
+    return pauseView === "options" ? "close-options" : "resume";
+  }
+  return "pause";
+}
 
 export const START_COUNTDOWN_SEC = 1.8;
 export const RESUME_COUNTDOWN_SEC = 1.8;
@@ -217,7 +236,7 @@ export function PlayAlongScreen({
   const [liveScrollDirection, setLiveScrollDirection] =
     useState<ScrollDirection>(scrollDirection);
   const [phase, setPhase] = useState<StagePhase>("start-countdown");
-  const [pauseView, setPauseView] = useState<"pause" | "options">("pause");
+  const [pauseView, setPauseView] = useState<PauseView>("pause");
   const [stagedDifficulty, setStagedDifficulty] =
     useState<DifficultyName>(activeDifficulty);
   const [countdownNum, setCountdownNum] = useState<number>(3);
@@ -239,8 +258,11 @@ export function PlayAlongScreen({
   const reporterRef = useRef(createFinishResultReporter());
 
   const phaseRef = useRef<StagePhase>("start-countdown");
-  const pauseViewRef = useRef<"pause" | "options">("pause");
-  pauseViewRef.current = pauseView;
+  const pauseViewRef = useRef<PauseView>("pause");
+  const updatePauseView = useCallback((next: PauseView) => {
+    pauseViewRef.current = next;
+    setPauseView(next);
+  }, []);
   const songTimeRef = useRef<number>(-chartLeadInSec);
   const leadInStartPerfRef = useRef<number>(0);
   const leadInOffsetSecRef = useRef<number>(-chartLeadInSec);
@@ -475,7 +497,7 @@ export function PlayAlongScreen({
       setIsNewBest(false);
       setHudAccuracy(null);
       setProgressPct(0);
-      setPauseView("pause");
+      updatePauseView("pause");
       setStagedDifficulty(activeDifficulty);
 
       const isPriming =
@@ -503,7 +525,7 @@ export function PlayAlongScreen({
       phaseRef.current = "start-countdown";
       setPhase("start-countdown");
     },
-    [activeDifficulty, chartLeadInSec, notes, releaseAllInputs],
+    [activeDifficulty, chartLeadInSec, notes, releaseAllInputs, updatePauseView],
   );
 
   const handlePause = useCallback(() => {
@@ -529,14 +551,14 @@ export function PlayAlongScreen({
       }
     }
     phaseRef.current = "paused";
-    setPauseView("pause");
+    updatePauseView("pause");
     setStagedDifficulty(activeDifficulty);
     setPhase("paused");
-  }, [activeDifficulty, releaseAllInputs]);
+  }, [activeDifficulty, releaseAllInputs, updatePauseView]);
 
   const handleResume = useCallback(() => {
     if (phaseRef.current !== "paused") return;
-    setPauseView("pause");
+    updatePauseView("pause");
     const nowMs = performance.now();
     countdownStartPerfRef.current = nowMs;
     setCountdownNum(3);
@@ -549,7 +571,7 @@ export function PlayAlongScreen({
     }
     phaseRef.current = "countdown";
     setPhase("countdown");
-  }, [chartLeadInSec]);
+  }, [chartLeadInSec, updatePauseView]);
 
   // Initialize audio element (reusing pre-unlocked element when provided) and launch run
   useEffect(() => {
@@ -611,63 +633,29 @@ export function PlayAlongScreen({
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [handlePause]);
 
-  // Android hardware Back button opens Pause (or exits from Results)
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    let removed = false;
-    let removeFn: (() => Promise<void>) | null = null;
-    void App.addListener("backButton", () => {
-      if (removed) return;
-      const cur = phaseRef.current;
-      if (cur === "results") {
-        onExit();
-      } else if (cur === "paused") {
-        if (pauseViewRef.current === "options") {
-          setStagedDifficulty(activeDifficulty);
-          setPauseView("pause");
-        } else {
-          handleResume();
-        }
-      } else {
-        handlePause();
-      }
-    }).then((handle) => {
-      if (removed) {
-        void handle.remove();
-      } else {
-        removeFn = () => handle.remove();
-      }
-    });
-    return () => {
-      removed = true;
-      if (removeFn) void removeFn();
-    };
-  }, [activeDifficulty, handlePause, handleResume, onExit]);
+  // Android back swipe & Escape: Pause while playing/counting down, close Pause->Options, resume Pause, or exit Results
+  useBackHandler(BACK_PRIORITY.PLAY_STAGE, () => {
+    const action = resolvePlayAlongBackAction(
+      phaseRef.current,
+      pauseViewRef.current,
+    );
+    if (action === "exit") {
+      onExit();
+    } else if (action === "close-options") {
+      setStagedDifficulty(activeDifficulty);
+      updatePauseView("pause");
+    } else if (action === "resume") {
+      handleResume();
+    } else {
+      handlePause();
+    }
+    return true;
+  });
 
-  // Keyboard support for desktop testing (Arrow keys / DFJK + Escape/Space pause)
+  // Keyboard support for desktop testing (Arrow keys / DFJK + Space resume)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
-      if (e.code === "Escape") {
-        if (
-          phaseRef.current === "playing" ||
-          phaseRef.current === "leadin" ||
-          phaseRef.current === "countdown" ||
-          phaseRef.current === "start-countdown"
-        ) {
-          e.preventDefault();
-          handlePause();
-        } else if (phaseRef.current === "paused") {
-          e.preventDefault();
-          if (pauseViewRef.current === "options") {
-            setStagedDifficulty(activeDifficulty);
-            setPauseView("pause");
-          } else {
-            handleResume();
-          }
-        }
-        return;
-      }
       if (e.code === "Space") {
         // Space resumes cleanly from Pause (hands stay on D F J K), and is strictly ignored mid-play
         if (phaseRef.current === "paused" && pauseViewRef.current === "pause") {
@@ -698,7 +686,7 @@ export function PlayAlongScreen({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [activeDifficulty, handlePause, handleResume, triggerLaneDown, triggerLaneUp]);
+  }, [handleResume, triggerLaneDown, triggerLaneUp]);
 
   // Full-column gapless multi-touch listeners (non-passive for zero scroll lag)
   useEffect(() => {
@@ -1199,7 +1187,7 @@ export function PlayAlongScreen({
 
                   <button
                     type="button"
-                    onClick={() => setPauseView("options")}
+                    onClick={() => updatePauseView("options")}
                     className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-[0.99] transition"
                   >
                     Options
@@ -1223,7 +1211,7 @@ export function PlayAlongScreen({
                   type="button"
                   onClick={() => {
                     setStagedDifficulty(activeDifficulty);
-                    setPauseView("pause");
+                    updatePauseView("pause");
                   }}
                   className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition"
                 >
