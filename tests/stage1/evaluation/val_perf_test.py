@@ -1004,7 +1004,62 @@ def test_predict_sorts_lazy_songs_by_padded_len_descending_into_blocks() -> None
             device=torch.device("cpu"),
             batch_size=2,
         )
-    assert seen_ssd_flags == [True, False]
+        # Mixed eager + lazy charts skip non-lazy metadata, and non-weakrefable
+        # cache objects fall back cleanly without reversing scan order.
+        eager_ch = ddcl_datasets.DdclChart(
+            song_key="s/eager",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.ones((8, 4, 4), dtype=np.float16),
+            stream=np.full((8, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((8, 48), dtype=np.float32),
+            memlen=0,
+        )
+
+        class _NoWeakRefCache:
+            __slots__ = ("max_songs",)
+
+            def __init__(self, max_songs: int) -> None:
+                self.max_songs = max_songs
+
+            def prioritize_keys(self, _keys: object) -> None:
+                pass
+
+        nw_cache = _NoWeakRefCache(max_songs=4)
+        nw_charts: list[ddcl_datasets.DdclChart] = [eager_ch]
+        for idx, (sk, nb) in enumerate(specs):
+            arr_nw = np.full((nb, 4, 4), float(idx + 1), dtype=np.float16)
+
+            def _make_nw_loader(
+                _arr: np.ndarray = arr_nw, _nb: int = nb, _sk: str = sk
+            ):
+                def _load() -> np.ndarray:
+                    return _arr[:_nb]
+
+                _load._lazy_cache = nw_cache  # type: ignore[attr-defined]
+                _load._lazy_song_key = _sk  # type: ignore[attr-defined]
+                return _load
+
+            nw_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty="hard",
+                    meter=8,
+                    beat_audio=np.empty((0, 4, 4), dtype=np.float16),
+                    stream=np.full((nb, 2), 120.0, dtype=np.float32),
+                    slots=np.zeros((nb, 48), dtype=np.float32),
+                    memlen=0,
+                    _beat_audio_loader=_make_nw_loader(),
+                )
+            )
+        predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            nw_charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+    assert seen_ssd_flags == [True, False, False]
     assert seen_blocks[:2] == [["s/long_1", "s/long_0"], ["s/short_1", "s/short_0"]]
 
 

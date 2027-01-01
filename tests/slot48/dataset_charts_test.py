@@ -1051,21 +1051,6 @@ class DatasetChartsModuleTest(unittest.TestCase):
                     prep_models.ParsedChart(
                         summary=prep_models.ChartSummary(
                             stepstype="dance-single",
-                            difficulty="hard",
-                            difficulty_kind="standard",
-                            meter=10,
-                            chart_name="",
-                            credit="",
-                            num_steps=3,
-                        ),
-                        times_sec=[0.0, 0.5, 1.0],
-                        arrow_rows=["1000", "0100", "0010"],
-                        column_codes=[1, 2, 4],
-                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
-                    ),
-                    prep_models.ParsedChart(
-                        summary=prep_models.ChartSummary(
-                            stepstype="dance-single",
                             difficulty="challenge",
                             difficulty_kind="standard",
                             meter=12,
@@ -1076,6 +1061,21 @@ class DatasetChartsModuleTest(unittest.TestCase):
                         times_sec=[0.0, 0.5, 1.0, 1.5],
                         arrow_rows=["1000", "0100", "0010", "0001"],
                         column_codes=[1, 2, 4, 8],
+                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
+                    ),
+                    prep_models.ParsedChart(
+                        summary=prep_models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty="hard",
+                            difficulty_kind="standard",
+                            meter=10,
+                            chart_name="",
+                            credit="",
+                            num_steps=3,
+                        ),
+                        times_sec=[0.0, 0.5, 1.0],
+                        arrow_rows=["1000", "0100", "0010"],
+                        column_codes=[1, 2, 4],
                         timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
                     ),
                     prep_models.ParsedChart(
@@ -1115,7 +1115,7 @@ class DatasetChartsModuleTest(unittest.TestCase):
                     chart_relpath="b/split_song/split_song.chart.json",
                 )
                 for idx, (diff, meter) in enumerate(
-                    [("hard", 10), ("challenge", 12), ("medium", 7)]
+                    [("challenge", 12), ("hard", 10), ("medium", 7)]
                 )
             ]
             cfg = config.DdclDatasetConfig(
@@ -1173,3 +1173,55 @@ class DatasetChartsModuleTest(unittest.TestCase):
             self.assertEqual(charts[0].beat_audio.shape[1:], (4, 4))
             self.assertEqual(charts[1].beat_audio.shape[0], charts[1].n_beats)
             self.assertEqual(charts[0].beat_audio.dtype, np.float16)
+            # Empty split-timing chart skips subgroup prebuild and raises cleanly on load.
+            pack.charts.append(
+                prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty="easy",
+                        difficulty_kind="standard",
+                        meter=2,
+                        chart_name="",
+                        credit="",
+                        num_steps=0,
+                    ),
+                    times_sec=[],
+                    arrow_rows=[],
+                    column_codes=[],
+                    timing_segments=[prep_models.TimingSegment(0.0, 0.0, 130.0)],
+                )
+            )
+            empty_entry = training_index.TrainingIndexEntry(
+                split="train",
+                normalized_bundle="b",
+                normalized_id="split_song",
+                chart_index=3,
+                difficulty="easy",
+                meter=2,
+                num_steps=0,
+                audio_relpath="b/split_song/split_song.ogg",
+                output_relpath="b/split_song/split_song.chart.json",
+                chart_relpath="b/split_song/split_song.chart.json",
+            )
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), [empty_entry])],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+                self.assertRaises(ValueError),
+            ):
+                dataset_charts.load_split_charts(cfg, "train")

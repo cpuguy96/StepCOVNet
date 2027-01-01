@@ -495,7 +495,7 @@ def generate_pack_output_data(
                         motif_prior_alpha=motif_alpha,
                         stems48_44k=pack_stems48,
                         disallow_sibling_stems48=True,
-                        chroma=preloaded.chroma,
+                        chroma=getattr(preloaded, "chroma", None),
                     )
                     ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
                     if s2a_posteriors_by_diff:
@@ -621,7 +621,7 @@ def generate_pack_output_data(
                     motif_prior_alpha=motif_alpha,
                     stems48_44k=pack_stems48,
                     disallow_sibling_stems48=True,
-                    chroma=preloaded.chroma,
+                    chroma=getattr(preloaded, "chroma", None),
                 )
                 ch.s1_slot_probs = aligned_slot_probs_by_diff.get(preset.name)
                 if s2a_posteriors_by_diff:

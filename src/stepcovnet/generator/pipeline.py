@@ -1025,7 +1025,7 @@ def generate_output_data(
                 selection_roll_threshold=selection_roll_threshold,
                 stems48_44k=single_stems48,
                 disallow_sibling_stems48=True,
-                chroma=preloaded.chroma,
+                chroma=getattr(preloaded, "chroma", None),
                 seed=int(seed),
             )
 

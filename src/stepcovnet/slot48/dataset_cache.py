@@ -217,8 +217,7 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
             released += stack.pop()
         if not stack:
             self._thread_reserved.pop(tid, None)
-        if released > 0:
-            self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - released)
+        self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - released)
         return released
 
     def can_keep_anon_bytes(
@@ -286,8 +285,7 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                 held = stack.pop()
                 if not stack:
                     self._thread_reserved.pop(tid, None)
-                if held > 0:
-                    self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - held)
+                self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - held)
 
     @contextlib.contextmanager
     def reserve_anon_bytes(

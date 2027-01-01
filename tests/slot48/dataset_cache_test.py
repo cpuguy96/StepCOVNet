@@ -2217,3 +2217,50 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 self.assertFalse(floor_only.try_reserve_anon_bytes(chunk))
                 self.assertEqual(lf(2).shape, (2, 4, 4))
                 self.assertFalse(floor_only.contains("sf"))
+            # Nested reservation unwind leaves outer thread stack non-empty.
+            nested_cache = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=512
+            )
+            with nested_cache.reserve_anon_bytes(64) as outer_ok:
+                self.assertTrue(outer_ok)
+
+                def _nested_load() -> np.ndarray:
+                    self.assertTrue(nested_cache.try_reserve_anon_bytes(32))
+                    return np.ones((2, 4, 4), dtype=np.float32)
+
+                self.assertEqual(
+                    nested_cache.get_or_load("nest", _nested_load).shape, (2, 4, 4)
+                )
+            # Mid-RAM (44 GiB, 32 GiB) host tiers in effective_lazy_cache_size.
+            for mid_gib in (44.0, 32.0):
+                with mock.patch.object(
+                    datasets, "read_system_ram_gib", return_value=mid_gib, autospec=True
+                ):
+                    cap_mid = dataset_cache.effective_lazy_cache_size(
+                        512, has_ssd_cache=True, n_ssl_streams=2, split="train"
+                    )
+                    self.assertGreaterEqual(cap_mid, 64)
+            # Corrupt SSD cache under keep_in_ram=False falls back cleanly to source.
+            ssd_dir = root / "ssd_corrupt_mmap"
+            ssd_dir.mkdir()
+            mm_cache = dataset_cache.LazyMertBeatCache(max_songs=4)
+            l_mm = dataset_cache.make_lazy_song_loader(
+                cache=mm_cache,
+                song_key="corrupt_mm",
+                audio_key=str(a1),
+                beat_times=bt1,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=ssd_dir,
+                keep_in_ram=False,
+            )
+            self.assertEqual(l_mm(1).shape, (1, 4, 4))
+            mm_files = list(ssd_dir.glob("*.npy"))
+            self.assertEqual(len(mm_files), 1)
+            np.save(mm_files[0], np.ones((1, 2, 4), dtype=np.float32))
+            mm_cache.clear()
+            self.assertEqual(l_mm(1).shape, (1, 4, 4))
+            mm_files[0].write_bytes(b"corrupt_npy_bytes")
+            mm_cache.clear()
+            self.assertEqual(l_mm(1).shape, (1, 4, 4))
