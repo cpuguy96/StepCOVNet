@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   advanceGameTime,
   classifyDelta,
+  clearVisualLaneGlow,
   computeAccuracyPct,
   computeGrade,
   createGameState,
@@ -643,5 +644,38 @@ describe("GameEngine", () => {
     expect(state.milestoneCombo).toBeNull();
     expect(summarizeGame(state).meanOffsetMs).toBeNull();
     expect(summarizeGame(state).fullCombo).toBe(false);
+  });
+
+  it("never flashes unpressed lanes on releaseLane and clears all visual lane glow via clearVisualLaneGlow", () => {
+    const state = createGameState([makeTap(1.0, 0)]);
+
+    // Calling releaseLane on unpressed lanes must NOT stamp laneReleaseMs
+    releaseLane(state, 0, 500);
+    releaseLane(state, 1, 500);
+    releaseLane(state, 2, 500);
+    releaseLane(state, 3, 500);
+    expect(state.pressedLanes).toEqual([false, false, false, false]);
+    expect(state.laneReleaseMs).toEqual([0, 0, 0, 0]);
+
+    // Pressing then releasing stamps only the pressed lane; double-release preserves first timestamp
+    pressLane(state, 1, 1.0, 1000);
+    releaseLane(state, 1, 1030);
+    releaseLane(state, 1, 1500);
+    expect(state.lanePressMs[1]).toBe(1000);
+    expect(state.laneReleaseMs[1]).toBe(1030);
+    expect(state.laneReleaseMs[0]).toBe(0);
+
+    // Omitting nowMs falls back to lanePressMs[col] cleanly on an active press
+    pressLane(state, 0, 1.02, 1020);
+    releaseLane(state, 0);
+    expect(state.pressedLanes[0]).toBe(false);
+    expect(state.laneReleaseMs[0]).toBe(1020);
+
+    pressLane(state, 2, 1.05, 1050);
+    expect(state.pressedLanes[2]).toBe(true);
+    clearVisualLaneGlow(state);
+    expect(state.pressedLanes).toEqual([false, false, false, false]);
+    expect(state.lanePressMs).toEqual([0, 0, 0, 0]);
+    expect(state.laneReleaseMs).toEqual([0, 0, 0, 0]);
   });
 });

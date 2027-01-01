@@ -61,6 +61,7 @@ import {
 } from "./chartConstants";
 import {
   advanceGameTime,
+  clearVisualLaneGlow,
   computeAccuracyPct,
   createGameState,
   finalizeGame,
@@ -211,6 +212,19 @@ export function resolveExitFullStageFocusTarget(
   mode: StudioPlayMode,
 ): "stage-root" | "play-mode-btn" {
   return mode === "play" ? "stage-root" : "play-mode-btn";
+}
+
+/**
+ * Return `true` only when the playfield should accept live arrow presses
+ * (keyboard, mouse, or touch). On Before Play, Paused, and Results screens the
+ * rAF loop is stopped, so ignoring lane presses prevents frozen lit receptors
+ * and preserves touch scrolling and keyboard navigation.
+ */
+export function canAcceptPlayLaneInput(
+  mode: StudioPlayMode,
+  isPlaying: boolean,
+): boolean {
+  return mode === "play" && isPlaying;
 }
 
 export default function ChartPreviewer({
@@ -623,14 +637,29 @@ export default function ChartPreviewer({
     [onPlayModeChange, playMode],
   );
 
-  const releaseAllInputs = useCallback(() => {
+  const releaseAllInputs = useCallback((clearVisualGlow = false) => {
     canvasPointersRef.current.clear();
     canvasTouchesRef.current.clear();
+    const gs = gameStateRef.current;
     const nowMs = performance.now();
+    let hadVisualGlow = false;
     for (let c = 0; c < 4; c++) {
       const col = c as LaneIndex;
+      if (
+        gs.pressedLanes[col] ||
+        gs.lanePressMs[col] > 0 ||
+        gs.laneReleaseMs[col] > 0
+      ) {
+        hadVisualGlow = true;
+      }
       laneSourcesRef.current[col].clear();
-      releaseLane(gameStateRef.current, col, nowMs);
+      releaseLane(gs, col, nowMs);
+    }
+    if (clearVisualGlow || !isPlayingRef.current) {
+      clearVisualLaneGlow(gs);
+      if (hadVisualGlow && !isPlayingRef.current) {
+        renderFrameRef.current();
+      }
     }
   }, []);
 
@@ -982,6 +1011,7 @@ export default function ChartPreviewer({
           }
           isPlayingRef.current = false;
           setIsPlaying(false);
+          releaseAllInputs(true);
           onStatusToastRef.current?.(
             modeRef.current === "play"
               ? "Press Start to begin this song."
@@ -994,7 +1024,7 @@ export default function ChartPreviewer({
           }
         });
     },
-    [attemptAutoplay, reloadAudio, startVolumeFadeIn],
+    [attemptAutoplay, releaseAllInputs, reloadAudio, startVolumeFadeIn],
   );
 
   const launchAudioAtTime = useCallback(
@@ -1072,6 +1102,7 @@ export default function ChartPreviewer({
             playPausedRef.current = true;
             setPlayPaused(true);
           }
+          releaseAllInputs(true);
           onStatusToastRef.current?.(
             "Click Resume to allow browser audio playback.",
           );
@@ -1082,7 +1113,7 @@ export default function ChartPreviewer({
           }
         });
     },
-    [flushPendingAudioSeek, reloadAudio, seekAudioSafely],
+    [flushPendingAudioSeek, releaseAllInputs, reloadAudio, seekAudioSafely],
   );
 
   const beginPlaybackWithLeadIn = useCallback(
@@ -1527,6 +1558,7 @@ export default function ChartPreviewer({
 
   const pressInput = useCallback(
     (col: LaneIndex, sourceId: string) => {
+      if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;
       const sources = laneSourcesRef.current[col];
       if (sources.has(sourceId)) return;
       sources.add(sourceId);
@@ -1539,7 +1571,7 @@ export default function ChartPreviewer({
         pr.active &&
         pr.prepSec > 0 &&
         (nowMs - pr.startPerfMs) / 1000 < pr.prepSec;
-      if (isPlayingRef.current && !countdownFrozen) {
+      if (!countdownFrozen) {
         const rawTSec = peekPlaybackTimeSec(nowMs);
         const tSec = applyAudioOffsetSec(rawTSec, audioOffsetMsRef.current);
         pressLane(gs, col, tSec, nowMs);
@@ -1559,7 +1591,12 @@ export default function ChartPreviewer({
       if (!sources.delete(sourceId)) return;
       if (sources.size > 0) return;
 
-      releaseLane(gameStateRef.current, col, performance.now());
+      const gs = gameStateRef.current;
+      releaseLane(gs, col, performance.now());
+      if (!isPlayingRef.current) {
+        gs.lanePressMs[col] = 0;
+        gs.laneReleaseMs[col] = 0;
+      }
       renderFrameRef.current();
     },
     [],
@@ -1593,6 +1630,7 @@ export default function ChartPreviewer({
     if (!canvas) return;
 
     const onTouchStart = (e: TouchEvent) => {
+      if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;
       sawCanvasNativeTouchRef.current = true;
       if (e.cancelable) e.preventDefault();
       for (let i = 0; i < e.changedTouches.length; i++) {
@@ -1610,10 +1648,17 @@ export default function ChartPreviewer({
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;
       if (e.cancelable) e.preventDefault();
     };
 
     const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (
+        !canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current) &&
+        canvasTouchesRef.current.size === 0
+      ) {
+        return;
+      }
       if (e.cancelable) e.preventDefault();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const touch = e.changedTouches[i];
@@ -1737,11 +1782,10 @@ export default function ChartPreviewer({
         return;
       }
 
-      if (modeRef.current !== "play") return;
+      if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;
 
       const col = keyToLane(e.code);
       if (col === null) return;
-      if (!isPlayingRef.current) return;
       e.preventDefault();
       if (e.repeat) return;
       pressInput(col, `key:${e.code}`);
@@ -2039,7 +2083,7 @@ export default function ChartPreviewer({
     lastUiTimeRef.current = 0;
     finishReporterRef.current.reset();
     setResultsSummary(null);
-    releaseAllInputs();
+    releaseAllInputs(true);
     if (
       document.activeElement instanceof HTMLInputElement &&
       document.activeElement.type === "range"
@@ -3238,10 +3282,12 @@ export default function ChartPreviewer({
         <canvas
           ref={canvasRef}
           onContextMenu={(e) => {
-            if (mode === "play") e.preventDefault();
+            if (canAcceptPlayLaneInput(mode, isPlaying)) e.preventDefault();
           }}
           onPointerDown={(e) => {
-            if (mode !== "play") return;
+            if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) {
+              return;
+            }
             // Touch is handled by the non-passive native touchstart listener above
             if (
               e.pointerType === "touch" &&
@@ -3296,11 +3342,13 @@ export default function ChartPreviewer({
             canvasPointersRef.current.delete(e.pointerId);
             releaseInput(col, `cvs:${e.pointerId}`);
           }}
-          className={
-            fullStageActive
-              ? "w-full h-full block sc-touch-pad cursor-pointer"
-              : `w-full h-full block ${mode === "play" ? "sc-touch-pad cursor-pointer" : ""}`
-          }
+          className={`w-full h-full block ${
+            canAcceptPlayLaneInput(mode, isPlaying)
+              ? "sc-touch-pad cursor-pointer"
+              : fullStageActive
+                ? "sc-touch-pad"
+                : ""
+          }`}
           aria-label="4-panel scrolling dance chart studio"
         />
 

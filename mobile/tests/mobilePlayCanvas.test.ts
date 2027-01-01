@@ -387,15 +387,61 @@ describe("MobilePlayCanvas geometry", () => {
     expect(leadInEnd).toBeGreaterThan(leadInStart);
     expect(src.slice(leadInStart, leadInEnd)).toContain("advanceGameTime(");
 
-    // finishRun calls finalizeGame BEFORE releaseAllInputs (strictly bounded within finishRun)
-    const finishStart = src.indexOf("const finishRun =");
+    // releaseAllInputs never flashes unpressed lanes and supports clearing visual glow on pause/restart/finish
+    const releaseAllStart = src.indexOf("const releaseAllInputs =");
+    const laneDownDecl = src.indexOf("const triggerLaneDown =", releaseAllStart);
+    expect(releaseAllStart).toBeGreaterThan(-1);
+    expect(laneDownDecl).toBeGreaterThan(releaseAllStart);
+    const releaseAllBody = src.slice(releaseAllStart, laneDownDecl);
+    expect(releaseAllBody).toMatch(
+      /const wasPressed = pressedVisualRef\.current\[c\];[\s\S]*?else if \(wasPressed\)\s*\{\s*pressedReleaseMsRef\.current\[c\] = nowMs;/,
+    );
+    expect(releaseAllBody).toContain("clearVisualLaneGlow(gameStateRef.current)");
+
+    // triggerLaneUp also gates pressedReleaseMsRef on wasPressed
+    const laneUpStart = src.indexOf("const triggerLaneUp =");
+    const finishStart = src.indexOf("const finishRun =", laneUpStart);
+    expect(laneUpStart).toBeGreaterThan(-1);
+    expect(src.slice(laneUpStart, finishStart)).toMatch(
+      /const wasPressed = pressedVisualRef\.current\[col\];[\s\S]*?if \(wasPressed\)\s*\{\s*pressedReleaseMsRef\.current\[col\] = nowMs;/,
+    );
+
+    // finishRun calls finalizeGame BEFORE releaseAllInputs(true) (strictly bounded within finishRun)
     const finishEnd = src.indexOf("const startPlaybackRun =", finishStart);
     expect(finishStart).toBeGreaterThan(-1);
     expect(finishEnd).toBeGreaterThan(finishStart);
     const finishBody = src.slice(finishStart, finishEnd);
     const finalizeIdx = finishBody.indexOf("finalizeGame(");
-    const releaseIdx = finishBody.indexOf("releaseAllInputs()");
+    const releaseIdx = finishBody.indexOf("releaseAllInputs(true)");
     expect(finalizeIdx).toBeGreaterThan(-1);
     expect(releaseIdx).toBeGreaterThan(finalizeIdx);
+
+    // startPlaybackRun & handlePause clear visual glow via releaseAllInputs(true), and window.blur releases held inputs
+    const pauseStart = src.indexOf("const handlePause =", finishEnd);
+    const resumeStart = src.indexOf("const handleResume =", pauseStart);
+    expect(pauseStart).toBeGreaterThan(finishEnd);
+    expect(resumeStart).toBeGreaterThan(pauseStart);
+    expect(src.slice(finishEnd, pauseStart)).toContain("releaseAllInputs(true)");
+    expect(src.slice(pauseStart, resumeStart)).toContain("releaseAllInputs(true)");
+
+    const blurEffectStart = src.indexOf("const onVisibility = () => {");
+    const backHandlerStart = src.indexOf("useBackHandler(BACK_PRIORITY.PLAY_STAGE", blurEffectStart);
+    expect(blurEffectStart).toBeGreaterThan(-1);
+    expect(backHandlerStart).toBeGreaterThan(blurEffectStart);
+    const blurEffectBody = src.slice(blurEffectStart, backHandlerStart);
+    expect(blurEffectBody).toMatch(/const onWindowBlur = \(\) => \{\s*releaseAllInputs\(\);/);
+    expect(blurEffectBody).toContain('window.addEventListener("blur", onWindowBlur)');
+    expect(blurEffectBody).toContain('window.removeEventListener("blur", onWindowBlur)');
+
+    // handleTouchEnd does not suppress clicks when paused/results with zero tracked touches
+    const touchEndStart = src.indexOf("const handleTouchEnd =");
+    const touchAddStart = src.indexOf('surface.addEventListener("touchstart"', touchEndStart);
+    expect(touchEndStart).toBeGreaterThan(-1);
+    expect(touchAddStart).toBeGreaterThan(touchEndStart);
+    const touchEndBody = src.slice(touchEndStart, touchAddStart);
+    expect(touchEndBody.indexOf("touchLanesRef.current.size === 0")).toBeGreaterThan(-1);
+    expect(touchEndBody.indexOf("e.preventDefault()")).toBeGreaterThan(
+      touchEndBody.indexOf("touchLanesRef.current.size === 0"),
+    );
   });
 });

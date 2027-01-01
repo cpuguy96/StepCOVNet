@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-06](2026-12-29/JRN-20261229-06.md) | 2026-12-29 16:05:00 | steering | Dual-stage WSL2 and Windows browser upload sandboxes before escalating protected-origin blocks |
 | [JRN-20261229-05](2026-12-29/JRN-20261229-05.md) | 2026-12-29 15:29:00 | steering | Detect superseded git commits in offline push-state probe, fix dashboard stale-file precedence, and ban dismissing recurring false-positive alarms |
 | [JRN-20261229-04](2026-12-29/JRN-20261229-04.md) | 2026-12-29 19:07:00 | steering | Fix iOS Safari/WKWebView chart playback breakage and require live playback + WebKit verification in web-ui-design |
 | [JRN-20261229-03](2026-12-29/JRN-20261229-03.md) | 2026-12-29 03:27:29 | steering | Enforce corpus wave target completion gate (--strict_target + [QUOTA SHORTFALL]) before extraction and handoff |

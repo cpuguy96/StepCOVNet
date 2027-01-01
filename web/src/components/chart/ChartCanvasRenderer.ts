@@ -272,6 +272,25 @@ export function computeChartLanePressGlow(
   return glow;
 }
 
+/**
+ * Resolve visual lane beam intensity. When the playfield rAF loop is stopped
+ * (`!isPlaying`), post-release decay animations cannot advance, so suppress
+ * decaying release tails and only reflect currently held lanes.
+ */
+export function resolveChartLaneGlow(
+  mode: "watch" | "play",
+  isPlaying: boolean,
+  laneLit: boolean,
+  pressMs: number,
+  releaseMs: number,
+  nowMs: number,
+): number {
+  if (mode === "play" && isPlaying) {
+    return computeChartLanePressGlow(laneLit, pressMs, releaseMs, nowMs);
+  }
+  return laneLit ? 1 : 0;
+}
+
 function drawHoldOrRollBody(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -884,17 +903,14 @@ export function drawChartCanvas({
       mode === "play"
         ? Boolean(gameState?.pressedLanes[c])
         : Boolean(watchAnim?.pressed[c]);
-    const glow =
-      mode === "play"
-        ? computeChartLanePressGlow(
-            laneLit,
-            gameState?.lanePressMs[c] ?? 0,
-            gameState?.laneReleaseMs[c] ?? 0,
-            nowMs,
-          )
-        : laneLit
-          ? 1
-          : 0;
+    const glow = resolveChartLaneGlow(
+      mode,
+      isPlaying,
+      laneLit,
+      gameState?.lanePressMs[c] ?? 0,
+      gameState?.laneReleaseMs[c] ?? 0,
+      nowMs,
+    );
     laneGlows[c] = glow;
 
     let laneHoldKind: "hold" | "roll" | null = null;

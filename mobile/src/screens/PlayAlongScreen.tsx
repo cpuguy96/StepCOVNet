@@ -14,6 +14,7 @@ import {
 } from "@chart/chartConstants";
 import {
   advanceGameTime,
+  clearVisualLaneGlow,
   computeAccuracyPct,
   createGameState,
   finalizeGame,
@@ -362,15 +363,24 @@ export function PlayAlongScreen({
     return false;
   }, []);
 
-  const releaseAllInputs = useCallback(() => {
+  const releaseAllInputs = useCallback((clearVisualGlow = false) => {
     touchLanesRef.current.clear();
     pointerLanesRef.current.clear();
     keyLanesRef.current.clear();
-    pressedVisualRef.current = [false, false, false, false];
     const nowMs = performance.now();
     for (let c = 0; c < 4; c++) {
-      pressedReleaseMsRef.current[c] = nowMs;
+      const wasPressed = pressedVisualRef.current[c];
+      pressedVisualRef.current[c] = false;
+      if (clearVisualGlow) {
+        pressedPressMsRef.current[c] = 0;
+        pressedReleaseMsRef.current[c] = 0;
+      } else if (wasPressed) {
+        pressedReleaseMsRef.current[c] = nowMs;
+      }
       releaseLane(gameStateRef.current, c as LaneIndex, nowMs);
+    }
+    if (clearVisualGlow) {
+      clearVisualLaneGlow(gameStateRef.current);
     }
   }, []);
 
@@ -396,8 +406,11 @@ export function PlayAlongScreen({
     (col: LaneIndex) => {
       if (isLaneHeldByAnyInput(col)) return;
       const nowMs = performance.now();
+      const wasPressed = pressedVisualRef.current[col];
       pressedVisualRef.current[col] = false;
-      pressedReleaseMsRef.current[col] = nowMs;
+      if (wasPressed) {
+        pressedReleaseMsRef.current[col] = nowMs;
+      }
       if (!autoplay) {
         releaseLane(gameStateRef.current, col, nowMs);
       }
@@ -420,7 +433,7 @@ export function PlayAlongScreen({
     if (!autoplay) {
       finalizeGame(gameStateRef.current, endSec, performance.now());
     }
-    releaseAllInputs();
+    releaseAllInputs(true);
     const summary = autoplay
       ? {
           counts: {
@@ -486,11 +499,9 @@ export function PlayAlongScreen({
       const audio = audioRef.current;
       const nowMs = performance.now();
       finishedRef.current = false;
-      releaseAllInputs();
+      releaseAllInputs(true);
       gameStateRef.current = createGameState(notes);
       lastHoldFeedbackAtMsRef.current = [0, 0, 0, 0];
-      pressedPressMsRef.current = [0, 0, 0, 0];
-      pressedReleaseMsRef.current = [0, 0, 0, 0];
       reporterRef.current.reset();
       resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, false);
       setResultsSummary(null);
@@ -541,7 +552,7 @@ export function PlayAlongScreen({
     pausedInStartCountdownRef.current = cur === "start-countdown";
     pausedSongTimeRef.current = songTimeRef.current;
     audioUnlockGenRef.current += 1;
-    releaseAllInputs();
+    releaseAllInputs(true);
     const audio = audioRef.current;
     if (audio) {
       delete audio.dataset.scUnlockState;
@@ -622,16 +633,23 @@ export function PlayAlongScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song.id, song.audioUrl, activeDifficulty, autoplay]);
 
-  // Pause automatically if app/tab goes into background
+  // Pause automatically if app/tab goes into background; release held inputs on window focus loss
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
         handlePause();
       }
     };
+    const onWindowBlur = () => {
+      releaseAllInputs();
+    };
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [handlePause]);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [handlePause, releaseAllInputs]);
 
   // Android back swipe & Escape: Pause while playing/counting down, close Pause->Options, resume Pause, or exit Results
   useBackHandler(BACK_PRIORITY.PLAY_STAGE, () => {
@@ -713,6 +731,12 @@ export function PlayAlongScreen({
     };
 
     const handleTouchEnd = (e: TouchEvent) => {
+      if (
+        (phaseRef.current === "paused" || phaseRef.current === "results") &&
+        touchLanesRef.current.size === 0
+      ) {
+        return;
+      }
       e.preventDefault();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];

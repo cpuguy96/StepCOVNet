@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -23,9 +25,11 @@ import {
 import {
   CHART_LANE_BEAM_DECAY_MS,
   computeChartLanePressGlow,
+  resolveChartLaneGlow,
 } from "../src/components/chart/ChartCanvasRenderer";
 import ChartPreviewer, {
   WEB_PLAY_COUNTDOWN_SEC,
+  canAcceptPlayLaneInput,
   computeCountdownStep,
   computeSuggestedAudioOffsetMs as reexportedSuggestedOffset,
   computeWebPlayLeadInSec,
@@ -1513,6 +1517,142 @@ describe("true-mobile auto-Downscroll, beam decay, and hold haptics", () => {
         1020 + CHART_LANE_BEAM_DECAY_MS + 10,
       ),
     ).toBe(0);
+
+    // When rAF is stopped (!isPlaying — Before Play / Paused / Results), never freeze a post-release decay glow
+    expect(resolveChartLaneGlow("play", true, false, 1000, 1020, 1020)).toBe(1);
+    expect(resolveChartLaneGlow("play", false, false, 1000, 1020, 1020)).toBe(0);
+    expect(resolveChartLaneGlow("play", false, true, 1000, 0, 1020)).toBe(1);
+    expect(resolveChartLaneGlow("watch", false, false, 1000, 1020, 1020)).toBe(0);
+  });
+
+  it("ignores Before Play / Paused / Results lane presses across keyboard, touch, and pointer so arrows never stick", () => {
+    expect(canAcceptPlayLaneInput("play", false)).toBe(false);
+    expect(canAcceptPlayLaneInput("watch", false)).toBe(false);
+    expect(canAcceptPlayLaneInput("watch", true)).toBe(false);
+    expect(canAcceptPlayLaneInput("play", true)).toBe(true);
+
+    const previewerPath = path.resolve(
+      import.meta.dirname,
+      "../src/components/chart/ChartPreviewer.tsx",
+    );
+    const cleaned = fs
+      .readFileSync(previewerPath, "utf-8")
+      .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+
+    // Bounded ordering checks in every lane press entry point + audio .catch() + canvas cursor
+    const sliceBounded = (startMarker: string, endMarker: string, from = 0): string => {
+      const s = cleaned.indexOf(startMarker, from);
+      const e = cleaned.indexOf(endMarker, s + startMarker.length);
+      expect(s, `Missing start marker: ${startMarker}`).toBeGreaterThan(-1);
+      expect(e, `Missing end marker: ${endMarker}`).toBeGreaterThan(s);
+      return cleaned.slice(s, e);
+    };
+
+    const pressBody = sliceBounded(
+      "const pressInput = useCallback(",
+      "const releaseInput = useCallback(",
+    );
+    const pressGuardIdx = pressBody.indexOf(
+      "if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;",
+    );
+    const sourcesAddIdx = pressBody.indexOf("sources.add(sourceId)");
+    expect(pressGuardIdx).toBeGreaterThan(-1);
+    expect(sourcesAddIdx).toBeGreaterThan(pressGuardIdx);
+
+    const touchStartBody = sliceBounded(
+      "const onTouchStart = (e: TouchEvent) =>",
+      "const onTouchMove = (e: TouchEvent) =>",
+    );
+    expect(
+      touchStartBody.indexOf(
+        "if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;",
+      ),
+    ).toBeGreaterThan(-1);
+    expect(touchStartBody.indexOf("e.preventDefault()")).toBeGreaterThan(
+      touchStartBody.indexOf("canAcceptPlayLaneInput("),
+    );
+    const touchMoveBody = sliceBounded(
+      "const onTouchMove = (e: TouchEvent) =>",
+      "const onTouchEndOrCancel = (e: TouchEvent) =>",
+    );
+    expect(
+      touchMoveBody.indexOf(
+        "if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;",
+      ),
+    ).toBeGreaterThan(-1);
+    expect(touchMoveBody.indexOf("e.preventDefault()")).toBeGreaterThan(
+      touchMoveBody.indexOf("canAcceptPlayLaneInput("),
+    );
+    const touchEndBody = sliceBounded(
+      "const onTouchEndOrCancel = (e: TouchEvent) =>",
+      'canvas.addEventListener("touchstart"',
+    );
+    expect(touchEndBody.indexOf("canvasTouchesRef.current.size === 0")).toBeGreaterThan(-1);
+    expect(touchEndBody.indexOf("e.preventDefault()")).toBeGreaterThan(
+      touchEndBody.indexOf("canvasTouchesRef.current.size === 0"),
+    );
+
+    const pointerDownBody = sliceBounded(
+      "onPointerDown={(e) => {",
+      "onPointerUp={(e) => {",
+    );
+    const ptrGuardIdx = pointerDownBody.indexOf(
+      "if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current))",
+    );
+    expect(ptrGuardIdx).toBeGreaterThan(-1);
+    expect(pointerDownBody.indexOf("e.preventDefault()")).toBeGreaterThan(ptrGuardIdx);
+    expect(pointerDownBody.indexOf("setPointerCapture")).toBeGreaterThan(ptrGuardIdx);
+
+    const keyDownBody = sliceBounded(
+      "const onKeyDown = (e: KeyboardEvent) =>",
+      "const onKeyUp = (e: KeyboardEvent) =>",
+    );
+    const escIdx = keyDownBody.indexOf('if (e.code === "Escape")');
+    const spaceIdx = keyDownBody.indexOf('if (e.code === "Space")');
+    const keyGuardIdx = keyDownBody.indexOf(
+      "if (!canAcceptPlayLaneInput(modeRef.current, isPlayingRef.current)) return;",
+    );
+    expect(escIdx).toBeGreaterThan(-1);
+    expect(spaceIdx).toBeGreaterThan(-1);
+    expect(keyGuardIdx).toBeGreaterThan(escIdx);
+    expect(keyGuardIdx).toBeGreaterThan(spaceIdx);
+    expect(keyDownBody.indexOf("keyToLane(e.code)")).toBeGreaterThan(keyGuardIdx);
+
+    const releaseAllBody = sliceBounded(
+      "const releaseAllInputs = useCallback(",
+      "const primeAudioInGesture = useCallback(",
+    );
+    expect(releaseAllBody).toContain("clearVisualLaneGlow(gs)");
+
+    // launchAudioAtZero & launchAudioAtTime .catch() must release inputs so countdown holds never stick on play() reject
+    const launchZeroBody = sliceBounded(
+      "const launchAudioAtZero = useCallback(",
+      "const launchAudioAtTime = useCallback(",
+    );
+    const launchTimeBody = sliceBounded(
+      "const launchAudioAtTime = useCallback(",
+      "const beginPlaybackWithLeadIn = useCallback(",
+    );
+    const launchZeroCatchIdx = launchZeroBody.indexOf(".catch(() => {");
+    const launchTimeCatchIdx = launchTimeBody.indexOf(".catch(() => {");
+    expect(launchZeroCatchIdx).toBeGreaterThan(-1);
+    expect(launchTimeCatchIdx).toBeGreaterThan(-1);
+    expect(launchZeroBody.slice(launchZeroCatchIdx)).toContain("releaseAllInputs(true)");
+    expect(launchTimeBody.slice(launchTimeCatchIdx)).toContain("releaseAllInputs(true)");
+
+    // Canvas only displays cursor-pointer and suppresses contextmenu when lane input is actually active
+    const canvasMatch = /<canvas\r?\n/.exec(cleaned);
+    expect(canvasMatch).not.toBeNull();
+    const canvasMarkup = sliceBounded(
+      canvasMatch![0],
+      'aria-label="4-panel scrolling dance chart studio"',
+    );
+    expect(canvasMarkup).toMatch(
+      /canAcceptPlayLaneInput\(mode,\s*isPlaying\)\s*\?\s*"sc-touch-pad cursor-pointer"/,
+    );
+    expect(canvasMarkup).toContain("if (canAcceptPlayLaneInput(mode, isPlaying)) e.preventDefault();");
   });
 
   it("fires medium hold-completion haptic callback or navigator.vibrate(14)", () => {

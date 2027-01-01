@@ -563,12 +563,20 @@ export function releaseLane(
   col: LaneIndex,
   nowMs?: number,
 ): void {
+  const wasPressed = state.pressedLanes[col];
   state.pressedLanes[col] = false;
+  if (!wasPressed) return;
   if (typeof nowMs === "number" && Number.isFinite(nowMs)) {
     state.laneReleaseMs[col] = nowMs;
   } else {
     state.laneReleaseMs[col] = state.lanePressMs[col];
   }
+}
+
+export function clearVisualLaneGlow(state: GameState): void {
+  state.pressedLanes = [false, false, false, false];
+  state.lanePressMs = [0, 0, 0, 0];
+  state.laneReleaseMs = [0, 0, 0, 0];
 }
 
 export function computeAccuracyPct(state: GameState): number {

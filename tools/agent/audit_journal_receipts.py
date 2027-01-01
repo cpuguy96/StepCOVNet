@@ -32,7 +32,7 @@ _JRN_BOILERPLATE_RE = re.compile(
     re.I,
 )
 _JRN_ART_PATH_RE = re.compile(
-    r"`((?:\.agents|\.github|src|scripts|tools|configs|tests|docs)/[^`\s*{}<>]+|pre_submit\.py|AGENTS\.md|CLAUDE\.md)`"
+    r"`((?:\.agents|\.github|src|scripts|tools|configs|tests|docs|web|mobile|resources)/[^`\s*{}<>]+|pre_submit\.py|AGENTS\.md|CLAUDE\.md)`"
 )
 
 
