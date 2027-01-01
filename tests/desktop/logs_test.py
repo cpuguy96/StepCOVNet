@@ -15,6 +15,7 @@ from unittest import mock
 
 from stepcovnet.desktop import accel as desktop_accel
 from stepcovnet.desktop import jobs as desktop_jobs
+from stepcovnet.desktop import jobs_exec
 from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 
@@ -429,7 +430,7 @@ class DesktopLogBufferTest(unittest.TestCase):
                 raise ValueError("beat_this got 0 beats")
 
             with mock.patch.object(
-                desktop_jobs,
+                jobs_exec,
                 "execute_single_generation",
                 side_effect=_dup_then_fail,
                 autospec=True,
@@ -456,7 +457,7 @@ class DesktopLogBufferTest(unittest.TestCase):
             )
             qm.add_paths([str(audio)], output_dir=str(root / "batch_out"))
             qq = qm.subscribe()
-            real_exec = desktop_jobs.execute_single_generation
+            real_exec = jobs_exec.execute_single_generation
 
             def _exec_with_dup_stage(**kw: object) -> dict[str, object]:
                 cb = kw["on_stage"]
@@ -465,7 +466,7 @@ class DesktopLogBufferTest(unittest.TestCase):
                 return real_exec(**kw)  # type: ignore[arg-type]
 
             with mock.patch.object(
-                desktop_jobs,
+                jobs_exec,
                 "execute_single_generation",
                 side_effect=_exec_with_dup_stage,
                 autospec=True,

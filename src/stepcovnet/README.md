@@ -71,7 +71,7 @@ Layer 0 (Zero-internal-dependency Core)
 | `musicality/` | Reference-free choreography & audio-coupled musicality (`audio`, `flavor`, `metrics`, `s2a`, `verifier`). Must not import `generator/`, `e2e_eval/`, or `desktop/`. |
 | `generator/` | Full audio → StepMania `.sm` / song folder / `.txt` export pipeline, `pack_art/`, `best_of_n_rerank`, CLI (`cli.py`), and versioned model bundle presets (`presets.py`, `preset_loading.py`, `preset_downloads.py`, `preset_sync.py`). Must not import `e2e_eval/` or `desktop/`. |
 | `e2e_eval/` | End-to-end audio-to-StepMania evaluation, stage-blame attribution, `audits/`, `forensics/`, `sweeps/`, and scoreboard helpers. Must not import `desktop/`. |
-| `desktop/` | Desktop Studio pywebview backend (`api`, `window`, `launch`, `jobs`, `models`, `accel`, `dialogs`, `sm`, `state`, `ui_app`, `ui_runner`) and bundled frontend assets (`ui_dist/`). |
+| `desktop/` | Desktop Studio pywebview backend (`api`, `window`, `launch`, `jobs`, `jobs_models`, `jobs_exec`, `jobs_queue`, `models`, `accel`, `dialogs`, `sm`, `state`, `ui_app`, `ui_runner`) and bundled frontend assets (`ui_dist/`). |
 
 ## Further Reading
 
