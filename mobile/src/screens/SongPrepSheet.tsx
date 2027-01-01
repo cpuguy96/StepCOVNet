@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
   GRADE_COLORS,
@@ -46,6 +47,7 @@ export interface SongPrepSheetProps {
   onEditSong?: (song: LibrarySong) => void;
   onExportSong?: (song: LibrarySong) => void;
   exporting?: boolean;
+  isOccluded?: boolean;
   onBack: () => void;
   onPlay: (song: LibrarySong, config: PlayLaunchConfig) => void;
 }
@@ -89,6 +91,7 @@ export function SongPrepSheet({
   onEditSong,
   onExportSong,
   exporting = false,
+  isOccluded = false,
   onBack,
   onPlay,
 }: SongPrepSheetProps) {
@@ -167,6 +170,11 @@ export function SongPrepSheet({
     onChangeAudioOffset?.(next);
   };
 
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const optionsDialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(true, sheetRef, { active: !optionsOpen && !isOccluded });
+  useDialogFocus(optionsOpen, optionsDialogRef, { active: !isOccluded });
+
   const handleLaunch = () => {
     onPlay(song, {
       difficulty: activeOption.difficulty,
@@ -178,10 +186,18 @@ export function SongPrepSheet({
 
   return (
     <div
+      ref={sheetRef}
+      tabIndex={-1}
       role="dialog"
+      aria-modal={!optionsOpen && !isOccluded ? "true" : undefined}
       aria-label={`Prepare ${song.title}`}
-      className="absolute inset-0 z-40 flex flex-col bg-[#06080C] overflow-hidden"
+      className="absolute inset-0 z-40 flex flex-col bg-[#06080C] overflow-hidden focus:outline-none"
     >
+      <div
+        aria-hidden={optionsOpen ? "true" : undefined}
+        inert={optionsOpen}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
       {/* Subtle atmospheric jacket veil */}
       {artUrl && (
         <div
@@ -199,8 +215,8 @@ export function SongPrepSheet({
         </div>
       )}
 
-      {/* Tactile top bar */}
-      <header className="relative z-10 px-4 pt-safe-top pb-2 flex items-center justify-between gap-3 shrink-0">
+      {/* Tactile frosted top bar (prevents scrolled title bleed on short/landscape viewports) */}
+      <header className="relative z-20 px-4 pt-safe-top pb-2 bg-[#06080C]/88 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
           onClick={onBack}
@@ -239,7 +255,7 @@ export function SongPrepSheet({
 
       {/* Vertically balanced calm Ready Card body */}
       <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-safe-nav flex flex-col">
-        <div className="my-auto w-full max-w-md mx-auto py-4 space-y-6">
+        <div className="my-auto w-full max-w-md mx-auto py-4 space-y-6 [@media(max-height:500px)]:py-2 [@media(max-height:500px)]:space-y-3">
           {/* Song identity */}
           <section className="flex flex-col items-center text-center gap-3.5">
             <div className="w-24 h-24 rounded-2xl overflow-hidden bg-[#131927] border border-white/[0.12] shadow-2xl shrink-0">
@@ -358,15 +374,19 @@ export function SongPrepSheet({
         </div>
       </div>
 
+      </div>
+
       {/* Before -> Options modal (live controls only; zero duplicated Difficulty or orphan headers) */}
       {optionsOpen && (
         <div
+          ref={optionsDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label="Options"
-          className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
+          className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
-          <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-4 space-y-4 shadow-2xl">
+          <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
             <div className="grid grid-cols-[88px_1fr_88px] items-center">
               <button
                 type="button"
@@ -434,10 +454,10 @@ export function SongPrepSheet({
                         type="button"
                         aria-pressed={active}
                         onClick={() => handleDirectionChange(dir)}
-                        className={`h-10 rounded-[10px] text-[13px] font-semibold transition cursor-pointer ${
+                        className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center ${
                           active
-                            ? "bg-[#1E293B] text-[#F8FAFC]"
-                            : "bg-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
+                            ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
+                            : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
                         }`}
                       >
                         <span aria-hidden="true" className="mr-1">

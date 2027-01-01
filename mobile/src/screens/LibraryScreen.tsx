@@ -155,10 +155,10 @@ export function LibraryScreen({
           </div>
 
           <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="text-[15px] font-semibold text-[#F8FAFC] truncate leading-snug">
+            <h3 className="text-[15px] font-semibold text-[#F8FAFC] line-clamp-2 leading-snug break-words">
               {song.title}
             </h3>
-            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center gap-2 min-w-0">
+            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
               <span className="shrink-0">{Math.round(song.bpm)} BPM</span>
               {song.durationSec > 0 && (
                 <span className="shrink-0">{formatSec(song.durationSec)}</span>
@@ -168,16 +168,16 @@ export function LibraryScreen({
               </span>
             </div>
             {(rangeLabel || best) && (
-              <div className="flex items-center gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
                 {rangeLabel && (
-                  <span className="text-[11px] font-medium sc-mono tabular-nums text-[#94A3B8]">
+                  <span className="text-[12px] font-medium sc-mono tabular-nums text-[#94A3B8]">
                     {rangeLabel}
                   </span>
                 )}
                 {best && (
                   <span
                     aria-label={`Personal best ${best.bestGrade}, ${best.bestAccuracy.toFixed(1)} percent`}
-                    className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold sc-mono tabular-nums leading-none ${GRADE_COLORS[best.bestGrade]}`}
+                    className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none ${GRADE_COLORS[best.bestGrade]}`}
                   >
                     {best.bestGrade} {best.bestAccuracy.toFixed(0)}%
                   </span>
@@ -253,14 +253,17 @@ export function LibraryScreen({
             Library
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onGoToGenerate}
-          className="min-h-[44px] px-4 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
-        >
-          <PlusIcon />
-          <span>Add</span>
-        </button>
+        {userSongs.length > 0 && (
+          <button
+            type="button"
+            aria-label="Add song"
+            onClick={onGoToGenerate}
+            className="min-h-[44px] px-4 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
+          >
+            <PlusIcon />
+            <span>Add</span>
+          </button>
+        )}
       </header>
 
       {/* Symmetric filter segmented control */}
@@ -277,9 +280,9 @@ export function LibraryScreen({
               type="button"
               aria-pressed={active}
               onClick={() => setFilter(item.id)}
-              className={`min-h-[40px] rounded-xl text-[13px] font-medium transition cursor-pointer ${
+              className={`min-h-[44px] rounded-xl text-[13px] font-medium transition cursor-pointer ${
                 active
-                  ? "bg-[#1C263B] text-[#F8FAFC] border border-[#38BDF8]/45 shadow-sm"
+                  ? "bg-[#1E293B] text-[#F8FAFC] border border-white/[0.18] shadow-sm"
                   : "bg-transparent text-[#94A3B8] border border-transparent hover:text-[#CBD5E1]"
               }`}
             >

@@ -468,7 +468,7 @@ export function GenerateScreen({
                     }`}
                   >
                     <span
-                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 text-[11px] sc-mono tabular-nums ${
+                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 text-[12px] sc-mono tabular-nums ${
                         done
                           ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#34D399]"
                           : active

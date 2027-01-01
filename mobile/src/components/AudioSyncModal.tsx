@@ -6,6 +6,7 @@ import {
   resetSmoothAudioClock,
 } from "@chart/PlaybackClock";
 import { BackIcon, RestartIcon } from "./Icons";
+import { useDialogFocus } from "./ChunkErrorBoundary";
 import {
   CALIBRATION_BEAT_SEC,
   CALIBRATION_STEP_MS,
@@ -70,6 +71,8 @@ export function AudioSyncModal({
   const lastTapPerfRef = useRef<number>(0);
   const tapFlashTimerRef = useRef<number | null>(null);
   const padRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(true, dialogRef);
   const draftOffsetRef = useRef<number>(draftOffsetMs);
   draftOffsetRef.current = draftOffsetMs;
   const audioErrorRef = useRef<string | null>(audioError);
@@ -316,10 +319,12 @@ export function AudioSyncModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Audio Sync"
-      className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
+      className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
     >
       <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-5 shadow-2xl">
         {/* Top bar */}

@@ -32,15 +32,15 @@ export function BottomNav({
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => onSelectTab(tab.id)}
-              className={`relative min-h-[48px] rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[12px] font-medium transition cursor-pointer ${
+              className={`relative min-h-[48px] rounded-2xl border flex flex-col items-center justify-center gap-0.5 text-[12px] font-medium transition-colors duration-100 cursor-pointer ${
                 active
-                  ? "text-[#F8FAFC] bg-[#38BDF8]/[0.14] shadow-[inset_0_1px_0_rgba(125,211,252,0.18)]"
-                  : "text-[#94A3B8] hover:text-[#CBD5E1] active:bg-white/[0.05]"
+                  ? "text-[#F8FAFC] bg-[#1E293B] border-white/[0.14]"
+                  : "border-transparent text-[#94A3B8] hover:text-[#CBD5E1] active:bg-white/[0.05]"
               }`}
             >
               <span
                 className={`relative flex items-center justify-center ${
-                  active ? "text-[#38BDF8]" : "text-current"
+                  active ? "text-[#F8FAFC]" : "text-current"
                 }`}
               >
                 {tab.id === "library" && <LibraryIcon active={active} />}

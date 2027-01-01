@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import { type DifficultyName } from "@chart/SmParser";
 import { type FinishResultMeta } from "@chart/chartConstants";
 import type { GameSummary } from "@chart/GameEngine";
 import { BottomNav } from "./components/BottomNav";
-import { GenerateScreen, type GeneratePhase } from "./screens/GenerateScreen";
+import {
+  ChunkErrorBoundary,
+  OverlayLoadingFallback,
+  TabLoadingFallback,
+  createRetryableLazy,
+} from "./components/ChunkErrorBoundary";
+import type { GeneratePhase } from "./screens/GenerateScreen";
 import { LibraryScreen } from "./screens/LibraryScreen";
-import { PlayAlongScreen } from "./screens/PlayAlongScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { SongEditSheet, type SongEditPatch } from "./screens/SongEditSheet";
+import type { SongEditPatch } from "./screens/SongEditSheet";
 import { SongPrepSheet } from "./screens/SongPrepSheet";
 import type {
   AppSettings,
@@ -46,6 +50,38 @@ import {
 } from "./services/pendingJobStore";
 import { DEFAULT_SETTINGS, settingsStore } from "./services/settingsStore";
 
+const lazyGenerateScreen = createRetryableLazy(() =>
+  import("./screens/GenerateScreen").then((m) => ({
+    default: m.GenerateScreen,
+  })),
+);
+const lazyPlayAlongScreen = createRetryableLazy(() =>
+  import("./screens/PlayAlongScreen").then((m) => ({
+    default: m.PlayAlongScreen,
+  })),
+);
+const lazySettingsScreen = createRetryableLazy(() =>
+  import("./screens/SettingsScreen").then((m) => ({
+    default: m.SettingsScreen,
+  })),
+);
+const lazySongEditSheet = createRetryableLazy(() =>
+  import("./screens/SongEditSheet").then((m) => ({
+    default: m.SongEditSheet,
+  })),
+);
+const lazyAudioSyncModal = createRetryableLazy(() =>
+  import("./components/AudioSyncModal").then((m) => ({
+    default: m.AudioSyncModal,
+  })),
+);
+
+const GenerateScreenComp = lazyGenerateScreen.Component;
+const PlayAlongScreenComp = lazyPlayAlongScreen.Component;
+const SettingsScreenComp = lazySettingsScreen.Component;
+const SongEditSheetComp = lazySongEditSheet.Component;
+const AudioSyncModalComp = lazyAudioSyncModal.Component;
+
 interface ActivePlaySession {
   song: LibrarySong;
   config: PlayLaunchConfig;
@@ -77,6 +113,7 @@ export default function App() {
   const [editSong, setEditSong] = useState<LibrarySong | null>(null);
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [activePlay, setActivePlay] = useState<ActivePlaySession | null>(null);
+  const [audioSyncOpen, setAudioSyncOpen] = useState<boolean>(false);
   const [exportingSongId, setExportingSongId] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState<boolean>(false);
 
@@ -143,6 +180,21 @@ export default function App() {
 
   // Single permanent native Android back-gesture + Escape key coordinator
   useEffect(() => installBackNavigationRoot(), []);
+
+  // Warm lazy PlayAlongScreen & SongEditSheet chunks while on SongPrepSheet so taps open cleanly
+  useEffect(() => {
+    if (prepSong) {
+      void lazyPlayAlongScreen.load().catch(() => {});
+      void lazySongEditSheet.load().catch(() => {});
+    }
+  }, [prepSong]);
+
+  // Warm AudioSyncModal chunk when visiting Settings so Calibrate opens cleanly
+  useEffect(() => {
+    if (activeTab === "settings") {
+      void lazyAudioSyncModal.load().catch(() => {});
+    }
+  }, [activeTab]);
 
   // Android Material 3 bottom-nav rule: swiping back on non-home tabs returns to Library
   useBackHandler(
@@ -226,6 +278,7 @@ export default function App() {
         if (playable) {
           setActivePlay(null);
           setEditSong(null);
+          setAudioSyncOpen(false);
           setPrepInitialDifficulty(undefined);
           setPrepSong(playable);
         }
@@ -548,6 +601,11 @@ export default function App() {
     [songs],
   );
 
+  const hasBlockingOverlay = Boolean(
+    activePlay || prepSong || editSong || audioSyncOpen,
+  );
+  const prepOccluded = Boolean(editSong || audioSyncOpen);
+
   const appShell = (
     <div
       className={`${
@@ -555,6 +613,11 @@ export default function App() {
       } relative flex flex-col sc-stage-bg text-[#F8FAFC] overflow-hidden`}
     >
       <div className="shrink-0 sc-safe-top-bar" aria-hidden="true" />
+      <div
+        aria-hidden={hasBlockingOverlay ? "true" : undefined}
+        inert={hasBlockingOverlay}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
       <main className="flex-1 min-h-0 sc-scroll">
         {activeTab === "library" && (
           <LibraryScreen
@@ -569,48 +632,62 @@ export default function App() {
             onGoToGenerate={() => setActiveTab("generate")}
           />
         )}
-        {activeTab === "generate" && (
-          <GenerateScreen
-            phase={genPhase}
-            selectedAudio={selectedAudio}
-            customTitle={customTitle}
-            customArtist={customArtist}
-            customCover={customCover}
-            elapsedSec={genElapsedSec}
-            statusHint={genStatusHint}
-            errorMsg={genError}
-            pendingJob={pendingJob}
-            onChangeTitle={setCustomTitle}
-            onChangeArtist={setCustomArtist}
-            onChangeCover={setCustomCover}
-            onPickAudio={() => void handlePickAudio()}
-            onStartGenerate={() => void handleStartGenerate()}
-            onClearSelected={() => {
-              setSelectedAudio(null);
-              setCustomTitle("");
-              setCustomArtist("");
-              setCustomCover(null);
-              setGenError(null);
-            }}
-            onResumePending={() => {
-              if (pendingJob) void runResume(pendingJob);
-            }}
-            onDiscardPending={() => void handleDiscardPending()}
-          />
-        )}
-        {activeTab === "settings" && (
-          <SettingsScreen
-            settings={settings}
-            storageBytes={storageBytes}
-            userSongCount={userSongCount}
-            clearingCache={clearingCache}
-            onChangeOffset={(val) => void handleChangeOffset(val)}
-            onToggleHaptics={(enabled) => void handleToggleHaptics(enabled)}
-            onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
-            onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
-            onClearCache={() => void handleClearCache()}
-          />
-        )}
+        <ChunkErrorBoundary
+          resetKey={activeTab}
+          backPriority={BACK_PRIORITY.ROOT_TAB}
+          dismissLabel="Back to library"
+          onRetry={() => {
+            if (activeTab === "generate") lazyGenerateScreen.reset();
+            if (activeTab === "settings") lazySettingsScreen.reset();
+          }}
+          onDismiss={() => setActiveTab("library")}
+        >
+          <Suspense fallback={<TabLoadingFallback />}>
+            {activeTab === "generate" && (
+              <GenerateScreenComp
+                phase={genPhase}
+                selectedAudio={selectedAudio}
+                customTitle={customTitle}
+                customArtist={customArtist}
+                customCover={customCover}
+                elapsedSec={genElapsedSec}
+                statusHint={genStatusHint}
+                errorMsg={genError}
+                pendingJob={pendingJob}
+                onChangeTitle={setCustomTitle}
+                onChangeArtist={setCustomArtist}
+                onChangeCover={setCustomCover}
+                onPickAudio={() => void handlePickAudio()}
+                onStartGenerate={() => void handleStartGenerate()}
+                onClearSelected={() => {
+                  setSelectedAudio(null);
+                  setCustomTitle("");
+                  setCustomArtist("");
+                  setCustomCover(null);
+                  setGenError(null);
+                }}
+                onResumePending={() => {
+                  if (pendingJob) void runResume(pendingJob);
+                }}
+                onDiscardPending={() => void handleDiscardPending()}
+              />
+            )}
+            {activeTab === "settings" && (
+              <SettingsScreenComp
+                settings={settings}
+                storageBytes={storageBytes}
+                userSongCount={userSongCount}
+                clearingCache={clearingCache}
+                onChangeOffset={(val) => void handleChangeOffset(val)}
+                onToggleHaptics={(enabled) => void handleToggleHaptics(enabled)}
+                onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+                onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
+                onClearCache={() => void handleClearCache()}
+                onOpenAudioSync={() => setAudioSyncOpen(true)}
+              />
+            )}
+          </Suspense>
+        </ChunkErrorBoundary>
       </main>
 
       <BottomNav
@@ -618,105 +695,180 @@ export default function App() {
         hasPendingJob={Boolean(pendingJob)}
         onSelectTab={setActiveTab}
       />
+      </div>
 
       {prepSong && !activePlay && (
-        <SongPrepSheet
-          key={prepSong.id}
-          song={prepSong}
-          personalBests={personalBests}
-          defaultScrollSpeed={settings.scrollSpeed}
-          defaultScrollDirection={settings.scrollDirection}
-          audioOffsetMs={settings.audioOffsetMs}
-          initialDifficulty={prepInitialDifficulty}
-          exporting={exportingSongId === prepSong.id}
-          onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
-          onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
-          onChangeAudioOffset={(val) => void handleChangeOffset(val)}
-          onEditSong={setEditSong}
-          onExportSong={(s) => void handleExportSong(s)}
-          onBack={() => {
-            setPrepSong(null);
-            setPrepInitialDifficulty(undefined);
-          }}
-          onPlay={handleLaunchPlay}
-        />
+        <div
+          aria-hidden={prepOccluded ? "true" : undefined}
+          inert={prepOccluded}
+          className="absolute inset-0 z-40"
+        >
+          <SongPrepSheet
+            key={prepSong.id}
+            song={prepSong}
+            personalBests={personalBests}
+            defaultScrollSpeed={settings.scrollSpeed}
+            defaultScrollDirection={settings.scrollDirection}
+            audioOffsetMs={settings.audioOffsetMs}
+            initialDifficulty={prepInitialDifficulty}
+            exporting={exportingSongId === prepSong.id}
+            isOccluded={prepOccluded}
+            onChangeScrollSpeed={(speed) => void handleChangeScrollSpeed(speed)}
+            onChangeScrollDirection={(dir) => void handleChangeScrollDirection(dir)}
+            onChangeAudioOffset={(val) => void handleChangeOffset(val)}
+            onEditSong={setEditSong}
+            onExportSong={(s) => void handleExportSong(s)}
+            onBack={() => {
+              setEditSong(null);
+              setPrepSong(null);
+              setPrepInitialDifficulty(undefined);
+            }}
+            onPlay={handleLaunchPlay}
+          />
+        </div>
       )}
 
       {editSong && !activePlay && (
-        <SongEditSheet
-          key={editSong.id}
-          song={editSong}
-          personalBests={personalBests}
-          exporting={exportingSongId === editSong.id}
-          saving={savingEdit}
-          onClose={() => setEditSong(null)}
-          onSave={handleSaveSongEdit}
-          onExportSong={(s) => void handleExportSong(s)}
-          onResetScores={handleResetScores}
-          onDeleteSong={handleDeleteSong}
-        />
+        <ChunkErrorBoundary
+          resetKey={editSong.id}
+          backPriority={BACK_PRIORITY.EDIT_SHEET}
+          dismissLabel="Close"
+          onRetry={() => lazySongEditSheet.reset()}
+          onDismiss={() => setEditSong(null)}
+        >
+          <Suspense
+            fallback={
+              <OverlayLoadingFallback
+                label="Loading song info"
+                backPriority={BACK_PRIORITY.EDIT_SHEET}
+                onCancel={() => setEditSong(null)}
+              />
+            }
+          >
+            <SongEditSheetComp
+              key={editSong.id}
+              song={editSong}
+              personalBests={personalBests}
+              exporting={exportingSongId === editSong.id}
+              saving={savingEdit}
+              onClose={() => setEditSong(null)}
+              onSave={handleSaveSongEdit}
+              onExportSong={(s) => void handleExportSong(s)}
+              onResetScores={handleResetScores}
+              onDeleteSong={handleDeleteSong}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+
+      {audioSyncOpen && !activePlay && (
+        <ChunkErrorBoundary
+          resetKey="audio-sync"
+          backPriority={BACK_PRIORITY.MODAL}
+          dismissLabel="Close"
+          onRetry={() => lazyAudioSyncModal.reset()}
+          onDismiss={() => setAudioSyncOpen(false)}
+        >
+          <Suspense
+            fallback={
+              <OverlayLoadingFallback
+                label="Loading audio sync"
+                backPriority={BACK_PRIORITY.MODAL}
+                onCancel={() => setAudioSyncOpen(false)}
+              />
+            }
+          >
+            <AudioSyncModalComp
+              currentOffsetMs={settings.audioOffsetMs}
+              hapticsEnabled={settings.hapticsEnabled}
+              onSave={(nextMs) => {
+                void handleChangeOffset(nextMs);
+                setAudioSyncOpen(false);
+              }}
+              onClose={() => setAudioSyncOpen(false)}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
 
       {activePlay && (
-        <PlayAlongScreen
-          key={activePlay.launchId}
-          song={activePlay.song}
-          difficulty={activePlay.config.difficulty}
-          scrollSpeed={activePlay.config.scrollSpeed}
-          scrollDirection={activePlay.config.scrollDirection}
-          autoplay={activePlay.config.autoplay}
-          audioOffsetMs={settings.audioOffsetMs}
-          hapticsEnabled={settings.hapticsEnabled}
-          currentBest={
-            personalBests[
-              personalBestKey(activePlay.song.id, activePlay.config.difficulty)
-            ] ?? null
-          }
-          preUnlockedAudio={sharedAudioRef.current}
-          onChangeAudioOffset={(val) => void handleChangeOffset(val)}
-          onChangeScrollSpeed={(speed) => {
-            void handleChangeScrollSpeed(speed);
-            setActivePlay((prev) =>
-              prev
-                ? { ...prev, config: { ...prev.config, scrollSpeed: speed } }
-                : prev,
-            );
-          }}
-          onChangeScrollDirection={(dir) => {
-            void handleChangeScrollDirection(dir);
-            setActivePlay((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    config: { ...prev.config, scrollDirection: dir },
-                  }
-                : prev,
-            );
-          }}
-          onRecordResult={handleRecordResult}
-          onStatusToast={showToast}
-          onSelectDifficulty={(nextDiff) =>
-            handleLaunchPlay(activePlay.song, {
-              ...activePlay.config,
-              difficulty: nextDiff,
-            })
-          }
-          onPlayManually={(nextDiff) =>
-            handleLaunchPlay(activePlay.song, {
-              ...activePlay.config,
-              difficulty: nextDiff,
-              autoplay: false,
-            })
-          }
-          onOpenSongSetup={() => {
-            const song = activePlay.song;
-            const prevDiff = activePlay.config.difficulty;
-            setActivePlay(null);
-            setPrepInitialDifficulty(prevDiff);
-            setPrepSong(song);
-          }}
-          onExit={() => setActivePlay(null)}
-        />
+        <ChunkErrorBoundary
+          resetKey={activePlay.launchId}
+          backPriority={BACK_PRIORITY.PLAY_STAGE}
+          dismissLabel="Back to library"
+          onRetry={() => lazyPlayAlongScreen.reset()}
+          onDismiss={() => setActivePlay(null)}
+        >
+          <Suspense
+            fallback={
+              <OverlayLoadingFallback
+                label="Loading play stage"
+                backPriority={BACK_PRIORITY.PLAY_STAGE}
+                onCancel={() => setActivePlay(null)}
+              />
+            }
+          >
+            <PlayAlongScreenComp
+              key={activePlay.launchId}
+              song={activePlay.song}
+              difficulty={activePlay.config.difficulty}
+              scrollSpeed={activePlay.config.scrollSpeed}
+              scrollDirection={activePlay.config.scrollDirection}
+              autoplay={activePlay.config.autoplay}
+              audioOffsetMs={settings.audioOffsetMs}
+              hapticsEnabled={settings.hapticsEnabled}
+              currentBest={
+                personalBests[
+                  personalBestKey(activePlay.song.id, activePlay.config.difficulty)
+                ] ?? null
+              }
+              preUnlockedAudio={sharedAudioRef.current}
+              onChangeAudioOffset={(val) => void handleChangeOffset(val)}
+              onChangeScrollSpeed={(speed) => {
+                void handleChangeScrollSpeed(speed);
+                setActivePlay((prev) =>
+                  prev
+                    ? { ...prev, config: { ...prev.config, scrollSpeed: speed } }
+                    : prev,
+                );
+              }}
+              onChangeScrollDirection={(dir) => {
+                void handleChangeScrollDirection(dir);
+                setActivePlay((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        config: { ...prev.config, scrollDirection: dir },
+                      }
+                    : prev,
+                );
+              }}
+              onRecordResult={handleRecordResult}
+              onStatusToast={showToast}
+              onSelectDifficulty={(nextDiff) =>
+                handleLaunchPlay(activePlay.song, {
+                  ...activePlay.config,
+                  difficulty: nextDiff,
+                })
+              }
+              onPlayManually={(nextDiff) =>
+                handleLaunchPlay(activePlay.song, {
+                  ...activePlay.config,
+                  difficulty: nextDiff,
+                  autoplay: false,
+                })
+              }
+              onOpenSongSetup={() => {
+                const song = activePlay.song;
+                const prevDiff = activePlay.config.difficulty;
+                setActivePlay(null);
+                setPrepInitialDifficulty(prevDiff);
+                setPrepSong(song);
+              }}
+              onExit={() => setActivePlay(null)}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
 
       {toast && (

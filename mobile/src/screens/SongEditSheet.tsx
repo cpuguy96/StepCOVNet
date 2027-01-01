@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { formatSec, formatSignedOffsetMs } from "@chart/chartConstants";
 import {
   CloseIcon,
@@ -113,6 +114,8 @@ export function SongEditSheet({
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [pickingCover, setPickingCover] = useState<boolean>(false);
   const coverUrlRef = useRef<string | undefined>(undefined);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(true, dialogRef);
 
   useEffect(() => {
     const prev = coverUrlRef.current;
@@ -196,10 +199,12 @@ export function SongEditSheet({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={song.isStarter ? `${song.title} info` : `Edit ${song.title}`}
-      className="absolute inset-0 z-50 pt-[calc(var(--sc-safe-top)+1.5rem)] flex flex-col justify-end"
+      className="absolute inset-0 z-50 pt-[calc(var(--sc-safe-top)+1.5rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] flex flex-col justify-end focus:outline-none"
     >
       {/* Frosted tap-to-close backdrop */}
       <button
@@ -211,14 +216,14 @@ export function SongEditSheet({
       />
 
       {/* Slide-up panel */}
-      <div className="sc-sheet-panel relative z-10 w-full max-h-[88%] rounded-t-3xl bg-[#0B0F18] border-t border-white/[0.12] shadow-2xl flex flex-col overflow-hidden pb-safe-nav">
+      <div className="sc-sheet-panel relative z-10 w-full max-h-[88%] [@media(max-height:500px)]:max-h-[96%] rounded-t-3xl bg-[#0B0F18] border-t border-white/[0.12] shadow-2xl flex flex-col overflow-hidden pb-safe-nav">
         <div
           aria-hidden="true"
-          className="mx-auto mt-2.5 mb-1 h-1 w-10 rounded-full bg-white/[0.18] shrink-0"
+          className="mx-auto mt-2.5 mb-1 [@media(max-height:500px)]:hidden h-1 w-10 rounded-full bg-white/[0.18] shrink-0"
         />
 
         {/* Sheet header */}
-        <div className="px-4 py-2.5 flex items-center justify-between gap-3 border-b border-white/[0.08] shrink-0">
+        <div className="px-4 py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center justify-between gap-3 border-b border-white/[0.08] shrink-0">
           <h2 className="text-[17px] font-semibold tracking-tight text-[#F8FAFC]">
             {song.isStarter ? "Song Info" : "Edit Song"}
           </h2>
@@ -234,12 +239,12 @@ export function SongEditSheet({
         </div>
 
         {/* Scrollable content */}
-        <div className="flex-1 min-h-0 sc-scroll px-4 py-4 space-y-5">
+        <div className="flex-1 min-h-0 sc-scroll px-4 py-4 space-y-5 [@media(max-height:500px)]:py-2 [@media(max-height:500px)]:space-y-2">
           {song.isStarter ? (
             <>
               {/* Starter track clean summary card (zero fake/disabled inputs) */}
-              <div className="flex items-center gap-3.5 rounded-2xl bg-[#101624] border border-white/[0.08] p-3.5">
-                <div className="w-[72px] h-[72px] rounded-xl overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0">
+              <div className="flex items-center gap-3.5 rounded-2xl bg-[#101624] border border-white/[0.08] p-3.5 [@media(max-height:500px)]:p-2 [@media(max-height:500px)]:gap-2.5">
+                <div className="w-[72px] h-[72px] [@media(max-height:500px)]:w-14 [@media(max-height:500px)]:h-14 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0">
                   {currentArtUrl ? (
                     <img
                       src={currentArtUrl}
@@ -255,7 +260,7 @@ export function SongEditSheet({
                   )}
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="text-[16px] font-semibold text-[#F8FAFC] leading-snug truncate">
+                  <div className="text-[16px] font-semibold text-[#F8FAFC] leading-snug line-clamp-2 break-words">
                     {song.title}
                   </div>
                   <div className="text-[13px] text-[#94A3B8] sc-mono tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
@@ -272,7 +277,7 @@ export function SongEditSheet({
               </div>
 
               {song.license && (
-                <div className="rounded-2xl bg-[#101624]/70 border border-white/[0.07] p-3.5 space-y-1">
+                <div className="rounded-2xl bg-[#101624]/70 border border-white/[0.07] p-3.5 [@media(max-height:500px)]:p-2 space-y-1 [@media(max-height:500px)]:space-y-0.5">
                   <div className="text-[12px] font-medium text-[#CBD5E1]">
                     Attribution
                   </div>

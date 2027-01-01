@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
   computeTimingBreakdown,
@@ -78,6 +79,8 @@ export function PlayResultsView({
 }: PlayResultsViewProps) {
   const [pickedDiff, setPickedDiff] = useState<DifficultyName>(difficulty);
   const [timingOpen, setTimingOpen] = useState(initialTimingOpen);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(true, dialogRef);
 
   useEffect(() => {
     setPickedDiff(difficulty);
@@ -143,12 +146,15 @@ export function PlayResultsView({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
+      aria-modal="true"
       aria-label={autoplay ? "Autoplay complete" : "Play results"}
-      className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden"
+      className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden focus:outline-none"
     >
       {/* Safe top bar */}
-      <header className="px-4 pt-safe-top pb-2 shrink-0 flex items-center justify-between gap-3">
+      <header className="px-4 pt-safe-top pb-2 bg-[#06080C]/90 backdrop-blur-md border-b border-white/[0.06] shrink-0 flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onExitLibrary}

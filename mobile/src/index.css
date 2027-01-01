@@ -241,21 +241,23 @@ input[type="range"].sc-seek-range::-webkit-slider-thumb {
   scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
 }
 
-.sc-safe-top-bar {
-  height: var(--sc-safe-top);
-  background-color: var(--sc-bg);
-}
+@layer components {
+  .sc-safe-top-bar {
+    height: var(--sc-safe-top);
+    background-color: var(--sc-bg);
+  }
 
-.pb-safe-nav {
-  padding-bottom: calc(var(--sc-safe-bottom) + 0.5rem);
-}
+  .pb-safe-nav {
+    padding-bottom: calc(var(--sc-safe-bottom) + 0.5rem);
+  }
 
-.pt-safe-top {
-  padding-top: calc(var(--sc-safe-top) + 0.75rem);
-}
+  .pt-safe-top {
+    padding-top: calc(var(--sc-safe-top) + 0.75rem);
+  }
 
-.sc-toast-offset {
-  bottom: calc(5rem + var(--sc-safe-bottom));
+  .sc-toast-offset {
+    bottom: calc(5rem + var(--sc-safe-bottom));
+  }
 }
 
 :where(a, button, input, select, textarea):focus-visible {

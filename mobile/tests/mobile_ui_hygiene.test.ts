@@ -1,0 +1,352 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { BottomNav } from "../src/components/BottomNav";
+import { createRetryableLazy } from "../src/components/ChunkErrorBoundary";
+import { LibraryScreen } from "../src/screens/LibraryScreen";
+import type { LibrarySong } from "../src/types/song";
+
+const MOBILE_SRC = path.resolve(import.meta.dirname, "..", "src");
+
+function collectSourceFiles(
+  dir: string,
+  relBase = "src",
+  extensions = /\.(?:tsx|ts|css)$/,
+): Array<{ relPath: string; content: string }> {
+  const results: Array<{ relPath: string; content: string }> = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const rel = path.join(relBase, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(full, rel, extensions));
+    } else if (extensions.test(entry.name)) {
+      results.push({ relPath: rel, content: fs.readFileSync(full, "utf-8") });
+    }
+  }
+  return results;
+}
+
+/**
+ * Strips JSX `{/* ... *\/}`, CSS/JS block comments, and full-line `//` comments
+ * without breaking on string literals (`accept="image/*"`), URLs (`https://`),
+ * or JSX prose apostrophes (`Don't`).
+ */
+function stripComments(source: string): string {
+  return source
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/(^|\s)\/\*[\s\S]*?\*\//gm, "$1")
+    .replace(/^\s*\/\/.*$/gm, "");
+}
+
+function extractMatchingJsxTags(src: string, startRe: RegExp): string[] {
+  const tags: string[] = [];
+  startRe.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(src)) !== null) {
+    let idx = match.index;
+    if (src[idx] !== "<") {
+      idx = src.lastIndexOf("<", idx);
+      if (idx === -1) continue;
+    }
+    let depth = 0;
+    let quote: string | null = null;
+    let end = idx + 1;
+    while (end < src.length) {
+      const ch = src[end];
+      if (quote) {
+        if (ch === "\\" && end + 1 < src.length) {
+          end += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth = Math.max(0, depth - 1);
+      } else if (ch === ">" && depth === 0) {
+        tags.push(src.slice(idx, end + 1));
+        break;
+      }
+      end += 1;
+    }
+  }
+  return tags;
+}
+
+const STARTER_SONG: LibrarySong = {
+  id: "starter-1",
+  title: "Fight for Better Future",
+  subtitle: "Rock / Pop",
+  bpm: 155,
+  durationSec: 48,
+  isStarter: true,
+  audioUrl: "./samples/fight-for-better-future.mp3",
+  audioFilename: "fight-for-better-future.mp3",
+  difficulties: [{ difficulty: "Easy", meter: 4 }],
+  smText: "#TITLE:Fight for Better Future;#BPMS:0.000=155.000;",
+};
+
+const USER_SONG: LibrarySong = {
+  id: "user-1",
+  title: "My Custom Track",
+  subtitle: "Saved offline",
+  bpm: 132,
+  durationSec: 90,
+  isStarter: false,
+  audioUrl: "file:///track.mp3",
+  audioFilename: "track.mp3",
+  difficulties: [{ difficulty: "Medium", meter: 6 }],
+  smText: "#TITLE:My Custom Track;#BPMS:0.000=132.000;",
+};
+
+describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
+  it("enforces >=12px readable typography across all mobile source files", () => {
+    const files = collectSourceFiles(MOBILE_SRC);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+
+    const sub12PxRe = /\btext-\[(?:[1-9]|1[01])(?:\.\d+)?px\]/;
+    const sub12RemRe = /\btext-\[0?\.(?:[0-6]\d*|7[0-4]\d*)rem\]/;
+    const cssSub12Re = /font-size\s*:\s*(?:[1-9]|1[01])(?:\.\d+)?px\b/;
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `Sub-12px px typography token found in ${relPath}`,
+      ).not.toMatch(sub12PxRe);
+      expect(
+        cleaned,
+        `Sub-12px rem typography token found in ${relPath}`,
+      ).not.toMatch(sub12RemRe);
+      if (relPath.endsWith(".css")) {
+        expect(
+          cleaned,
+          `Sub-12px CSS font-size found in ${relPath}`,
+        ).not.toMatch(cssSub12Re);
+      }
+    }
+  });
+
+  it("enforces >=44px touch targets on mobile interactive controls", () => {
+    const files = collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+
+    // Reject standalone or prefixed h-1..h-10, min-h-1..min-h-10, or arbitrary <44px height tokens on interactive elements
+    const sub44Re =
+      /(?<![-\w])(?:min-h|h)-(?:[1-9]|10|\[(?:[1-3]?\d|4[0-3])(?:\.\d+)?px\])(?![-\w])/;
+
+    let checkedCount = 0;
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      for (const tag of extractMatchingJsxTags(
+        cleaned,
+        /<(button|a)\b|role=["']button["']/g,
+      )) {
+        // Ignore full-screen backdrop buttons (`absolute inset-0`) that cover the whole viewport
+        if (/\binset-0\b/.test(tag)) continue;
+        checkedCount += 1;
+        expect(
+          tag,
+          `Interactive control below 44px touch target minimum in ${relPath}: ${tag.slice(0, 160)}`,
+        ).not.toMatch(sub44Re);
+      }
+    }
+    expect(checkedCount).toBeGreaterThanOrEqual(20);
+  });
+
+  it("bans backend jargon, AI filler, and em-dashes across mobile UI and service copy", () => {
+    const files = collectSourceFiles(MOBILE_SRC, "src", /\.(?:tsx|ts)$/);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+
+    const forbidden: Array<[string, RegExp]> = [
+      ["em-dash", /—/],
+      ["cloud GPU", /\bcloud\s+GPU\b/i],
+      ["cold start", /\bcold\s+start\b/i],
+      ["ephemerally", /\bephemerally\b/i],
+      ["storage permission", /\bstorage\s+permission\b/i],
+      ["system picker", /\bsystem\s+picker\b/i],
+      ["encoder delay", /\bencoder\s+delay\b/i],
+      ["powered by AI", /\bpowered\s+by\s+AI\b/i],
+      ["seamlessly", /\bseamlessly\b/i],
+      ["effortlessly", /\beffortlessly\b/i],
+      ["insider simfile copy", /["'][^"'\n]*\bsimfiles?\b[^"'\n]*["']/i],
+    ];
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      for (const [label, re] of forbidden) {
+        expect(
+          cleaned,
+          `Forbidden player-facing copy "${label}" found in ${relPath}`,
+        ).not.toMatch(re);
+      }
+    }
+  });
+
+  it("marks every mobile dialog with aria-modal, layers safe-area CSS below utilities, and guards lazy routes", () => {
+    const files = collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+
+    let dialogCount = 0;
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      for (const tag of extractMatchingJsxTags(
+        cleaned,
+        /\brole=["'](?:alert)?dialog["']/g,
+      )) {
+        dialogCount += 1;
+        expect(
+          tag,
+          `Dialog missing truthy aria-modal in ${relPath}: ${tag}`,
+        ).toMatch(/\baria-modal=(?:"true"|\{(?!\s*false\s*\}))/);
+      }
+    }
+    expect(dialogCount).toBeGreaterThanOrEqual(7);
+
+    const appSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "App.tsx"), "utf-8"),
+    );
+    expect(appSrc).toContain("hasBlockingOverlay");
+    expect(appSrc).toContain("audioSyncOpen");
+    expect(appSrc).toContain("setAudioSyncOpen(false)");
+    expect(appSrc).toContain("inert={hasBlockingOverlay}");
+    expect(appSrc).toContain("ChunkErrorBoundary");
+    expect(appSrc).toContain("OverlayLoadingFallback");
+    expect(appSrc).toContain("createRetryableLazy");
+    expect(appSrc).toContain(".catch(() => {})");
+
+    // SettingsScreen must not statically import/re-export AudioSyncModal (handles single- and multi-line imports)
+    const settingsSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SettingsScreen.tsx"), "utf-8"),
+    );
+    expect(settingsSrc).not.toMatch(
+      /^\s*(?:import|export)\s+(?!type\b)[^;]*?\bfrom\s+["'][^"']*AudioSyncModal["']/m,
+    );
+
+    // Extract the actual @layer components { ... } block via brace matching so unlayered
+    // rules outside the block can never pass the cascade check.
+    const cssSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "index.css"), "utf-8"),
+    );
+    const layerStart = cssSrc.search(/@layer\s+components\s*\{/);
+    expect(layerStart, "Missing @layer components block in mobile/src/index.css").toBeGreaterThanOrEqual(0);
+    const braceStart = cssSrc.indexOf("{", layerStart);
+    let depth = 0;
+    let braceEnd = -1;
+    for (let i = braceStart; i < cssSrc.length; i += 1) {
+      if (cssSrc[i] === "{") depth += 1;
+      else if (cssSrc[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          braceEnd = i;
+          break;
+        }
+      }
+    }
+    expect(braceEnd).toBeGreaterThan(braceStart);
+    const componentsBlock = cssSrc.slice(braceStart + 1, braceEnd);
+    const outsideComponents = cssSrc.slice(0, layerStart) + cssSrc.slice(braceEnd + 1);
+    for (const cls of [
+      ".sc-safe-top-bar",
+      ".pb-safe-nav",
+      ".pt-safe-top",
+      ".sc-toast-offset",
+    ]) {
+      expect(componentsBlock, `${cls} must live inside @layer components`).toContain(cls);
+      expect(outsideComponents, `${cls} must not be duplicated outside @layer components`).not.toContain(cls);
+    }
+  });
+
+  it("re-invokes loader through stable Component wrapper after createRetryableLazy.reset()", async () => {
+    let calls = 0;
+    const handle = createRetryableLazy(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.reject(new Error("simulated chunk failure"));
+      }
+      return Promise.resolve({
+        default: () => createElement("span", null, "recovered"),
+      });
+    });
+    const StableWrapper = handle.Component;
+    type LazyWrapperFn = (p: Record<string, never>) => {
+      type: { _init: (p: unknown) => unknown; _payload: unknown };
+    };
+    const invokeWrapper = StableWrapper as unknown as LazyWrapperFn;
+
+    // First attempt triggers load #1 via StableWrapper's internal lazy payload
+    const firstEl = invokeWrapper({});
+    try {
+      firstEl.type._init(firstEl.type._payload);
+    } catch (thrown) {
+      if (thrown instanceof Promise) {
+        await thrown.catch(() => {});
+      }
+    }
+    expect(calls).toBe(1);
+
+    // Reset swaps internal lazy handle; SAME StableWrapper reference now invokes load #2
+    handle.reset();
+    const secondEl = invokeWrapper({});
+    expect(secondEl.type).not.toBe(firstEl.type);
+    try {
+      secondEl.type._init(secondEl.type._payload);
+    } catch (thrown) {
+      if (thrown instanceof Promise) {
+        await thrown;
+      }
+    }
+    expect(calls).toBe(2);
+    expect(renderToStaticMarkup(createElement(StableWrapper))).toBe(
+      "<span>recovered</span>",
+    );
+  });
+
+  it("renders neutral #1E293B active tabs/filters, >=44px filter pills, and toggles header Add button strictly with user songs", () => {
+    const emptyLibHtml = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [STARTER_SONG],
+        personalBests: {},
+        loading: false,
+        onPlaySong: () => {},
+        onEditSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    const activeFilterMatch = emptyLibHtml.match(
+      /<button[^>]*aria-pressed="true"[^>]*>All<\/button>/,
+    );
+    expect(activeFilterMatch, "Missing active All filter button").not.toBeNull();
+    expect(activeFilterMatch![0]).toContain("min-h-[44px]");
+    expect(activeFilterMatch![0]).toContain("bg-[#1E293B]");
+    expect(activeFilterMatch![0]).not.toContain("#38BDF8");
+    expect(emptyLibHtml).toContain("line-clamp-2");
+    expect(emptyLibHtml).not.toContain('aria-label="Add song"');
+
+    const populatedLibHtml = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [USER_SONG, STARTER_SONG],
+        personalBests: {},
+        loading: false,
+        onPlaySong: () => {},
+        onEditSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    expect(populatedLibHtml).toContain('aria-label="Add song"');
+
+    const navHtml = renderToStaticMarkup(
+      createElement(BottomNav, {
+        activeTab: "library",
+        onSelectTab: () => {},
+      }),
+    );
+    expect(navHtml).toContain("bg-[#1E293B]");
+    expect(navHtml).not.toContain("bg-[#38BDF8]/[0.14]");
+  });
+});

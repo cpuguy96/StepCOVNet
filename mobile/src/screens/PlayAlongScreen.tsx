@@ -33,6 +33,7 @@ import {
 } from "@chart/PlaybackClock";
 import { parseSm, primaryBpm, timeSecToBeat, type DifficultyName } from "@chart/SmParser";
 import { BackIcon, PauseIcon, PlayIcon, RestartIcon } from "../components/Icons";
+import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import {
   drawMobilePlayCanvas,
   resolveTouchCol,
@@ -1054,9 +1055,17 @@ export function PlayAlongScreen({
     [parsed.charts],
   );
   const difficultyChanged = stagedDifficulty !== activeDifficulty;
+  const hasOverlayModal = phase === "paused" || phase === "results";
+  const pauseDialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(phase === "paused", pauseDialogRef, { focusKey: pauseView });
 
   return (
     <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col overflow-hidden select-none">
+      <div
+        aria-hidden={hasOverlayModal ? "true" : undefined}
+        inert={hasOverlayModal}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
       {/* Zen 1-Row Play HUD: Top-Left Accuracy % only · Center Title + separated Difficulty / Lv N · Top-Right Pause */}
       <header className="relative z-20 shrink-0 bg-[#06080C]/92 border-b border-white/[0.08]">
         <div className="sc-safe-top-bar" aria-hidden="true" />
@@ -1154,17 +1163,20 @@ export function PlayAlongScreen({
           </div>
         )}
       </div>
+      </div>
 
       {/* Full-Viewport Scrim (z-30 covers Zen Top HUD cleanly): 3-Row Pause & Pause -> Options */}
       {phase === "paused" && (
         <div
+          ref={pauseDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={pauseView === "options" ? "Options" : "Paused"}
-          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav sc-scroll"
+          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
           {pauseView === "pause" ? (
-            <div className="my-auto w-full max-w-[340px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-5 space-y-4 shadow-2xl">
+            <div className="my-auto w-full max-w-[340px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-5 space-y-4 [@media(max-height:500px)]:p-3.5 [@media(max-height:500px)]:space-y-3 shadow-2xl">
               <div className="text-center space-y-1.5">
                 <div className="text-[12px] font-medium text-[#94A3B8]">
                   Paused
@@ -1229,7 +1241,7 @@ export function PlayAlongScreen({
               </div>
             </div>
           ) : (
-            <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-4 shadow-2xl">
+            <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
               <div className="grid grid-cols-[88px_1fr_88px] items-center">
                 <button
                   type="button"
@@ -1296,10 +1308,10 @@ export function PlayAlongScreen({
                           type="button"
                           aria-pressed={active}
                           onClick={() => handleDirectionChange(dir)}
-                          className={`h-10 rounded-[10px] text-[13px] font-semibold transition cursor-pointer ${
+                          className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center ${
                             active
-                              ? "bg-[#1E293B] text-[#F8FAFC]"
-                              : "bg-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
+                              ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
+                              : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
                           }`}
                         >
                           <span aria-hidden="true" className="mr-1">

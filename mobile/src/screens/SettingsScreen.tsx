@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import { formatSignedOffsetMs, formatSpeed } from "@chart/chartConstants";
-import { AudioSyncModal } from "../components/AudioSyncModal";
 import { formatBytes } from "../services/audioValidate";
 import {
   MAX_SCROLL_SPEED,
@@ -8,6 +7,12 @@ import {
   SCROLL_SPEED_STEP,
 } from "../services/settingsStore";
 import type { AppSettings, ScrollDirection } from "../types/song";
+
+const LazyAudioSyncModal = lazy(() =>
+  import("../components/AudioSyncModal").then((m) => ({
+    default: m.AudioSyncModal,
+  })),
+);
 
 export interface SettingsScreenProps {
   settings: AppSettings;
@@ -19,6 +24,7 @@ export interface SettingsScreenProps {
   onChangeScrollDirection: (direction: ScrollDirection) => void;
   onChangeScrollSpeed: (speed: number) => void;
   onClearCache: () => void;
+  onOpenAudioSync?: () => void;
 }
 
 export function SettingsScreen({
@@ -31,6 +37,7 @@ export function SettingsScreen({
   onChangeScrollDirection,
   onChangeScrollSpeed,
   onClearCache,
+  onOpenAudioSync,
 }: SettingsScreenProps) {
   const [calibratorOpen, setCalibratorOpen] = useState(false);
 
@@ -153,7 +160,13 @@ export function SettingsScreen({
           </div>
           <button
             type="button"
-            onClick={() => setCalibratorOpen(true)}
+            onClick={() => {
+              if (onOpenAudioSync) {
+                onOpenAudioSync();
+              } else {
+                setCalibratorOpen(true);
+              }
+            }}
             className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] active:bg-white/[0.08] cursor-pointer transition"
           >
             Calibrate
@@ -169,7 +182,7 @@ export function SettingsScreen({
               Storage
             </h2>
             <p className="text-[13px] text-[#94A3B8] mt-0.5 sc-mono tabular-nums">
-              {userSongCount} saved song{userSongCount === 1 ? "" : "s"} ({formatBytes(storageBytes)})
+              {`${userSongCount} saved ${userSongCount === 1 ? "song" : "songs"} (${formatBytes(storageBytes)})`}
             </p>
           </div>
           <button
@@ -198,16 +211,18 @@ export function SettingsScreen({
         </span>
       </footer>
 
-      {calibratorOpen && (
-        <AudioSyncModal
-          currentOffsetMs={settings.audioOffsetMs}
-          hapticsEnabled={settings.hapticsEnabled}
-          onSave={(nextMs) => {
-            onChangeOffset(nextMs);
-            setCalibratorOpen(false);
-          }}
-          onClose={() => setCalibratorOpen(false)}
-        />
+      {!onOpenAudioSync && calibratorOpen && (
+        <Suspense fallback={null}>
+          <LazyAudioSyncModal
+            currentOffsetMs={settings.audioOffsetMs}
+            hapticsEnabled={settings.hapticsEnabled}
+            onSave={(nextMs) => {
+              onChangeOffset(nextMs);
+              setCalibratorOpen(false);
+            }}
+            onClose={() => setCalibratorOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );
