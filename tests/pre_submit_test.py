@@ -17,6 +17,85 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import pre_submit
+from tools.ci import pre_submit_ext4
+
+
+def _patch_fake_proc(
+    tmp_root: pathlib.Path,
+    *,
+    avail_gib: float | None,
+    training_argv: bytes | None = None,
+):
+    """Redirect ``/proc`` and ``/proc/meminfo`` lookups to a temp directory."""
+    proc_root = tmp_root / "proc"
+    proc_root.mkdir(parents=True, exist_ok=True)
+    meminfo_path = proc_root / "meminfo"
+    if avail_gib is not None:
+        meminfo_path.write_text(
+            f"MemTotal:       16777216 kB\nMemAvailable:   {int(avail_gib * 1024 * 1024)} kB\n",
+            encoding="utf-8",
+        )
+    elif meminfo_path.exists():
+        meminfo_path.unlink()
+    if training_argv is not None:
+        pid_dir = proc_root / str(os.getpid() + 1)
+        pid_dir.mkdir(exist_ok=True)
+        (pid_dir / "cmdline").write_bytes(training_argv)
+    orig_path = pre_submit.pathlib.Path
+
+    def _fake_path(arg: str | os.PathLike[str]) -> pathlib.Path:
+        s = str(arg)
+        if s == "/proc":
+            return proc_root
+        if s == "/proc/meminfo":
+            return meminfo_path
+        return orig_path(arg)
+
+    return mock.patch.object(
+        pre_submit.pathlib, "Path", side_effect=_fake_path, autospec=True
+    )
+
+
+def _patch_sysconf_total_gib(total_gib: float | None):
+    """Patch ``os.sysconf`` across POSIX and Windows hosts for total-RAM tests."""
+    page_size = 4096
+
+    def _fake_sysconf(name: str | int) -> int:
+        if total_gib is None:
+            raise OSError("sysconf unavailable")
+        if name == "SC_PAGE_SIZE":
+            return page_size
+        if name == "SC_PHYS_PAGES":
+            return int(total_gib * 1024**3) // page_size
+        raise ValueError(f"Unexpected sysconf key: {name!r}")
+
+    return mock.patch.object(pre_submit.os, "sysconf", new=_fake_sysconf, create=True)
+
+
+def _make_subprocess_recorder(
+    seen_cmds: list[list[str]],
+    *,
+    missing_modules: tuple[str, ...] = (),
+):
+    """Return a ``subprocess.run`` stub answering ``find_spec`` probes and recording steps."""
+
+    def _fake_run(cmd, **_kwargs):
+        cmd_list = list(cmd)
+        if len(cmd_list) >= 3 and cmd_list[1] == "-c" and "find_spec(" in cmd_list[2]:
+            rc = (
+                1
+                if any(f"find_spec({mod!r})" in cmd_list[2] for mod in missing_modules)
+                else 0
+            )
+            return subprocess.CompletedProcess(
+                args=cmd_list, returncode=rc, stdout="", stderr=""
+            )
+        seen_cmds.append(cmd_list)
+        return subprocess.CompletedProcess(
+            args=cmd_list, returncode=0, stdout="", stderr=""
+        )
+
+    return _fake_run
 
 
 class PreSubmitTest(unittest.TestCase):
@@ -152,43 +231,39 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-workflow-audit",
             "--skip-test-diff-check",
         ]
-        with (
-            mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[(99999, "train_selection.py")],
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_get_available_memory_bytes",
-                return_value=int(3.5 * 1024**3),
-                autospec=True,
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True) as mock_run,
-            self.assertRaises(SystemExit) as ctx,
-        ):
-            pre_submit.main(argv)
-        self.assertEqual(ctx.exception.code, 1)
-        mock_run.assert_not_called()
+        seen_cmds: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_patch = _patch_fake_proc(
+                pathlib.Path(tmp),
+                avail_gib=3.5,
+                training_argv=b"/venv/bin/python\x00scripts/train_selection.py\x00",
+            )
+            with (
+                proc_patch,
+                mock.patch.object(
+                    pre_submit.subprocess,
+                    "run",
+                    side_effect=_make_subprocess_recorder(seen_cmds),
+                    autospec=True,
+                ),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                pre_submit.main(argv)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertEqual(seen_cmds, [])
 
-        with (
-            mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[(99999, "train_selection.py")],
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_get_available_memory_bytes",
-                return_value=int(3.5 * 1024**3),
-                autospec=True,
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True) as mock_run,
-        ):
-            pre_submit.main([*argv, "--allow-under-training"])
-        mock_run.assert_called_once()
+            with (
+                proc_patch,
+                mock.patch.object(
+                    pre_submit.subprocess,
+                    "run",
+                    side_effect=_make_subprocess_recorder(seen_cmds),
+                    autospec=True,
+                ),
+            ):
+                pre_submit.main([*argv, "--allow-under-training"])
+            self.assertEqual(len(seen_cmds), 1)
+            self.assertEqual(seen_cmds[0][1:3], ["-m", "pyright"])
 
     def test_default_python_never_picks_exe_on_linux_and_build_step_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -268,76 +343,47 @@ class PreSubmitTest(unittest.TestCase):
 
     def test_targeted_tests_flags_and_missing_torch_guard(self) -> None:
         seen_cmds: list[list[str]] = []
-
-        def _fake_run_step(label, cmd, *, cwd, env=None):
-            del label, cwd, env
-            seen_cmds.append(cmd)
+        base_flags = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-mock-hygiene",
+            "--skip-pragma-hygiene",
+            "--skip-magic-math",
+            "--skip-workflow-audit",
+            "--skip-pyright",
+            "--skip-nbmake",
+            "--skip-test-diff-check",
+            "--allow-under-training",
+        ]
 
         with (
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_has_module",
-                side_effect=lambda _py, mod: mod != "torch",
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(
+                    seen_cmds, missing_modules=("torch",)
+                ),
                 autospec=True,
             ),
             self.assertRaises(SystemExit) as ctx,
         ):
-            pre_submit.main(
-                [
-                    "--skip-install",
-                    "--skip-ruff",
-                    "--skip-file-size",
-                    "--skip-mock-hygiene",
-                    "--skip-pragma-hygiene",
-                    "--skip-magic-math",
-                    "--skip-workflow-audit",
-                    "--skip-pyright",
-                    "--skip-nbmake",
-                    "--skip-test-diff-check",
-                    "--tests",
-                    "tests/pre_submit_test.py",
-                ]
-            )
+            pre_submit.main([*base_flags, "--tests", "tests/pre_submit_test.py"])
         self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(seen_cmds, [])
 
         with (
+            mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "auto"}),
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_resolve_xdist_workers",
-                return_value="auto",
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
             ),
         ):
             pre_submit.main(
                 [
-                    "--skip-install",
-                    "--skip-ruff",
-                    "--skip-file-size",
-                    "--skip-mock-hygiene",
-                    "--skip-pragma-hygiene",
-                    "--skip-magic-math",
-                    "--skip-workflow-audit",
-                    "--skip-pyright",
-                    "--skip-nbmake",
-                    "--skip-test-diff-check",
+                    *base_flags,
                     "--tests",
                     "tests/pre_submit_test.py",
                     "-k",
@@ -363,45 +409,18 @@ class PreSubmitTest(unittest.TestCase):
 
         seen_cmds.clear()
         with (
-            mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_resolve_xdist_workers",
-                return_value="auto",
-                autospec=True,
-            ),
+            mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "auto"}),
             mock.patch.object(
                 pre_submit, "git_changed_paths", return_value=[], autospec=True
             ),
             mock.patch.object(
-                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
+                autospec=True,
             ),
         ):
-            pre_submit.main(
-                [
-                    "--skip-install",
-                    "--skip-ruff",
-                    "--skip-file-size",
-                    "--skip-mock-hygiene",
-                    "--skip-pragma-hygiene",
-                    "--skip-magic-math",
-                    "--skip-workflow-audit",
-                    "--skip-pyright",
-                    "--skip-nbmake",
-                    "--skip-test-diff-check",
-                    "--no-cov",
-                    "--python",
-                    "/usr/bin/python3",
-                ]
-            )
+            pre_submit.main([*base_flags, "--no-cov", "--python", "/usr/bin/python3"])
         self.assertEqual(len(seen_cmds), 1)
         self.assertEqual(
             seen_cmds[0],
@@ -420,11 +439,6 @@ class PreSubmitTest(unittest.TestCase):
 
     def test_xdist_enabled_for_directory_and_multi_file_targets(self) -> None:
         seen_cmds: list[list[str]] = []
-
-        def _fake_run_step(_label: str, cmd: list[str], *, cwd=None, env=None) -> None:
-            del cwd, env
-            seen_cmds.append(cmd)
-
         common_flags = [
             "--skip-install",
             "--skip-ruff",
@@ -436,28 +450,18 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
+            "--allow-under-training",
             "--no-cov",
             "--python",
             "/usr/bin/python3",
         ]
         with (
+            mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "auto"}),
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_resolve_xdist_workers",
-                return_value="auto",
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
             ),
         ):
             pre_submit.main(
@@ -504,24 +508,22 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
+            "--allow-under-training",
             "--no-cov",
             "--skip-changed-cov",
             "--python",
             "/usr/bin/python3",
         ]
+        seen_cmds: list[list[str]] = []
 
         err_slow = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
             ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True),
             mock.patch.object(
                 pre_submit.time, "monotonic", side_effect=[10.0, 71.5], autospec=True
             ),
@@ -536,15 +538,11 @@ class PreSubmitTest(unittest.TestCase):
         err_fast = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
             ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True),
             mock.patch.object(
                 pre_submit.time, "monotonic", side_effect=[10.0, 69.0], autospec=True
             ),
@@ -556,15 +554,11 @@ class PreSubmitTest(unittest.TestCase):
         err_disabled = io.StringIO()
         with (
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
             ),
-            mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True),
             mock.patch.object(
                 pre_submit.time, "monotonic", side_effect=[10.0, 200.0], autospec=True
             ),
@@ -639,13 +633,11 @@ class PreSubmitTest(unittest.TestCase):
 
     def test_file_size_audit_step_under_fast_and_skip_flag(self) -> None:
         seen_cmds: list[list[str]] = []
-
-        def _fake_run_step(label, cmd, *, cwd, env=None):
-            del label, cwd, env
-            seen_cmds.append(cmd)
-
         with mock.patch.object(
-            pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+            pre_submit.subprocess,
+            "run",
+            side_effect=_make_subprocess_recorder(seen_cmds),
+            autospec=True,
         ):
             pre_submit.main(
                 [
@@ -670,7 +662,10 @@ class PreSubmitTest(unittest.TestCase):
 
         seen_cmds.clear()
         with mock.patch.object(
-            pre_submit, "_run_step", side_effect=_fake_run_step, autospec=True
+            pre_submit.subprocess,
+            "run",
+            side_effect=_make_subprocess_recorder(seen_cmds),
+            autospec=True,
         ):
             pre_submit.main(
                 [
@@ -759,74 +754,26 @@ class PreSubmitTest(unittest.TestCase):
         base_env = {
             k: v for k, v in os.environ.items() if k != "STEPCOVNET_PYTEST_WORKERS"
         }
-        with mock.patch.dict(os.environ, base_env, clear=True):
-            with (
-                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_total_memory_bytes",
-                    return_value=15 * 1024**3,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_available_memory_bytes",
-                    return_value=None,
-                    autospec=True,
-                ),
-            ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "4")
-
-            with (
-                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_total_memory_bytes",
-                    return_value=15 * 1024**3,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_available_memory_bytes",
-                    return_value=7 * 1024**3,
-                    autospec=True,
-                ),
-            ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "2")
-
-            with (
-                mock.patch.object(os, "cpu_count", return_value=4, autospec=True),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_total_memory_bytes",
-                    return_value=16 * 1024**3,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_available_memory_bytes",
-                    return_value=13 * 1024**3,
-                    autospec=True,
-                ),
-            ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
-
-            with (
-                mock.patch.object(os, "cpu_count", return_value=12, autospec=True),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_total_memory_bytes",
-                    return_value=None,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    pre_submit,
-                    "_get_available_memory_bytes",
-                    return_value=None,
-                    autospec=True,
-                ),
-            ):
-                self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
+        cases = (
+            (12, 15.0, None, "4"),
+            (12, 15.0, 7.0, "2"),
+            (4, 16.0, 13.0, "auto"),
+            (12, None, None, "auto"),
+        )
+        with (
+            mock.patch.dict(os.environ, base_env, clear=True),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            tmp_p = pathlib.Path(tmp)
+            for cpus, total_gib, avail_gib, expected in cases:
+                with (
+                    mock.patch.object(
+                        os, "cpu_count", return_value=cpus, autospec=True
+                    ),
+                    _patch_sysconf_total_gib(total_gib),
+                    _patch_fake_proc(tmp_p, avail_gib=avail_gib),
+                ):
+                    self.assertEqual(pre_submit._resolve_xdist_workers(), expected)
 
         with mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "3"}):
             self.assertEqual(pre_submit._resolve_xdist_workers(), "3")
@@ -836,18 +783,9 @@ class PreSubmitTest(unittest.TestCase):
     ) -> None:
         buf = io.StringIO()
         with (
-            mock.patch.object(
-                pre_submit,
-                "_get_available_memory_bytes",
-                return_value=4 * 1024**3,
-                autospec=True,
-            ),
-            mock.patch.object(
-                pre_submit,
-                "_get_total_memory_bytes",
-                return_value=15 * 1024**3,
-                autospec=True,
-            ),
+            tempfile.TemporaryDirectory() as tmp,
+            _patch_sysconf_total_gib(15.0),
+            _patch_fake_proc(pathlib.Path(tmp), avail_gib=4.0),
             contextlib.redirect_stderr(buf),
         ):
             pre_submit._print_xdist_failure_diagnosis(workers="4", returncode=1)
@@ -880,25 +818,23 @@ class PreSubmitTest(unittest.TestCase):
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
+            "--allow-under-training",
             "--no-cov",
             "--skip-changed-cov",
             "--python",
             "/usr/bin/python3",
         ]
         err = io.StringIO()
+        seen_cmds: list[list[str]] = []
         with (
             mock.patch.object(
-                pre_submit,
-                "_find_active_local_training_pids",
-                return_value=[],
+                pre_submit.subprocess,
+                "run",
+                side_effect=_make_subprocess_recorder(seen_cmds),
                 autospec=True,
             ),
             mock.patch.object(
-                pre_submit, "_has_module", return_value=True, autospec=True
-            ),
-            mock.patch.object(pre_submit, "_run_step", autospec=True),
-            mock.patch.object(
-                pre_submit, "_is_wsl_drvfs", return_value=True, autospec=True
+                pre_submit_ext4, "is_wsl_drvfs", return_value=True, autospec=True
             ),
             mock.patch.object(
                 pre_submit.time, "monotonic", side_effect=[0.0, 75.0], autospec=True

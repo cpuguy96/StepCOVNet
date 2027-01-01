@@ -508,12 +508,22 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
         "selection_kind_planner_paths": [str(m1), str(m2)],
         "selection_kind_planner_weights": [0.4, 0.6],
     }
-    with (
-        mock.patch.object(
-            bt_verifier_mining.mining_guards,
-            "prescan_manifest_firewall",
-            autospec=True,
+    synth_index = tmp_path / "training_index.json"
+    synth_index.write_text(
+        json.dumps(
+            {
+                "output_dir": str(tmp_path),
+                "entries": [
+                    {
+                        "normalized_bundle": "id_pack_0",
+                        "audio_relpath": audio_p.name,
+                    }
+                ],
+            }
         ),
+        encoding="utf-8",
+    )
+    with (
         mock.patch.object(
             bt_verifier_mining.e2e_dataset,
             "load_e2e_song_groups",
@@ -570,7 +580,7 @@ def test_e2e_eval_cli_sweep_signatures_and_runtime(tmp_path: pathlib.Path) -> No
     ):
         bt_verifier_mining.mine_bt_verifier_pairs(
             bt_verifier_mining.MiningConfig(
-                preset="fast", index_paths=("data/final_data/training_index.json",)
+                preset="fast", index_paths=(str(synth_index),)
             ),
             tmp_path / "pairs.json",
         )

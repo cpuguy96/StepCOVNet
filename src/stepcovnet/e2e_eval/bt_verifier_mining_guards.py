@@ -7,6 +7,7 @@ import collections.abc
 import contextlib
 import json
 import pathlib
+import sys
 from typing import Any
 
 from stepcovnet.core import ood_firewall
@@ -53,6 +54,69 @@ def check_resolved_bundle_allowed(
     return True
 
 
+def _needs_full_resolve(path: pathlib.Path) -> bool:
+    """Return True if ``path`` is a symlink or cannot be safely checked via ``is_symlink``."""
+    if "\x00" in str(path):
+        return True
+    try:
+        return path.is_symlink()
+    except OSError:
+        return True
+
+
+def _resolve_dir_cached(
+    directory: pathlib.Path,
+    dir_resolve_cache: dict[pathlib.Path, pathlib.Path],
+) -> pathlib.Path:
+    """Resolve ``directory`` with symlink-safe recursive ancestor caching on POSIX."""
+    cached = dir_resolve_cache.get(directory)
+    if cached is not None:
+        return cached
+    parent = directory.parent
+    if (
+        parent == directory
+        or ".." in directory.parts
+        or directory.name in ("", ".", "..")
+    ):
+        resolved = directory.resolve()
+    else:
+        resolved_parent = _resolve_dir_cached(parent, dir_resolve_cache)
+        candidate = resolved_parent / directory.name
+        resolved = directory.resolve() if _needs_full_resolve(candidate) else candidate
+    dir_resolve_cache[directory] = resolved
+    return resolved
+
+
+def _assert_manifest_entry_path_allowed(
+    candidate: pathlib.Path,
+    *,
+    context: str,
+    dir_resolve_cache: dict[pathlib.Path, pathlib.Path],
+) -> pathlib.Path:
+    """Validate a manifest entry path while caching symlink-free ancestor resolutions.
+
+    Preserves exact ``Path.resolve()`` Blind OOD firewall semantics across POSIX
+    and Windows (bypassing POSIX ``is_symlink()`` shortcuts on Windows where NTFS
+    junctions and 8.3 short names require full ``resolve()``).
+    """
+    if sys.platform == "win32":
+        return mining_scoring.assert_path_allowed(candidate, context=context)
+    ood_firewall.assert_inner_search_allowed(candidate, context=context)
+    if ".." in candidate.parts or candidate.name in ("", ".", ".."):
+        resolved = candidate.resolve()
+        ood_firewall.assert_inner_search_allowed(
+            resolved, context=f"{context}.resolved"
+        )
+        return resolved
+    resolved_parent = _resolve_dir_cached(candidate.parent, dir_resolve_cache)
+    resolved_leaf = resolved_parent / candidate.name
+    resolved = (
+        candidate.resolve() if _needs_full_resolve(resolved_leaf) else resolved_leaf
+    )
+    ood_firewall.assert_inner_search_allowed(resolved, context=f"{context}.resolved")
+    return resolved
+
+
 def prescan_manifest_firewall(
     index_paths: collections.abc.Sequence[str | pathlib.Path],
     *,
@@ -71,6 +135,7 @@ def prescan_manifest_firewall(
             header, ``output_dir``, or entry path hits a Blind OOD target.
     """
     _ = exclude_bundles  # Scan every entry unconditionally regardless of bundle tag.
+    dir_resolve_cache: dict[pathlib.Path, pathlib.Path] = {}
     for idx, raw_idx_path in enumerate(index_paths):
         resolved_idx = mining_scoring.assert_path_allowed(
             raw_idx_path, context=f"index_paths[{idx}]"
@@ -102,9 +167,10 @@ def prescan_manifest_firewall(
             for key in ("audio_relpath", "chart_relpath", "chart_json_relpath"):
                 rel = entry.get(key)
                 if isinstance(rel, str) and rel.strip():
-                    mining_scoring.assert_path_allowed(
+                    _assert_manifest_entry_path_allowed(
                         out_dir / rel,
                         context=f"index_paths[{idx}].entries[{e_idx}].{key}",
+                        dir_resolve_cache=dir_resolve_cache,
                     )
 
 

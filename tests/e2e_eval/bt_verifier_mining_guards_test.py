@@ -4,6 +4,7 @@ import contextlib
 import json
 import pathlib
 import tempfile
+from unittest import mock
 
 import pytest
 
@@ -157,6 +158,168 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
         )
         with pytest.raises(ood_firewall.BlindOODFirewallError):
             bt_verifier_mining_guards.prescan_manifest_firewall([portable_idx])
+
+        # Symlink escape inside an ALREADY-cached clean parent directory must still be blocked.
+        shared_dir = tmp_p / "shared_pack" / "s"
+        shared_dir.mkdir(parents=True)
+        (shared_dir / "clean.ogg").write_bytes(b"")
+        (shared_dir / "escaped.json").symlink_to(ood_chart)
+        cached_symlink_idx = tmp_p / "cached_symlink.json"
+        cached_symlink_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "audio_relpath": "shared_pack/s/clean.ogg",
+                            "chart_relpath": "shared_pack/s/escaped.json",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([cached_symlink_idx])
+
+        # Parent-traversal ("..") segments with a benign raw path still fall back to
+        # full resolution (both passing benign targets and blocking OOD symlink targets).
+        sub_dir = shared_dir / "nested"
+        sub_dir.mkdir()
+        benign_traversal_idx = tmp_p / "benign_traversal.json"
+        benign_traversal_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(sub_dir),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "audio_relpath": "../clean.ogg",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        bt_verifier_mining_guards.prescan_manifest_firewall([benign_traversal_idx])
+
+        traversal_idx = tmp_p / "traversal.json"
+        traversal_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(sub_dir),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "chart_relpath": "../escaped.json",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([traversal_idx])
+
+        # Symlinked intermediate directory pointing to an OOD dir must also be blocked.
+        sym_pack_dir = tmp_p / "benign_parent"
+        sym_pack_dir.mkdir()
+        (sym_pack_dir / "alias_dir").symlink_to(ood_target_dir)
+        sym_dir_idx = tmp_p / "sym_dir.json"
+        sym_dir_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "chart_relpath": "benign_parent/alias_dir/chart.json",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([sym_dir_idx])
+
+        # Multi-hop symlink chain (h1 -> h2 -> ood_target_dir) must be blocked.
+        (sym_pack_dir / "hop2").symlink_to(ood_target_dir)
+        (sym_pack_dir / "hop1").symlink_to(sym_pack_dir / "hop2")
+        hop_idx = tmp_p / "hop_chain.json"
+        hop_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "chart_relpath": "benign_parent/hop1/chart.json",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ood_firewall.BlindOODFirewallError):
+            bt_verifier_mining_guards.prescan_manifest_firewall([hop_idx])
+
+        # Embedded NUL must match Path.resolve() by raising ValueError (not bypassing).
+        nul_idx = tmp_p / "nul_entry.json"
+        nul_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "audio_relpath": "shared_pack/s/bad\x00.ogg",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="embedded null"):
+            bt_verifier_mining_guards.prescan_manifest_firewall([nul_idx])
+
+        # ENAMETOOLONG (>255-byte component) falls back cleanly to Path.resolve().
+        long_idx = tmp_p / "long_entry.json"
+        long_idx.write_text(
+            json.dumps(
+                {
+                    "output_dir": str(tmp_p),
+                    "entries": [
+                        {
+                            "normalized_bundle": "id_pack_0",
+                            "audio_relpath": f"shared_pack/s/{'a' * 300}.ogg",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        bt_verifier_mining_guards.prescan_manifest_firewall([long_idx])
+
+        # Windows (sys.platform == "win32") delegates directly to assert_path_allowed so
+        # NTFS junctions and 8.3 short names are always fully resolved.
+        with (
+            mock.patch.object(bt_verifier_mining_guards.sys, "platform", "win32"),
+            mock.patch.object(
+                bt_verifier_mining_guards.mining_scoring,
+                "assert_path_allowed",
+                wraps=bt_verifier_mining_guards.mining_scoring.assert_path_allowed,
+                autospec=True,
+            ) as spy_allowed,
+            pytest.raises(ood_firewall.BlindOODFirewallError),
+        ):
+            bt_verifier_mining_guards.prescan_manifest_firewall([cached_symlink_idx])
+        entry_contexts = [
+            call.kwargs.get("context", "") for call in spy_allowed.call_args_list
+        ]
+        assert "index_paths[0].entries[0].audio_relpath" in entry_contexts
+        assert "index_paths[0].entries[0].chart_relpath" in entry_contexts
 
 
 def test_enter_preset_guard_scopes_activates_all_serve_time_guards() -> None:
