@@ -1790,6 +1790,9 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     )
             # Concurrent make_lazy_song_loader calls through get_or_load hold reservation
             # across insertion so pinned songs are never evicted by racing threads.
+            # Use arrays larger than the 128B .npy header (2 beats * 4 frames * 64 = 2048B,
+            # ssd_size = 2176B) with budget 4400B so 2*ssd_size (4352) <= budget < 2*arr + ssd_size (6272),
+            # guaranteeing exactly 2 RAM pins + 2 memmaps under every thread interleaving.
             race_dir = pathlib.Path(tmpdir) / "race_ssd"
             race_dir.mkdir()
             race_bt = np.linspace(0.0, 2.0, 3, dtype=np.float64)
@@ -1799,10 +1802,10 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 s_path.write_bytes(b"")
                 np.save(
                     s_path.with_suffix(".mert.npy"),
-                    np.full((20, 4), float(idx_r + 1), dtype=np.float32),
+                    np.full((20, 64), float(idx_r + 1), dtype=np.float32),
                 )
                 race_songs.append((f"race_{idx_r}", s_path))
-            # Pre-populate SSD cache files via warm loader (each .npy is 256B on disk, 128B array).
+            # Pre-populate SSD cache files via warm loader (each .npy is 2176B on disk, 2048B array).
             seed_cache = dataset_cache.LazyMertBeatCache(max_songs=8)
             with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
                 for sk_r, sp_r in race_songs:
@@ -1818,10 +1821,10 @@ class DatasetCacheModuleTest(unittest.TestCase):
                         keep_in_ram=False,
                         max_cache_bytes=1024**3,
                     )(2)
-            # Budget fits exactly 2 SSD files (512B); 4 threads race simultaneously ->
-            # 2 stay pinned in RAM, 2 cleanly fall back to memmap, 0 evictions.
+            # Budget fits 2 SSD files (4352B) but never a 3rd (2*2048 + 2176 = 6272B) ->
+            # 2 stay pinned in RAM, 2 cleanly fall back to memmap, 0 evictions under any schedule.
             conc_cache = dataset_cache.LazyMertBeatCache(
-                max_songs=8, max_anon_bytes=512
+                max_songs=8, max_anon_bytes=4400
             )
             race_loaders = [
                 dataset_cache.make_lazy_song_loader(
@@ -1859,7 +1862,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
             n_memmap = sum(1 for a in race_out if isinstance(a, np.memmap))
             self.assertEqual(n_memmap, 2)
             self.assertEqual(conc_cache.cached_song_count, 4)
-            self.assertLessEqual(conc_cache.anon_bytes, 512)
+            self.assertLessEqual(conc_cache.anon_bytes, 4400)
 
             # Combined train + val RAM headroom holds across 48 / 53 / 83.5 GiB hosts.
             for host_gib in (48.0, 53.0, 83.5):
