@@ -284,7 +284,9 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
         with pytest.raises(ValueError, match="embedded null"):
             bt_verifier_mining_guards.prescan_manifest_firewall([nul_idx])
 
-        # ENAMETOOLONG (>255-byte component) falls back cleanly to Path.resolve().
+        # ENAMETOOLONG (>255-byte component) and OSError from Path.is_symlink()
+        # (e.g. PermissionError on restricted dirs; Python 3.14+ swallows ENAMETOOLONG
+        # inside Path.is_symlink) must both fall back cleanly to Path.resolve().
         long_idx = tmp_p / "long_entry.json"
         long_idx.write_text(
             json.dumps(
@@ -301,6 +303,17 @@ def test_prescan_manifest_firewall_blocks_ood_before_chart_reads() -> None:
             encoding="utf-8",
         )
         bt_verifier_mining_guards.prescan_manifest_firewall([long_idx])
+
+        with (
+            mock.patch.object(
+                pathlib.Path,
+                "is_symlink",
+                side_effect=PermissionError("lstat denied"),
+                autospec=True,
+            ),
+            pytest.raises(ood_firewall.BlindOODFirewallError),
+        ):
+            bt_verifier_mining_guards.prescan_manifest_firewall([cached_symlink_idx])
 
         # Windows (sys.platform == "win32") delegates directly to assert_path_allowed so
         # NTFS junctions and 8.3 short names are always fully resolved.
