@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Shard multi-teacher Stage-2 KD minting across distinct Colab GPU tiers
-# (e.g. --lanes L4,T4 or L4,T4,A100) and merge full-distribution shards locally.
+# Shard multi-teacher Stage-2 KD minting across Colab GPU/TPU tiers
+# (e.g. --lanes L4,V5E1 or --lanes V5E1; V5E1 is for non-RNN models only)
+# and merge full-distribution shards locally.
 set -euo pipefail
 
 main() {
@@ -66,7 +67,7 @@ Usage:
     --manifest <manifest.json> \
     --output <output.npz> \
     [--output-json <summary.json>] \
-    [--lanes L4,T4] \
+    [--lanes L4,T4|V5E1] \
     [--batch-size 32] [--ddcl-batch-size 1024] [--ddcl-target-steps 0] \
     [--top-k 64] [--session-prefix kdshard] [--log-dir <dir>] \
     [--shard-dir <dir>] [--resume] [--keep-shards] \
@@ -118,6 +119,13 @@ if [[ ! "$SESSION_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
   echo "ERROR: --session-prefix must match ^[A-Za-z0-9][A-Za-z0-9._-]*$ (got '$SESSION_PREFIX')." >&2
   exit 1
 fi
+for _num_name in BATCH_SIZE DDCL_BATCH_SIZE DDCL_TARGET_STEPS TOP_K; do
+  _num_val="${!_num_name}"
+  if [[ ! "$_num_val" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "ERROR: ${_num_name} must be a non-negative base-10 integer (got '${_num_val}')." >&2
+    exit 1
+  fi
+done
 COLAB="$(find_bin colab)"
 RCLONE="$(find_bin rclone)"
 if [[ -n "$LOG_DIR" ]]; then
@@ -262,14 +270,16 @@ import json, sys
 
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 lanes = [x.strip().upper() for x in sys.argv[2].split(",") if x.strip()]
-valid_lanes = {"L4", "T4", "A100"}
+valid_lanes = {"L4", "T4", "A100", "V5E1"}
+if not lanes:
+    raise SystemExit("ERROR: --lanes must specify at least one valid accelerator lane.")
 for lane in lanes:
     if lane not in valid_lanes:
         raise SystemExit(f"Unsupported lane {lane!r}; expected one of {sorted(valid_lanes)}")
 if len(lanes) != len(set(lanes)):
-    raise SystemExit(f"Duplicate lane in {lanes} (note: Colab typically allows 1 active variant=GPU session across L4/T4/A100)")
+    raise SystemExit(f"Duplicate lane in {lanes} (note: Colab typically allows 1 active variant=GPU session across L4/T4/A100 and 1 concurrent variant=TPU V5E1)")
 
-speed_weight = {"A100": 2.0, "L4": 1.0, "T4": 0.55}
+speed_weight = {"A100": 2.0, "V5E1": 1.8, "L4": 1.0, "T4": 0.55}
 data_items = {x["Name"]: x for x in json.load(open(sys.argv[3], encoding="utf-8"))}
 runs_items = {x["Path"]: x for x in json.load(open(sys.argv[4], encoding="utf-8"))}
 
@@ -287,13 +297,28 @@ shards = [{"lane": lane, "load": 0.0, "checkpoints": []} for lane in lanes]
 ckpts = list(manifest["checkpoints"])
 # Sort same-radius groups together, largest estimated cost first for balanced greedy assignment.
 ckpts.sort(key=lambda c: (-int(c.get("audio_radius", -1)), -float(c.get("cost", 1.0))))
+def _is_rnn_ckpt(item):
+    if item.get("tpu_ok") is False:
+        return True
+    rel_l = str(item.get("rel_path", "")).lower()
+    return any(tok in rel_l for tok in ("ddcl", "ddc_lstm", "ddc-lstm", "lstm", "bigru", "bi_gru", "gru", "rnn"))
+
+gpu_lane_indices = [i for i, s in enumerate(shards) if s["lane"] != "V5E1"]
 for item in ckpts:
     rel = item["rel_path"]
     if rel not in runs_items:
         raise SystemExit(f"Checkpoint not found on Drive runs/: {rel}")
     cost = float(item.get("cost", 1.0))
+    if _is_rnn_ckpt(item):
+        if not gpu_lane_indices:
+            raise SystemExit(
+                f"Checkpoint '{rel}' is an RNN/DDCL model and cannot be routed to TPU V5E1; include a GPU lane (L4/T4/A100)."
+            )
+        candidate_indices = gpu_lane_indices
+    else:
+        candidate_indices = list(range(len(shards)))
     best_i = min(
-        range(len(shards)),
+        candidate_indices,
         key=lambda i: (shards[i]["load"] + cost) / speed_weight[shards[i]["lane"]],
     )
     shards[best_i]["load"] += cost
@@ -377,9 +402,21 @@ PYEOF
     : > "$lane_log"
   fi
 
-  local new_args=(new -s "$session" --gpu "$lane")
-  if [[ "$lane" == "T4" ]]; then
-    new_args+=(--high-mem)
+  local new_args=()
+  local lane_device="cuda"
+  local lane_lazy_cache="64"
+  local lane_ddcl_bs="$DDCL_BATCH_SIZE"
+  if [[ "$lane" == "V5E1" ]]; then
+    new_args=(new -s "$session" --tpu V5E1)
+    lane_device="tpu"
+    if (( 10#$lane_ddcl_bs > 128 )); then
+      lane_ddcl_bs="128"
+    fi
+  else
+    new_args=(new -s "$session" --gpu "$lane")
+    if [[ "$lane" == "T4" ]]; then
+      new_args+=(--high-mem)
+    fi
   fi
   if [[ "$REUSE_SESSIONS" == "1" ]]; then
     echo "[sharded-kd][$lane] Reusing existing warm session '$session' (--reuse-session)..."
@@ -405,7 +442,7 @@ PYEOF
       fi
     done
     if [[ "$prov_ok" -ne 1 ]]; then
-      return 1
+      exit 1
     fi
   fi
   timeout 120 "${colab_cmd[@]}" upload -s "$session" "$CODE_TAR" /content/code.tar.gz
@@ -413,7 +450,7 @@ PYEOF
 
   local setup_py="$TMPD/setup_${shard_idx}.py"
   cat > "$setup_py" <<'PYEOF'
-import concurrent.futures, json, os, pathlib, shlex, shutil, subprocess, time, urllib.request
+import concurrent.futures, json, math, os, pathlib, shlex, shutil, subprocess, time, urllib.request
 
 work = pathlib.Path("/content/StepCOVNet")
 work.mkdir(parents=True, exist_ok=True)
@@ -591,27 +628,51 @@ cmd = [
     "--split", "train",
     "--top_k", "__SHARD_TOP_K__",
     "--temperature", "1.0",
-    "--device", "cuda",
+    "--device", "__LANE_DEVICE__",
     "--batch_size", "__BATCH_SIZE__",
     "--ddcl_batch_size", "__DDCL_BATCH_SIZE__",
     "--ddcl_target_steps", "__DDCL_TARGET_STEPS__",
-    "--lazy_audio_cache_size", "64",
+    "--lazy_audio_cache_size", "__LANE_LAZY_CACHE__",
     "--dataset_config", manifest["dataset_config"],
     "--output", "/content/shard.npz",
     "--output_json", "/content/shard.json",
 ]
+worker_env = os.environ.copy()
+worker_env.pop("GDRIVE_ACCESS_TOKEN", None)
+worker_env["PYTHONUNBUFFERED"] = "1"
+worker_env["STEPCOVNET_NO_WSL"] = "1"
+aux_cache_dir = work / "data" / "selection_aux_cache" / "v1"
+if aux_cache_dir.is_dir() and not worker_env.get("STEPCOVNET_AUX_CACHE_DIR", "").strip():
+    worker_env["STEPCOVNET_AUX_CACHE_DIR"] = str(aux_cache_dir)
+_aux_max_raw = worker_env.get("STEPCOVNET_AUX_CACHE_MAX_GIB", "").strip()
+try:
+    _aux_max_val = float(_aux_max_raw)
+except ValueError:
+    _aux_max_val = float("nan")
+if not (math.isfinite(_aux_max_val) and _aux_max_val > 0.0):
+    worker_env["STEPCOVNET_AUX_CACHE_MAX_GIB"] = "64"
+for _opt_k in ("STEPCOVNET_AUX_CACHE_DIR", "STEPCOVNET_POOLED_MMAP", "STEPCOVNET_POOLED_RAM_HEADROOM_GIB", "XLA_PERSISTENT_CACHE_PATH"):
+    if not worker_env.get(_opt_k, "").strip():
+        worker_env.pop(_opt_k, None)
+if "__LANE_DEVICE__" == "tpu":
+    xla_cache_dir = worker_env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
+    os.makedirs(xla_cache_dir, exist_ok=True)
+    worker_env.setdefault("STEPCOVNET_MOTIF_V3_CACHE_MB", "256")
+    worker_env.setdefault("STEPCOVNET_AUX_CACHE_MB", "256")
 wrap = "set -o pipefail; " + " ".join(shlex.quote(x) for x in cmd) + " > /content/shard.log 2>&1; echo $? > /content/shard.rc"
 for p in ("/content/shard.log", "/content/shard.rc", "/content/shard.pid"):
     pathlib.Path(p).unlink(missing_ok=True)
-proc = subprocess.Popen(["bash", "-c", wrap], cwd=str(work), start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+proc = subprocess.Popen(["bash", "-c", wrap], cwd=str(work), env=worker_env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 pathlib.Path("/content/shard.pid").write_text(str(proc.pid), encoding="utf-8")
 print(f"[remote] Shard worker started PID={proc.pid}", flush=True)
 PYEOF
   sed -i \
     -e "s/__BATCH_SIZE__/${BATCH_SIZE}/g" \
-    -e "s/__DDCL_BATCH_SIZE__/${DDCL_BATCH_SIZE}/g" \
+    -e "s/__DDCL_BATCH_SIZE__/${lane_ddcl_bs}/g" \
     -e "s/__DDCL_TARGET_STEPS__/${DDCL_TARGET_STEPS}/g" \
     -e "s/__SHARD_TOP_K__/${SHARD_TOP_K}/g" \
+    -e "s/__LANE_DEVICE__/${lane_device}/g" \
+    -e "s/__LANE_LAZY_CACHE__/${lane_lazy_cache}/g" \
     "$setup_py"
 
   local setup_ok=0
@@ -627,7 +688,13 @@ PYEOF
       suppress_err="1"
     fi
     "$PYTHON_BIN" - 1800 "$suppress_err" "${colab_cmd[@]}" exec -s "$session" --timeout 900 \
-      --env "GDRIVE_ACCESS_TOKEN=${lane_token}" -f "$setup_py" <<'PYEOF' || setup_rc=$?
+      --env "GDRIVE_ACCESS_TOKEN=${lane_token}" \
+      --env "STEPCOVNET_POOLED_MMAP=${STEPCOVNET_POOLED_MMAP:-}" \
+      --env "STEPCOVNET_POOLED_RAM_HEADROOM_GIB=${STEPCOVNET_POOLED_RAM_HEADROOM_GIB:-}" \
+      --env "STEPCOVNET_AUX_CACHE_DIR=${STEPCOVNET_AUX_CACHE_DIR:-}" \
+      --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-}" \
+      --env "XLA_PERSISTENT_CACHE_PATH=${XLA_PERSISTENT_CACHE_PATH:-}" \
+      -f "$setup_py" <<'PYEOF' || setup_rc=$?
 import os, select, subprocess, sys, time
 
 hard_timeout = float(sys.argv[1])
@@ -698,7 +765,7 @@ PYEOF
   done
   if [[ "$setup_ok" -ne 1 ]]; then
     echo "[sharded-kd][$lane] ERROR: setup exec failed after 3 attempts." >&2
-    return 1
+    exit 1
   fi
   t_setup_end="$(date +%s)"
   echo "[sharded-kd][$lane] Provision+setup done in $((t_setup_end - t_lane_start))s"
@@ -744,7 +811,7 @@ PYEOF
       elif [[ "$consec_poll_err" -ge 8 ]]; then
         echo "[sharded-kd][$lane] ERROR: ${consec_poll_err} consecutive poll failures:" >&2
         cat "$poll_err" >&2 || true
-        return 1
+        exit 1
       fi
       continue
     fi
@@ -763,7 +830,7 @@ PYEOF
       break
     elif printf '%s\n' "$out" | grep -qE '^__STATUS__:(DONE rc=|DEAD_NO_RC)'; then
       echo "[sharded-kd][$lane] ERROR: shard failed." >&2
-      return 1
+      exit 1
     fi
   done
   t_compute_end="$(date +%s)"

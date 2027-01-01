@@ -58,6 +58,12 @@ class ColabMintTeacherShardedTests(unittest.TestCase):
             self.assertIn(".unpacked_", text, msg=str(script_path))
             self.assertIn("def _archive_sig", text, msg=str(script_path))
 
+    def test_mint_script_supports_v5e1_tpu_lane_with_rnn_guard(self) -> None:
+        text = _MINT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('"V5E1"', text)
+        self.assertIn("def _is_rnn_ckpt", text)
+        self.assertIn("cannot be routed to TPU V5E1", text)
+
 
 if __name__ == "__main__":
     unittest.main()

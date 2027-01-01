@@ -415,6 +415,9 @@ def cache_selection_teacher_logits(
                                                 1, int(ddcl_batch_size)
                                             ),
                                             precision=eval_precision,
+                                            tpu_itgpt_window_batch_size=max(
+                                                1, int(batch_size)
+                                            ),
                                             ddcl_target_steps=eff_tgt,
                                         )
                                     )

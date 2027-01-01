@@ -591,3 +591,75 @@ def test_teacher_cache_skips_unused_accum_memmap_parity_and_cleanup(
         )
     assert len(err_allocs) == 1
     assert err_allocs[0].temp_path is not None and not err_allocs[0].temp_path.exists()
+
+
+def test_teacher_cache_forwards_batch_size_to_tpu_window_batch_size(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Verify cache_selection_teacher_logits forwards batch_size to tpu_itgpt_window_batch_size."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+        ),
+        model=config.SelectionModelConfig(model_type="k4_itgpt"),
+        run=config.SelectionRunConfig(),
+    )
+    ckpt_p = tmp_path / "final_data_m.pt"
+    torch.save(
+        {
+            "experiment": {
+                "dataset": {
+                    "mert_file_suffix": exp.dataset.mert_file_suffix,
+                    "audio_radius": exp.dataset.audio_radius,
+                },
+                "model": {"model_type": "k4_itgpt"},
+            }
+        },
+        ckpt_p,
+    )
+    ch = _chart("final_data/tpu", 3)
+    seen_tpu_bs: list[int] = []
+
+    def _capture(_m, chs, *a, **kw):
+        seen_tpu_bs.append(int(kw["tpu_itgpt_window_batch_size"]))
+        return [
+            np.zeros((c.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+            for c in chs
+        ]
+
+    class _FakeMdl(torch.nn.Module):
+        def to(self, *_a: object, **_kw: object) -> _FakeMdl:
+            return self
+
+    for req_bs, expected_bs in ((64, 64), (4, 4), (1, 1), (0, 1)):
+        seen_tpu_bs.clear()
+        with (
+            mock.patch.object(
+                models,
+                "load_selection_checkpoint",
+                return_value=(_FakeMdl(), exp, {}),
+                autospec=True,
+            ),
+            mock.patch.object(
+                datasets,
+                "load_selection_split",
+                return_value=[ch],
+                autospec=True,
+            ),
+            mock.patch.object(
+                evaluation,
+                "predict_charts_logits_batched",
+                side_effect=_capture,
+                autospec=True,
+            ),
+        ):
+            tc.cache_selection_teacher_logits(
+                [str(ckpt_p)],
+                tmp_path / f"out_{req_bs}.npz",
+                device="cpu",
+                batch_size=req_bs,
+                is_low_ram_fn=lambda: False,
+                use_amp=False,
+            )
+        assert seen_tpu_bs == [expected_bs]
