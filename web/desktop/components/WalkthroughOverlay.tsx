@@ -492,7 +492,7 @@ export function WalkthroughOverlay({
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="sc-mono text-[11px] font-semibold text-[#7DD3FC] px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/35 tabular-nums">
+            <span className="sc-mono text-xs font-semibold text-[#7DD3FC] px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/35 tabular-nums">
               {safeStep + 1} / {WALKTHROUGH_STEPS.length}
             </span>
             <div className="flex items-center gap-1.5">

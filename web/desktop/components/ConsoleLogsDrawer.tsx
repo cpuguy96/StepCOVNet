@@ -106,7 +106,7 @@ export function ConsoleLogsDrawer({
           <span className="text-xs font-semibold text-[#F8FAFC]">
             Console Logs
           </span>
-          <span className="text-[11px] sc-mono text-[#94A3B8] tabular-nums">
+          <span className="text-xs sc-mono text-[#94A3B8] tabular-nums">
             {visibleEntries.length}
             {visibleEntries.length !== entries.length ? ` / ${entries.length}` : ""}{" "}
             {visibleEntries.length === 1 ? "line" : "lines"}
@@ -135,8 +135,8 @@ export function ConsoleLogsDrawer({
                   onClick={() => setFilterMode(opt.id)}
                   className={
                     active
-                      ? "px-2 py-0.5 rounded-md bg-[#1E293B] text-[11px] font-semibold text-[#F8FAFC] cursor-pointer"
-                      : "px-2 py-0.5 rounded-md text-[11px] font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                      ? "px-2 py-0.5 rounded-md bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] cursor-pointer"
+                      : "px-2 py-0.5 rounded-md text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
                   }
                 >
                   {opt.label}
@@ -244,7 +244,7 @@ export function ConsoleLogsDrawer({
               const el = scrollRef.current;
               if (el) el.scrollTop = el.scrollHeight;
             }}
-            className="absolute right-4 bottom-3 px-2.5 py-1 rounded-lg bg-[#131927] border border-[#38BDF8]/50 text-[11px] font-medium text-[#7DD3FC] shadow-lg cursor-pointer hover:bg-[#1E293B] transition"
+            className="absolute right-4 bottom-3 px-2.5 py-1 rounded-lg bg-[#131927] border border-[#38BDF8]/50 text-xs font-medium text-[#7DD3FC] shadow-lg cursor-pointer hover:bg-[#1E293B] transition"
           >
             Jump to latest
           </button>

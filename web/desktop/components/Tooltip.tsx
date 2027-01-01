@@ -406,20 +406,20 @@ export function Tooltip({
             {(label || badge) && (
               <div className="flex items-center justify-between gap-2 mb-1">
                 {label && (
-                  <span className="text-[11px] font-semibold text-[#F8FAFC] leading-none">
+                  <span className="text-xs font-semibold text-[#F8FAFC] leading-none">
                     {label}
                   </span>
                 )}
                 {badge && (
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] sc-mono font-medium border leading-none shrink-0 ${badgeToneCls}`}
+                    className={`px-1.5 py-0.5 rounded text-xs sc-mono font-medium border leading-none shrink-0 ${badgeToneCls}`}
                   >
                     {badge.text}
                   </span>
                 )}
               </div>
             )}
-            <p className="text-[11px] leading-snug text-[#CBD5E1]">{content}</p>
+            <p className="text-xs leading-snug text-[#CBD5E1]">{content}</p>
           </div>,
           document.body,
         )}

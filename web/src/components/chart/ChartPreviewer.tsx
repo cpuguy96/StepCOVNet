@@ -1,5 +1,6 @@
 import {
   type ChangeEvent,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,19 +9,16 @@ import {
   useState,
 } from "react";
 import {
+  LazyChunkBoundary,
+  createRetryableLazy,
+} from "../../lib/retryableLazy";
+import {
   clearCanvasRendererCaches,
   computeLaneGeometry,
   drawChartCanvas,
   type ScrollDirection,
 } from "./ChartCanvasRenderer";
 import { ChartControlsBar } from "./ChartControlsBar";
-import {
-  DesktopFullPauseOverlay,
-  DesktopInlinePauseCard,
-  MobileBeforeOverlay,
-  MobilePauseOptionsOverlay,
-} from "./ChartPauseOverlay";
-import { ChartResultsOverlay } from "./ChartResultsOverlay";
 import { ChartTransportRail } from "./ChartTransportRail";
 import { MobilePlayTopBar } from "./MobilePlayTopBar";
 import { MobilePreviewOptionsPopover } from "./MobilePreviewOptionsPopover";
@@ -87,7 +85,6 @@ import {
   type SilentClockState,
   type SmoothAudioClock,
 } from "./PlaybackClock";
-import { buildStepManiaZip } from "./SmPackager";
 import {
   parseSm,
   primaryBpm,
@@ -96,6 +93,30 @@ import {
   type ParsedChart,
   type ParsedSimfile,
 } from "./SmParser";
+
+const loadPauseOverlayChunk = () => import("./ChartPauseOverlay");
+const lazyDesktopFullPauseOverlay = createRetryableLazy(() =>
+  loadPauseOverlayChunk().then((m) => ({ default: m.DesktopFullPauseOverlay })),
+);
+const lazyDesktopInlinePauseCard = createRetryableLazy(() =>
+  loadPauseOverlayChunk().then((m) => ({ default: m.DesktopInlinePauseCard })),
+);
+const lazyMobileBeforeOverlay = createRetryableLazy(() =>
+  loadPauseOverlayChunk().then((m) => ({ default: m.MobileBeforeOverlay })),
+);
+const lazyMobilePauseOptionsOverlay = createRetryableLazy(() =>
+  loadPauseOverlayChunk().then((m) => ({ default: m.MobilePauseOptionsOverlay })),
+);
+const lazyChartResultsOverlay = createRetryableLazy(() =>
+  import("./ChartResultsOverlay").then((m) => ({
+    default: m.ChartResultsOverlay,
+  })),
+);
+const DesktopFullPauseOverlay = lazyDesktopFullPauseOverlay.Component;
+const DesktopInlinePauseCard = lazyDesktopInlinePauseCard.Component;
+const MobileBeforeOverlay = lazyMobileBeforeOverlay.Component;
+const MobilePauseOptionsOverlay = lazyMobilePauseOptionsOverlay.Component;
+const ChartResultsOverlay = lazyChartResultsOverlay.Component;
 
 export {
   applyAudioOffsetSec,
@@ -2473,6 +2494,7 @@ export default function ChartPreviewer({
         ]);
       const resolvedJacketFilename =
         jacketFilename || (resolvedJacket ? "jacket.png" : undefined);
+      const { buildStepManiaZip } = await import("./SmPackager");
       const { zipBlob, zipFilename } = await buildStepManiaZip({
         title,
         smText,
@@ -2979,6 +3001,8 @@ export default function ChartPreviewer({
   useEffect(() => {
     if (fullStageActive || mode === "play") {
       closeMobilePreview();
+      void loadPauseOverlayChunk().catch(() => {});
+      void lazyChartResultsOverlay.load().catch(() => {});
     }
   }, [fullStageActive, mode, closeMobilePreview]);
 
@@ -3563,120 +3587,156 @@ export default function ChartPreviewer({
           playPaused &&
           !resultsSummary &&
           !fullStageActive && (
-            <DesktopInlinePauseCard
-              currentTime={currentTime}
-              totalSec={totalSec}
-              onResume={() => void togglePlayback()}
-              onRestart={() => void startFromBeginning()}
-              onEnterFullScreen={() => setDesktopFullStage(true)}
-            />
+            <LazyChunkBoundary
+              label="pause overlay"
+              variant="overlay"
+              onRetry={() => lazyDesktopInlinePauseCard.reset()}
+              onDismiss={() => void togglePlayback()}
+            >
+              <Suspense fallback={null}>
+                <DesktopInlinePauseCard
+                  currentTime={currentTime}
+                  totalSec={totalSec}
+                  onResume={() => void togglePlayback()}
+                  onRestart={() => void startFromBeginning()}
+                  onEnterFullScreen={() => setDesktopFullStage(true)}
+                />
+              </Suspense>
+            </LazyChunkBoundary>
           )}
 
         {/* Inline Results (Desktop Web inside StudioWidget / Desktop Studio inside Right Stage) */}
         {showInlineResults && resultsSummary && (
-          <ChartResultsOverlay
-            title={title}
-            difficulty={activeChart?.difficulty}
-            meter={activeChart?.meter}
-            resultsSummary={resultsSummary}
-            downloading={downloading}
-            fullStage={false}
-            compactInline={inlineLayout === "web"}
-            hideExport={hideDesktopExport}
-            isMobile={isTouchStage}
-            exitLabel="Back"
-            availableDifficulties={diffChoices}
-            nextDifficulty={nextHigherChart}
-            nextTrackTitle={nextTrackOption?.title ?? null}
-            onExit={() => exitResultsToStart(false)}
-            onEnterFullScreen={() => setDesktopFullStage(true)}
-            onPlayAgain={() => void startFromBeginning()}
-            onDownloadZip={handleDownloadZip}
-            onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
-            onSelectNextTrack={
-              nextTrackOption && onSelectTrack
-                ? () => onSelectTrack(nextTrackOption.id)
-                : undefined
-            }
-          />
+          <LazyChunkBoundary
+            label="results view"
+            variant="overlay"
+            onRetry={() => lazyChartResultsOverlay.reset()}
+            onDismiss={() => exitResultsToStart(false)}
+          >
+            <Suspense fallback={null}>
+              <ChartResultsOverlay
+                title={title}
+                difficulty={activeChart?.difficulty}
+                meter={activeChart?.meter}
+                resultsSummary={resultsSummary}
+                downloading={downloading}
+                fullStage={false}
+                compactInline={inlineLayout === "web"}
+                hideExport={hideDesktopExport}
+                isMobile={isTouchStage}
+                exitLabel="Back"
+                availableDifficulties={diffChoices}
+                nextDifficulty={nextHigherChart}
+                nextTrackTitle={nextTrackOption?.title ?? null}
+                onExit={() => exitResultsToStart(false)}
+                onEnterFullScreen={() => setDesktopFullStage(true)}
+                onPlayAgain={() => void startFromBeginning()}
+                onDownloadZip={handleDownloadZip}
+                onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
+                onSelectNextTrack={
+                  nextTrackOption && onSelectTrack
+                    ? () => onSelectTrack(nextTrackOption.id)
+                    : undefined
+                }
+              />
+            </Suspense>
+          </LazyChunkBoundary>
         )}
       </div>
 
       {/* Full-Viewport Overlays for Mobile Web & Desktop Full-Screen (cover Zen HUD cleanly) */}
       {showMobileBefore && activeChart && mobileOptionsSource === null && (
-        <MobileBeforeOverlay
-          title={title}
-          bpm={bpm}
-          totalSec={totalSec}
-          charts={diffChoices}
-          activeDifficulty={activeChart.difficulty}
-          speed={speed}
-          scrollDirection={scrollDirection}
-          isMuted={isMuted}
-          onBack={exitFullStage}
-          onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
-          onPlay={() => void togglePlayback()}
-          onOpenOptions={() => setMobileOptionsSource("before")}
-        />
+        <LazyChunkBoundary
+          label="ready screen"
+          variant="overlay"
+          onRetry={() => lazyMobileBeforeOverlay.reset()}
+          onDismiss={exitFullStage}
+        >
+          <Suspense fallback={null}>
+            <MobileBeforeOverlay
+              title={title}
+              bpm={bpm}
+              totalSec={totalSec}
+              charts={diffChoices}
+              activeDifficulty={activeChart.difficulty}
+              speed={speed}
+              scrollDirection={scrollDirection}
+              isMuted={isMuted}
+              onBack={exitFullStage}
+              onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
+              onPlay={() => void togglePlayback()}
+              onOpenOptions={() => setMobileOptionsSource("before")}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {mobilePlayStage &&
         activeChart &&
         !resultsSummary &&
         (mobileOptionsSource !== null || playPaused) && (
-          <MobilePauseOptionsOverlay
-            mode={mobileOptionsSource !== null ? "options" : "pause"}
-            source={mobileOptionsSource ?? "pause"}
-            title={title}
-            charts={diffChoices}
-            activeDifficulty={activeChart.difficulty}
-            meter={activeChart.meter}
-            tracks={tracks}
-            activeTrackId={activeTrackId}
-            speed={speed}
-            scrollDirection={scrollDirection}
-            isMuted={isMuted}
-            onResume={() => void togglePlayback()}
-            onRestart={() => void startFromBeginning()}
-            onBackToSongs={exitFullStage}
-            onOpenOptions={() => setMobileOptionsSource("pause")}
-            onCloseOptions={() => setMobileOptionsSource(null)}
-            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-            onSetDirection={(dir) => {
-              scrollDirectionRef.current = dir;
-              writeStoredScrollDirection(dir);
-              setScrollDirection(dir);
-            }}
-            onSetMuted={(m) => applyMuted(m, true)}
-            onCommitChanges={({ difficulty: nextDiff, trackId, shouldRestartPlay }) => {
-              setMobileOptionsSource(null);
-              const songChanged = Boolean(
-                trackId && trackId !== activeTrackId && onSelectTrack,
-              );
-              const diffChanged = nextDiff !== activeChart.difficulty;
-              if (songChanged && trackId && onSelectTrack) {
-                configurePlaybackAudioSession();
-                // On strict iOS Safari (!volumeAdjustable), changing <audio src> in useEffect
-                // drops gesture unlock, so park cleanly at 0:00 Ready Card instead of failing play().
-                pendingAutoStartRef.current =
-                  shouldRestartPlay && volumeAdjustableRef.current
-                    ? { expectedTrackId: trackId }
-                    : null;
-                if (diffChanged) {
-                  setSelectedDiff(nextDiff);
-                }
-                onSelectTrack(trackId);
-                return;
-              }
-              if (diffChanged) {
-                handleSelectDifficulty(nextDiff, shouldRestartPlay);
-                return;
-              }
-              if (mobileOptionsSource === "pause") {
-                void togglePlayback();
-              }
-            }}
-          />
+          <LazyChunkBoundary
+            label="pause menu"
+            variant="overlay"
+            onRetry={() => lazyMobilePauseOptionsOverlay.reset()}
+            onDismiss={exitFullStage}
+          >
+            <Suspense fallback={null}>
+              <MobilePauseOptionsOverlay
+                mode={mobileOptionsSource !== null ? "options" : "pause"}
+                source={mobileOptionsSource ?? "pause"}
+                title={title}
+                charts={diffChoices}
+                activeDifficulty={activeChart.difficulty}
+                meter={activeChart.meter}
+                tracks={tracks}
+                activeTrackId={activeTrackId}
+                speed={speed}
+                scrollDirection={scrollDirection}
+                isMuted={isMuted}
+                onResume={() => void togglePlayback()}
+                onRestart={() => void startFromBeginning()}
+                onBackToSongs={exitFullStage}
+                onOpenOptions={() => setMobileOptionsSource("pause")}
+                onCloseOptions={() => setMobileOptionsSource(null)}
+                onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+                onSetDirection={(dir) => {
+                  scrollDirectionRef.current = dir;
+                  writeStoredScrollDirection(dir);
+                  setScrollDirection(dir);
+                }}
+                onSetMuted={(m) => applyMuted(m, true)}
+                onCommitChanges={({ difficulty: nextDiff, trackId, shouldRestartPlay }) => {
+                  setMobileOptionsSource(null);
+                  const songChanged = Boolean(
+                    trackId && trackId !== activeTrackId && onSelectTrack,
+                  );
+                  const diffChanged = nextDiff !== activeChart.difficulty;
+                  if (songChanged && trackId && onSelectTrack) {
+                    configurePlaybackAudioSession();
+                    // On strict iOS Safari (!volumeAdjustable), changing <audio src> in useEffect
+                    // drops gesture unlock, so park cleanly at 0:00 Ready Card instead of failing play().
+                    pendingAutoStartRef.current =
+                      shouldRestartPlay && volumeAdjustableRef.current
+                        ? { expectedTrackId: trackId }
+                        : null;
+                    if (diffChanged) {
+                      setSelectedDiff(nextDiff);
+                    }
+                    onSelectTrack(trackId);
+                    return;
+                  }
+                  if (diffChanged) {
+                    handleSelectDifficulty(nextDiff, shouldRestartPlay);
+                    return;
+                  }
+                  if (mobileOptionsSource === "pause") {
+                    void togglePlayback();
+                  }
+                }}
+              />
+            </Suspense>
+          </LazyChunkBoundary>
         )}
 
       {/* Full-Screen Desktop 2-Column Landscape Pause & settings */}
@@ -3686,82 +3746,100 @@ export default function ChartPreviewer({
         playPaused &&
         !resultsSummary &&
         activeChart && (
-          <DesktopFullPauseOverlay
-            title={title}
-            charts={diffChoices}
-            activeDifficulty={activeChart.difficulty}
-            meter={activeChart.meter}
-            tracks={tracks}
-            activeTrackId={activeTrackId}
-            speed={speed}
-            scrollDirection={scrollDirection}
-            isMuted={isMuted}
-            volume={volume}
-            volumeAdjustable={volumeAdjustable}
-            onResume={() => void togglePlayback()}
-            onRestart={() => void startFromBeginning()}
-            onExitFullHeight={() => setDesktopFullStage(false)}
-            onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
-            onSetDirection={(dir) => {
-              scrollDirectionRef.current = dir;
-              writeStoredScrollDirection(dir);
-              setScrollDirection(dir);
-            }}
-            onToggleMute={toggleMute}
-            onVolumeChange={handleVolumeValue}
-            onApplyRestart={({ difficulty: nextDiff, trackId }) => {
-              const songChanged = Boolean(
-                trackId && trackId !== activeTrackId && onSelectTrack,
-              );
-              const diffChanged = nextDiff !== activeChart.difficulty;
-              if (songChanged && trackId && onSelectTrack) {
-                configurePlaybackAudioSession();
-                pendingAutoStartRef.current = volumeAdjustableRef.current
-                  ? { expectedTrackId: trackId }
-                  : null;
-                if (diffChanged) {
-                  setSelectedDiff(nextDiff);
-                }
-                onSelectTrack(trackId);
-                return;
-              }
-              if (diffChanged) {
-                handleSelectDifficulty(nextDiff, true);
-                return;
-              }
-              void startFromBeginning();
-            }}
-          />
+          <LazyChunkBoundary
+            label="pause menu"
+            variant="overlay"
+            onRetry={() => lazyDesktopFullPauseOverlay.reset()}
+            onDismiss={() => setDesktopFullStage(false)}
+          >
+            <Suspense fallback={null}>
+              <DesktopFullPauseOverlay
+                title={title}
+                charts={diffChoices}
+                activeDifficulty={activeChart.difficulty}
+                meter={activeChart.meter}
+                tracks={tracks}
+                activeTrackId={activeTrackId}
+                speed={speed}
+                scrollDirection={scrollDirection}
+                isMuted={isMuted}
+                volume={volume}
+                volumeAdjustable={volumeAdjustable}
+                onResume={() => void togglePlayback()}
+                onRestart={() => void startFromBeginning()}
+                onExitFullHeight={() => setDesktopFullStage(false)}
+                onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
+                onSetDirection={(dir) => {
+                  scrollDirectionRef.current = dir;
+                  writeStoredScrollDirection(dir);
+                  setScrollDirection(dir);
+                }}
+                onToggleMute={toggleMute}
+                onVolumeChange={handleVolumeValue}
+                onApplyRestart={({ difficulty: nextDiff, trackId }) => {
+                  const songChanged = Boolean(
+                    trackId && trackId !== activeTrackId && onSelectTrack,
+                  );
+                  const diffChanged = nextDiff !== activeChart.difficulty;
+                  if (songChanged && trackId && onSelectTrack) {
+                    configurePlaybackAudioSession();
+                    pendingAutoStartRef.current = volumeAdjustableRef.current
+                      ? { expectedTrackId: trackId }
+                      : null;
+                    if (diffChanged) {
+                      setSelectedDiff(nextDiff);
+                    }
+                    onSelectTrack(trackId);
+                    return;
+                  }
+                  if (diffChanged) {
+                    handleSelectDifficulty(nextDiff, true);
+                    return;
+                  }
+                  void startFromBeginning();
+                }}
+              />
+            </Suspense>
+          </LazyChunkBoundary>
         )}
 
       {/* Full-Screen Results (Mobile Web Play Along & Desktop Full-Screen) */}
       {resultsSummary && mode === "play" && fullStageActive && (
-        <ChartResultsOverlay
-          title={title}
-          difficulty={activeChart?.difficulty}
-          meter={activeChart?.meter}
-          resultsSummary={resultsSummary}
-          downloading={downloading}
-          fullStage={true}
-          compactInline={false}
-          isMobile={mobilePlayStage}
-          exitLabel={mobilePlayStage ? "Exit Play Along" : "Back"}
-          availableDifficulties={diffChoices}
-          nextDifficulty={nextHigherChart}
-          nextTrackTitle={nextTrackOption?.title ?? null}
-          onExit={() => exitResultsToStart(mobilePlayStage)}
-          onExitFullHeight={
-            !mobilePlayStage ? () => setDesktopFullStage(false) : undefined
-          }
-          onPlayAgain={() => void startFromBeginning()}
-          onDownloadZip={handleDownloadZip}
-          onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
-          onSelectNextTrack={
-            nextTrackOption && onSelectTrack
-              ? () => onSelectTrack(nextTrackOption.id)
-              : undefined
-          }
-        />
+        <LazyChunkBoundary
+          label="results view"
+          variant="overlay"
+          onRetry={() => lazyChartResultsOverlay.reset()}
+          onDismiss={() => exitResultsToStart(mobilePlayStage)}
+        >
+          <Suspense fallback={null}>
+            <ChartResultsOverlay
+              title={title}
+              difficulty={activeChart?.difficulty}
+              meter={activeChart?.meter}
+              resultsSummary={resultsSummary}
+              downloading={downloading}
+              fullStage={true}
+              compactInline={false}
+              isMobile={mobilePlayStage}
+              exitLabel={mobilePlayStage ? "Exit Play Along" : "Back"}
+              availableDifficulties={diffChoices}
+              nextDifficulty={nextHigherChart}
+              nextTrackTitle={nextTrackOption?.title ?? null}
+              onExit={() => exitResultsToStart(mobilePlayStage)}
+              onExitFullHeight={
+                !mobilePlayStage ? () => setDesktopFullStage(false) : undefined
+              }
+              onPlayAgain={() => void startFromBeginning()}
+              onDownloadZip={handleDownloadZip}
+              onSelectNextDifficulty={(diff) => handleSelectDifficulty(diff, true)}
+              onSelectNextTrack={
+                nextTrackOption && onSelectTrack
+                  ? () => onSelectTrack(nextTrackOption.id)
+                  : undefined
+              }
+            />
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {showTransportRail && (

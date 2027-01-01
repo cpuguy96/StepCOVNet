@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
+import { LazyChunkBoundary, createRetryableLazy } from "../lib/retryableLazy";
 import ChartPreviewer, { type StudioPlayMode } from "./chart/ChartPreviewer";
 import { TrackSwitcherMenu } from "./chart/TrackSwitcherMenu";
-import LiveGenerator, { type GeneratedChartResult } from "./LiveGenerator";
+import type { GeneratedChartResult } from "./LiveGenerator";
+
+const lazyLiveGenerator = createRetryableLazy(() => import("./LiveGenerator"));
+const LiveGenerator = lazyLiveGenerator.Component;
 
 export interface SampleTrackMeta {
   id: string;
@@ -55,6 +59,7 @@ export default function StudioWidget({
   initialSmBySample,
 }: StudioWidgetProps) {
   const [tab, setTab] = useState<"studio" | "upload">("studio");
+  const [uploadMounted, setUploadMounted] = useState(false);
   const [sampleIdx, setSampleIdx] = useState(0);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [isStudioPlaying, setIsStudioPlaying] = useState(false);
@@ -115,6 +120,7 @@ export default function StudioWidget({
 
   const openUploadTab = useCallback(() => {
     setMobileOptionsOpen(false);
+    setUploadMounted(true);
     setTab("upload");
   }, []);
 
@@ -411,24 +417,48 @@ export default function StudioWidget({
         </div>
       )}
 
-      <div className={tab === "upload" ? "p-3.5 sm:p-4" : "hidden"}>
-        <LiveGenerator
-          disabled={!UPLOAD_ENABLED}
-          onBackToStudio={() => setTab("studio")}
-          onGenerated={(res, options) => {
-            if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
-              setViewingUploaded(true);
-            } else {
-              replaceUploadedTrack(res);
-            }
-            setPlayMode(options?.startPlay ? "play" : "watch");
-            setTab("studio");
-          }}
-          onStatusToast={showToast}
-          onBusyChange={setIsGeneratingUpload}
-          onInteractionNeeded={openUploadTab}
-        />
-      </div>
+      {uploadMounted && (
+        <div className={tab === "upload" ? "p-3.5 sm:p-4" : "hidden"}>
+          <LazyChunkBoundary
+            active={tab === "upload"}
+            label="song uploader"
+            onRetry={() => lazyLiveGenerator.reset()}
+            onDismiss={() => {
+              setUploadMounted(false);
+              setTab("studio");
+            }}
+          >
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="py-12 text-center text-xs text-[#94A3B8]"
+                >
+                  Loading uploader…
+                </div>
+              }
+            >
+              <LiveGenerator
+                disabled={!UPLOAD_ENABLED}
+                onBackToStudio={() => setTab("studio")}
+                onGenerated={(res, options) => {
+                  if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
+                    setViewingUploaded(true);
+                  } else {
+                    replaceUploadedTrack(res);
+                  }
+                  setPlayMode(options?.startPlay ? "play" : "watch");
+                  setTab("studio");
+                }}
+                onStatusToast={showToast}
+                onBusyChange={setIsGeneratingUpload}
+                onInteractionNeeded={openUploadTab}
+              />
+            </Suspense>
+          </LazyChunkBoundary>
+        </div>
+      )}
 
       {toast && (
         <div

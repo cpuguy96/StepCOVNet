@@ -46,12 +46,12 @@ export function WalkthroughStagePreview() {
         {/* Preview banner + Player controls strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.07]">
           <div className="inline-flex items-center gap-2">
-            <span className="px-2 py-0.5 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 text-[11px] sc-mono font-semibold text-[#7DD3FC]">
+            <span className="px-2 py-0.5 rounded-full border border-[#38BDF8]/40 bg-[#38BDF8]/12 text-xs sc-mono font-semibold text-[#7DD3FC]">
               Preview · appears after Generate
             </span>
           </div>
           <div className="flex items-center gap-2 text-xs" aria-hidden="true">
-            <div className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] text-[11px]">
+            <div className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] text-xs">
               {(["Beginner", "Easy", "Medium", "Hard", "Challenge"] as const).map(
                 (diff) => (
                   <span
@@ -67,7 +67,7 @@ export function WalkthroughStagePreview() {
                 ),
               )}
             </div>
-            <div className="inline-flex items-center rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] text-[11px]">
+            <div className="inline-flex items-center rounded-lg bg-[#06080C] p-0.5 border border-white/[0.08] text-xs">
               <span className="px-2 py-0.5 rounded-md text-[#94A3B8]">Watch</span>
               <span className="px-2 py-0.5 rounded-md bg-[#2563EB] text-white font-semibold">
                 Play Along
@@ -81,7 +81,7 @@ export function WalkthroughStagePreview() {
           aria-hidden="true"
           className="relative rounded-xl border border-white/[0.08] bg-[#06080C] px-4 py-3 overflow-hidden"
         >
-          <div className="flex items-center justify-between text-[11px] sc-mono text-[#94A3B8] mb-2">
+          <div className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] mb-2">
             <span>128 BPM · Lv 8</span>
             <span className="text-[#34D399]">Play Along ready</span>
           </div>
@@ -160,7 +160,7 @@ export function WalkthroughStagePreview() {
                 </div>
 
                 {/* Bottom keycap hint */}
-                <div className="px-2 py-0.5 rounded bg-[#0C1019] border border-white/[0.12] text-[10px] sc-mono font-semibold text-[#CBD5E1] shrink-0">
+                <div className="px-2 py-0.5 rounded bg-[#0C1019] border border-white/[0.12] text-xs sc-mono font-semibold text-[#CBD5E1] shrink-0">
                   {lane.key}
                 </div>
               </div>
@@ -175,7 +175,7 @@ export function WalkthroughStagePreview() {
         >
           <div className="inline-flex items-center gap-2 text-xs">
             <span className="font-semibold text-[#FF3B5C]">Hard 8</span>
-            <span className="px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-[11px] sc-mono text-[#34D399]">
+            <span className="px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-xs sc-mono text-[#34D399]">
               0 errors
             </span>
           </div>

@@ -1,7 +1,15 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import {
+  LazyChunkBoundary,
+  createRetryableLazy,
+} from "../../src/lib/retryableLazy";
 import type { ChartPayload, PolishPayload } from "../types";
-import { EditChartModal } from "./EditChartModal";
 import { Tooltip } from "./Tooltip";
+
+const lazyEditChartModal = createRetryableLazy(() =>
+  import("./EditChartModal").then((m) => ({ default: m.EditChartModal })),
+);
+const EditChartModal = lazyEditChartModal.Component;
 
 export interface QuickPolishProps {
   chart: ChartPayload;
@@ -202,13 +210,25 @@ export function QuickPolish({
         </div>
       </div>
 
-      <EditChartModal
-        open={editModalOpen}
-        chart={chart}
-        busy={busy}
-        onClose={() => setEditModalOpen(false)}
-        onSave={onPolish}
-      />
+      {editModalOpen && (
+        <LazyChunkBoundary
+          resetKey={chart.id}
+          label="chart editor"
+          variant="fixed"
+          onRetry={() => lazyEditChartModal.reset()}
+          onDismiss={() => setEditModalOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <EditChartModal
+              open={true}
+              chart={chart}
+              busy={busy}
+              onClose={() => setEditModalOpen(false)}
+              onSave={onPolish}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
+      )}
     </>
   );
 }

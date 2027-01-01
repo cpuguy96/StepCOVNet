@@ -234,6 +234,71 @@ describe("Desktop Studio UI copy hygiene", () => {
     }
   });
 
+  it("enforces >=12px readable typography across Desktop Studio and lazy-splits heavy overlays/player chunks", () => {
+    const files = collectDesktopFiles();
+    expect(files.length).toBeGreaterThanOrEqual(8);
+
+    const sub12PxRe = /\btext-\[(?:[1-9]|1[01])(?:\.\d+)?px\]/;
+    const sub12RemRe = /\btext-\[0?\.(?:[0-6]\d*|7[0-4]?\d*)rem\]/;
+
+    for (const { relPath, content } of files) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `Sub-12px px typography token found in ${relPath}`,
+      ).not.toMatch(sub12PxRe);
+      expect(
+        cleaned,
+        `Sub-12px rem typography token found in ${relPath}`,
+      ).not.toMatch(sub12RemRe);
+    }
+
+    const studioSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "StudioView.tsx"), "utf-8"),
+    );
+    expect(studioSrc).toContain('import("../../src/components/chart/ChartPreviewer")');
+    expect(studioSrc).not.toMatch(/^\s*import\s+ChartPreviewer\b/m);
+
+    const quickPolishSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QuickPolish.tsx"), "utf-8"),
+    );
+    expect(quickPolishSrc).toContain('import("./EditChartModal")');
+    expect(quickPolishSrc).not.toMatch(/^\s*import\s*\{[^}]*EditChartModal/m);
+
+    const appSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "DesktopApp.tsx"), "utf-8"),
+    );
+    expect(appSrc).toContain('import("./components/OnlineVerifyModal")');
+    expect(appSrc).not.toMatch(/^\s*import\s*\{[^}]*OnlineVerifyModal/m);
+    expect(appSrc).toContain("lazyQueueView.reset()");
+    expect(appSrc).toContain("lazyModelsView.reset()");
+    expect(appSrc).toContain("lazyConsoleLogsDrawer.reset()");
+    expect(appSrc).toContain("lazyWalkthroughOverlay.reset()");
+    expect(appSrc).toContain("lazyOnlineVerifyModal.reset()");
+
+    const previewerSrc = stripComments(
+      fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "..", "src", "components", "chart", "ChartPreviewer.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(previewerSrc).toContain('await import("./SmPackager")');
+    expect(previewerSrc).toContain('import("./ChartPauseOverlay")');
+    expect(previewerSrc).toContain('import("./ChartResultsOverlay")');
+    expect(previewerSrc).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s+["']\.\/SmPackager["']/m);
+    expect(previewerSrc).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s+["']\.\/ChartPauseOverlay["']/m);
+    expect(previewerSrc).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s+["']\.\/ChartResultsOverlay["']/m);
+
+    const widgetSrc = stripComments(
+      fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "..", "src", "components", "StudioWidget.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(widgetSrc).toContain('import("./LiveGenerator")');
+    expect(widgetSrc).not.toMatch(/^\s*import\s+LiveGenerator\b/m);
+  });
+
   it("brands Desktop Studio window title and top bar cleanly for nightly builds", () => {
     const appSrc = fs.readFileSync(
       path.resolve(DESKTOP_DIR, "DesktopApp.tsx"),

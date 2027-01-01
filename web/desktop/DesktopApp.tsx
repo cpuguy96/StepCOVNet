@@ -1,4 +1,8 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  LazyChunkBoundary,
+  createRetryableLazy,
+} from "../src/lib/retryableLazy";
 import {
   ApiError,
   addToQueue,
@@ -48,7 +52,6 @@ import {
 import { BrandMark } from "./components/BrandMark";
 import { HardwareMenu } from "./components/HardwareMenu";
 import { HelpMenu } from "./components/HelpMenu";
-import { OnlineVerifyModal } from "./components/OnlineVerifyModal";
 import { StudioView } from "./components/StudioView";
 import { Tooltip } from "./components/Tooltip";
 import type { WalkthroughStep } from "./components/WalkthroughOverlay";
@@ -73,22 +76,32 @@ import type {
 } from "./types";
 import { DEFAULT_PREFS } from "./types";
 
-const ConsoleLogsDrawer = lazy(() =>
+const lazyConsoleLogsDrawer = createRetryableLazy(() =>
   import("./components/ConsoleLogsDrawer").then((m) => ({
     default: m.ConsoleLogsDrawer,
   })),
 );
-const ModelsView = lazy(() =>
+const lazyModelsView = createRetryableLazy(() =>
   import("./components/ModelsView").then((m) => ({ default: m.ModelsView })),
 );
-const QueueView = lazy(() =>
+const lazyQueueView = createRetryableLazy(() =>
   import("./components/QueueView").then((m) => ({ default: m.QueueView })),
 );
-const WalkthroughOverlay = lazy(() =>
+const lazyWalkthroughOverlay = createRetryableLazy(() =>
   import("./components/WalkthroughOverlay").then((m) => ({
     default: m.WalkthroughOverlay,
   })),
 );
+const lazyOnlineVerifyModal = createRetryableLazy(() =>
+  import("./components/OnlineVerifyModal").then((m) => ({
+    default: m.OnlineVerifyModal,
+  })),
+);
+const ConsoleLogsDrawer = lazyConsoleLogsDrawer.Component;
+const ModelsView = lazyModelsView.Component;
+const QueueView = lazyQueueView.Component;
+const WalkthroughOverlay = lazyWalkthroughOverlay.Component;
+const OnlineVerifyModal = lazyOnlineVerifyModal.Component;
 
 function readInlinedBootstrap(): BootstrapPayload | null {
   if (typeof window === "undefined") return null;
@@ -1564,8 +1577,14 @@ export default function DesktopApp() {
       )}
 
       {view === "queue" && (
-        <Suspense fallback={null}>
-          <QueueView
+        <LazyChunkBoundary
+          resetKey={view}
+          label="queue view"
+          onRetry={() => lazyQueueView.reset()}
+          onDismiss={() => setView("studio")}
+        >
+          <Suspense fallback={null}>
+            <QueueView
             queue={queue}
             packName={packName}
             outputDir={batchOutputDir}
@@ -1653,12 +1672,19 @@ export default function DesktopApp() {
             }}
             onDropPaths={handleQueueDropFiles}
           />
-        </Suspense>
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {view === "models" && (
-        <Suspense fallback={null}>
-          <ModelsView
+        <LazyChunkBoundary
+          resetKey={view}
+          label="models view"
+          onRetry={() => lazyModelsView.reset()}
+          onDismiss={() => setView("studio")}
+        >
+          <Suspense fallback={null}>
+            <ModelsView
             models={models}
             settings={prefs.settings}
             download={download}
@@ -1771,61 +1797,95 @@ export default function DesktopApp() {
               }
             }}
           />
-        </Suspense>
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {logsMounted && (
-        <Suspense fallback={null}>
-          <ConsoleLogsDrawer
-            open={logsOpen}
-            entries={logEntries}
-            onClose={() => setLogsOpen(false)}
-            onClear={() => {
-              void clearConsoleLogs()
-                .then(() => setLogEntries([]))
-                .catch(() => pushToast("Could not clear logs", "warning"));
-            }}
-            onCopySuccess={() => pushToast("Copied logs to clipboard", "success")}
-          />
-        </Suspense>
+        <LazyChunkBoundary
+          active={logsOpen}
+          label="console logs"
+          onRetry={() => lazyConsoleLogsDrawer.reset()}
+          onDismiss={() => {
+            setLogsOpen(false);
+            setLogsMounted(false);
+          }}
+        >
+          <Suspense fallback={null}>
+            <ConsoleLogsDrawer
+              open={logsOpen}
+              entries={logEntries}
+              onClose={() => setLogsOpen(false)}
+              onClear={() => {
+                void clearConsoleLogs()
+                  .then(() => setLogEntries([]))
+                  .catch(() => pushToast("Could not clear logs", "warning"));
+              }}
+              onCopySuccess={() => pushToast("Copied logs to clipboard", "success")}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
       {walkthroughOpen && view === "studio" && (
-        <Suspense fallback={null}>
-          <WalkthroughOverlay
-            open={walkthroughOpen && view === "studio"}
-            step={walkthroughStep}
-            hasTrack={track !== null}
-            hasChart={activeChart !== null}
-            isGenerating={activeJob !== null && activeJob.status === "running"}
-            onStepChange={setWalkthroughStep}
-            onComplete={handleCompleteWalkthrough}
-          />
-        </Suspense>
+        <LazyChunkBoundary
+          resetKey={walkthroughStep}
+          label="walkthrough"
+          variant="fixed"
+          onRetry={() => lazyWalkthroughOverlay.reset()}
+          onDismiss={handleCompleteWalkthrough}
+        >
+          <Suspense fallback={null}>
+            <WalkthroughOverlay
+              open={walkthroughOpen && view === "studio"}
+              step={walkthroughStep}
+              hasTrack={track !== null}
+              hasChart={activeChart !== null}
+              isGenerating={activeJob !== null && activeJob.status === "running"}
+              onStepChange={setWalkthroughStep}
+              onComplete={handleCompleteWalkthrough}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
       )}
 
-      <OnlineVerifyModal
-        open={onlineVerifyReqId !== null}
-        cloudApiUrl={cloudApiUrl}
-        requestId={onlineVerifyReqId ?? ""}
-        onToken={(token) => {
-          const pending = pendingOnlineJobRef.current;
-          pendingOnlineJobRef.current = null;
-          setOnlineVerifyReqId(null);
-          if (pending) {
-            void launchGenerationRequest(pending, token);
-          }
-        }}
-        onError={(msg) => {
-          pendingOnlineJobRef.current = null;
-          setOnlineVerifyReqId(null);
-          pushToast(msg, "error");
-        }}
-        onCancel={() => {
-          pendingOnlineJobRef.current = null;
-          setOnlineVerifyReqId(null);
-        }}
-      />
+      {onlineVerifyReqId !== null && (
+        <LazyChunkBoundary
+          resetKey={onlineVerifyReqId}
+          label="verification dialog"
+          variant="fixed"
+          onRetry={() => lazyOnlineVerifyModal.reset()}
+          onDismiss={() => {
+            pendingOnlineJobRef.current = null;
+            setOnlineVerifyReqId(null);
+          }}
+        >
+          <Suspense fallback={null}>
+            <OnlineVerifyModal
+              open={true}
+              cloudApiUrl={cloudApiUrl}
+              requestId={onlineVerifyReqId}
+              onToken={(token) => {
+                const pending = pendingOnlineJobRef.current;
+                pendingOnlineJobRef.current = null;
+                setOnlineVerifyReqId(null);
+                if (pending) {
+                  void launchGenerationRequest(pending, token);
+                }
+              }}
+              onError={(msg) => {
+                pendingOnlineJobRef.current = null;
+                setOnlineVerifyReqId(null);
+                pushToast(msg, "error");
+              }}
+              onCancel={() => {
+                pendingOnlineJobRef.current = null;
+                setOnlineVerifyReqId(null);
+              }}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
+      )}
 
       {/* Non-blocking Toasts */}
       {toasts.length > 0 && (

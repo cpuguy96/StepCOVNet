@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import ChartPreviewer, {
-  type StudioPlayMode,
-} from "../../src/components/chart/ChartPreviewer";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { StudioPlayMode } from "../../src/components/chart/ChartPreviewer";
 import type { StagePhase } from "../../src/components/chart/chartConstants";
 import type { DifficultyName } from "../../src/components/chart/SmParser";
+import {
+  LazyChunkBoundary,
+  createRetryableLazy,
+} from "../../src/lib/retryableLazy";
 import {
   basename,
   canStartGeneration,
@@ -34,6 +36,11 @@ import { RecentChartsMenu } from "./RecentChartsMenu";
 import { Tooltip } from "./Tooltip";
 import { WalkthroughStagePreview } from "./WalkthroughStagePreview";
 import { WaveformPlayer } from "./WaveformPlayer";
+
+const lazyChartPreviewer = createRetryableLazy(
+  () => import("../../src/components/chart/ChartPreviewer"),
+);
+const ChartPreviewer = lazyChartPreviewer.Component;
 
 const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
   { id: "audio", label: "Audio" },
@@ -228,6 +235,13 @@ export function StudioView({
   const [showAllRecent, setShowAllRecent] = useState(false);
   const [playMode, setPlayMode] = useState<StudioPlayMode>("watch");
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>("Hard");
+
+  // Warm the lazy ChartPreviewer chunk as soon as a track or chart enters Studio
+  useEffect(() => {
+    if (track || activeJob || activeChart) {
+      void lazyChartPreviewer.load().catch(() => {});
+    }
+  }, [track, activeJob, activeChart]);
   const [offlineInstallGpu, setOfflineInstallGpu] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<"chart" | "generate">(
     initialSidebarTab,
@@ -1484,39 +1498,59 @@ export function StudioView({
             data-walkthrough-target="stage"
             className="flex-1 min-h-0 flex flex-col"
           >
-            <ChartPreviewer
-              key={activeChart.id}
-              chartId={activeChart.id}
-              title={activeChart.title}
-              smText={activeChart.sm_text}
-              audioUrl={withTokenQuery(activeChart.audio_url)}
-              audioFilename={basename(activeChart.audio_path)}
-              bannerUrl={
-                activeChart.banner_url
-                  ? withTokenQuery(activeChart.banner_url)
-                  : undefined
-              }
-              backgroundUrl={
-                activeChart.bg_url
-                  ? withTokenQuery(activeChart.bg_url)
-                  : undefined
-              }
-              jacketUrl={
-                activeChart.cover_url
-                  ? withTokenQuery(activeChart.cover_url)
-                  : undefined
-              }
-              defaultDifficulty={defaultStageDifficulty}
-              playMode={playMode}
-              onPlayModeChange={setPlayMode}
-              onDifficultyChange={setSelectedDiff}
-              onStatusToast={(msg) => onToast(msg, "info")}
-              downloadTriggerRef={downloadZipRef}
-              hideDesktopExport
-              inlineLayout="studio"
-              primaryCtaYields={sidebarOwnsPrimaryCta}
-              onStagePhaseChange={setStagePhase}
-            />
+            <LazyChunkBoundary
+              resetKey={activeChart.id}
+              label="chart player"
+              onRetry={() => lazyChartPreviewer.reset()}
+            >
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex-1 min-h-0 flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#06080C]"
+                  >
+                    <span className="text-xs text-[#94A3B8]">
+                      Loading chart player…
+                    </span>
+                  </div>
+                }
+              >
+                <ChartPreviewer
+                  key={activeChart.id}
+                  chartId={activeChart.id}
+                  title={activeChart.title}
+                  smText={activeChart.sm_text}
+                  audioUrl={withTokenQuery(activeChart.audio_url)}
+                  audioFilename={basename(activeChart.audio_path)}
+                  bannerUrl={
+                    activeChart.banner_url
+                      ? withTokenQuery(activeChart.banner_url)
+                      : undefined
+                  }
+                  backgroundUrl={
+                    activeChart.bg_url
+                      ? withTokenQuery(activeChart.bg_url)
+                      : undefined
+                  }
+                  jacketUrl={
+                    activeChart.cover_url
+                      ? withTokenQuery(activeChart.cover_url)
+                      : undefined
+                  }
+                  defaultDifficulty={defaultStageDifficulty}
+                  playMode={playMode}
+                  onPlayModeChange={setPlayMode}
+                  onDifficultyChange={setSelectedDiff}
+                  onStatusToast={(msg) => onToast(msg, "info")}
+                  downloadTriggerRef={downloadZipRef}
+                  hideDesktopExport
+                  inlineLayout="studio"
+                  primaryCtaYields={sidebarOwnsPrimaryCta}
+                  onStagePhaseChange={setStagePhase}
+                />
+              </Suspense>
+            </LazyChunkBoundary>
           </div>
         )}
       </main>

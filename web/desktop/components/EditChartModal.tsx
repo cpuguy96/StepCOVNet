@@ -242,7 +242,7 @@ export function EditChartModal({
         <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
-            <p className="text-[11px] text-[#94A3B8]">
+            <p className="text-xs text-[#94A3B8]">
               Updates the chart metadata, timing offset, and artwork in place.
             </p>
           </div>
@@ -264,7 +264,7 @@ export function EditChartModal({
             <h3 className="text-xs font-medium text-[#94A3B8]">Song Metadata</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Title</span>
+                <span className="text-xs text-[#94A3B8]">Title</span>
                 <input
                   type="text"
                   value={title}
@@ -275,7 +275,7 @@ export function EditChartModal({
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Artist</span>
+                <span className="text-xs text-[#94A3B8]">Artist</span>
                 <input
                   type="text"
                   value={artist}
@@ -286,7 +286,7 @@ export function EditChartModal({
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Subtitle</span>
+                <span className="text-xs text-[#94A3B8]">Subtitle</span>
                 <input
                   type="text"
                   value={subtitle}
@@ -297,7 +297,7 @@ export function EditChartModal({
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Genre</span>
+                <span className="text-xs text-[#94A3B8]">Genre</span>
                 <input
                   type="text"
                   value={genre}
@@ -320,7 +320,7 @@ export function EditChartModal({
                   className="inline-flex"
                   content="StepMania #OFFSET in milliseconds. Increase (+) for earlier arrows, decrease (-) for later arrows."
                 >
-                  <label htmlFor="edit-chart-offset" className="text-[11px] text-[#94A3B8]">
+                  <label htmlFor="edit-chart-offset" className="text-xs text-[#94A3B8]">
                     Offset (ms)
                   </label>
                 </Tooltip>
@@ -354,7 +354,7 @@ export function EditChartModal({
               </div>
 
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Preview Start (s)</span>
+                <span className="text-xs text-[#94A3B8]">Preview Start (s)</span>
                 <input
                   type="number"
                   min="0"
@@ -367,7 +367,7 @@ export function EditChartModal({
               </label>
 
               <label className="space-y-1">
-                <span className="text-[11px] text-[#94A3B8]">Preview Length (s)</span>
+                <span className="text-xs text-[#94A3B8]">Preview Length (s)</span>
                 <input
                   type="number"
                   min="1"
@@ -386,7 +386,7 @@ export function EditChartModal({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-medium text-[#94A3B8]">Artwork</h3>
               {!hasSongDir && (
-                <span className="text-[11px] text-[#94A3B8]">
+                <span className="text-xs text-[#94A3B8]">
                   Requires song folder export
                 </span>
               )}
@@ -450,7 +450,7 @@ export function EditChartModal({
                         <div className="text-xs font-medium text-[#F8FAFC] truncate">
                           {slot.label}
                         </div>
-                        <div className="text-[11px] text-[#94A3B8] truncate">
+                        <div className="text-xs text-[#94A3B8] truncate">
                           {statusText} · {slot.hint}
                         </div>
                       </div>
