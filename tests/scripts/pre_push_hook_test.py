@@ -558,6 +558,211 @@ class PrePushHookTest(unittest.TestCase):
             self.assertIn("sentinel_check.py", changed)
             self.assertEqual((repo_git_dir / "config").read_bytes(), orig_config)
 
+    def test_mobile_changes_trigger_mobile_audit_check_and_test(self) -> None:
+        for rel, expect_audit in (
+            ("mobile/src/App.tsx", False),
+            ("web/src/styles/tokens.css", False),
+            ("mobile/package-lock.json", True),
+        ):
+            with self.subTest(path=rel), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                repo = root / "repo"
+                repo.mkdir()
+                (repo / "mobile" / "node_modules").mkdir(parents=True)
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                npm_log = root / "npm_calls.txt"
+                fake_npm = fake_bin / "npm"
+                fake_npm.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"printf '%s\\n' \"$*\" >> '{npm_log}'\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+                fake_py = root / "fake_py.sh"
+                fake_py.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                fake_py.chmod(fake_py.stat().st_mode | stat.S_IXUSR)
+
+                def _git(*cmd: str, repo_dir: pathlib.Path = repo) -> str:
+                    return subprocess.run(
+                        ["git", *cmd],
+                        cwd=repo_dir,
+                        env=_clean_git_env(),
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    ).stdout.strip()
+
+                _git("init")
+                _git("config", "user.email", "test@example.com")
+                _git("config", "user.name", "Test User")
+                (repo / "README.md").write_text("init\n", encoding="utf-8")
+                _git("add", "README.md")
+                _git("commit", "-m", "init")
+                base_sha = _git("rev-parse", "HEAD")
+
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("changed\n", encoding="utf-8")
+                _git("add", "-A")
+                _git("commit", "-m", "mobile change")
+                head_sha = _git("rev-parse", "HEAD")
+
+                env = _clean_git_env()
+                env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+                env["STEPCOVNET_WSL_PYTHON"] = str(fake_py)
+                res = subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env=env,
+                    input=f"refs/heads/master {head_sha} refs/heads/master {base_sha}\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+                calls = npm_log.read_text(encoding="utf-8").splitlines()
+                self.assertTrue(
+                    any(
+                        "--prefix" in c and "mobile" in c and "run check" in c
+                        for c in calls
+                    ),
+                    msg=f"Expected mobile run check in {calls}",
+                )
+                self.assertTrue(
+                    any(
+                        "--prefix" in c and "mobile" in c and c.endswith("test")
+                        for c in calls
+                    ),
+                    msg=f"Expected mobile test in {calls}",
+                )
+                has_audit = any(
+                    "--prefix" in c
+                    and "mobile" in c
+                    and "audit --audit-level=moderate" in c
+                    for c in calls
+                )
+                self.assertEqual(has_audit, expect_audit, msg=f"calls={calls}")
+
+    def test_mobile_hook_skip_and_fail_closed_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo, fake_bin, no_npm_bin = (
+                root / "repo",
+                root / "bin",
+                root / "no_npm_bin",
+            )
+            for d in (repo, fake_bin, no_npm_bin):
+                d.mkdir()
+            npm_log = root / "npm_calls.txt"
+            fake_npm = fake_bin / "npm"
+            fake_npm.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> '{npm_log}'\n"
+                'exit "${FAKE_NPM_EXIT:-0}"\n',
+                encoding="utf-8",
+            )
+            fake_npm.chmod(fake_npm.stat().st_mode | stat.S_IXUSR)
+            for tool in ("git", "bash"):
+                found = subprocess.run(
+                    ["which", tool], capture_output=True, text=True, check=True
+                ).stdout.strip()
+                (no_npm_bin / tool).symlink_to(found)
+
+            def _git(*cmd: str) -> str:
+                return subprocess.run(
+                    ["git", *cmd],
+                    cwd=repo,
+                    env=_clean_git_env(),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            def _run_hook(
+                env: dict[str, str], head: str, base: str
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", str(PRE_PUSH_HOOK)],
+                    cwd=repo,
+                    env=env,
+                    input=f"refs/heads/master {head} refs/heads/master {base}\n",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            _git("init")
+            _git("config", "user.email", "test@example.com")
+            _git("config", "user.name", "Test User")
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            _git("add", "README.md")
+            _git("commit", "-m", "init")
+            base_sha = _git("rev-parse", "HEAD")
+
+            # 1) Without mobile/node_modules, mobile/src edits skip check/test cleanly.
+            app_file = repo / "mobile" / "src" / "App.tsx"
+            app_file.parent.mkdir(parents=True, exist_ok=True)
+            app_file.write_text("export const x = 1;\n", encoding="utf-8")
+            _git("add", "-A")
+            _git("commit", "-m", "mobile app edit")
+            app_sha = _git("rev-parse", "HEAD")
+
+            base_env = _clean_git_env()
+            base_env["PATH"] = f"{fake_bin}{os.pathsep}{base_env.get('PATH', '')}"
+            no_npm_env = {**_clean_git_env(), "PATH": str(no_npm_bin)}
+
+            res_skip = _run_hook(base_env, app_sha, base_sha)
+            self.assertEqual(
+                res_skip.returncode, 0, msg=res_skip.stdout + res_skip.stderr
+            )
+            self.assertFalse(npm_log.exists())
+
+            # 2) Without mobile/node_modules, mobile/package-lock.json still runs audit
+            #    and skips check/test; failing audit or missing npm fails closed.
+            (repo / "mobile" / "package-lock.json").write_text("{}\n", encoding="utf-8")
+            _git("add", "-A")
+            _git("commit", "-m", "mobile lockfile edit")
+            lock_sha = _git("rev-parse", "HEAD")
+
+            res_audit_ok = _run_hook(
+                {**base_env, "FAKE_NPM_EXIT": "0"}, lock_sha, app_sha
+            )
+            self.assertEqual(
+                res_audit_ok.returncode,
+                0,
+                msg=res_audit_ok.stdout + res_audit_ok.stderr,
+            )
+            calls = npm_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1, msg=f"Expected only audit call: {calls}")
+            self.assertIn("audit --audit-level=moderate", calls[0])
+
+            res_audit_fail = _run_hook(
+                {**base_env, "FAKE_NPM_EXIT": "1"}, lock_sha, app_sha
+            )
+            self.assertEqual(res_audit_fail.returncode, 1)
+            self.assertIn(
+                "mobile npm audit found moderate+ vulnerabilities",
+                res_audit_fail.stderr,
+            )
+
+            res_audit_no_npm = _run_hook(no_npm_env, lock_sha, app_sha)
+            self.assertEqual(res_audit_no_npm.returncode, 1)
+            self.assertIn("npm not found on PATH", res_audit_no_npm.stderr)
+
+            # 3) With mobile/node_modules, failing check/test or missing npm fails closed.
+            (repo / "mobile" / "node_modules").mkdir(parents=True)
+            res_check_fail = _run_hook(
+                {**base_env, "FAKE_NPM_EXIT": "1"}, app_sha, base_sha
+            )
+            self.assertEqual(res_check_fail.returncode, 1)
+            self.assertIn("mobile check/test failed", res_check_fail.stderr)
+
+            res_check_no_npm = _run_hook(no_npm_env, app_sha, base_sha)
+            self.assertEqual(res_check_no_npm.returncode, 1)
+            self.assertIn("npm not found on PATH", res_check_no_npm.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

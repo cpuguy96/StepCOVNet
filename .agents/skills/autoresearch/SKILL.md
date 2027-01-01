@@ -21,7 +21,7 @@ When given a **goal** and **time budget**, loop **without asking between runs** 
 
 ### Agent obligations (every profile)
 
-1. **Load this skill** + the active [profile doc](profiles/) (+ [rsi-roofline.md](references/rsi-roofline.md) for GPU/TPU/perf work).
+1. **Load this skill** + the active [profile doc](profiles/) (+ [rsi-roofline.md](references/rsi-roofline.md) for GPU/TPU/perf work; non-model profiles `ui-ux`, `perf-runtime`, `code-health` skip GPU/Colab obligations).
 2. **Preflight:** Profile cleanup (stray jobs, locks, env); max one heavy job per target accelerator.
 3. **Record deadline:** `deadline = now + budget` — treat wall-clock budget as an obligation.
 4. **Loop until** goal met **or** `now >= deadline` (see [Budget discipline](#budget-discipline)):
@@ -44,6 +44,9 @@ When given a **goal** and **time budget**, loop **without asking between runs** 
 | **step-selection** | PyTorch Stage-2 step selection (`DDC`, `DDCL`, `ITGPT`) | [profiles/step-selection.md](profiles/step-selection.md) |
 | **raw-audio-onset** | Raw-audio beat tracking & onset decoding (`eval_raw_audio_onset.py`) | [profiles/raw-audio-onset.md](profiles/raw-audio-onset.md) |
 | **experiment-log** | General research; log `EXP-…` in `EXPERIMENT_LOG.md` | [profiles/experiment-log.md](profiles/experiment-log.md) |
+| **ui-ux** | Non-model Website, Desktop Studio & Mobile App HIG/a11y/anti-slop loop | [profiles/ui-ux.md](profiles/ui-ux.md) |
+| **perf-runtime** | Non-model bundle size, startup, frame pacing & CI/build speed loop | [profiles/perf-runtime.md](profiles/perf-runtime.md) |
+| **code-health** | Non-model mock hygiene, modularization, CI/hook parity & test health | [profiles/code-health.md](profiles/code-health.md) |
 | **custom** | User supplies metric + run command; still enforce tiers + anti-spam | Self-defined |
 
 ## Change tiers & Pre-Launch Evidence-ROI Gate

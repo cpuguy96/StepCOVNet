@@ -5,7 +5,7 @@ description: Designs, refines, and audits StepCOVNet web, Desktop Studio, Mobile
 
 # Web UI & UX Design
 
-Dark-mode UI/UX for `web/`, `mobile/`, `resources/architecture.svg`, previews, Store copy. **Contract:** [`docs/DESIGN_SYSTEM.md`](../../../docs/DESIGN_SYSTEM.md) & [`tokens.css`](../../../web/src/styles/tokens.css). Logos: [brand-identity-iconography](../brand-identity-iconography/SKILL.md).
+Dark-mode UI/UX for `web/`, `mobile/`, `resources/architecture.svg`, previews, Store copy. **Contract:** [`DESIGN_SYSTEM.md`](../../../docs/DESIGN_SYSTEM.md), [`tokens.css`](../../../web/src/styles/tokens.css), [`hig-and-anti-slop.md`](references/hig-and-anti-slop.md). Logos: [brand-identity-iconography](../brand-identity-iconography/SKILL.md).
 
 ## 1. Visual Hierarchy, Restraint & Hardware Craft
 

@@ -45,12 +45,18 @@ needs_gate=0
 needs_nbmake=0
 needs_web_audit=0
 needs_web_check=0
+needs_mobile_audit=0
+needs_mobile_check=0
 if [[ "$diff_failed" -eq 1 ]]; then
   needs_gate=1
   needs_nbmake=1
   if [[ -f "$REPO_ROOT/web/package.json" ]]; then
     needs_web_audit=1
     needs_web_check=1
+  fi
+  if [[ -f "$REPO_ROOT/mobile/package.json" ]]; then
+    needs_mobile_audit=1
+    needs_mobile_check=1
   fi
 fi
 while IFS= read -r path; do
@@ -63,6 +69,9 @@ while IFS= read -r path; do
   fi
   if [[ "$path" == "web/package.json" || "$path" == "web/package-lock.json" ]]; then
     needs_web_audit=1
+  fi
+  if [[ "$path" == "mobile/package.json" || "$path" == "mobile/package-lock.json" ]]; then
+    needs_mobile_audit=1
   fi
   if [[ "$path" == web/* \
     || "$path" == "README.md" \
@@ -80,6 +89,16 @@ while IFS= read -r path; do
     || "$path" == "resources/og-image.png" \
     || "$path" == ".github/workflows/web-check.yml" ]]; then
     needs_web_check=1
+  fi
+  if [[ "$path" == mobile/* \
+    || "$path" == "web/package.json" \
+    || "$path" == "web/package-lock.json" \
+    || "$path" == web/src/components/chart/* \
+    || "$path" == "web/src/styles/tokens.css" \
+    || "$path" == web/public/samples/* \
+    || "$path" == "resources/icon.png" \
+    || "$path" == ".github/workflows/mobile-check.yml" ]]; then
+    needs_mobile_check=1
   fi
 done <<< "$changed_files"
 
@@ -117,6 +136,44 @@ if [[ "$needs_web_check" -eq 1 && -d "$REPO_ROOT/web/node_modules" ]]; then
     fi
   else
     echo "[pre-push] ERROR: npm not found on PATH; cannot run web check/test before push." >&2
+    exit 1
+  fi
+fi
+
+if [[ "$needs_mobile_audit" -eq 1 ]]; then
+  echo "[pre-push] Running mobile npm dependency security audit (moderate+)..."
+  if command -v npm >/dev/null 2>&1; then
+    if ! npm --prefix "$REPO_ROOT/mobile" audit --audit-level=moderate </dev/null; then
+      echo "[pre-push] Push blocked: mobile npm audit found moderate+ vulnerabilities." >&2
+      exit 1
+    fi
+  elif command -v wsl >/dev/null 2>&1; then
+    WSL_MOBILE="$(wsl wslpath -a "$REPO_ROOT/mobile" | tr -d '\r')"
+    if ! wsl bash -lc 'npm --prefix "$1" audit --audit-level=moderate' _ "$WSL_MOBILE" </dev/null; then
+      echo "[pre-push] Push blocked: mobile npm audit found moderate+ vulnerabilities." >&2
+      exit 1
+    fi
+  else
+    echo "[pre-push] ERROR: npm not found on PATH; cannot audit mobile/package-lock.json before push." >&2
+    exit 1
+  fi
+fi
+
+if [[ "$needs_mobile_check" -eq 1 && -d "$REPO_ROOT/mobile/node_modules" ]]; then
+  echo "[pre-push] Running mobile typecheck and unit tests (mobile-check.yml parity)..."
+  if command -v npm >/dev/null 2>&1; then
+    if ! (npm --prefix "$REPO_ROOT/mobile" run check </dev/null && npm --prefix "$REPO_ROOT/mobile" test </dev/null); then
+      echo "[pre-push] Push blocked: mobile check/test failed." >&2
+      exit 1
+    fi
+  elif command -v wsl >/dev/null 2>&1; then
+    WSL_MOBILE="$(wsl wslpath -a "$REPO_ROOT/mobile" | tr -d '\r')"
+    if ! wsl bash -lc 'npm --prefix "$1" run check && npm --prefix "$1" test' _ "$WSL_MOBILE" </dev/null; then
+      echo "[pre-push] Push blocked: mobile check/test failed." >&2
+      exit 1
+    fi
+  else
+    echo "[pre-push] ERROR: npm not found on PATH; cannot run mobile check/test before push." >&2
     exit 1
   fi
 fi

@@ -561,7 +561,7 @@ def test_pre_push_hook_mirrors_web_check_workflow_path_triggers() -> None:
         encoding="utf-8"
     )
     block_match = re.search(
-        r"if \[\[(.*?)\]\];\s*then\s+needs_web_check=1\s+fi",
+        r"if \[\[((?:(?!\]\]).)*)\]\];\s*then\s+needs_web_check=1\s+fi",
         hook_text,
         re.DOTALL,
     )
@@ -575,6 +575,9 @@ def test_pre_push_hook_mirrors_web_check_workflow_path_triggers() -> None:
         )
     }
     assert web_check_patterns
+    assert all(not p.startswith("$") for p in web_check_patterns), (
+        f"Regex leaked outside needs_web_check=1 block: {web_check_patterns}"
+    )
 
     missing: list[str] = []
     for wf_pat in push_paths:
@@ -584,4 +587,46 @@ def test_pre_push_hook_mirrors_web_check_workflow_path_triggers() -> None:
     assert not missing, (
         "scripts/git_hooks/pre-push `needs_web_check=1` block is missing "
         f"web-check.yml path trigger(s): {missing}"
+    )
+
+
+def test_pre_push_hook_mirrors_mobile_check_workflow_path_triggers() -> None:
+    """Keep scripts/git_hooks/pre-push `needs_mobile_check=1` block synced with mobile-check.yml."""
+    wf_data = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "mobile-check.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    on_cfg = wf_data.get("on") or wf_data.get(True) or {}
+    push_paths = list((on_cfg.get("push") or {}).get("paths") or [])
+    pr_paths = list((on_cfg.get("pull_request") or {}).get("paths") or [])
+    assert push_paths, "Expected push.paths in .github/workflows/mobile-check.yml"
+    assert push_paths == pr_paths, (
+        "push.paths and pull_request.paths drifted in mobile-check.yml"
+    )
+
+    hook_text = (REPO_ROOT / "scripts" / "git_hooks" / "pre-push").read_text(
+        encoding="utf-8"
+    )
+    block_match = re.search(
+        r"if \[\[((?:(?!\]\]).)*)\]\];\s*then\s+needs_mobile_check=1\s+fi",
+        hook_text,
+        re.DOTALL,
+    )
+    assert block_match is not None, (
+        "Could not locate `needs_mobile_check=1` condition block in scripts/git_hooks/pre-push"
+    )
+    mobile_check_patterns = {
+        quoted or bare
+        for quoted, bare in re.findall(
+            r'==\s*(?:"([^"]+)"|([^\s\\]+))', block_match.group(1)
+        )
+    }
+    expected_patterns = {
+        wf_pat[:-1] if wf_pat.endswith("/**") else wf_pat for wf_pat in push_paths
+    }
+    assert mobile_check_patterns == expected_patterns, (
+        "scripts/git_hooks/pre-push `needs_mobile_check=1` patterns drifted from "
+        f"mobile-check.yml: hook={sorted(mobile_check_patterns)} "
+        f"workflow={sorted(expected_patterns)}"
     )

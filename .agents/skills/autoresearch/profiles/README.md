@@ -9,6 +9,9 @@ A **profile** binds the generic [autoresearch loop](../SKILL.md) to concrete pat
 | PyTorch Stage-2 step selection hill-climbing | [step-selection.md](step-selection.md) |
 | End-to-end raw-audio Beat This! & onset decoding | [raw-audio-onset.md](raw-audio-onset.md) |
 | General EXPERIMENT_LOG research | [experiment-log.md](experiment-log.md) |
+| Non-model UI/UX (Web, Desktop Studio, Mobile App HIG & anti-slop) | [ui-ux.md](ui-ux.md) |
+| Non-model startup, bundle size, runtime & CI performance | [perf-runtime.md](perf-runtime.md) |
+| Non-model codebase health (mocks, modularization, hook/CI parity) | [code-health.md](code-health.md) |
 
 ## Add a profile
 

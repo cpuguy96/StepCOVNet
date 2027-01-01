@@ -90,18 +90,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Build Android debug APK
+      - name: Build Android debug APK & verify unsigned release R8 build
         working-directory: mobile/android
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Verify unsigned Android release R8 build
-        working-directory: mobile/android
-        run: |
-          set -euo pipefail
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleDebug assembleRelease --no-daemon --parallel --build-cache
 
       - name: Upload private debug APK artifact
         uses: actions/upload-artifact@v7
