@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import pathlib
 import sys
@@ -15,6 +17,44 @@ from stepcovnet.stage2.datasets import aux_disk_cache
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 _GIB = 1024 * 1024 * 1024
+_ORIG_PATH_OPEN = pathlib.Path.open
+_PROC_MEMINFO = pathlib.Path("/proc/meminfo")
+
+
+@contextlib.contextmanager
+def _patch_available_ram_gib(avail_gib: float):
+    """Simulate host ``MemAvailable`` via ``/proc/meminfo`` OS boundary."""
+    kib = int(round(avail_gib * 1024 * 1024))
+
+    def _open_with_meminfo(self: pathlib.Path, *args: object, **kwargs: object):
+        if self == _PROC_MEMINFO:
+            return io.StringIO(f"MemAvailable: {kib} kB\n")
+        return _ORIG_PATH_OPEN(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with mock.patch.object(
+        pathlib.Path, "open", side_effect=_open_with_meminfo, autospec=True
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def _spy_posix_fadvise():
+    """Spy on OS ``os.posix_fadvise`` across Linux and Windows."""
+
+    def _fadvise_sig(fd: int, offset: int, length: int, advice: int, /) -> None:
+        del fd, offset, length, advice
+
+    with (
+        mock.patch.object(os, "POSIX_FADV_DONTNEED", 4, create=True),
+        mock.patch.object(
+            os,
+            "posix_fadvise",
+            side_effect=_fadvise_sig,
+            spec_set=_fadvise_sig,
+            create=True,
+        ) as spy,
+    ):
+        yield spy
 
 
 def _make_chart(n_steps: int = 8) -> chart_mod.SelectionChart:
@@ -47,31 +87,19 @@ def test_should_mmap_pooled_keeps_large_bundle_in_ram_with_headroom(
     fake_stat = types.SimpleNamespace(st_size=bundle_size)
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=47 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(47),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is False
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=20 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(20),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is True
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=6 * _GIB, autospec=True
-        ),
+        _patch_available_ram_gib(6),
     ):
         assert aux_disk_cache._should_mmap_pooled(target) is True
         assert aux_disk_cache._should_mmap_pooled(target, already_in_ram=True) is True
@@ -94,18 +122,8 @@ def test_save_cached_aux_skips_mmap_reload_when_ram_headroom_suffices(
         mock.patch.object(
             aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
         ),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=20 * _GIB,
-            autospec=True,
-        ),
-        mock.patch.object(
-            aux_disk_cache,
-            "_load_pooled_bundle",
-            wraps=aux_disk_cache._load_pooled_bundle,
-            autospec=True,
-        ) as spy_reload,
+        _patch_available_ram_gib(20),
+        mock.patch.object(np, "load", wraps=np.load, autospec=True) as spy_reload,
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
             tmp_path,
@@ -138,9 +156,7 @@ def test_save_cached_aux_evicts_to_mmap_when_ram_headroom_is_low(
         mock.patch.object(
             aux_disk_cache.shutil, "disk_usage", return_value=fake_usage, autospec=True
         ),
-        mock.patch.object(
-            aux_disk_cache, "_available_ram_bytes", return_value=2 * _GIB, autospec=True
-        ),
+        _patch_available_ram_gib(2),
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
             tmp_path,
@@ -169,12 +185,7 @@ def test_should_mmap_pooled_respects_env_overrides(
         assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=40 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(40),
         mock.patch.dict(
             os.environ,
             {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "30"},
@@ -183,55 +194,34 @@ def test_should_mmap_pooled_respects_env_overrides(
         assert aux_disk_cache._should_mmap_pooled(target) is True
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=40 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(40),
         mock.patch.dict(
             os.environ,
             {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "not-a-number"},
         ),
+        pytest.warns(UserWarning, match="Ignoring invalid"),
     ):
-        import pytest
-
-        with pytest.warns(UserWarning, match="Ignoring invalid"):
-            assert aux_disk_cache._should_mmap_pooled(target) is False
+        assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=40 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(40),
         mock.patch.dict(
             os.environ,
             {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "-5"},
         ),
+        pytest.warns(UserWarning, match="Ignoring invalid"),
     ):
-        import pytest
-
-        with pytest.warns(UserWarning, match="Ignoring invalid"):
-            assert aux_disk_cache._should_mmap_pooled(target) is False
+        assert aux_disk_cache._should_mmap_pooled(target) is False
     with (
         mock.patch.object(pathlib.Path, "stat", return_value=fake_stat, autospec=True),
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=40 * _GIB,
-            autospec=True,
-        ),
+        _patch_available_ram_gib(40),
         mock.patch.dict(
             os.environ,
             {aux_disk_cache.POOLED_MMAP_ENV_VAR: "maybe"},
         ),
+        pytest.warns(UserWarning, match="Ignoring unrecognized"),
     ):
-        import pytest
-
-        with pytest.warns(UserWarning, match="Ignoring unrecognized"):
-            assert aux_disk_cache._should_mmap_pooled(target) is False
+        assert aux_disk_cache._should_mmap_pooled(target) is False
 
 
 def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
@@ -248,26 +238,16 @@ def test_load_pooled_bundle_drops_page_cache_only_for_ram_load(
         audio_radius=2,
         audio_cache_dtype="float16",
     )
-    with (
-        mock.patch.object(
-            aux_disk_cache,
-            "_available_ram_bytes",
-            return_value=47 * _GIB,
-            autospec=True,
-        ),
-        mock.patch.object(
-            aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
-        ) as spy_advise,
-    ):
+    with _patch_available_ram_gib(47), _spy_posix_fadvise() as spy_advise:
         ok = aux_disk_cache._load_pooled_bundle(pooled_path, [ch], ds_cfg)
     assert ok is True
     assert spy_advise.call_count == 1
+    assert isinstance(spy_advise.call_args.args[0], int)
+    assert spy_advise.call_args.args[1:] == (0, 0, 4)
     assert ch._ddcl_mert_pooled_cache is not None
     assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
 
-    with mock.patch.object(
-        aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
-    ) as spy_advise_mmap:
+    with _spy_posix_fadvise() as spy_advise_mmap:
         ok_mmap = aux_disk_cache._load_pooled_bundle(
             pooled_path, [ch], ds_cfg, force_mmap=True
         )
@@ -293,9 +273,7 @@ def test_save_cached_aux_drops_page_cache_when_staying_in_ram(
         mock.patch.dict(
             os.environ, {aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR: "0"}
         ),
-        mock.patch.object(
-            aux_disk_cache, "_advise_dontneed", return_value=True, autospec=True
-        ) as spy_advise,
+        _spy_posix_fadvise() as spy_advise,
     ):
         _core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
             tmp_path,
@@ -307,6 +285,8 @@ def test_save_cached_aux_drops_page_cache_when_staying_in_ram(
         )
     assert pooled_saved is True
     assert spy_advise.call_count == 1
+    assert isinstance(spy_advise.call_args.args[0], int)
+    assert spy_advise.call_args.args[1:] == (0, 0, 4)
     assert ch._ddcl_mert_pooled_cache is not None
     assert not isinstance(ch._ddcl_mert_pooled_cache[1], np.memmap)
 

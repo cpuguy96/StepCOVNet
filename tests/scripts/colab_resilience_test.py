@@ -473,7 +473,9 @@ class ColabResilienceTests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = srv.server_address[1]
-        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th = threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
         th.start()
         try:
             # Rewrite only the Google Drive base URL to point to the local test HTTP server.

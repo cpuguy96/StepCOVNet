@@ -747,7 +747,9 @@ def test_coverage_remaining_branches_for_sync_downloads_presets_and_launch(
 
     handler = functools.partial(_QuietHandler, directory=str(http_mirror))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     srv_thread.start()
     try:
         base_http = f"http://127.0.0.1:{server.server_port}"
@@ -784,7 +786,9 @@ def test_sync_remote_presets_blocks_http_to_file_manifest_redirect(
             self.end_headers()
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
-    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     srv_thread.start()
     try:
         base_http = f"http://127.0.0.1:{server.server_port}"

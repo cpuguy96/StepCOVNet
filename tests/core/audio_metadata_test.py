@@ -344,7 +344,7 @@ class AudioMetadataReaderTest(unittest.TestCase):
                 ),
                 mock.patch.object(
                     generator,
-                    "_safe_estimate_sample_preview",
+                    "safe_estimate_sample_preview",
                     return_value=(30.0, 15.0),
                     autospec=True,
                 ),

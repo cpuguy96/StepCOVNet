@@ -86,7 +86,9 @@ def _start_cloud_stub(
             self._write(st, body)
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     t.start()
     return srv, f"http://127.0.0.1:{srv.server_port}"
 
@@ -616,7 +618,11 @@ class OnlineJobsTest(unittest.TestCase):
             redir_srv = http.server.ThreadingHTTPServer(
                 ("127.0.0.1", 0), _RedirectHandler
             )
-            threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+            threading.Thread(
+                target=redir_srv.serve_forever,
+                kwargs={"poll_interval": 0.01},
+                daemon=True,
+            ).start()
             try:
                 with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
                     online_jobs.execute_online_generation(

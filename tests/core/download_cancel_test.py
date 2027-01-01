@@ -334,7 +334,9 @@ def _start_stalled_http_server(
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     return srv, f"http://127.0.0.1:{port}", request_arrived, release_gate
 
 
@@ -647,7 +649,9 @@ class RealHttpCancellationTest(unittest.TestCase):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FastHandler)
         port = srv.server_address[1]
         base_url = f"http://127.0.0.1:{port}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             cancel_ev = threading.Event()
             progress: list[tuple[str, int, int | None]] = []
@@ -1008,7 +1012,9 @@ class RealHttpCancellationTest(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _KeepAliveHandler)
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             with (
                 _http_client_modules() as (httpx_mod, _, _),
@@ -1185,7 +1191,9 @@ class RealHttpCancellationTest(unittest.TestCase):
             ("127.0.0.1", 0), _RequestsKeepAliveHandler
         )
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             with requests.Session() as sess:
                 self.assertEqual(

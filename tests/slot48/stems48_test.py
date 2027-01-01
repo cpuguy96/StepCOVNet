@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import pathlib
+import sys
+import types
 
+import librosa
 import numpy as np
 import pytest
 import torch
@@ -18,6 +21,37 @@ class _DummySeparator(torch.nn.Module):
         out[:, 0] = x
         out[:, 3] = 0.5 * x
         return out
+
+
+def _install_dummy_torchaudio(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install a lightweight ``torchaudio`` module boundary returning ``_DummySeparator``."""
+
+    class _Bundle:
+        @staticmethod
+        def get_model() -> torch.nn.Module:
+            return _DummySeparator()
+
+    class _Functional:
+        @staticmethod
+        def resample(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch.Tensor:
+            arr = wav_t.detach().cpu().numpy().astype(np.float32, copy=False)
+            res = librosa.resample(arr, orig_sr=orig_sr, target_sr=target_sr, axis=-1)
+            return torch.from_numpy(np.ascontiguousarray(res, dtype=np.float32)).to(
+                device=wav_t.device, dtype=wav_t.dtype
+            )
+
+    fake_ta = types.SimpleNamespace(
+        pipelines=types.SimpleNamespace(HDEMUCS_HIGH_MUSDB_PLUS=_Bundle()),
+        functional=_Functional(),
+    )
+    stems48.release_hdemucs_cache()
+    monkeypatch.setitem(sys.modules, "torchaudio", fake_ta)
+
+
+@pytest.fixture(autouse=True)
+def _clean_hdemucs_cache():
+    yield
+    stems48.release_hdemucs_cache()
 
 
 def test_stems48_silence_is_exact_zero() -> None:
@@ -39,7 +73,7 @@ def test_stems48_silence_is_exact_zero() -> None:
 def test_separate_four_stems_overlap_add_and_silence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    _install_dummy_torchaudio(monkeypatch)
     assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     wav_silent = torch.zeros((2, 44100 * 3), dtype=torch.float32)
     out_silent = stems48.separate_four_stems(wav_silent, torch.device("cpu"))
@@ -61,7 +95,7 @@ def test_separate_four_stems_overlap_add_and_silence(
 def test_compute_beat_synced_stems48_features_layout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    _install_dummy_torchaudio(monkeypatch)
     assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 22050
     t = np.arange(sr * 2, dtype=np.float32) / float(sr)
@@ -86,12 +120,12 @@ def test_compute_beat_synced_stems48_features_layout(
 def test_stems48_lazy_torchaudio_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(stems48, "_HDEMUCS_CACHE", {})
-    monkeypatch.setattr(stems48, "_optional_torchaudio", lambda: None)
+    stems48.release_hdemucs_cache()
+    monkeypatch.setitem(sys.modules, "torchaudio", None)
     with pytest.raises(ImportError, match="torchaudio"):
-        stems48._load_hdemucs(torch.device("cpu"))
+        stems48.preload_hdemucs("cpu")
 
-    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    _install_dummy_torchaudio(monkeypatch)
     assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 22050
     t = np.arange(sr * 2, dtype=np.float32) / float(sr)
@@ -126,7 +160,7 @@ def test_resample_tensor_skips_torchaudio_on_coprime_rates(
     class _FakeTorchaudio:
         functional = _FakeFunctional()
 
-    monkeypatch.setattr(stems48, "_optional_torchaudio", lambda: _FakeTorchaudio())
+    monkeypatch.setitem(sys.modules, "torchaudio", _FakeTorchaudio())
 
     wav_coprime = torch.zeros((2, 4410), dtype=torch.float32)
     out_coprime = stems48._resample_tensor(wav_coprime, 44099, 44100)
@@ -144,7 +178,7 @@ def test_resample_tensor_skips_torchaudio_on_coprime_rates(
 def test_stems48_44k_silence_and_drum_subband_separation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    _install_dummy_torchaudio(monkeypatch)
     assert isinstance(stems48.preload_hdemucs("cpu"), _DummySeparator)
     sr = 44100
     silent = np.zeros(sr * 2, dtype=np.float32)
@@ -271,19 +305,80 @@ def test_stems48_drops_unused_pow_s_and_falls_back_to_cpu_on_cuda_oom(
 
     monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep)
 
-    # 1) Verify keep_pow_s is True only for drums (s_idx == 0) in 44k mode.
-    keep_flags: list[bool] = []
-    orig_stem_fn = stems48._compute_stem_6ch_features
-
-    def _spy_stem_fn(*args: object, **kwargs: object) -> tuple[object, object, object]:
-        keep_flags.append(bool(kwargs.get("keep_pow_s", True)))
-        return orig_stem_fn(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(stems48, "_compute_stem_6ch_features", _spy_stem_fn)
+    # 1) Verify 44k drum subbands (ch 24..35) are non-zero and depend strictly
+    #    on drums (stem 0), and _compute_stem_6ch_features respects keep_pow_s.
     ref_feats, ref_times = stems48.extract_stems48_44k_frame_features(
         "dummy.wav", y=wav, y_sr=sr, device="cpu"
     )
-    assert keep_flags == [True, False, False, False]
+    assert ref_feats.shape[1] == stems48.STEMS48_44K_FEATURE_DIM
+
+    def _fake_sep_drums_only(
+        wav_44k_t: torch.Tensor,
+        device: torch.device,
+        *,
+        batch_size: int = 8,
+    ) -> torch.Tensor:
+        del device, batch_size
+        mono = wav_44k_t.mean(dim=0)
+        zeros = torch.zeros_like(mono)
+        return torch.stack([mono, zeros, zeros, zeros], dim=0).contiguous()
+
+    monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep_drums_only)
+    drums_only_feats, _ = stems48.extract_stems48_44k_frame_features(
+        "dummy.wav", y=wav, y_sr=sr, device="cpu"
+    )
+    drum_subbands = drums_only_feats[:, stems48.STEMS48_FEATURE_DIM :]
+    assert float(np.max(np.abs(drum_subbands))) > 0.0
+    np.testing.assert_allclose(
+        drum_subbands,
+        ref_feats[:, stems48.STEMS48_FEATURE_DIM :],
+        rtol=0.0,
+        atol=0.0,
+    )
+    stem_t = torch.from_numpy(wav[:4096].copy())
+    n_s, n_h, hop, n_mels = 256, 512, 128, 8
+    mel_s = torch.ones((n_mels, n_s // 2 + 1), dtype=torch.float32)
+    mel_h = torch.ones((n_mels, n_h // 2 + 1), dtype=torch.float32)
+    win_s = torch.hann_window(n_s)
+    win_h = torch.hann_window(n_h)
+    n_fr = 1 + int(stem_t.shape[0]) // hop
+    _, _, pow_kept = stems48._compute_stem_6ch_features(
+        stem_t,
+        sr=sr,
+        hop_length=hop,
+        n_fft_sharp=n_s,
+        n_fft_harm=n_h,
+        n_mels=n_mels,
+        med_mix_rms=1.0,
+        med_mix_flux_sharp=1.0,
+        med_mix_flux_harm=1.0,
+        mel_fb_sharp=mel_s,
+        mel_fb_harm=mel_h,
+        win_sharp=win_s,
+        win_harm=win_h,
+        n_frames=n_fr,
+        keep_pow_s=True,
+    )
+    _, _, pow_dropped = stems48._compute_stem_6ch_features(
+        stem_t,
+        sr=sr,
+        hop_length=hop,
+        n_fft_sharp=n_s,
+        n_fft_harm=n_h,
+        n_mels=n_mels,
+        med_mix_rms=1.0,
+        med_mix_flux_sharp=1.0,
+        med_mix_flux_harm=1.0,
+        mel_fb_sharp=mel_s,
+        mel_fb_harm=mel_h,
+        win_sharp=win_s,
+        win_harm=win_h,
+        n_frames=n_fr,
+        keep_pow_s=False,
+    )
+    assert pow_kept is not None and pow_kept.shape == (n_s // 2 + 1, n_fr)
+    assert pow_dropped is None
+    monkeypatch.setattr(stems48, "separate_four_stems", _fake_sep)
 
     # 2) Verify CUDA driver OOM during STFT falls back to CPU cleanly.
     fake_cuda = torch.device("cuda")
@@ -315,7 +410,6 @@ def test_stems48_drops_unused_pow_s_and_falls_back_to_cpu_on_cuda_oom(
 
     monkeypatch.setattr(torch.Tensor, "to", _cpu_alias_to)
     monkeypatch.setattr(torch, "hann_window", _fake_hann)
-    monkeypatch.setattr(stems48, "_compute_stem_6ch_features", orig_stem_fn)
 
     fb_feats, fb_times = stems48.extract_stems48_44k_frame_features(
         "dummy.wav", y=wav, y_sr=sr, device="cuda"

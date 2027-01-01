@@ -571,7 +571,9 @@ class PresetDownloadAndSyncTest(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StallOnceHandler)
         port = srv.server_address[1]
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_p = pathlib.Path(tmp)
@@ -828,7 +830,9 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PreHeaderStallHandler)
         base_url = f"http://127.0.0.1:{srv.server_address[1]}"
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         cancel_ev = threading.Event()
 
         def _cancel_on_arrival() -> None:

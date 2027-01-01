@@ -32,14 +32,41 @@ class ParseRemoteAndResolveTest(unittest.TestCase):
 
     def test_resolve_repo_and_sha_falls_back_to_git(self):
         with mock.patch.object(
-            check_github_ci,
-            "_run_git",
-            side_effect=["git@github.com:o/r.git", "abcdef1234567890"],
+            subprocess,
+            "run",
+            side_effect=[
+                subprocess.CompletedProcess(
+                    ["git", "remote", "get-url", "origin"],
+                    0,
+                    stdout="git@github.com:o/r.git\n",
+                    stderr="",
+                ),
+                subprocess.CompletedProcess(
+                    ["git", "rev-parse", "HEAD"],
+                    0,
+                    stdout="abcdef1234567890\n",
+                    stderr="",
+                ),
+            ],
             autospec=True,
-        ):
+        ) as mock_run:
             repo, sha = check_github_ci.resolve_repo_and_sha(None, None)
         self.assertEqual(repo, "o/r")
         self.assertEqual(sha, "abcdef1234567890")
+        expected_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "text": True,
+            "timeout": 10.0,
+            "check": True,
+        }
+        self.assertEqual(
+            mock_run.call_args_list,
+            [
+                mock.call(["git", "remote", "get-url", "origin"], **expected_kwargs),
+                mock.call(["git", "rev-parse", "HEAD"], **expected_kwargs),
+            ],
+        )
 
 
 class InspectCiStatusTest(unittest.TestCase):

@@ -517,7 +517,11 @@ class LiveDashboardServerTest(unittest.TestCase):
             handler_cls = live_dashboard.make_handler(store)
             server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
             port = server.server_address[1]
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(
+                target=server.serve_forever,
+                kwargs={"poll_interval": 0.01},
+                daemon=True,
+            )
             t.start()
             base_url = f"http://127.0.0.1:{port}"
             try:
@@ -618,7 +622,11 @@ class LiveDashboardServerTest(unittest.TestCase):
                 escape_link.symlink_to(outside_asset)
                 h_custom = live_dashboard.make_handler(store, assets_dir=root)
                 s2 = http_server.ThreadingHTTPServer(("127.0.0.1", 0), h_custom)
-                t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+                t2 = threading.Thread(
+                    target=s2.serve_forever,
+                    kwargs={"poll_interval": 0.01},
+                    daemon=True,
+                )
                 t2.start()
                 try:
                     with urllib_request.urlopen(

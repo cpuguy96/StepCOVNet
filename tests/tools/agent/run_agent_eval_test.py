@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import subprocess
 import tempfile
 import unittest
+import urllib.request
 from unittest import mock
 
 from tools.agent import eval_agent_setup, run_agent_eval
@@ -268,6 +271,23 @@ class RunAgentEvalTest(unittest.TestCase):
         self.assertEqual(cmd_tele["input_tokens"], 900)
         self.assertIn("duration_ms", cmd_tele)
 
+        def _mock_urlopen_json(
+            payload: dict[str, object],
+            captured_bodies: list[dict[str, object]] | None = None,
+        ):
+            raw = json.dumps(payload).encode("utf-8")
+
+            def _fake_open(
+                req: urllib.request.Request, *_args: object, **_kwargs: object
+            ):
+                if captured_bodies is not None and req.data:
+                    captured_bodies.append(json.loads(req.data.decode("utf-8")))
+                return contextlib.closing(io.BytesIO(raw))
+
+            return mock.patch.object(
+                urllib.request, "urlopen", side_effect=_fake_open, autospec=True
+            )
+
         openai_tele: dict[str, object] = {}
         openai_resp = {
             "choices": [
@@ -281,12 +301,7 @@ class RunAgentEvalTest(unittest.TestCase):
         }
         with (
             mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}),
-            mock.patch.object(
-                agent_eval_backends,
-                "_post_json",
-                return_value=openai_resp,
-                autospec=True,
-            ),
+            _mock_urlopen_json(openai_resp),
         ):
             agent_eval_backends.run_openai_backend(
                 "hi",
@@ -312,12 +327,7 @@ class RunAgentEvalTest(unittest.TestCase):
         }
         with (
             mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-key"}),
-            mock.patch.object(
-                agent_eval_backends,
-                "_post_json",
-                return_value=anth_resp,
-                autospec=True,
-            ),
+            _mock_urlopen_json(anth_resp),
         ):
             agent_eval_backends.run_anthropic_backend(
                 "hi",
@@ -330,6 +340,7 @@ class RunAgentEvalTest(unittest.TestCase):
         self.assertEqual(anth_tele["output_tokens"], 70)
 
         gem_tele: dict[str, object] = {}
+        gem_bodies: list[dict[str, object]] = []
         gem_resp = {
             "candidates": [
                 {
@@ -347,12 +358,7 @@ class RunAgentEvalTest(unittest.TestCase):
         }
         with (
             mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
-            mock.patch.object(
-                agent_eval_backends,
-                "_post_json",
-                return_value=gem_resp,
-                autospec=True,
-            ) as mock_gem_post,
+            _mock_urlopen_json(gem_resp, gem_bodies),
         ):
             agent_eval_backends.run_gemini_backend(
                 "hi",
@@ -365,7 +371,7 @@ class RunAgentEvalTest(unittest.TestCase):
         self.assertEqual(gem_tele["cached_tokens"], 250)
         self.assertEqual(gem_tele["output_tokens"], 65)
         self.assertEqual(
-            mock_gem_post.call_args.args[2]["generationConfig"]["thinkingConfig"],
+            gem_bodies[0]["generationConfig"]["thinkingConfig"],  # type: ignore[index]
             {"thinkingLevel": "MEDIUM"},
         )
         self.assertEqual(

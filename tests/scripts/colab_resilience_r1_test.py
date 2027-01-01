@@ -118,7 +118,9 @@ class ColabResilienceR1Tests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = srv.server_address[1]
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             src = match.group(1).replace(
                 "https://www.googleapis.com/drive/v3/files/{fid}?alt=media",
@@ -240,7 +242,9 @@ class ColabResilienceR1Tests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = srv.server_address[1]
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             src = match.group(1).replace(
                 "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
@@ -347,7 +351,9 @@ class ColabResilienceR1Tests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         port = srv.server_address[1]
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         try:
             src = match.group(1).replace(
                 "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",

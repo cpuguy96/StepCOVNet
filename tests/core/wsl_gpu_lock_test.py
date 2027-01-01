@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from stepcovnet.core import wsl_gpu_lock
+from stepcovnet.core import wsl_gpu, wsl_gpu_lock
 
 
 class WslGpuLockTest(unittest.TestCase):
@@ -46,10 +46,14 @@ class WslGpuLockTest(unittest.TestCase):
             '{"job":"old","pid":999999,"platform":"linux","started_at":"2026-01-01"}\n',
             encoding="utf-8",
         )
-        with mock.patch.object(
-            wsl_gpu_lock, "_pid_alive", return_value=False, autospec=True
+        with (
+            mock.patch.object(wsl_gpu, "is_windows", return_value=False, autospec=True),
+            mock.patch.object(
+                os, "kill", side_effect=ProcessLookupError, autospec=True
+            ) as mock_kill,
         ):
             self.assertTrue(wsl_gpu_lock.clear_stale_lock())
+        mock_kill.assert_called_once_with(999999, 0)
         self.assertFalse(self._lock_path.is_file())
 
     def test_gpu_job_lock_skips_when_parent_holds(self) -> None:
@@ -83,8 +87,6 @@ class WslGpuLockTest(unittest.TestCase):
         self.assertIsNone(wsl_gpu_lock.read_lock())
 
     def test_corrupt_stale_cross_platform_and_race_branches(self) -> None:
-        from stepcovnet.core import wsl_gpu
-
         # Corrupt / non-dict lock files are treated as unreadable.
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock_path.write_text("{bad json", encoding="utf-8")
