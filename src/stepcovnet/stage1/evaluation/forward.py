@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import threading
 import typing
 
 import numpy as np
@@ -16,6 +18,7 @@ from stepcovnet.stage1.models import families as arch_families
 
 __all__ = [
     "as_predictor",
+    "clear_eval_pinned_staging",
     "difficulty_source",
     "forward_aux_with_self_cond",
     "predict_chart_slots",
@@ -25,6 +28,77 @@ __all__ = [
     "supports_draft_probs",
     "supports_subslot_offset",
 ]
+
+_EVAL_PINNED_MIN_BYTES = 256 * 1024
+_EVAL_PINNED_MAX_BYTES = 128 * 1024 * 1024
+_EVAL_PINNED_KEYS: frozenset[str] = frozenset({"audio", "transient"})
+_EVAL_PINNED_LOCK = threading.Lock()
+_EVAL_PINNED_SLABS: dict[tuple[int, str], tuple[torch.Tensor, typing.Any]] = {}
+
+
+def clear_eval_pinned_staging() -> None:
+    """Release reusable CUDA pinned host staging buffers used during eval."""
+    with _EVAL_PINNED_LOCK:
+        for _, prev_ev in _EVAL_PINNED_SLABS.values():
+            if prev_ev is not None:
+                with contextlib.suppress(RuntimeError):
+                    prev_ev.synchronize()
+        _EVAL_PINNED_SLABS.clear()
+
+
+def _copy_cpu_to_cuda_pinned(
+    key: str,
+    val: torch.Tensor,
+    device: torch.device,
+) -> torch.Tensor:
+    """Stage large pageable CPU tensors through a reusable pinned host slab."""
+    nbytes = int(val.numel()) * int(val.element_size())
+    if (
+        key not in _EVAL_PINNED_KEYS
+        or val.device.type != "cpu"
+        or val.is_pinned()
+        or nbytes < _EVAL_PINNED_MIN_BYTES
+        or nbytes > _EVAL_PINNED_MAX_BYTES
+        or not torch.cuda.is_available()
+    ):
+        return val.to(device=device, non_blocking=True)
+    try:
+        dev_idx = (
+            int(device.index)
+            if device.index is not None
+            else int(torch.cuda.current_device())
+        )
+        slab_key = (dev_idx, key)
+        with _EVAL_PINNED_LOCK:
+            entry = _EVAL_PINNED_SLABS.get(slab_key)
+            if entry is not None:
+                slab, prev_ev = entry
+                if prev_ev is not None:
+                    prev_ev.synchronize()
+            else:
+                slab = None
+            with torch.cuda.device(dev_idx):
+                if slab is None or int(slab.numel()) < nbytes:
+                    slab = torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
+                done_ev = torch.cuda.Event()
+            src_u8 = val.contiguous().view(torch.uint8).reshape(-1)
+            view_u8 = slab[:nbytes]
+            view_u8.copy_(src_u8)
+            pinned_view = view_u8.view(val.dtype).reshape(val.shape)
+            gpu_tensor = pinned_view.to(device=device, non_blocking=True)
+            try:
+                done_ev.record(torch.cuda.current_stream(device))
+            except RuntimeError:
+                try:
+                    torch.cuda.current_stream(device).synchronize()
+                    _EVAL_PINNED_SLABS[slab_key] = (slab, None)
+                except RuntimeError:
+                    _EVAL_PINNED_SLABS.pop(slab_key, None)
+                return gpu_tensor
+            _EVAL_PINNED_SLABS[slab_key] = (slab, done_ev)
+            return gpu_tensor
+    except RuntimeError:
+        return val.to(device=device, non_blocking=True)
 
 
 def as_predictor(
@@ -82,14 +156,21 @@ def prepare_eval_tensor_inputs(
     for key, val in inputs_t.items():
         desired = target_audio_dtype if key in ("audio", "transient") else torch.float32
         if val.dtype == desired:
-            tensor_inputs[key] = val.to(device=device, non_blocking=non_blocking)
+            tensor_inputs[key] = (
+                _copy_cpu_to_cuda_pinned(key, val, device)
+                if non_blocking
+                else val.to(device=device, non_blocking=False)
+            )
         elif device.type == "cuda" and val.element_size() <= desired.itemsize:
-            tensor_inputs[key] = val.to(device=device, non_blocking=non_blocking).to(
+            tensor_inputs[key] = _copy_cpu_to_cuda_pinned(key, val, device).to(
                 dtype=desired
             )
         else:
-            tensor_inputs[key] = val.to(dtype=desired).to(
-                device=device, non_blocking=non_blocking
+            narrowed = val.to(dtype=desired)
+            tensor_inputs[key] = (
+                _copy_cpu_to_cuda_pinned(key, narrowed, device)
+                if non_blocking
+                else narrowed.to(device=device, non_blocking=False)
             )
     return tensor_inputs
 

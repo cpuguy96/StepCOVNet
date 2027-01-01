@@ -170,9 +170,6 @@ def main(argv: list[str] | None = None) -> int:
         n_mert_layers=1,
     ).to(device)
     model.train()
-    if not args.no_compile and device.type == "cuda":
-        model_builder.compile_placement_blocks(model)
-
     batch_size = (
         int(args.batch_size) if args.batch_size > 0 else int(cfg.dataset.batch_size)
     )
@@ -181,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     resolved_amp = (
         runtime.resolve_amp_dtype(precision, device) if device.type == "cuda" else None
     )
+    if not args.no_compile and device.type == "cuda":
+        model_builder.compile_placement_blocks(model, amp_dtype=resolved_amp)
     use_amp = device.type == "cuda" and resolved_amp is not None
     amp_dtype = resolved_amp if resolved_amp is not None else torch.float32
     audio_dtype = amp_dtype if use_amp else torch.float32

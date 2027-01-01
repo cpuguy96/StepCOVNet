@@ -275,15 +275,19 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         transient_feat48 = prefix.get("transient_feat48")
         batch_size = int(bpm.shape[0])
         if int(hb.shape[0]) != batch_size:
-            hb = hb.expand(batch_size, -1, -1)
-            skip24 = skip24.expand(batch_size, -1, -1)
-            skip6 = skip6.expand(batch_size, -1, -1)
-            beat_mask = beat_mask.expand(batch_size, -1)
-            audio_nonzero = audio_nonzero.expand(batch_size, -1)
+            hb = hb.expand(batch_size, -1, -1).contiguous()
+            skip24 = skip24.expand(batch_size, -1, -1).contiguous()
+            skip6 = skip6.expand(batch_size, -1, -1).contiguous()
+            beat_mask = beat_mask.expand(batch_size, -1).contiguous()
+            audio_nonzero = audio_nonzero.expand(batch_size, -1).contiguous()
             if transient_feat is not None:
-                transient_feat = transient_feat.expand(batch_size, -1, -1, -1)
+                transient_feat = transient_feat.expand(
+                    batch_size, -1, -1, -1
+                ).contiguous()
             if transient_feat48 is not None:
-                transient_feat48 = transient_feat48.expand(batch_size, -1, -1, -1)
+                transient_feat48 = transient_feat48.expand(
+                    batch_size, -1, -1, -1
+                ).contiguous()
         m_24 = common.expand_beat_mask(beat_mask, self.subbeat_frames_out).to(hb.dtype)
         m_6 = common.expand_beat_mask(beat_mask, 6).to(hb.dtype)
         m_1 = beat_mask.to(dtype=hb.dtype).unsqueeze(-1)

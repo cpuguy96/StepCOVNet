@@ -16,8 +16,12 @@ BEAT_CACHE_MAX_GIB_ENV_VAR = dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR
 CONSTRAINED_RAM_GIB = dataset_cache.CONSTRAINED_RAM_GIB
 CONSTRAINED_RAM_MAX_SONGS = dataset_cache.CONSTRAINED_RAM_MAX_SONGS
 DEFAULT_BEAT_CACHE_MAX_GIB = dataset_cache.DEFAULT_BEAT_CACHE_MAX_GIB
+DEFAULT_VAL_BEAT_CACHE_MAX_GIB = dataset_cache.DEFAULT_VAL_BEAT_CACHE_MAX_GIB
 HIGH_RAM_RESIDENT_GIB = dataset_cache.HIGH_RAM_RESIDENT_GIB
+HIGH_RAM_VAL_RESIDENT_GIB = dataset_cache.HIGH_RAM_VAL_RESIDENT_GIB
+MIN_ANON_RAM_HEADROOM_GIB = dataset_cache.MIN_ANON_RAM_HEADROOM_GIB
 MIN_BEAT_CACHE_FREE_BYTES = dataset_cache.MIN_BEAT_CACHE_FREE_BYTES
+VAL_BEAT_CACHE_MAX_GIB_ENV_VAR = dataset_cache.VAL_BEAT_CACHE_MAX_GIB_ENV_VAR
 DdclChart = dataset_cache.DdclChart
 LazyMertBeatCache = dataset_cache.LazyMertBeatCache
 beat_mert_cache_path = dataset_cache.beat_mert_cache_path
@@ -34,10 +38,15 @@ load_transient_features_array = dataset_cache.load_transient_features_array
 make_lazy_song_loader = dataset_cache.make_lazy_song_loader
 make_lazy_transient_loader = dataset_cache.make_lazy_transient_loader
 read_available_ram_bytes = dataset_cache.read_available_ram_bytes
+read_available_ram_gib = dataset_cache.read_available_ram_gib
 read_system_ram_gib = dataset_cache.read_system_ram_gib
 resolve_beat_mert_cache_dir = dataset_cache.resolve_beat_mert_cache_dir
 resolve_data_root = dataset_cache.resolve_data_root
+resolve_split_beat_cache_dir = dataset_cache.resolve_split_beat_cache_dir
 resolve_transient_lazy_cache_budget = dataset_cache.resolve_transient_lazy_cache_budget
+resolve_val_anon_cache_bytes = dataset_cache.resolve_val_anon_cache_bytes
+resolve_val_anon_cache_cap = dataset_cache.resolve_val_anon_cache_cap
+resolve_val_anon_min_avail_bytes = dataset_cache.resolve_val_anon_min_avail_bytes
 should_materialize_lazy_ssl_in_ram = dataset_cache.should_materialize_lazy_ssl_in_ram
 slice_or_pad_transient = dataset_cache.slice_or_pad_transient
 val_lazy_cache_cap = dataset_cache.val_lazy_cache_cap
@@ -219,10 +228,14 @@ __all__ = [
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
     "DEFAULT_BEAT_CACHE_MAX_GIB",
+    "DEFAULT_VAL_BEAT_CACHE_MAX_GIB",
     "DdclChart",
     "HIGH_RAM_RESIDENT_GIB",
+    "HIGH_RAM_VAL_RESIDENT_GIB",
     "LazyMertBeatCache",
+    "MIN_ANON_RAM_HEADROOM_GIB",
     "MIN_BEAT_CACHE_FREE_BYTES",
+    "VAL_BEAT_CACHE_MAX_GIB_ENV_VAR",
     "beat_mert_cache_path",
     "chart_model_inputs",
     "effective_lazy_cache_size",
@@ -241,10 +254,15 @@ __all__ = [
     "make_lazy_song_loader",
     "make_lazy_transient_loader",
     "read_available_ram_bytes",
+    "read_available_ram_gib",
     "read_system_ram_gib",
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
+    "resolve_split_beat_cache_dir",
     "resolve_transient_lazy_cache_budget",
+    "resolve_val_anon_cache_bytes",
+    "resolve_val_anon_cache_cap",
+    "resolve_val_anon_min_avail_bytes",
     "sample_train_batch",
     "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",

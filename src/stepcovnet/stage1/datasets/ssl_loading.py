@@ -220,6 +220,7 @@ def _make_lazy_dual_ssl_loader(
     preserve_primary_layers: bool = False,
     tertiary_cache_suffix: str = "",
     keep_in_ram: bool = False,
+    max_cache_bytes: int | None = None,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy Dual/Tri-SSL loader backed by LRU + optional local SSD."""
     primary_path = pathlib.Path(audio_key).with_suffix(primary_cache_suffix)
@@ -253,10 +254,18 @@ def _make_lazy_dual_ssl_loader(
 
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
+            use_ram = False
             try:
+                ssd_size = disk_cache.safe_file_size(ssd_path)
+                use_ram = bool(
+                    keep_in_ram
+                    and ssd_size is not None
+                    and ssd_size > 0
+                    and cache.try_reserve_anon_bytes(int(ssd_size))
+                )
                 cached = (
                     np.load(ssd_path, allow_pickle=False)
-                    if keep_in_ram
+                    if use_ram
                     else np.load(ssd_path, mmap_mode="r", allow_pickle=False)
                 )
                 if (
@@ -266,11 +275,14 @@ def _make_lazy_dual_ssl_loader(
                     and cached.dtype == expected_dtype
                 ):
                     disk_cache.touch_cache_hit(ssd_path)
-                    if keep_in_ram:
+                    if use_ram:
                         ddcl_dataset_cache.advise_file_dontneed(ssd_path)
                     return cached
+                if use_ram:
+                    cache.release_thread_anon_reservation()
             except (OSError, ValueError):
-                pass
+                if use_ram:
+                    cache.release_thread_anon_reservation()
         if tertiary_cache_suffix:
             specs = ddcl_features.load_multi_ssl_features(
                 audio_key,
@@ -306,15 +318,19 @@ def _make_lazy_dual_ssl_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-                    ddcl_dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR,
-                    ddcl_dataset_cache.DEFAULT_BEAT_CACHE_MAX_GIB,
+                eff_max_cache_bytes = (
+                    int(max_cache_bytes)
+                    if max_cache_bytes is not None
+                    else disk_cache.resolve_cache_max_bytes(
+                        ddcl_dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR,
+                        ddcl_dataset_cache.DEFAULT_BEAT_CACHE_MAX_GIB,
+                    )
                 )
                 if disk_cache.can_write_to_cache(
                     ssd_path.parent,
                     int(tensor.nbytes),
                     min_free_bytes=ddcl_dataset_cache.MIN_BEAT_CACHE_FREE_BYTES,
-                    max_bytes=max_cache_bytes,
+                    max_bytes=eff_max_cache_bytes,
                     suffixes=(".npy",),
                 ):
                     tmp_path = ssd_path.with_name(
@@ -343,7 +359,9 @@ def _make_lazy_dual_ssl_loader(
             if tertiary_path is not None:
                 ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
         if wrote_ssd and ssd_path is not None:
-            if keep_in_ram:
+            if keep_in_ram and cache.try_reserve_anon_bytes(
+                int(tensor.nbytes), already_allocated=True
+            ):
                 ddcl_dataset_cache.advise_file_dontneed(ssd_path)
                 return tensor
             try:
@@ -513,8 +531,13 @@ def load_split_charts(
         and dataset_config.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
         and dataset_config.lazy_mert_cache_size > 0
     )
-    beat_cache_dir = (
+    base_beat_cache_dir = (
         ddcl_datasets.resolve_beat_mert_cache_dir() if use_lazy_dual else None
+    )
+    beat_cache_dir, beat_cache_max_bytes = (
+        ddcl_dataset_cache.resolve_split_beat_cache_dir(base_beat_cache_dir, split)
+        if base_beat_cache_dir is not None
+        else (None, None)
     )
     effective_lazy_size = (
         ddcl_datasets.effective_lazy_cache_size(
@@ -528,7 +551,16 @@ def load_split_charts(
         else 0
     )
     dual_lazy_cache = (
-        ddcl_datasets.LazyMertBeatCache(effective_lazy_size) if use_lazy_dual else None
+        ddcl_datasets.LazyMertBeatCache(
+            effective_lazy_size,
+            max_anon_songs=ddcl_dataset_cache.resolve_val_anon_cache_cap(split),
+            max_anon_bytes=ddcl_dataset_cache.resolve_val_anon_cache_bytes(split),
+            min_avail_ram_bytes=ddcl_dataset_cache.resolve_val_anon_min_avail_bytes(
+                split
+            ),
+        )
+        if use_lazy_dual
+        else None
     )
     has_any_transient = bool(
         has_transient or has_stems or has_accomp_hpss or has_superflux
@@ -758,6 +790,7 @@ def load_split_charts(
                                 keep_in_ram=ddcl_dataset_cache.should_materialize_lazy_ssl_in_ram(
                                     split
                                 ),
+                                max_cache_bytes=beat_cache_max_bytes,
                             )
                             if sub_beat_times is not None
                             else None

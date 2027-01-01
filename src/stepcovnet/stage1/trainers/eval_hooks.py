@@ -12,8 +12,36 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.slot48 import placement_common as pc
-from stepcovnet.stage1 import config, evaluation
+from stepcovnet.stage1 import config, constants, evaluation
 from stepcovnet.stage1.trainers import checkpoints, common, cuda_prefetch, loss_step
+
+_EAGER_EVAL_ARCHS: frozenset[str] = frozenset(
+    {
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_UNET_BIGLA,
+    }
+)
+
+
+def should_use_eager_eval_on_compiled(
+    model_arch: str,
+    *,
+    is_compiled: bool,
+    is_tpu: bool,
+) -> bool:
+    """Return True when compiled CUDA eval must stay eager to avoid recompile storms.
+
+    BiGLA families execute a dynamic-length Kogge-Stone chunk loop
+    (``while offset < n_prev:`` in ``gla.py``) that recompiles across variable
+    validation song lengths. All other compiled Stage-1 families execute
+    compiled eval under ``torch.no_grad()`` with zero late recompiles and
+    ~2-3x faster full-split validation. (Invariant: ``Stage1SelectiveSSM`` is
+    safe only while ``AdaLNZeroBiSSMBlock`` in ``ssm_ops.py`` remains
+    uncompiled in ``model_builder.compile_placement_blocks``.)
+    """
+    if not is_compiled or is_tpu:
+        return False
+    return str(model_arch) in _EAGER_EVAL_ARCHS
 
 
 def run_val_loss_pass(
@@ -459,4 +487,5 @@ __all__ = [
     "log_epoch_diagnostics",
     "run_val_loss_pass",
     "save_epoch_loss_checkpoints",
+    "should_use_eager_eval_on_compiled",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hashlib
+import math
 import mmap
 import os
 import pathlib
@@ -12,7 +13,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -125,14 +126,26 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
         max_songs: int,
         *,
         max_bytes: int | None = None,
+        max_anon_songs: int | None = None,
+        max_anon_bytes: int | None = None,
         min_avail_ram_bytes: int | None = None,
     ) -> None:
         super().__init__(max_songs)
         self._max_bytes = int(max_bytes) if max_bytes is not None else None
+        self._max_anon_songs = (
+            max(1, int(max_anon_songs)) if max_anon_songs is not None else None
+        )
+        self._max_anon_bytes = (
+            max(0, int(max_anon_bytes)) if max_anon_bytes is not None else None
+        )
         self._min_avail_ram_bytes = (
-            int(min_avail_ram_bytes) if min_avail_ram_bytes is not None else None
+            int(min_avail_ram_bytes)
+            if min_avail_ram_bytes is not None and int(min_avail_ram_bytes) > 0
+            else None
         )
         self._cached_bytes = 0
+        self._reserved_anon_bytes = 0
+        self._thread_reserved: dict[int, list[int]] = {}
         self._inflight: dict[str, threading.Event] = {}
 
     @property
@@ -151,6 +164,144 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
         with self._lock:
             self._cache.clear()
             self._cached_bytes = 0
+
+    @property
+    def anon_bytes(self) -> int:
+        """Return total bytes held by non-``np.memmap`` anonymous RAM entries."""
+        with self._lock:
+            return sum(
+                int(arr.nbytes)
+                for arr in self._cache.values()
+                if not isinstance(arr, np.memmap)
+            )
+
+    def _current_anon_bytes_locked(self) -> int:
+        return sum(
+            int(arr.nbytes)
+            for arr in self._cache.values()
+            if not isinstance(arr, np.memmap)
+        )
+
+    def _read_avail_ram_bytes(self) -> int | None:
+        """Read OS ``MemAvailable`` in bytes outside ``self._lock``."""
+        if self._min_avail_ram_bytes is None:
+            return None
+        avail_gib = resolve_facade_hook(
+            "read_available_ram_gib", read_available_ram_gib
+        )()
+        if avail_gib is None or not math.isfinite(avail_gib) or avail_gib < 0.0:
+            return None
+        return int(avail_gib * float(1024**3))
+
+    def _has_avail_ram_headroom_locked(
+        self,
+        add_bytes: int,
+        avail_bytes: int | None,
+        *,
+        already_allocated: bool = False,
+    ) -> bool:
+        if self._min_avail_ram_bytes is None or avail_bytes is None:
+            return True
+        extra = 0 if already_allocated else add_bytes
+        return (
+            avail_bytes - (self._reserved_anon_bytes + extra)
+            >= self._min_avail_ram_bytes
+        )
+
+    def _pop_thread_reservations_above_locked(self, tid: int, depth: int) -> int:
+        stack = self._thread_reserved.get(tid)
+        if not stack or len(stack) <= depth:
+            return 0
+        released = 0
+        while len(stack) > depth:
+            released += stack.pop()
+        if not stack:
+            self._thread_reserved.pop(tid, None)
+        if released > 0:
+            self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - released)
+        return released
+
+    def can_keep_anon_bytes(
+        self, nbytes: int, *, already_allocated: bool = False
+    ) -> bool:
+        """Return True if adding an anonymous array of ``nbytes`` fits the byte budget."""
+        if self._max_anon_bytes is None and self._min_avail_ram_bytes is None:
+            return True
+        size = int(nbytes)
+        if size <= 0:
+            return False
+        avail_bytes = self._read_avail_ram_bytes()
+        with self._lock:
+            if (
+                self._max_anon_bytes is not None
+                and self._current_anon_bytes_locked() + self._reserved_anon_bytes + size
+                > self._max_anon_bytes
+            ):
+                return False
+            return self._has_avail_ram_headroom_locked(
+                size, avail_bytes, already_allocated=already_allocated
+            )
+
+    def try_reserve_anon_bytes(
+        self, nbytes: int, *, already_allocated: bool = False
+    ) -> bool:
+        """Atomically reserve ``nbytes`` for the calling thread until ``get_or_load`` commits.
+
+        The reservation is released inside ``get_or_load`` under the same
+        ``self._lock`` acquisition that inserts the loaded array into
+        ``self._cache`` (or in ``finally:`` on failure), closing the TOCTOU gap
+        between cold-load check and cache insertion. Concurrent cold loads may
+        be slightly conservative near ``min_avail_ram_bytes`` while OS pages
+        fault in; pass ``already_allocated=True`` when pinning an array already
+        present in anonymous RAM so ``MemAvailable`` is not double-subtracted.
+        """
+        if self._max_anon_bytes is None and self._min_avail_ram_bytes is None:
+            return True
+        size = int(nbytes)
+        if size <= 0:
+            return False
+        tid = threading.get_ident()
+        avail_bytes = self._read_avail_ram_bytes()
+        with self._lock:
+            if (
+                self._max_anon_bytes is not None
+                and self._current_anon_bytes_locked() + self._reserved_anon_bytes + size
+                > self._max_anon_bytes
+            ):
+                return False
+            if not self._has_avail_ram_headroom_locked(
+                size, avail_bytes, already_allocated=already_allocated
+            ):
+                return False
+            self._reserved_anon_bytes += size
+            self._thread_reserved.setdefault(tid, []).append(size)
+            return True
+
+    def release_thread_anon_reservation(self) -> None:
+        """Release the most recent uncommitted anonymous-byte reservation on this thread."""
+        tid = threading.get_ident()
+        with self._lock:
+            stack = self._thread_reserved.get(tid)
+            if stack:
+                held = stack.pop()
+                if not stack:
+                    self._thread_reserved.pop(tid, None)
+                if held > 0:
+                    self._reserved_anon_bytes = max(0, self._reserved_anon_bytes - held)
+
+    @contextlib.contextmanager
+    def reserve_anon_bytes(
+        self, nbytes: int, *, already_allocated: bool = False
+    ) -> Iterator[bool]:
+        """Context-managed wrapper around :meth:`try_reserve_anon_bytes`."""
+        reserved = self.try_reserve_anon_bytes(
+            nbytes, already_allocated=already_allocated
+        )
+        try:
+            yield reserved
+        finally:
+            if reserved:
+                self.release_thread_anon_reservation()
 
     def contains(self, song_key: str) -> bool:
         """Return True if ``song_key`` is currently resident in the cache."""
@@ -211,10 +362,29 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
             wait_ev.wait()
 
         evicted_mmap_paths: list[str] = []
+        tid = threading.get_ident()
+        with self._lock:
+            depth_before = len(self._thread_reserved.get(tid, ()))
         try:
             loaded = loader()
             loaded.setflags(write=False)
+            is_anon = not isinstance(loaded, np.memmap)
+            avail_bytes = self._read_avail_ram_bytes() if is_anon else None
             with self._lock:
+                held = self._pop_thread_reservations_above_locked(tid, depth_before)
+                had_reservation = held > 0
+                if is_anon:
+                    loaded_bytes = int(loaded.nbytes)
+                    if self._max_anon_bytes is not None and (
+                        self._max_anon_bytes == 0
+                        or loaded_bytes
+                        > max(0, self._max_anon_bytes - self._reserved_anon_bytes)
+                    ):
+                        return loaded
+                    if not had_reservation and not self._has_avail_ram_headroom_locked(
+                        loaded_bytes, avail_bytes, already_allocated=True
+                    ):
+                        return loaded
                 self._cache[song_key] = loaded
                 self._cached_bytes += _array_anon_bytes(loaded)
                 while len(self._cache) > self._max_songs:
@@ -232,6 +402,35 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                         if isinstance(ev_arr, np.memmap) and ev_filename:
                             evicted_mmap_paths.append(str(ev_filename))
                         del ev_arr
+                if self._max_anon_songs is not None and is_anon:
+                    anon_keys = [
+                        k
+                        for k, arr in self._cache.items()
+                        if not isinstance(arr, np.memmap)
+                    ]
+                    overflow = len(anon_keys) - self._max_anon_songs
+                    for k in anon_keys[: max(0, overflow)]:
+                        ev_arr = self._cache.pop(k)
+                        self._cached_bytes -= _array_anon_bytes(ev_arr)
+                        del ev_arr
+                if self._max_anon_bytes is not None and is_anon:
+                    anon_items = [
+                        (k, int(arr.nbytes))
+                        for k, arr in self._cache.items()
+                        if not isinstance(arr, np.memmap)
+                    ]
+                    anon_total = sum(sz for _, sz in anon_items)
+                    anon_limit = max(
+                        0, self._max_anon_bytes - self._reserved_anon_bytes
+                    )
+                    idx = 0
+                    while anon_total > anon_limit and idx < len(anon_items):
+                        ev_k, ev_sz = anon_items[idx]
+                        idx += 1
+                        ev_arr = self._cache.pop(ev_k)
+                        self._cached_bytes -= _array_anon_bytes(ev_arr)
+                        del ev_arr
+                        anon_total -= ev_sz
                 if self._min_avail_ram_bytes is not None:
                     while len(self._cache) > 1:
                         avail = resolve_facade_hook(
@@ -249,6 +448,7 @@ class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
                 return loaded
         finally:
             with self._lock:
+                self._pop_thread_reservations_above_locked(tid, depth_before)
                 self._inflight.pop(song_key, None)
             own_ev.set()
             for ev_filename in evicted_mmap_paths:
@@ -625,26 +825,40 @@ def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
 MIN_BEAT_CACHE_FREE_BYTES = 15 * 1024 * 1024 * 1024
 BEAT_CACHE_MAX_GIB_ENV_VAR = disk_cache.BEAT_MERT_CACHE_MAX_GIB_ENV_VAR
 DEFAULT_BEAT_CACHE_MAX_GIB = disk_cache.DEFAULT_BEAT_MERT_CACHE_MAX_GIB
+VAL_BEAT_CACHE_MAX_GIB_ENV_VAR = disk_cache.VAL_BEAT_MERT_CACHE_MAX_GIB_ENV_VAR
+DEFAULT_VAL_BEAT_CACHE_MAX_GIB = disk_cache.DEFAULT_VAL_BEAT_MERT_CACHE_MAX_GIB
 CONSTRAINED_RAM_GIB = 20.0
 CONSTRAINED_RAM_MAX_SONGS = 64
 HIGH_RAM_RESIDENT_GIB = 40.0
+HIGH_RAM_VAL_RESIDENT_GIB = 48.0
+HIGH_RAM_RUNTIME_RESERVE_GIB = 23.0
+MIN_ANON_RAM_HEADROOM_GIB = 6.0
+VAL_ANON_RAM_FRACTION = 0.38
+VAL_ANON_RAM_MAX_GIB = 30.0
 
 
 def should_materialize_lazy_ssl_in_ram(split: str = "train") -> bool:
-    """Return True when lazy train SSL blocks should stay in anonymous RAM.
+    """Return True when lazy SSL blocks should stay in anonymous RAM.
 
     On ``>= 40 GiB`` hosts (e.g. 52 GiB Colab L4 / T4-high-mem), keeping the
-    bounded ``LazyMertBeatCache`` working set in anonymous RAM instead of
-    evictable file-backed ``np.memmap`` prevents OS page-cache pressure from
-    evicting active ``curr_block`` pages and stalling ``itgpt-batch-copy`` in
-    ``folio_wait_bit_common`` disk page faults across block repeats.
+    bounded train ``LazyMertBeatCache`` working set in anonymous RAM prevents
+    OS page-cache pressure from stalling ``itgpt-batch-copy`` in disk page
+    faults. On ``>= 48 GiB`` hosts, validation entries also materialize into
+    anonymous RAM up to :func:`resolve_val_anon_cache_bytes` so ``kswapd``
+    train-read churn never evicts ``v1/val/*.npy`` between validation epochs.
     """
-    if str(split).strip().lower() != "train":
+    norm_split = str(split).strip().lower()
+    if norm_split not in ("train", "val"):
         return False
     mem_gib = resolve_facade_hook(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
-    return mem_gib is not None and mem_gib >= HIGH_RAM_RESIDENT_GIB
+    if mem_gib is None:
+        return False
+    threshold = (
+        HIGH_RAM_VAL_RESIDENT_GIB if norm_split == "val" else HIGH_RAM_RESIDENT_GIB
+    )
+    return mem_gib >= threshold
 
 
 def read_available_ram_bytes() -> int | None:
@@ -693,20 +907,30 @@ def resolve_transient_lazy_cache_budget(
     return min(req, cap), 512 * 1024 * 1024, 4 * 1024 * 1024 * 1024
 
 
-def read_system_ram_gib() -> float | None:
-    """Return total Linux/POSIX host RAM in GiB from ``/proc/meminfo``."""
+def _read_proc_meminfo_gib(prefix: str) -> float | None:
+    """Return a Linux ``/proc/meminfo`` kB field converted to GiB."""
     meminfo = pathlib.Path("/proc/meminfo")
     if not meminfo.is_file():
         return None
     try:
         for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if line.startswith("MemTotal:"):
+            if line.startswith(prefix):
                 parts = line.split()
                 if len(parts) >= 2:
                     return float(int(parts[1])) / (1024.0 * 1024.0)
-    except OSError:
+    except (OSError, ValueError):
         return None
     return None
+
+
+def read_system_ram_gib() -> float | None:
+    """Return total Linux/POSIX host RAM in GiB from ``/proc/meminfo``."""
+    return _read_proc_meminfo_gib("MemTotal:")
+
+
+def read_available_ram_gib() -> float | None:
+    """Return available Linux/POSIX host RAM in GiB from ``/proc/meminfo``."""
+    return _read_proc_meminfo_gib("MemAvailable:")
 
 
 def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
@@ -745,7 +969,9 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
             cache_dir, max_bytes=max_bytes, suffixes=(".npy",)
         )
         with contextlib.suppress(OSError):
-            if any(cache_dir.glob("*.npy")):
+            if any(cache_dir.glob("*.npy")) or (
+                (cache_dir / "val").is_dir() and any((cache_dir / "val").glob("*.npy"))
+            ):
                 return cache_dir
     probe = cache_root
     while not probe.exists() and probe.parent != probe:
@@ -758,22 +984,112 @@ def resolve_beat_mert_cache_dir() -> pathlib.Path | None:
     return cache_dir
 
 
-def val_lazy_cache_cap(mem_gib: float | None) -> int:
+def resolve_split_beat_cache_dir(
+    base_dir: pathlib.Path | None,
+    split: str,
+) -> tuple[pathlib.Path | None, int]:
+    """Resolve split-isolated SSD beat-cache directory and byte budget.
+
+    Keeps validation SSD beat caches in ``<base_dir>/val`` with an independent
+    ``STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB`` cap so large training corpora
+    never fill the shared budget and starve validation cache hits.
+    """
+    is_val = str(split).strip().lower() == "val"
+    max_bytes = (
+        disk_cache.resolve_cache_max_bytes(
+            VAL_BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_VAL_BEAT_CACHE_MAX_GIB
+        )
+        if is_val
+        else disk_cache.resolve_cache_max_bytes(
+            BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_BEAT_CACHE_MAX_GIB
+        )
+    )
+    if base_dir is None:
+        return None, max_bytes
+    split_dir = (base_dir / "val") if is_val else base_dir
+    if is_val and split_dir.is_dir():
+        disk_cache.enforce_disk_cache_budget(
+            split_dir, max_bytes=max_bytes, suffixes=(".npy",)
+        )
+    return split_dir, max_bytes
+
+
+def val_lazy_cache_cap(mem_gib: float | None, *, has_ssd_cache: bool = False) -> int:
     """Single source of truth for per-host validation song cache capacity.
 
     Shared by ``effective_lazy_cache_size(..., split="val")`` and Stage-1 eval
     page-cache retention (``predict.should_drop_eval_page_cache``) so cache
     sizing and ``POSIX_FADV_DONTNEED`` thresholds can never drift apart.
+
+    When ``has_ssd_cache=True`` on ``>= 40 GiB`` hosts, retaining up to
+    ``320`` (``>= 48 GiB``) or ``128`` (``>= 40 GiB``) song descriptors lets
+    validation stay warm across epochs without ``POSIX_FADV_DONTNEED`` churn
+    (pinned in byte-budgeted anonymous RAM on ``>= 48 GiB`` hosts via
+    :func:`resolve_val_anon_cache_bytes`, and file-backed ``np.memmap`` views
+    for overflow or ``40–48 GiB`` hosts).
     """
     if mem_gib is None:
         return 64
     if mem_gib <= CONSTRAINED_RAM_GIB:
         return 2
     if mem_gib >= 48.0:
-        return 72
+        return 320 if has_ssd_cache else 72
     if mem_gib >= 40.0:
-        return 32
+        return 128 if has_ssd_cache else 32
     return 8
+
+
+def resolve_val_anon_cache_bytes(split: str) -> int | None:
+    """Return anonymous-RAM byte budget for validation ``LazyMertBeatCache`` entries.
+
+    On ``>= 48 GiB`` hosts (e.g. 53 GiB Colab L4 / 83.5 GiB A100), pins up to
+    ``38%`` of host RAM (capped at ``30 GiB``, i.e. ``~20.1 GiB`` on L4) for
+    validation SSL arrays so ``kswapd`` train reads cannot evict validation
+    entries to SSD, while overflowing entries fall back cleanly to file-backed
+    ``np.memmap``. Returns ``None`` on smaller hosts or non-val splits.
+    """
+    if str(split).strip().lower() != "val":
+        return None
+    mem_gib = resolve_facade_hook(
+        "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
+    )()
+    if mem_gib is None or mem_gib < HIGH_RAM_VAL_RESIDENT_GIB:
+        return None
+    budget_gib = min(VAL_ANON_RAM_MAX_GIB, float(mem_gib) * VAL_ANON_RAM_FRACTION)
+    return int(budget_gib * float(1024**3))
+
+
+def resolve_val_anon_min_avail_bytes(split: str) -> int | None:
+    """Return live ``MemAvailable`` safety floor for validation anonymous-RAM pinning.
+
+    Prevents Linux OOM SIGKILL (-9) on large training corpora (where eager
+    transient/sidecar arrays consume substantial RAM before validation runs) by
+    denying further anonymous-RAM pins and falling back to zero-copy
+    ``np.memmap`` once remaining ``MemAvailable`` would drop below
+    :data:`MIN_ANON_RAM_HEADROOM_GIB`.
+    """
+    if resolve_val_anon_cache_bytes(split) is None:
+        return None
+    return int(MIN_ANON_RAM_HEADROOM_GIB * float(1024**3))
+
+
+def resolve_val_anon_cache_cap(split: str) -> int | None:
+    """Return anonymous-RAM song cap for validation ``LazyMertBeatCache`` entries.
+
+    Returns ``None`` on ``>= 48 GiB`` hosts where :func:`resolve_val_anon_cache_bytes`
+    governs anonymous RAM retention by exact byte footprint; on smaller hosts,
+    bounds non-``np.memmap`` fallback arrays to
+    ``val_lazy_cache_cap(..., has_ssd_cache=False)`` while allowing zero-heap-RAM
+    file-backed ``np.memmap`` views up to ``max_songs``.
+    """
+    if str(split).strip().lower() != "val":
+        return None
+    if resolve_val_anon_cache_bytes(split) is not None:
+        return None
+    mem_gib = resolve_facade_hook(
+        "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
+    )()
+    return val_lazy_cache_cap(mem_gib, has_ssd_cache=False)
 
 
 def evict_beat_cache_for_space(
@@ -867,11 +1183,15 @@ def effective_lazy_cache_size(
         "read_system_ram_gib", read_system_ram_gib, "_read_system_ram_gib"
     )()
     streams = max(1, int(n_ssl_streams))
-    if str(split).strip().lower() == "val" and streams >= 2:
-        # Val iterates sequentially in blocks of <=4 songs + 1 prefetched next
-        # block. Delegate to val_lazy_cache_cap so LRU sizing and eval
+    is_val = str(split).strip().lower() == "val"
+    if is_val:
+        # Val iterates sequentially in blocks + 1 prefetched next block.
+        # Delegate to val_lazy_cache_cap so LRU sizing and eval
         # POSIX_FADV_DONTNEED retention stay locked to one source of truth.
-        return min(int(requested), val_lazy_cache_cap(mem_gib))
+        return min(
+            int(requested),
+            val_lazy_cache_cap(mem_gib, has_ssd_cache=bool(has_ssd_cache)),
+        )
     if mem_gib is not None and mem_gib <= CONSTRAINED_RAM_GIB:
         if streams >= 3:
             return min(int(requested), 8)
@@ -880,17 +1200,25 @@ def effective_lazy_cache_size(
         stream_cap = max(8, CONSTRAINED_RAM_MAX_SONGS // streams)
         return min(int(requested), stream_cap)
     if mem_gib is not None and (streams >= 2 or mem_gib >= HIGH_RAM_RESIDENT_GIB):
-        # Reserve PyTorch/Inductor/CUDA pinned buffers + val LRU budget; on
-        # >=40/>=48 GiB hosts where train SSL arrays materialize in anonymous
-        # heap RAM (keep_in_ram=True) and val retains up to 32/72 songs (~4-8 GiB),
-        # bound both single-SSL and multi-SSL caches so combined RSS stays <78%.
-        base_reserve_gib = (
-            35.0 if mem_gib >= 48.0 else (31.0 if mem_gib >= 40.0 else 27.4)
-        )
+        # Reserve PyTorch/Inductor/CUDA/OS headroom plus the validation
+        # anonymous-RAM budget on >=48 GiB hosts so combined train + val RSS
+        # always leaves >=23 GiB free across 48 / 53 / 83.5 GiB machines.
+        if mem_gib >= HIGH_RAM_VAL_RESIDENT_GIB:
+            val_budget_gib = min(
+                VAL_ANON_RAM_MAX_GIB, float(mem_gib) * VAL_ANON_RAM_FRACTION
+            )
+            base_reserve_gib = HIGH_RAM_RUNTIME_RESERVE_GIB + val_budget_gib
+            min_host_cap = 32
+        elif mem_gib >= HIGH_RAM_RESIDENT_GIB:
+            base_reserve_gib = 31.0
+            min_host_cap = 64
+        else:
+            base_reserve_gib = 27.4
+            min_host_cap = 64
         usable_gib = max(0.0, float(mem_gib) - base_reserve_gib)
         frame_mult = 2.0 if int(n_frames_per_beat) >= 48 else 1.0
         per_song_gib = 0.10 * (float(streams) / 3.0) * frame_mult
-        host_cap = max(64, int(usable_gib / per_song_gib))
+        host_cap = max(min_host_cap, int(usable_gib / per_song_gib))
         return min(int(requested), host_cap)
     return int(requested)
 
@@ -934,6 +1262,7 @@ def make_lazy_song_loader(
     mert_cache_dtype: str = constants.MERT_CACHE_DTYPE_FLOAT32,
     beat_cache_dir: pathlib.Path | None = None,
     keep_in_ram: bool = False,
+    max_cache_bytes: int | None = None,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy MERT loader backed by ``cache`` and local-SSD cache."""
     mert_path = pathlib.Path(audio_key).with_suffix(mert_cache_suffix)
@@ -961,10 +1290,18 @@ def make_lazy_song_loader(
 
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
+            use_ram = False
             try:
+                ssd_size = disk_cache.safe_file_size(ssd_path)
+                use_ram = bool(
+                    keep_in_ram
+                    and ssd_size is not None
+                    and ssd_size > 0
+                    and cache.try_reserve_anon_bytes(int(ssd_size))
+                )
                 cached = (
                     np.load(ssd_path, allow_pickle=False)
-                    if keep_in_ram
+                    if use_ram
                     else np.load(ssd_path, mmap_mode="r", allow_pickle=False)
                 )
                 if (
@@ -974,11 +1311,14 @@ def make_lazy_song_loader(
                     and cached.dtype == expected_dtype
                 ):
                     disk_cache.touch_cache_hit(ssd_path)
-                    if keep_in_ram:
+                    if use_ram:
                         advise_file_dontneed(ssd_path)
                     return cached
+                if use_ram:
+                    cache.release_thread_anon_reservation()
             except (OSError, ValueError):
-                pass
+                if use_ram:
+                    cache.release_thread_anon_reservation()
         spec = features.load_mert_features(
             audio_key,
             cache_suffix=mert_cache_suffix,
@@ -997,14 +1337,18 @@ def make_lazy_song_loader(
             tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
-                max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-                    BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_BEAT_CACHE_MAX_GIB
+                eff_max_cache_bytes = (
+                    int(max_cache_bytes)
+                    if max_cache_bytes is not None
+                    else disk_cache.resolve_cache_max_bytes(
+                        BEAT_CACHE_MAX_GIB_ENV_VAR, DEFAULT_BEAT_CACHE_MAX_GIB
+                    )
                 )
                 if disk_cache.can_write_to_cache(
                     ssd_path.parent,
                     int(tensor.nbytes),
                     min_free_bytes=MIN_BEAT_CACHE_FREE_BYTES,
-                    max_bytes=max_cache_bytes,
+                    max_bytes=eff_max_cache_bytes,
                     suffixes=(".npy",),
                 ):
                     tmp_path = ssd_path.with_name(
@@ -1018,7 +1362,9 @@ def make_lazy_song_loader(
                         disk_cache.safe_file_size(ssd_path) or int(tensor.nbytes),
                         suffixes=(".npy",),
                     )
-                    if keep_in_ram:
+                    if keep_in_ram and cache.try_reserve_anon_bytes(
+                        int(tensor.nbytes), already_allocated=True
+                    ):
                         advise_file_dontneed(ssd_path)
                         return tensor
                     try:
@@ -1205,10 +1551,14 @@ __all__ = [
     "CONSTRAINED_RAM_GIB",
     "CONSTRAINED_RAM_MAX_SONGS",
     "DEFAULT_BEAT_CACHE_MAX_GIB",
+    "DEFAULT_VAL_BEAT_CACHE_MAX_GIB",
     "DdclChart",
     "HIGH_RAM_RESIDENT_GIB",
+    "HIGH_RAM_VAL_RESIDENT_GIB",
     "LazyMertBeatCache",
+    "MIN_ANON_RAM_HEADROOM_GIB",
     "MIN_BEAT_CACHE_FREE_BYTES",
+    "VAL_BEAT_CACHE_MAX_GIB_ENV_VAR",
     "beat_mert_cache_path",
     "effective_lazy_cache_size",
     "evict_beat_cache_for_space",
@@ -1223,11 +1573,16 @@ __all__ = [
     "make_lazy_song_loader",
     "make_lazy_transient_loader",
     "read_available_ram_bytes",
+    "read_available_ram_gib",
     "read_system_ram_gib",
     "resolve_beat_mert_cache_dir",
     "resolve_data_root",
     "resolve_facade_hook",
+    "resolve_split_beat_cache_dir",
     "resolve_transient_lazy_cache_budget",
+    "resolve_val_anon_cache_bytes",
+    "resolve_val_anon_cache_cap",
+    "resolve_val_anon_min_avail_bytes",
     "should_materialize_lazy_ssl_in_ram",
     "slice_or_pad_transient",
     "val_lazy_cache_cap",

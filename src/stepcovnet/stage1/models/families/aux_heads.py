@@ -156,6 +156,10 @@ def apply_aux_heads(
     with torch.amp.autocast(device_type=dev_type, enabled=False):
         logits_fp32 = logits.float()
         h_fp32 = global_h.float()
+        common.mark_dynamic_dims(logits_fp32, (0, 1))
+        common.mark_dynamic_dims(h_fp32, (0, 1))
+        if beat_mask is not None:
+            common.mark_dynamic_dims(beat_mask, (0, 1))
         if self.beat_aux is not None:
             beat_active_logit, beat_count_pred, slot_delta = self.beat_aux(h_fp32)
             logits_fp32 = logits_fp32 + slot_delta

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 import typing
+import weakref
 
 import numpy as np
 import torch
@@ -40,6 +42,12 @@ __all__ = [
 ]
 
 
+_EVAL_SCAN_LOCK = threading.Lock()
+_EVAL_SCAN_REVERSED: weakref.WeakKeyDictionary[
+    ddcl_dataset_cache.LazyMertBeatCache, bool
+] = weakref.WeakKeyDictionary()
+
+
 def _resolve_cuda_val_budgets(
     target_device: torch.device,
     *,
@@ -47,7 +55,7 @@ def _resolve_cuda_val_budgets(
 ) -> tuple[int, int]:
     """Return ``(chunk_token_budget, suffix_token_budget)`` for CUDA eval.
 
-    Under ``torch.inference_mode()`` with training state resident:
+    Under ``torch.no_grad()`` with training state resident:
     ``<= 10.5 GiB`` / unknown (RTX 2080) -> ``(1024, 2560)``,
     ``10.5–16.5 GiB`` (T4) -> ``(1536, 3072)``,
     ``16.5–30.0 GiB`` (L4) -> ``(2048, 4096)``,
@@ -78,6 +86,7 @@ def should_drop_eval_page_cache(
     host_ram_gib: float | None,
     *,
     lazy_cache_max_songs: int = 0,
+    has_ssd_cache: bool = False,
 ) -> bool:
     """Return True if eval blocks should emit ``POSIX_FADV_DONTNEED`` after scoring.
 
@@ -89,7 +98,9 @@ def should_drop_eval_page_cache(
     if device_type == "xla":
         return False
     if device_type == "cuda" and (host_ram_gib is None or host_ram_gib >= 24.0):
-        warm_cap = ddcl_dataset_cache.val_lazy_cache_cap(host_ram_gib)
+        warm_cap = ddcl_dataset_cache.val_lazy_cache_cap(
+            host_ram_gib, has_ssd_cache=bool(has_ssd_cache)
+        )
         if int(lazy_cache_max_songs) > 0:
             warm_cap = max(warm_cap, int(lazy_cache_max_songs))
         if int(n_unique_songs) <= warm_cap:
@@ -319,7 +330,22 @@ def predict_charts_slots_and_holds(
         song_groups: dict[str, list[int]] = {}
         for idx, chart in enumerate(charts):
             song_groups.setdefault(chart.song_key, []).append(idx)
-        song_lists = list(song_groups.values())
+        # Sort songs by (max padded length, max n_beats) descending before
+        # chunking into lazy blocks so same-length singletons batch on GPU and
+        # adjacent blocks have balanced GPU compute vs disk-prefetch byte volume.
+        song_lists = sorted(
+            song_groups.values(),
+            key=lambda group: (
+                max(
+                    datasets.pad_length(
+                        charts[idx].n_beats, max_beats, pad_buckets=pad_buckets
+                    )
+                    for idx in group
+                ),
+                max(charts[idx].n_beats for idx in group),
+            ),
+            reverse=True,
+        )
         if target_device.type == "cuda":
             if host_ram_gib is None or host_ram_gib < 24.0:
                 lazy_block_songs = max(1, min(eff_bs, 2))
@@ -332,10 +358,27 @@ def predict_charts_slots_and_holds(
         lazy_cache_max_songs = 0
         # Keep active + prefetched next block (2 * lazy_block_songs) within the
         # lazy LRU capacity so lookahead prefetch never evicts the active block.
-        first_lazy = next(ch for ch in charts if datasets.is_lazy_chart(ch))
-        ch_cache, _, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(first_lazy)
-        if ch_cache is not None and ch_cache.max_songs > 0:
-            lazy_cache_max_songs = int(ch_cache.max_songs)
+        lazy_caches: list[ddcl_dataset_cache.LazyMertBeatCache] = []
+        seen_cache_ids: set[int] = set()
+        n_lazy = 0
+        n_ssd_backed = 0
+        for ch in charts:
+            if not datasets.is_lazy_chart(ch):
+                continue
+            n_lazy += 1
+            c_cache, _, c_ssd_path, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
+            if c_ssd_path is not None:
+                n_ssd_backed += 1
+            if c_cache is not None and id(c_cache) not in seen_cache_ids:
+                seen_cache_ids.add(id(c_cache))
+                lazy_caches.append(c_cache)
+        ch_cache = lazy_caches[0] if len(lazy_caches) == 1 else None
+        # Only advertise SSD backing when every lazy chart is SSD-backed so
+        # mixed RAM/SSD splits never overstate safe OS page-cache retention.
+        has_ssd_cache = n_lazy > 0 and n_ssd_backed == n_lazy
+        max_caps = [int(c.max_songs) for c in lazy_caches if c.max_songs > 0]
+        if max_caps:
+            lazy_cache_max_songs = min(max_caps)
             lazy_block_songs = min(lazy_block_songs, max(1, lazy_cache_max_songs // 2))
         index_blocks = [
             [
@@ -346,8 +389,30 @@ def predict_charts_slots_and_holds(
             for start in range(0, len(song_lists), lazy_block_songs)
         ]
     else:
+        ch_cache = None
+        has_ssd_cache = False
         lazy_cache_max_songs = 0
         index_blocks = [list(range(n_charts))]
+
+    drop_eval_pages = should_drop_eval_page_cache(
+        target_device.type,
+        n_unique_songs,
+        host_ram_gib,
+        lazy_cache_max_songs=lazy_cache_max_songs,
+        has_ssd_cache=has_ssd_cache,
+    )
+    if len(index_blocks) > 1 and ch_cache is not None and not drop_eval_pages:
+        # Ping-pong block order across repeated eval passes on the same lazy
+        # cache so the tail kept warm in Linux's clean OS page cache is hit
+        # first on the next pass instead of suffering 0%-hit sequential LRU thrash.
+        try:
+            with _EVAL_SCAN_LOCK:
+                reverse_scan = bool(_EVAL_SCAN_REVERSED.get(ch_cache, False))
+                _EVAL_SCAN_REVERSED[ch_cache] = not reverse_scan
+        except TypeError:
+            reverse_scan = False
+        if reverse_scan:
+            index_blocks.reverse()
 
     onset_out: list[np.ndarray | None] = [None] * n_charts
     hs_out: list[np.ndarray | None] | None = (
@@ -408,7 +473,7 @@ def predict_charts_slots_and_holds(
     )
     pending_prefetches: list[concurrent.futures.Future[None]] = []
     try:
-        with torch.inference_mode():
+        with torch.no_grad():
             for block_idx, block_chart_indices in enumerate(index_blocks):
                 if pending_prefetches:
                     for fut in pending_prefetches:
@@ -568,7 +633,8 @@ def predict_charts_slots_and_holds(
                                         min(eff_bs, suffix_token_budget // padded_len),
                                     )
                                     if target_device.type == "cuda"
-                                    and padded_len >= 512
+                                    and padded_len > 0
+                                    and eff_bs * padded_len > suffix_token_budget
                                     else eff_bs
                                 )
                                 extra_aux_buf: dict[str, np.ndarray] = {}
@@ -624,7 +690,11 @@ def predict_charts_slots_and_holds(
                                     song_tensor_cache.release_charts(sub_charts_all)
                                 continue
 
-                            if target_device.type == "cuda" and padded_len >= 512:
+                            if (
+                                target_device.type == "cuda"
+                                and padded_len > 0
+                                and eff_bs * padded_len > chunk_token_budget
+                            ):
                                 chunk_bs = max(
                                     1, min(eff_bs, chunk_token_budget // padded_len)
                                 )
@@ -686,12 +756,7 @@ def predict_charts_slots_and_holds(
                 finally:
                     if song_tensor_cache is not None:
                         song_tensor_cache.clear()
-                if should_drop_eval_page_cache(
-                    target_device.type,
-                    n_unique_songs,
-                    host_ram_gib,
-                    lazy_cache_max_songs=lazy_cache_max_songs,
-                ):
+                if drop_eval_pages:
                     ddcl_dataset_cache.advise_charts_dontneed(block_charts_all)
     finally:
         for fut in pending_prefetches:

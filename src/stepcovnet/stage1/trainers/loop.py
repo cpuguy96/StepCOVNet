@@ -234,7 +234,7 @@ def train_placement(
         compile_blocks_fn = common.resolve_facade_hook(
             "compile_placement_blocks", model_builder.compile_placement_blocks
         )
-        compile_blocks_fn(raw_model)
+        compile_blocks_fn(raw_model, amp_dtype=amp_dtype)
 
     criterion = models.ItgptPlacementLoss(
         label_smoothing=experiment.run.label_smoothing,
@@ -578,7 +578,7 @@ def train_placement(
     tight_wide_ssl_vram = (
         cuda_total_vram_gib is not None and cuda_total_vram_gib <= 16.5 and wide_ssl_48f
     )
-    # Eval runs under torch.inference_mode() (zero backward activations), capped
+    # Eval runs under torch.no_grad() (zero backward activations), capped
     # conservatively with training state (model + AdamW) resident in VRAM.
     if is_tpu or (cuda_total_vram_gib is not None and cuda_total_vram_gib > 30.0):
         val_eval_batch_size = 8
@@ -590,7 +590,10 @@ def train_placement(
         wide_ssl_48f
         or str(experiment.model.model_arch) == constants.MODEL_ARCH_STAGE1_AXIAL_2D
     ):
-        val_eval_batch_size = 4
+        # 5 covers all standard DDR/ITG difficulties (Beginner..Challenge) in
+        # one suffix pass on >=22 GiB L4 (where compiled beat_mert skips 256-row
+        # chunking); keep 4 on 16.5-22 GiB GPUs for headroom.
+        val_eval_batch_size = 5 if cuda_total_vram_gib >= 22.0 else 4
     else:
         val_eval_batch_size = 6
     last_completed_epoch = start_epoch
@@ -624,12 +627,15 @@ def train_placement(
     min_steady_gpu_s: float | None = None
     steady_offset = 3 if (is_compiled and target_device.type == "cuda") else 2
     steady_epoch = min(total_epochs, start_epoch + steady_offset)
-    # Keep compiled eval in eager mode: switching to inference_mode() triggers
-    # grad_mode recompiles for B=1 and dynamic B>=2 across all 5 families (13-25
-    # frames), and BiGLA additionally recompiles on variable T in gla.py:488
-    # (while offset < n_prev:). Conformer/UNetDeltaNet/Axial2D/ITGPT show
-    # max_diff=0.0 and 0 late recompiles once compiled.
-    eager_eval_on_compiled = bool(is_compiled and not is_tpu)
+    # Keep compiled eval in eager mode only for BiGLA families (gla.py's dynamic
+    # `while offset < n_prev:` chunk loop recompiles on variable val lengths).
+    # Non-BiGLA compiled CUDA families share compiled no_grad eval graphs with
+    # 0 late recompiles, cutting full-split validation ~2-3x.
+    eager_eval_on_compiled = eval_hooks.should_use_eager_eval_on_compiled(
+        str(experiment.model.model_arch),
+        is_compiled=is_compiled,
+        is_tpu=is_tpu,
+    )
     try:
         if use_cuda_prefetch:
             # CudaAsyncBatchPrefetcher already pulls from train_iter on a background

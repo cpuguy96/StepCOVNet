@@ -93,7 +93,7 @@ def _predict_cascade_eval_charts(
     was_training = model.training
     model.eval()
     try:
-        with torch.inference_mode():
+        with torch.no_grad():
             for group_indices in by_song.values():
                 group_charts = [charts[i] for i in group_indices]
                 c_ref = max(group_charts, key=lambda c: int(c.n_beats))
@@ -237,6 +237,7 @@ def _predict_eval_charts(
 
 _AUROC_DIRECT_SORT_MAX = 65536
 _AUROC_CHUNK_ELEMS = 1 << 20
+_AUROC_SORT_LARGE_MIN_MINORITY = 1024
 
 
 def _binary_auroc_argsort(
@@ -283,6 +284,34 @@ def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
     if np.isnan(s_max) or np.isnan(s_min):
         return _binary_auroc_argsort(s, y, n_pos, n_neg)
     n_small = int(small.size)
+    if n_small >= _AUROC_SORT_LARGE_MIN_MINORITY:
+        # When minority exceeds _AUROC_SORT_LARGE_MIN_MINORITY (e.g. ~45k hold
+        # events vs 15M slots), sorting the majority once (SIMD) and running
+        # O(n_small log n_large) searches avoids ~30M scalar binary searches.
+        large_sorted = np.sort(large)
+        n_nan = (
+            int(np.count_nonzero(np.isnan(large_sorted)))
+            if np.isnan(large_sorted[-1])
+            else 0
+        )
+        valid_large = (
+            large_sorted[: large_sorted.size - n_nan] if n_nan else large_sorted
+        )
+        lo = np.searchsorted(valid_large, small, side="left")
+        hi = np.searchsorted(valid_large, small, side="right")
+        ties = hi - lo
+        if pos_is_small:
+            u_pos = float(np.sum(lo, dtype=np.int64)) + 0.5 * float(
+                np.sum(ties, dtype=np.int64)
+            )
+        else:
+            n_valid = int(valid_large.size)
+            u_pos = (
+                float(n_nan * n_small)
+                + float(np.sum(n_valid - hi, dtype=np.int64))
+                + 0.5 * float(np.sum(ties, dtype=np.int64))
+            )
+        return float(u_pos / float(n_pos * n_neg))
     n_above = 0
     sum_ranks = 0.0
     for start in range(0, large.size, _AUROC_CHUNK_ELEMS):

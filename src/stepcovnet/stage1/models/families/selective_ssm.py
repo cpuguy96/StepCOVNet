@@ -369,14 +369,18 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         batch_size = int(bpm.shape[0])
         if int(global_h.shape[0]) != batch_size:
             n_beats = int(global_h.shape[1])
-            global_h = global_h.expand(batch_size, n_beats, -1)
-            h_sub24 = h_sub24.expand(batch_size, n_beats, -1, -1)
-            beat_mask = beat_mask.expand(batch_size, n_beats)
-            audio_nonzero = audio_nonzero.expand(batch_size, n_beats)
+            global_h = global_h.expand(batch_size, n_beats, -1).contiguous()
+            h_sub24 = h_sub24.expand(batch_size, n_beats, -1, -1).contiguous()
+            beat_mask = beat_mask.expand(batch_size, n_beats).contiguous()
+            audio_nonzero = audio_nonzero.expand(batch_size, n_beats).contiguous()
             if transient_feat is not None:
-                transient_feat = transient_feat.expand(batch_size, n_beats, -1, -1)
+                transient_feat = transient_feat.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
             if transient_feat48 is not None:
-                transient_feat48 = transient_feat48.expand(batch_size, n_beats, -1, -1)
+                transient_feat48 = transient_feat48.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
 
         _, joint_cond = self.cond_encoder(bpm, difficulty)
         global_h = self._apply_draft_conditioning(
@@ -384,16 +388,18 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         )
 
         dummy_attn_mask = beat_mask[:, :1]
-        common.mark_dynamic_dims(global_h, (0, 1))
+        common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(dummy_attn_mask, 0)
         for blk in self.blocks:
+            common.mark_dynamic_dims(global_h, (0, 1))
             global_h = blk(
                 global_h,
                 joint_cond,
                 valid_mask=beat_mask,
                 attn_mask=dummy_attn_mask,
             )
+        common.mark_dynamic_dims(global_h, (0, 1))
         global_h = self.conv_head(global_h, beat_mask)
 
         logits = common.fp32_linear(global_h, self.onset_head)
@@ -433,12 +439,12 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         assert beat_mask is not None and audio_nonzero is not None
         batch_size = int(bpm.shape[0])
         bm_b = (
-            beat_mask.expand(batch_size, -1)
+            beat_mask.expand(batch_size, -1).contiguous()
             if int(beat_mask.shape[0]) != batch_size
             else beat_mask
         )
         anz_b = (
-            audio_nonzero.expand(batch_size, -1)
+            audio_nonzero.expand(batch_size, -1).contiguous()
             if int(audio_nonzero.shape[0]) != batch_size
             else audio_nonzero
         )

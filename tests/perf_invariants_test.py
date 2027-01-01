@@ -38,6 +38,23 @@ class PerfInvariantsTest(unittest.TestCase):
                 predict.should_drop_eval_page_cache("cuda", cap + 1, ram_gib),
                 f"Eval failed to evict page cache at cap+1={cap + 1} on {ram_gib} GiB",
             )
+        # High-RAM SSD-backed memmap val caches retain expanded val_v2 (>=294 songs)
+        # in Linux's reclaimable clean OS page cache without POSIX_FADV_DONTNEED thrash.
+        cap_ssd_53 = dataset_cache.val_lazy_cache_cap(53.0, has_ssd_cache=True)
+        self.assertGreaterEqual(cap_ssd_53, 294)
+        self.assertFalse(
+            predict.should_drop_eval_page_cache("cuda", 294, 53.0, has_ssd_cache=True)
+        )
+        self.assertFalse(
+            predict.should_drop_eval_page_cache(
+                "cuda", 294, 53.0, lazy_cache_max_songs=cap_ssd_53
+            )
+        )
+        self.assertTrue(
+            predict.should_drop_eval_page_cache(
+                "cuda", cap_ssd_53 + 1, 53.0, has_ssd_cache=True
+            )
+        )
 
     def test_evict_beat_cache_for_space_removes_oldest_stale_files_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -561,3 +578,62 @@ class PerfInvariantsTest(unittest.TestCase):
         self.assertIn("_resolve_length_aware_micro_bs", main_src)
         self.assertIn("max_shard_bytes", main_src)
         self.assertIn("compile_threads", main_src)
+
+    def test_stage1_l4_roofline_custom_op_zero_sync_and_val_cache_isolation(
+        self,
+    ) -> None:
+        """Guard whole-block fla custom_op compile, zero-sync step/EMA, and val SSD isolation."""
+        from stepcovnet.nn import deltanet
+        from stepcovnet.runtime import ema
+        from stepcovnet.slot48 import dataset_charts
+        from stepcovnet.stage1.datasets import ssl_loading
+        from stepcovnet.stage1.trainers import model_builder, step_exec
+
+        # 1. BiDelta whole-block compile via fla custom_op (1 graph vs 6 subgraphs).
+        self.assertIn(
+            "can_compile_bidelta_block_with_fla",
+            inspect.getsource(model_builder.compile_placement_blocks),
+        )
+        self.assertIn(
+            "stepcovnet::fla_gated_delta_rule_fwd",
+            inspect.getsource(deltanet._get_fla_custom_op),
+        )
+
+        # 2. Zero-sync CUDA non-finite skipping via fused Adam found_inf + list-scalar lerp.
+        step_src = inspect.getsource(step_exec.run_train_epoch)
+        self.assertIn("supports_zero_sync_cuda_nonfinite_step", step_src)
+        self.assertIn("opt_any.found_inf", step_src)
+        self.assertIn("step_finite=step_finite", step_src)
+
+        ema_src = inspect.getsource(ema.ModelEMA.update)
+        self.assertIn(
+            "foreach_lerp(shadows, srcs, [eff_alpha] * len(shadows))", ema_src
+        )
+
+        # 3. Val SSD beat cache isolation so large train corpora cannot starve val hits.
+        self.assertIn(
+            "resolve_split_beat_cache_dir",
+            inspect.getsource(dataset_charts.load_split_charts),
+        )
+        self.assertIn(
+            "resolve_split_beat_cache_dir",
+            inspect.getsource(ssl_loading.load_split_charts),
+        )
+        colab_sh = (_REPO_ROOT / "scripts" / "colab_run_remote.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB", colab_sh)
+        self.assertIn("STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB", colab_sh)
+
+        # 4. Eval prefetch warms full lazy block (no hardcoded +4 truncation) & sorts blocks.
+        from stepcovnet.stage1.evaluation import shared_prefix as s1_shared_prefix
+        from stepcovnet.stage1.evaluation import slot48 as s1_slot48
+
+        prefetch_src = inspect.getsource(s1_shared_prefix.select_eval_prefetch_charts)
+        self.assertNotIn("len(curr_keys) + 4", prefetch_src)
+        predict_src = inspect.getsource(predict.predict_charts_slots_and_holds)
+        self.assertIn("song_lists = sorted(", predict_src)
+        self.assertIn(
+            "_AUROC_SORT_LARGE_MIN_MINORITY",
+            inspect.getsource(s1_slot48._binary_auroc),
+        )

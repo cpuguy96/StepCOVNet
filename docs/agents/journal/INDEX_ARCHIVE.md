@@ -6,6 +6,8 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-08](2026-12-29/JRN-20261229-08.md) | 2026-12-29 17:12:00 | steering | Enforce holistic 4-edge ergonomics, both-direction playfield symmetry, concise sentence-case verbs, unified Results stepper parity, and pre-presentation sweep gate |
+| [JRN-20261229-07](2026-12-29/JRN-20261229-07.md) | 2026-12-29 16:34:00 | steering | Enforce unified cross-platform UI design system, clean Pause-to-Options separation, direct-tap lanes, zero-shift rails, and player-focused copy |
 | [JRN-20261229-06](2026-12-29/JRN-20261229-06.md) | 2026-12-29 16:05:00 | steering | Dual-stage WSL2 and Windows browser upload sandboxes before escalating protected-origin blocks |
 | [JRN-20261229-05](2026-12-29/JRN-20261229-05.md) | 2026-12-29 15:29:00 | steering | Detect superseded git commits in offline push-state probe, fix dashboard stale-file precedence, and ban dismissing recurring false-positive alarms |
 | [JRN-20261229-04](2026-12-29/JRN-20261229-04.md) | 2026-12-29 19:07:00 | steering | Fix iOS Safari/WKWebView chart playback breakage and require live playback + WebKit verification in web-ui-design |

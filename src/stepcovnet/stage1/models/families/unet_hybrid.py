@@ -164,21 +164,53 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         parent_probs: torch.Tensor | None = None,
         parent_density: torch.Tensor | None = None,
         has_parent: torch.Tensor | None = None,
+        _prepared: tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor | None,
+            torch.Tensor | None,
+            torch.Tensor,
+        ]
+        | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run difficulty/BPM-conditioned suffix from a cached audio prefix."""
-        (
-            hb,
-            skip24,
-            skip6,
-            beat_mask,
-            audio_nonzero,
-            m_1,
-            m_6,
-            m_24,
-            joint_cond,
-            transient_feat,
-            transient_feat48,
-        ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
+        if _prepared is not None:
+            (
+                hb,
+                skip24,
+                skip6,
+                beat_mask,
+                audio_nonzero,
+                m_1,
+                m_6,
+                m_24,
+                joint_cond,
+                transient_feat,
+                transient_feat48,
+                attn_mask,
+            ) = _prepared
+        else:
+            (
+                hb,
+                skip24,
+                skip6,
+                beat_mask,
+                audio_nonzero,
+                m_1,
+                m_6,
+                m_24,
+                joint_cond,
+                transient_feat,
+                transient_feat48,
+            ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
+            attn_mask = common.build_sdpa_mask(beat_mask)
         global_h = self._apply_draft_conditioning(
             hb, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
@@ -192,7 +224,6 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             audio_nonzero=audio_nonzero,
             has_parent=has_parent,
         )
-        attn_mask = common.build_sdpa_mask(beat_mask)
         common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(attn_mask, (0, 2, 3))
@@ -235,20 +266,10 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
-        beat_mask = prefix["beat_mask"]
-        audio_nonzero = prefix["audio_nonzero"]
-        assert beat_mask is not None and audio_nonzero is not None
-        batch_size = int(bpm.shape[0])
-        bm_b = (
-            beat_mask.expand(batch_size, -1)
-            if int(beat_mask.shape[0]) != batch_size
-            else beat_mask
-        )
-        anz_b = (
-            audio_nonzero.expand(batch_size, -1)
-            if int(audio_nonzero.shape[0]) != batch_size
-            else audio_nonzero
-        )
+        expanded = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
+        bm_b = expanded[3]
+        anz_b = expanded[4]
+        prepared = (*expanded, common.build_sdpa_mask(bm_b))
         return self._run_with_self_conditioning(
             {"beat_mask": bm_b},
             lambda draft: self._forward_from_audio_prefix_with_draft(
@@ -259,6 +280,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
                 parent_probs=parent_probs,
                 parent_density=parent_density,
                 has_parent=has_parent,
+                _prepared=prepared,
             ),
             draft_probs=draft_probs,
             audio_nonzero=anz_b,

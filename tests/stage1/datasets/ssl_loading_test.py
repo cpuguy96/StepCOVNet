@@ -1229,3 +1229,176 @@ def test_load_split_charts_lazy_transient_parity_lru_and_fail_fast() -> None:
             pytest.raises(ValueError, match="frame mismatch"),
         ):
             ssl_loading.load_split_charts(cfg_lazy, "val")
+
+
+def test_make_lazy_dual_ssl_loader_honors_explicit_max_cache_bytes() -> None:
+    """Explicit max_cache_bytes caps Dual-SSL SSD writes independently of default env."""
+    import shutil
+
+    from stepcovnet.core import disk_cache
+
+    disk_cache.reset_dir_size_tracker()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        audio = tmp / "dual.ogg"
+        audio.write_bytes(b"")
+        np.save(audio.with_suffix(".prim.npy"), np.ones((20, 4), dtype=np.float16))
+        np.save(audio.with_suffix(".sec.npy"), np.ones((20, 4), dtype=np.float16))
+        beat_times = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+        val_dir = tmp / "val"
+        high_disk = shutil._ntuple_diskusage(
+            100 * (1024**3), 10 * (1024**3), 90 * (1024**3)
+        )
+        loader = ssl_loading._make_lazy_dual_ssl_loader(
+            cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+            song_key="s_dual_cap",
+            audio_key=str(audio),
+            beat_times=beat_times,
+            n_frames=4,
+            primary_cache_suffix=".prim.npy",
+            secondary_cache_suffix=".sec.npy",
+            mert_cache_dtype="float16",
+            beat_cache_dir=val_dir,
+            max_cache_bytes=1,
+        )
+        with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+            arr = loader(2)
+        assert arr.shape == (2, 4, 8)
+        assert list(val_dir.glob("s_dual_cap_*.npy")) == []
+
+
+def test_make_lazy_dual_ssl_loader_respects_max_anon_bytes_overflow_to_mmap() -> None:
+    """Dual-SSL keep_in_ram pins within max_anon_bytes and falls back to memmap on overflow."""
+    import shutil
+
+    from stepcovnet.core import disk_cache
+
+    disk_cache.reset_dir_size_tracker()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        a1 = tmp / "d1.ogg"
+        a2 = tmp / "d2.ogg"
+        a1.write_bytes(b"")
+        a2.write_bytes(b"")
+        for a in (a1, a2):
+            np.save(a.with_suffix(".prim.npy"), np.ones((20, 4), dtype=np.float16))
+            np.save(a.with_suffix(".sec.npy"), np.ones((20, 4), dtype=np.float16))
+        bt = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+        val_dir = tmp / "val"
+        high_disk = shutil._ntuple_diskusage(
+            100 * (1024**3), 10 * (1024**3), 90 * (1024**3)
+        )
+        # 2 beats * 4 frames * 8 channels * 2B = 128B tensor (256B .npy on disk).
+        cache_fit = dataset_cache.LazyMertBeatCache(max_songs=4, max_anon_bytes=1024)
+        l_fit = ssl_loading._make_lazy_dual_ssl_loader(
+            cache=cache_fit,
+            song_key="d1_fit",
+            audio_key=str(a1),
+            beat_times=bt,
+            n_frames=4,
+            primary_cache_suffix=".prim.npy",
+            secondary_cache_suffix=".sec.npy",
+            mert_cache_dtype="float16",
+            beat_cache_dir=val_dir,
+            keep_in_ram=True,
+            max_cache_bytes=1024**3,
+        )
+        with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+            arr_fit = l_fit(2)
+            assert not isinstance(arr_fit, np.memmap)
+            # Re-open cached SSD file under tight byte cap -> memmap fallback.
+            cache_tight = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=16
+            )
+            l_ssd_mm = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache_tight,
+                song_key="d1_fit",
+                audio_key=str(a1),
+                beat_times=bt,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=val_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            arr_ssd_mm = l_ssd_mm(2)
+            assert isinstance(arr_ssd_mm, np.memmap)
+            # Fresh write under tight byte cap -> memmap fallback without RAM blowup.
+            l_new_mm = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache_tight,
+                song_key="d2_mm",
+                audio_key=str(a2),
+                beat_times=bt,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=val_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            arr_new_mm = l_new_mm(2)
+            assert isinstance(arr_new_mm, np.memmap)
+            # safe_file_size -> None falls back to memmap conservatively.
+            cache_stat_none = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=1024
+            )
+            l_stat_none = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache_stat_none,
+                song_key="d1_fit",
+                audio_key=str(a1),
+                beat_times=bt,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=val_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            with mock.patch.object(
+                disk_cache, "safe_file_size", return_value=None, autospec=True
+            ):
+                assert isinstance(l_stat_none(2), np.memmap)
+            # Shape-mismatched and corrupt Dual-SSL SSD files under keep_in_ram=True
+            # must release their pre-reserved anonymous-RAM bytes cleanly.
+            ssd_dual = list(val_dir.glob("d1_fit_*.npy"))
+            assert len(ssd_dual) == 1
+            np.save(ssd_dual[0], np.ones((2, 2, 8), dtype=np.float16))
+            cache_rb1 = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=4096
+            )
+            l_bad_shape = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache_rb1,
+                song_key="d1_fit",
+                audio_key=str(a1),
+                beat_times=bt,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=val_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            assert l_bad_shape(2).shape == (2, 4, 8)
+            ssd_dual[0].write_bytes(b"corrupt_dual_npy")
+            cache_rb2 = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=4096
+            )
+            l_corrupt = ssl_loading._make_lazy_dual_ssl_loader(
+                cache=cache_rb2,
+                song_key="d1_fit",
+                audio_key=str(a1),
+                beat_times=bt,
+                n_frames=4,
+                primary_cache_suffix=".prim.npy",
+                secondary_cache_suffix=".sec.npy",
+                mert_cache_dtype="float16",
+                beat_cache_dir=val_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            assert l_corrupt(2).shape == (2, 4, 8)

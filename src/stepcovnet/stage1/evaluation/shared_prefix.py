@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import typing
 
 import numpy as np
@@ -62,24 +63,32 @@ def select_eval_prefetch_charts(
         _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(charts[idx])
         curr_keys.add(pk)
     next_reps: dict[
-        str, tuple[ddcl_datasets.DdclChart, ddcl_dataset_cache.LazyMertBeatCache | None]
+        str,
+        tuple[
+            ddcl_datasets.DdclChart,
+            ddcl_dataset_cache.LazyMertBeatCache | None,
+            pathlib.Path | None,
+        ],
     ] = {}
     for idx in next_indices:
         ch = charts[idx]
         ch_cache, pk, ssd_path, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
-        if ssd_path is not None and ssd_path.is_file():
-            ddcl_dataset_cache.advise_file_willneed(ssd_path)
         if pk in curr_keys:
             continue
         prev = next_reps.get(pk)
         if prev is None or ch.n_beats > prev[0].n_beats:
-            next_reps[pk] = (ch, ch_cache)
+            next_reps[pk] = (ch, ch_cache, ssd_path)
     to_warm: list[ddcl_datasets.DdclChart] = []
-    for ch, ch_cache in next_reps.values():
+    advised_paths: set[pathlib.Path] = set()
+    for ch, ch_cache, ssd_path in next_reps.values():
         if ch_cache is None:
             continue
-        if len(curr_keys) + len(to_warm) >= min(ch_cache.max_songs, len(curr_keys) + 4):
+        if len(curr_keys) + len(to_warm) >= ch_cache.max_songs:
             break
+        if ssd_path is not None and ssd_path not in advised_paths:
+            advised_paths.add(ssd_path)
+            if ssd_path.is_file():
+                ddcl_dataset_cache.advise_file_willneed(ssd_path)
         to_warm.append(ch)
     return frozenset(curr_keys), to_warm
 
@@ -292,10 +301,38 @@ def decode_logits_and_aux_to_numpy(
         extra_aux_out["jump_probs"] = (
             torch.sigmoid(aux["jump_logits"].float()).detach().cpu().numpy()
         )
+    if (
+        hs_probs is not None
+        and he_probs is not None
+        and probs.shape == hs_probs.shape == he_probs.shape
+    ):
+        stacked_np = (
+            torch.stack(
+                (
+                    probs.detach().float(),
+                    hs_probs.detach().float(),
+                    he_probs.detach().float(),
+                ),
+                dim=0,
+            )
+            .cpu()
+            .numpy()
+        )
+        probs_np = stacked_np[0].copy()
+        hs_np: np.ndarray | None = stacked_np[1].copy()
+        he_np: np.ndarray | None = stacked_np[2].copy()
+    else:
+        probs_np = probs.detach().float().cpu().numpy()
+        hs_np = (
+            hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None
+        )
+        he_np = (
+            he_probs.detach().float().cpu().numpy() if he_probs is not None else None
+        )
     return (
-        probs.detach().float().cpu().numpy(),
-        hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None,
-        he_probs.detach().float().cpu().numpy() if he_probs is not None else None,
+        probs_np,
+        hs_np,
+        he_np,
         trans_probs_t.detach().float().cpu().numpy()
         if trans_probs_t is not None
         else None,

@@ -531,5 +531,140 @@ def test_song_eval_tensor_cache_lazy_transient_no_eager_load() -> None:
     assert shared_cache == {}
 
 
+def test_select_eval_prefetch_warms_full_next_block_and_dedups_willneed() -> None:
+    """select_eval_prefetch_charts warms all next-block songs up to LRU max_songs."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = pathlib.Path(tmpdir)
+        cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=72)
+        charts: list[ddcl_datasets.DdclChart] = []
+
+        def _make_lazy(
+            sk: str, n_beats: int, ssd_path: pathlib.Path
+        ) -> ddcl_datasets.DdclChart:
+            arr = np.zeros((n_beats, 24, 4), dtype=np.float16)
+
+            def _load(a: np.ndarray = arr) -> np.ndarray:
+                return a
+
+            _load._lazy_cache = cache  # type: ignore[attr-defined]
+            _load._lazy_song_key = sk  # type: ignore[attr-defined]
+            _load._lazy_ssd_path = ssd_path  # type: ignore[attr-defined]
+            return ddcl_datasets.DdclChart(
+                song_key=sk,
+                difficulty="hard",
+                meter=8,
+                beat_audio=np.empty((0, 24, 4), dtype=np.float16),
+                stream=np.full((n_beats, 2), 120.0, dtype=np.float32),
+                slots=np.zeros((n_beats, 48), dtype=np.float32),
+                memlen=0,
+                _beat_audio_loader=_load,
+            )
+
+        # 8 songs in current block + 8 songs (2 difficulties each) in next block.
+        for i in range(8):
+            p = root / f"curr_{i}.npy"
+            p.write_bytes(b"c")
+            charts.append(_make_lazy(f"curr_{i}", 16, p))
+        next_paths: list[pathlib.Path] = []
+        for i in range(8):
+            p = root / f"next_{i}.npy"
+            p.write_bytes(b"n")
+            next_paths.append(p)
+            charts.append(_make_lazy(f"next_{i}", 12, p))
+            charts.append(_make_lazy(f"next_{i}", 20, p))
+        # Also include a chart referencing a curr_keys song and one with a missing SSD file.
+        curr0_path = root / "curr_0.npy"
+        charts.append(_make_lazy("curr_0", 16, curr0_path))
+        missing_path = root / "missing_next.npy"
+        charts.append(_make_lazy("next_missing", 14, missing_path))
+        charts.append(_make_lazy("next_missing", 18, missing_path))
+
+        curr_indices = list(range(8))
+        next_indices = list(range(8, len(charts)))
+        with mock.patch.object(
+            ddcl_dataset_cache, "advise_file_willneed", autospec=True
+        ) as spy_advise:
+            prot, to_warm = shared_prefix.select_eval_prefetch_charts(
+                charts, curr_indices, next_indices
+            )
+
+        assert prot == {f"curr_{i}" for i in range(8)}
+        # All 9 next-block songs warmed (not truncated at +4), picking longest chart.
+        assert len(to_warm) == 9
+        assert {c.song_key for c in to_warm} == {
+            *(f"next_{i}" for i in range(8)),
+            "next_missing",
+        }
+        by_key = {c.song_key: c.n_beats for c in to_warm}
+        assert all(by_key[f"next_{i}"] == 20 for i in range(8))
+        assert by_key["next_missing"] == 18
+        # advise_file_willneed called once per unique existing next-block SSD file.
+        advised = [call.args[0] for call in spy_advise.call_args_list]
+        assert advised == next_paths
+
+
+def test_decode_logits_and_aux_to_numpy_fused_parity_non_aliasing_and_fallback() -> (
+    None
+):
+    """Fused (probs, hs, he) D2H matches sigmoid exactly, avoids aliasing, and falls back."""
+    torch.manual_seed(7)
+    logits = torch.randn(2, 4, constants.N_SLOTS, dtype=torch.bfloat16)
+    hs_logits = torch.randn(2, 4, constants.N_SLOTS, dtype=torch.bfloat16) * 2.0 + 1.0
+    he_logits = torch.randn(2, 4, constants.N_SLOTS, dtype=torch.bfloat16) * 2.0 - 1.0
+    nz = torch.ones(2, 4, dtype=torch.bool)
+    probs_np, hs_np, he_np, *_ = shared_prefix.decode_logits_and_aux_to_numpy(
+        logits,
+        {"hold_start_logits": hs_logits, "hold_end_logits": he_logits},
+        audio_nz_mask=nz,
+        has_hold=True,
+        want_trans_probs=False,
+        want_subslot_offsets=False,
+        want_card_logits=False,
+        blend_w=0.0,
+        blend_temp=1.0,
+        vocab_patterns=None,
+    )
+    assert hs_np is not None and he_np is not None
+    np.testing.assert_allclose(probs_np, torch.sigmoid(logits).float().numpy(), atol=0)
+    np.testing.assert_allclose(hs_np, torch.sigmoid(hs_logits).float().numpy(), atol=0)
+    np.testing.assert_allclose(he_np, torch.sigmoid(he_logits).float().numpy(), atol=0)
+    assert not np.shares_memory(probs_np, hs_np)
+    assert not np.shares_memory(probs_np, he_np)
+    assert not np.shares_memory(hs_np, he_np)
+
+    # Partial hold (missing hold_end_logits) and mismatched shape use unstacked fallback.
+    p_part, hs_part, he_part, *_ = shared_prefix.decode_logits_and_aux_to_numpy(
+        logits,
+        {"hold_start_logits": hs_logits},
+        audio_nz_mask=nz,
+        has_hold=True,
+        want_trans_probs=False,
+        want_subslot_offsets=False,
+        want_card_logits=False,
+        blend_w=0.0,
+        blend_temp=1.0,
+        vocab_patterns=None,
+    )
+    assert hs_part is not None and he_part is None
+    np.testing.assert_allclose(p_part, probs_np, atol=0)
+    np.testing.assert_allclose(hs_part, hs_np, atol=0)
+
+    he_short = he_logits[:, :2, :]
+    _, hs_mm, he_mm, *_ = shared_prefix.decode_logits_and_aux_to_numpy(
+        logits,
+        {"hold_start_logits": hs_logits, "hold_end_logits": he_short},
+        audio_nz_mask=nz,
+        has_hold=True,
+        want_trans_probs=False,
+        want_subslot_offsets=False,
+        want_card_logits=False,
+        blend_w=0.0,
+        blend_temp=1.0,
+        vocab_patterns=None,
+    )
+    assert hs_mm is not None and he_mm is not None
+    assert he_mm.shape == (2, 2, constants.N_SLOTS)
+
+
 if __name__ == "__main__":
     unittest.main()

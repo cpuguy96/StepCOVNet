@@ -538,6 +538,12 @@ class Axial2DBlock(nn.Module):
             )
 
         # 4b. Inter-beat DeltaNet / Conformer across T_beats + phase-gated broadcast.
+        common.mark_dynamic_dims(h_beat, (0, 1))
+        if mark_dynamic:
+            common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
+            if self._compiled_subbeat_axial_and_pool is None:
+                common.mark_dynamic_dims(joint_cond, 0)
+                common.mark_dynamic_dims(beat_mask, (0, 1))
         h_beat_out = self.inter_beat_block(
             h_beat,
             joint_cond,
@@ -872,18 +878,26 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             "transient_feat48": transient_feat48,
         }
 
-    def _forward_from_audio_prefix_with_draft(
+    def _prepare_axial_suffix_state(
         self,
         prefix: dict[str, torch.Tensor | None],
         bpm: torch.Tensor,
         difficulty: torch.Tensor,
-        draft_probs: torch.Tensor | None = None,
-        *,
-        parent_probs: torch.Tensor | None = None,
-        parent_density: torch.Tensor | None = None,
-        has_parent: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run conditioned 2D Axial suffix from a cached audio prefix."""
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
+    ]:
+        """Compute draft-invariant suffix tensors once (reused across Pass 1 & Pass 2)."""
         h_sub24 = prefix["h_sub24"]
         beat_inject = prefix["beat_inject"]
         beat_mask = prefix["beat_mask"]
@@ -908,14 +922,23 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             and int(h_sub24.shape[0]) == 1
         )
         if int(h_sub24.shape[0]) != batch_size:
-            h_sub24 = h_sub24.expand(batch_size, n_beats, n_f, self.d_model)
-            beat_inject = beat_inject.expand(batch_size, n_beats, self.d_model)
-            beat_mask = beat_mask.expand(batch_size, n_beats)
-            audio_nonzero = audio_nonzero.expand(batch_size, n_beats)
+            if not shared_bpm:
+                h_sub24 = h_sub24.expand(
+                    batch_size, n_beats, n_f, self.d_model
+                ).contiguous()
+            beat_inject = beat_inject.expand(
+                batch_size, n_beats, self.d_model
+            ).contiguous()
+            beat_mask = beat_mask.expand(batch_size, n_beats).contiguous()
+            audio_nonzero = audio_nonzero.expand(batch_size, n_beats).contiguous()
             if transient_feat is not None:
-                transient_feat = transient_feat.expand(batch_size, n_beats, -1, -1)
+                transient_feat = transient_feat.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
             if transient_feat48 is not None:
-                transient_feat48 = transient_feat48.expand(batch_size, n_beats, -1, -1)
+                transient_feat48 = transient_feat48.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
 
         bpm_cond, joint_cond = self.cond_encoder(bpm, difficulty)
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(h_sub24.dtype)
@@ -925,14 +948,18 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         if shared_bpm:
             m_24_1 = common.expand_beat_mask(beat_mask_1, n_f).to(h_sub24_1.dtype)
             h24_1 = h_sub24_1.reshape(1, n_beats * n_f, self.d_model)
+            bpm_cond_1 = bpm_cond[:1]
             common.mark_dynamic_dims(h24_1, (0, 1))
+            common.mark_dynamic_dims(bpm_cond_1, 0)
             common.mark_dynamic_dims(m_24_1, (0, 1))
-            h24_1 = self.early_bpm_film(h24_1, bpm_cond[:1], mask=m_24_1)
+            h24_1 = self.early_bpm_film(h24_1, bpm_cond_1, mask=m_24_1)
             for blk in self.sub_frontend:
                 common.mark_dynamic_dims(h24_1, (0, 1))
                 h24_1 = blk(h24_1, m_24_1)
-            h24_4d = h24_1.reshape(1, n_beats, n_f, self.d_model).expand(
-                batch_size, n_beats, n_f, self.d_model
+            h24_4d = (
+                h24_1.reshape(1, n_beats, n_f, self.d_model)
+                .expand(batch_size, n_beats, n_f, self.d_model)
+                .contiguous()
             )
         else:
             h24 = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
@@ -944,6 +971,69 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 common.mark_dynamic_dims(h24, (0, 1))
                 h24 = blk(h24, m_24)
             h24_4d = h24.reshape(batch_size, n_beats, n_f, self.d_model)
+
+        beat_attn_mask = common.build_sdpa_mask(beat_mask)
+        win_attn_mask = self._build_window_attn_mask(beat_mask, dtype=h24_4d.dtype)
+        return (
+            h24_4d,
+            beat_inject,
+            beat_mask,
+            audio_nonzero,
+            joint_cond,
+            m_24,
+            m_1,
+            m_2d,
+            beat_attn_mask,
+            win_attn_mask,
+            transient_feat,
+            transient_feat48,
+        )
+
+    def _forward_from_audio_prefix_with_draft(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+        *,
+        parent_probs: torch.Tensor | None = None,
+        parent_density: torch.Tensor | None = None,
+        has_parent: torch.Tensor | None = None,
+        _prepared: tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor | None,
+            torch.Tensor | None,
+        ]
+        | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned 2D Axial suffix from a cached audio prefix."""
+        (
+            h24_4d,
+            beat_inject,
+            beat_mask,
+            audio_nonzero,
+            joint_cond,
+            m_24,
+            m_1,
+            m_2d,
+            beat_attn_mask,
+            win_attn_mask,
+            transient_feat,
+            transient_feat48,
+        ) = (
+            _prepared
+            if _prepared is not None
+            else self._prepare_axial_suffix_state(prefix, bpm, difficulty)
+        )
 
         beat_inject_cond = self._apply_draft_conditioning(
             beat_inject, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
@@ -960,8 +1050,6 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         )
         h_2d = (h24_4d + beat_inject_cond.unsqueeze(2)) * m_2d
 
-        beat_attn_mask = common.build_sdpa_mask(beat_mask)
-        win_attn_mask = self._build_window_attn_mask(beat_mask, dtype=h_2d.dtype)
         common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
@@ -1031,20 +1119,9 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         has_parent: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
-        beat_mask = prefix["beat_mask"]
-        audio_nonzero = prefix["audio_nonzero"]
-        assert beat_mask is not None and audio_nonzero is not None
-        batch_size = int(bpm.shape[0])
-        bm_b = (
-            beat_mask.expand(batch_size, -1)
-            if int(beat_mask.shape[0]) != batch_size
-            else beat_mask
-        )
-        anz_b = (
-            audio_nonzero.expand(batch_size, -1)
-            if int(audio_nonzero.shape[0]) != batch_size
-            else audio_nonzero
-        )
+        prepared = self._prepare_axial_suffix_state(prefix, bpm, difficulty)
+        bm_b = prepared[2]
+        anz_b = prepared[3]
         return self._run_with_self_conditioning(
             {"beat_mask": bm_b},
             lambda draft: self._forward_from_audio_prefix_with_draft(
@@ -1055,6 +1132,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 parent_probs=parent_probs,
                 parent_density=parent_density,
                 has_parent=has_parent,
+                _prepared=prepared,
             ),
             draft_probs=draft_probs,
             audio_nonzero=anz_b,

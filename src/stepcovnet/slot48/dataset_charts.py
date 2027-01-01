@@ -386,7 +386,7 @@ def load_split_charts(
         dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
         and dataset_config.lazy_mert_cache_size > 0
     )
-    beat_cache_dir = (
+    base_beat_cache_dir = (
         dataset_cache.resolve_facade_hook(
             "resolve_beat_mert_cache_dir",
             dataset_cache.resolve_beat_mert_cache_dir,
@@ -394,6 +394,11 @@ def load_split_charts(
         )()
         if use_lazy_mert
         else None
+    )
+    beat_cache_dir, beat_cache_max_bytes = (
+        dataset_cache.resolve_split_beat_cache_dir(base_beat_cache_dir, split)
+        if base_beat_cache_dir is not None
+        else (None, None)
     )
     effective_lazy_size = dataset_cache.resolve_facade_hook(
         "effective_lazy_cache_size",
@@ -410,14 +415,31 @@ def load_split_charts(
         and beat_cache_dir is not None
         and effective_lazy_size < dataset_config.lazy_mert_cache_size
     ):
+        host_ram_gib = dataset_cache.resolve_facade_hook(
+            "read_system_ram_gib",
+            dataset_cache.read_system_ram_gib,
+            "_read_system_ram_gib",
+        )()
+        host_desc = (
+            f"{host_ram_gib:.1f} GiB host"
+            if host_ram_gib is not None
+            else f"<={dataset_cache.CONSTRAINED_RAM_GIB:.0f} GiB host"
+        )
         print(
             f"Local SSD MERT beat cache active ({beat_cache_dir}); capping {split} "
             f"in-RAM LRU cache {dataset_config.lazy_mert_cache_size} -> "
-            f"{effective_lazy_size} songs for <={dataset_cache.CONSTRAINED_RAM_GIB:.0f} GiB host.",
+            f"{effective_lazy_size} songs for {host_desc}.",
             flush=True,
         )
     lazy_cache = (
-        dataset_cache.LazyMertBeatCache(effective_lazy_size) if use_lazy_mert else None
+        dataset_cache.LazyMertBeatCache(
+            effective_lazy_size,
+            max_anon_songs=dataset_cache.resolve_val_anon_cache_cap(split),
+            max_anon_bytes=dataset_cache.resolve_val_anon_cache_bytes(split),
+            min_avail_ram_bytes=dataset_cache.resolve_val_anon_min_avail_bytes(split),
+        )
+        if use_lazy_mert
+        else None
     )
     transient_lazy_cache: dataset_cache.LazyMertBeatCache | None = None
     if lazy_cache is not None and dataset_config.transient_cache_suffix:
@@ -522,6 +544,7 @@ def load_split_charts(
                             keep_in_ram=dataset_cache.should_materialize_lazy_ssl_in_ram(
                                 split
                             ),
+                            max_cache_bytes=beat_cache_max_bytes,
                         )
                 else:
                     spec = features.load_mert_features(
@@ -610,6 +633,75 @@ def load_split_charts(
                     )
                     shared_transient_features.setflags(write=False)
 
+            split_timing_loaders: dict[
+                tuple[float, tuple[object, ...]], Callable[[int], np.ndarray]
+            ] = {}
+            if (
+                lazy_cache is not None
+                and dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
+            ):
+                split_subgroups: dict[
+                    tuple[float, tuple[object, ...]],
+                    tuple[slots.TimingLadder, int],
+                ] = {}
+                for entry in group:
+                    if not (
+                        0 <= entry.chart_index < len(pack.charts)
+                        and bool(pack.charts[entry.chart_index].timing_segments)
+                    ):
+                        continue
+                    c_block = pack.charts[entry.chart_index]
+                    c_timing = prep_models.resolve_timing_segments(
+                        pack.metadata, c_block
+                    )
+                    c_times = np.asarray(c_block.times_sec, dtype=np.float64)
+                    c_n_beats = (
+                        slots.times_to_slot_matrix(
+                            c_times,
+                            pack.metadata.offset_sec,
+                            c_timing,
+                            dtype=np.uint8,
+                        ).shape[0]
+                        if c_times.size > 0
+                        else 0
+                    )
+                    if c_n_beats <= 0:
+                        continue
+                    segs_key = tuple(
+                        (type(seg).__name__, tuple(sorted(vars(seg).items())))
+                        for seg in c_timing
+                    )
+                    t_key = (round(float(pack.metadata.offset_sec), 6), segs_key)
+                    prev = split_subgroups.get(t_key)
+                    if prev is None or c_n_beats > prev[1]:
+                        split_subgroups[t_key] = (c_timing, c_n_beats)
+                for sub_idx, (t_key, (sub_timing, sub_max_beats)) in enumerate(
+                    split_subgroups.items()
+                ):
+                    sub_beat_times = slots.beat_times_sec(
+                        sub_max_beats,
+                        pack.metadata.offset_sec,
+                        sub_timing,
+                    )
+                    split_timing_loaders[t_key] = dataset_cache.resolve_facade_hook(
+                        "make_lazy_song_loader",
+                        dataset_cache.make_lazy_song_loader,
+                        "_make_lazy_song_loader",
+                    )(
+                        cache=lazy_cache,
+                        song_key=f"{src_idx}:{song_key}#t{sub_idx}",
+                        audio_key=audio_key,
+                        beat_times=sub_beat_times,
+                        n_frames=dataset_config.n_frames_per_beat,
+                        mert_cache_suffix=dataset_config.mert_cache_suffix,
+                        mert_cache_dtype=dataset_config.mert_cache_dtype,
+                        beat_cache_dir=beat_cache_dir,
+                        keep_in_ram=dataset_cache.should_materialize_lazy_ssl_in_ram(
+                            split
+                        ),
+                        max_cache_bytes=beat_cache_max_bytes,
+                    )
+
             for entry in group:
                 has_split_timing = 0 <= entry.chart_index < len(pack.charts) and bool(
                     pack.charts[entry.chart_index].timing_segments
@@ -617,39 +709,17 @@ def load_split_charts(
                 entry_lazy_loader = lazy_loader
                 if has_split_timing:
                     entry_lazy_loader = None
-                    if lazy_cache is not None:
+                    if split_timing_loaders:
                         c_block = pack.charts[entry.chart_index]
                         c_timing = prep_models.resolve_timing_segments(
                             pack.metadata, c_block
                         )
-                        c_n_beats = slots.times_to_slot_matrix(
-                            np.asarray(c_block.times_sec, dtype=np.float64),
-                            pack.metadata.offset_sec,
-                            c_timing,
-                            dtype=np.uint8,
-                        ).shape[0]
-                        c_beat_times = slots.beat_times_sec(
-                            c_n_beats,
-                            pack.metadata.offset_sec,
-                            c_timing,
+                        segs_key = tuple(
+                            (type(seg).__name__, tuple(sorted(vars(seg).items())))
+                            for seg in c_timing
                         )
-                        entry_lazy_loader = dataset_cache.resolve_facade_hook(
-                            "make_lazy_song_loader",
-                            dataset_cache.make_lazy_song_loader,
-                            "_make_lazy_song_loader",
-                        )(
-                            cache=lazy_cache,
-                            song_key=f"{src_idx}:{song_key}#c{entry.chart_index}",
-                            audio_key=audio_key,
-                            beat_times=c_beat_times,
-                            n_frames=dataset_config.n_frames_per_beat,
-                            mert_cache_suffix=dataset_config.mert_cache_suffix,
-                            mert_cache_dtype=dataset_config.mert_cache_dtype,
-                            beat_cache_dir=beat_cache_dir,
-                            keep_in_ram=dataset_cache.should_materialize_lazy_ssl_in_ram(
-                                split
-                            ),
-                        )
+                        t_key = (round(float(pack.metadata.offset_sec), 6), segs_key)
+                        entry_lazy_loader = split_timing_loaders.get(t_key)
                 charts.append(
                     load_ddcl_chart(
                         entry,

@@ -184,7 +184,15 @@ def _run_mocked_loop(
         mock.patch.object(
             torch.cuda,
             "get_device_properties",
-            return_value=types.SimpleNamespace(total_memory=int(vram_gib * 1024**3)),
+            return_value=types.SimpleNamespace(
+                total_memory=int(vram_gib * 1024**3), major=8, minor=9
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(int(vram_gib * 0.8 * 1024**3), int(vram_gib * 1024**3)),
             autospec=True,
         ),
         mock.patch.object(torch.cuda, "memory_reserved", return_value=0, autospec=True),
@@ -296,15 +304,15 @@ def test_four_tier_cuda_val_budgets_and_loop_reset_order(
     )
     assert ev_res == ["empty", "diag:2", "reset:cuda", "diag:3"]
 
-    # L4 22 GiB tiers: wide_ssl=4, axial2d=4, plain itgpt=6; T4 plain=4; RTX=2.
+    # L4 22 GiB tiers: wide_ssl=5, axial2d=5 (5 standard diffs), plain itgpt=6; T4=4; RTX=2.
     assert _run_mocked_loop(
         tmp_path / "l4_w", vram_gib=22.03, secondary_suffix=".muq.npy"
-    ) == [4, 4]
+    ) == [5, 5]
     assert _run_mocked_loop(
         tmp_path / "l4_ax",
         vram_gib=22.03,
         model_arch=constants.MODEL_ARCH_STAGE1_AXIAL_2D,
-    ) == [4, 4]
+    ) == [5, 5]
     assert _run_mocked_loop(tmp_path / "l4_p", vram_gib=22.03) == [6, 6]
     assert _run_mocked_loop(tmp_path / "t4_p", vram_gib=14.56) == [4, 4]
     assert _run_mocked_loop(tmp_path / "rtx", vram_gib=8.0) == [2, 2]
@@ -317,6 +325,7 @@ def test_four_tier_cuda_val_budgets_and_loop_reset_order(
         (8.0, 1024, 1, 2),
         (14.56, 512, 3, 6),
         (14.56, 1024, 1, 3),
+        (22.03, 448, 4, 8),
         (22.03, 512, 4, 8),
         (22.03, 1024, 2, 4),
         (40.0, 512, 8, 8),
@@ -392,7 +401,15 @@ def test_predict_applies_four_tier_chunk_and_suffix_bs(
         mock.patch.object(
             torch.cuda,
             "get_device_properties",
-            return_value=types.SimpleNamespace(total_memory=int(vram_gib * 1024**3)),
+            return_value=types.SimpleNamespace(
+                total_memory=int(vram_gib * 1024**3), major=8, minor=9
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(int(vram_gib * 0.8 * 1024**3), int(vram_gib * 1024**3)),
             autospec=True,
         ),
         mock.patch.object(
@@ -476,7 +493,15 @@ def test_predict_cuda_lazy_block_songs_respects_host_ram(
         mock.patch.object(
             torch.cuda,
             "get_device_properties",
-            return_value=types.SimpleNamespace(total_memory=int(vram_gib * 1024**3)),
+            return_value=types.SimpleNamespace(
+                total_memory=int(vram_gib * 1024**3), major=8, minor=9
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(int(vram_gib * 0.8 * 1024**3), int(vram_gib * 1024**3)),
             autospec=True,
         ),
         mock.patch.object(
@@ -506,3 +531,75 @@ def test_predict_cuda_lazy_block_songs_respects_host_ram(
     assert seen_block_lens[0] == expected_first_block
     assert sum(seen_block_lens) == len(charts)
     assert sum(block_sizes) == len(charts)
+
+
+def test_loop_vram_tier_20g_vs_22g_and_compiled_eval_scope_wiring(
+    tmp_path: pathlib.Path,
+) -> None:
+    """16.5-22 GiB keeps val_eval_batch_size=4, >=22 GiB uses 5, and only BiGLA forces eager eval."""
+    assert _run_mocked_loop(
+        tmp_path / "g20",
+        vram_gib=20.0,
+        model_arch=constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        epoch=1,
+    ) == [4]
+    assert _run_mocked_loop(
+        tmp_path / "g22",
+        vram_gib=22.5,
+        model_arch=constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        epoch=1,
+    ) == [5]
+
+    for arch, expected_eager in (
+        (constants.MODEL_ARCH_STAGE1_AXIAL_2D, False),
+        (constants.MODEL_ARCH_BIGLA_CONFORMER, True),
+    ):
+        seen_eager_flags: list[bool] = []
+        seen_amp_dtypes: list[object] = []
+
+        def _spy_eager(
+            *,
+            enabled: bool = True,
+            _out: list[bool] = seen_eager_flags,
+        ) -> contextlib.AbstractContextManager[None]:
+            _out.append(bool(enabled))
+            return contextlib.nullcontext()
+
+        def _spy_compile(
+            model: nn.Module,
+            *,
+            amp_dtype: object = None,
+            _out: list[object] = seen_amp_dtypes,
+        ) -> None:
+            del model
+            _out.append(amp_dtype)
+
+        with (
+            mock.patch.object(
+                loop.runtime,
+                "eager_compile_scope",
+                side_effect=_spy_eager,
+                autospec=True,
+            ),
+            mock.patch(
+                "stepcovnet.stage1.trainers.compile_placement_blocks",
+                side_effect=_spy_compile,
+                autospec=True,
+            ),
+            mock.patch.object(
+                config.ItgptRunConfig,
+                "jit_compile",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+        ):
+            _run_mocked_loop(
+                tmp_path / f"comp_{arch}",
+                vram_gib=22.5,
+                model_arch=arch,
+                epoch=1,
+            )
+        assert seen_amp_dtypes == [None]
+        assert seen_eager_flags and all(
+            flag is expected_eager for flag in seen_eager_flags
+        )

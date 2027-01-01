@@ -196,23 +196,36 @@ class DatasetCacheModuleTest(unittest.TestCase):
                 dataset_cache.effective_lazy_cache_size(
                     256, has_ssd_cache=True, n_ssl_streams=3
                 ),
-                180,
+                98,
             )
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
                     320, has_ssd_cache=True, n_ssl_streams=3
                 ),
-                180,
+                98,
             )
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
                     384, has_ssd_cache=False, n_ssl_streams=2
                 ),
-                270,
+                147,
             )
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
-                    256, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                    512, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                ),
+                320,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256, has_ssd_cache=False, n_ssl_streams=3, split="val"
+                ),
+                72,
+            )
+            # Single-SSL val without SSD on >=48 GiB must also cap at val_lazy_cache_cap (72).
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    512, has_ssd_cache=False, n_ssl_streams=1, split="val"
                 ),
                 72,
             )
@@ -223,7 +236,7 @@ class DatasetCacheModuleTest(unittest.TestCase):
                     n_ssl_streams=3,
                     n_frames_per_beat=48,
                 ),
-                90,
+                49,
             )
         with (
             mock.patch.dict(
@@ -250,6 +263,12 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertEqual(
                 dataset_cache.effective_lazy_cache_size(
                     256, has_ssd_cache=True, n_ssl_streams=3, split="val"
+                ),
+                128,
+            )
+            self.assertEqual(
+                dataset_cache.effective_lazy_cache_size(
+                    256, has_ssd_cache=False, n_ssl_streams=3, split="val"
                 ),
                 32,
             )
@@ -311,7 +330,8 @@ class DatasetCacheModuleTest(unittest.TestCase):
             datasets, "_read_system_ram_gib", return_value=52.0, autospec=True
         ):
             self.assertTrue(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
-            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
+            self.assertTrue(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("other"))
             # Single-SSL must also be host-RAM capped when keep_in_ram is active.
             capped_1s = dataset_cache.effective_lazy_cache_size(
                 1024,
@@ -323,9 +343,20 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertLess(capped_1s, 1024)
             self.assertGreaterEqual(capped_1s, 128)
         with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=44.0, autospec=True
+        ):
+            self.assertTrue(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=None, autospec=True
+        ):
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
+        with mock.patch.object(
             datasets, "_read_system_ram_gib", return_value=15.0, autospec=True
         ):
             self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("train"))
+            self.assertFalse(dataset_cache.should_materialize_lazy_ssl_in_ram("val"))
 
     def test_beat_mert_cache_prunes_stale_files_and_caps_writes_by_max_gib(
         self,
@@ -1534,3 +1565,655 @@ class DatasetCacheModuleTest(unittest.TestCase):
             self.assertIs(meta_cache, tr_cache)
             self.assertEqual(meta_key, "s_slice")
             self.assertEqual(meta_paths, (tr1,))
+
+    def test_split_isolated_val_beat_cache_dir_and_explicit_max_cache_bytes(
+        self,
+    ) -> None:
+        """Val SSD beat caches live in <base>/val with their own budget so train cannot starve val."""
+        import shutil
+
+        from stepcovnet.core import disk_cache
+
+        disk_cache.reset_dir_size_tracker()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = pathlib.Path(tmpdir) / "stepcovnet" / "mert_beats_cache" / "v1"
+            val_dir = base / "val"
+            val_dir.mkdir(parents=True)
+            stale_val = val_dir / "old_val.npy"
+            stale_val.write_bytes(b"x" * 4096)
+            old_ts = 1_000_000.0
+            os.utime(stale_val, (old_ts, old_ts))
+
+            # None base_dir still returns split-appropriate byte caps.
+            with mock.patch.dict(
+                os.environ,
+                {
+                    dataset_cache.BEAT_CACHE_MAX_GIB_ENV_VAR: "40",
+                    dataset_cache.VAL_BEAT_CACHE_MAX_GIB_ENV_VAR: "12",
+                },
+                clear=False,
+            ):
+                tr_none, tr_cap = dataset_cache.resolve_split_beat_cache_dir(
+                    None, "train"
+                )
+                va_none, va_cap = dataset_cache.resolve_split_beat_cache_dir(
+                    None, "val"
+                )
+                self.assertIsNone(tr_none)
+                self.assertIsNone(va_none)
+                self.assertEqual(tr_cap, int(40 * (1024**3)))
+                self.assertEqual(va_cap, int(12 * (1024**3)))
+
+                tr_dir, _ = dataset_cache.resolve_split_beat_cache_dir(base, "train")
+                va_dir, _ = dataset_cache.resolve_split_beat_cache_dir(base, "val")
+                self.assertEqual(tr_dir, base)
+                self.assertEqual(va_dir, val_dir)
+
+            # Tiny val cap prunes stale val files while leaving train dir untouched.
+            train_file = base / "train_song.npy"
+            train_file.write_bytes(b"y" * 4096)
+            os.utime(train_file, (old_ts, old_ts))
+            with mock.patch.dict(
+                os.environ,
+                {dataset_cache.VAL_BEAT_CACHE_MAX_GIB_ENV_VAR: "0.000000001"},
+                clear=False,
+            ):
+                va_dir2, _ = dataset_cache.resolve_split_beat_cache_dir(base, "val")
+                self.assertEqual(va_dir2, val_dir)
+            self.assertFalse(stale_val.exists())
+            self.assertTrue(train_file.exists())
+
+            # resolve_beat_mert_cache_dir keeps populated val-only cache below disk floor.
+            train_file.unlink()
+            (val_dir / "keep_val.npy").write_bytes(b"z" * 128)
+            low_disk = shutil._ntuple_diskusage(100, 99, 1)
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"XDG_CACHE_HOME": tmpdir},
+                    clear=False,
+                ),
+                mock.patch("shutil.disk_usage", return_value=low_disk, autospec=True),
+            ):
+                self.assertEqual(dataset_cache.resolve_beat_mert_cache_dir(), base)
+
+            # Explicit max_cache_bytes=1 skips SSD write cleanly in make_lazy_song_loader.
+            audio = pathlib.Path(tmpdir) / "song.ogg"
+            audio.write_bytes(b"")
+            np.save(audio.with_suffix(".mert.npy"), np.ones((20, 4), dtype=np.float32))
+            beat_times = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+            high_disk = shutil._ntuple_diskusage(
+                100 * (1024**3), 10 * (1024**3), 90 * (1024**3)
+            )
+            loader = dataset_cache.make_lazy_song_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="s_cap",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=val_dir,
+                max_cache_bytes=1,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+                arr = loader(2)
+            self.assertEqual(arr.shape, (2, 4, 4))
+            self.assertEqual(list(val_dir.glob("s_cap_*.npy")), [])
+
+            # Missing val dir + case-insensitive "VAL" + write-succeeds max_cache_bytes.
+            fresh_base = pathlib.Path(tmpdir) / "fresh_cache"
+            fresh_base.mkdir()
+            va_missing, _ = dataset_cache.resolve_split_beat_cache_dir(
+                fresh_base, "VAL"
+            )
+            self.assertEqual(va_missing, fresh_base / "val")
+            loader_ok = dataset_cache.make_lazy_song_loader(
+                cache=dataset_cache.LazyMertBeatCache(max_songs=2),
+                song_key="s_ok",
+                audio_key=str(audio),
+                beat_times=beat_times,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=val_dir,
+                max_cache_bytes=1024**3,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+                arr_ok = loader_ok(2)
+            self.assertEqual(arr_ok.shape, (2, 4, 4))
+            self.assertTrue(len(list(val_dir.glob("s_ok_*.npy"))) == 1)
+
+            # LazyMertBeatCache(max_anon_songs=2) caps anonymous arrays while retaining memmaps.
+            mm_path = pathlib.Path(tmpdir) / "mm.npy"
+            np.save(mm_path, np.ones((2, 4), dtype=np.float32))
+            lru = dataset_cache.LazyMertBeatCache(max_songs=6, max_anon_songs=2)
+            lru.get_or_load(
+                "mm1", lambda: np.load(mm_path, mmap_mode="r", allow_pickle=False)
+            )
+            lru.get_or_load("anon1", lambda: np.zeros((2, 4), dtype=np.float32))
+            lru.get_or_load("anon2", lambda: np.zeros((2, 4), dtype=np.float32))
+            lru.get_or_load("anon3", lambda: np.zeros((2, 4), dtype=np.float32))
+            self.assertTrue(lru.contains("mm1"))
+            self.assertFalse(lru.contains("anon1"))
+            self.assertTrue(lru.contains("anon2"))
+            self.assertTrue(lru.contains("anon3"))
+
+            with mock.patch.object(
+                datasets, "read_system_ram_gib", return_value=53.0, autospec=True
+            ):
+                self.assertIsNone(dataset_cache.resolve_val_anon_cache_cap("train"))
+                self.assertIsNone(dataset_cache.resolve_val_anon_cache_cap("val"))
+                val_bytes = dataset_cache.resolve_val_anon_cache_bytes("val")
+                self.assertIsNotNone(val_bytes)
+                assert val_bytes is not None
+                self.assertAlmostEqual(
+                    val_bytes / float(1024**3), 53.0 * 0.38, places=2
+                )
+                self.assertIsNone(dataset_cache.resolve_val_anon_cache_bytes("train"))
+                self.assertEqual(
+                    dataset_cache.effective_lazy_cache_size(
+                        512, has_ssd_cache=True, n_ssl_streams=1, split="val"
+                    ),
+                    320,
+                )
+            with mock.patch.object(
+                datasets, "read_system_ram_gib", return_value=44.0, autospec=True
+            ):
+                self.assertIsNone(dataset_cache.resolve_val_anon_cache_bytes("val"))
+                self.assertEqual(dataset_cache.resolve_val_anon_cache_cap("val"), 32)
+            with mock.patch.object(
+                datasets, "read_system_ram_gib", return_value=100.0, autospec=True
+            ):
+                cap_hi = dataset_cache.resolve_val_anon_cache_bytes("val")
+                self.assertEqual(cap_hi, int(30.0 * float(1024**3)))
+
+            # LazyMertBeatCache(max_anon_bytes=...) enforces byte cap, oversized-entry
+            # guard, zero-byte cap, and concurrent atomic reservation handoff.
+            lru_b = dataset_cache.LazyMertBeatCache(max_songs=6, max_anon_bytes=64)
+            self.assertFalse(lru_b.can_keep_anon_bytes(0))
+            self.assertTrue(lru_b.can_keep_anon_bytes(32))
+            lru_b.get_or_load(
+                "mm_keep", lambda: np.load(mm_path, mmap_mode="r", allow_pickle=False)
+            )
+            lru_b.get_or_load("b1", lambda: np.zeros((2, 4), dtype=np.float32))  # 32B
+            self.assertEqual(lru_b.anon_bytes, 32)
+            self.assertTrue(lru_b.can_keep_anon_bytes(32))
+            self.assertFalse(lru_b.can_keep_anon_bytes(40))
+            lru_b.get_or_load("b2", lambda: np.zeros((2, 4), dtype=np.float32))  # 32B
+            self.assertEqual(lru_b.anon_bytes, 64)
+            # Single entry larger than max_anon_bytes must NOT evict pinned entries.
+            huge = lru_b.get_or_load(
+                "huge", lambda: np.zeros((4, 8), dtype=np.float32)
+            )  # 128B
+            self.assertEqual(huge.shape, (4, 8))
+            self.assertFalse(lru_b.contains("huge"))
+            self.assertTrue(lru_b.contains("b1"))
+            self.assertTrue(lru_b.contains("b2"))
+            lru_b.get_or_load("b3", lambda: np.zeros((2, 4), dtype=np.float32))  # 32B
+            self.assertTrue(lru_b.contains("mm_keep"))
+            self.assertFalse(lru_b.contains("b1"))
+            self.assertTrue(lru_b.contains("b2"))
+            self.assertTrue(lru_b.contains("b3"))
+            self.assertEqual(lru_b.anon_bytes, 64)
+            # max_anon_bytes=0 disables anonymous retention completely (even 0-byte arrays).
+            lru_zero = dataset_cache.LazyMertBeatCache(max_songs=2, max_anon_bytes=0)
+            self.assertFalse(lru_zero.can_keep_anon_bytes(0))
+            self.assertFalse(lru_zero.can_keep_anon_bytes(8))
+            with lru_zero.reserve_anon_bytes(0) as got_z:
+                self.assertFalse(got_z)
+            lru_zero.get_or_load("z0", lambda: np.zeros((0,), dtype=np.float32))
+            lru_zero.get_or_load("z1", lambda: np.zeros((2, 4), dtype=np.float32))
+            self.assertFalse(lru_zero.contains("z0"))
+            self.assertFalse(lru_zero.contains("z1"))
+            # Unbounded cache always grants reserve_anon_bytes.
+            lru_unb = dataset_cache.LazyMertBeatCache(max_songs=2)
+            self.assertTrue(lru_unb.can_keep_anon_bytes(10**9))
+            with lru_unb.reserve_anon_bytes(10**9) as got_u:
+                self.assertTrue(got_u)
+            # Single-SSL val on <40 GiB hosts also delegates to val_lazy_cache_cap.
+            for low_gib, expected_val in ((16.0, 2), (24.0, 8)):
+                with mock.patch.object(
+                    datasets, "read_system_ram_gib", return_value=low_gib, autospec=True
+                ):
+                    self.assertEqual(
+                        dataset_cache.effective_lazy_cache_size(
+                            1024, has_ssd_cache=True, n_ssl_streams=1, split="val"
+                        ),
+                        expected_val,
+                    )
+                    self.assertEqual(
+                        dataset_cache.effective_lazy_cache_size(
+                            1024, has_ssd_cache=False, n_ssl_streams=1, split="val"
+                        ),
+                        expected_val,
+                    )
+            # Concurrent make_lazy_song_loader calls through get_or_load hold reservation
+            # across insertion so pinned songs are never evicted by racing threads.
+            race_dir = pathlib.Path(tmpdir) / "race_ssd"
+            race_dir.mkdir()
+            race_bt = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+            race_songs = []
+            for idx_r in range(4):
+                s_path = pathlib.Path(tmpdir) / f"race_{idx_r}.ogg"
+                s_path.write_bytes(b"")
+                np.save(
+                    s_path.with_suffix(".mert.npy"),
+                    np.full((20, 4), float(idx_r + 1), dtype=np.float32),
+                )
+                race_songs.append((f"race_{idx_r}", s_path))
+            # Pre-populate SSD cache files via warm loader (each .npy is 256B on disk, 128B array).
+            seed_cache = dataset_cache.LazyMertBeatCache(max_songs=8)
+            with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+                for sk_r, sp_r in race_songs:
+                    dataset_cache.make_lazy_song_loader(
+                        cache=seed_cache,
+                        song_key=sk_r,
+                        audio_key=str(sp_r),
+                        beat_times=race_bt,
+                        n_frames=4,
+                        mert_cache_suffix=".mert.npy",
+                        mert_cache_dtype="float32",
+                        beat_cache_dir=race_dir,
+                        keep_in_ram=False,
+                        max_cache_bytes=1024**3,
+                    )(2)
+            # Budget fits exactly 2 SSD files (512B); 4 threads race simultaneously ->
+            # 2 stay pinned in RAM, 2 cleanly fall back to memmap, 0 evictions.
+            conc_cache = dataset_cache.LazyMertBeatCache(
+                max_songs=8, max_anon_bytes=512
+            )
+            race_loaders = [
+                dataset_cache.make_lazy_song_loader(
+                    cache=conc_cache,
+                    song_key=sk_r,
+                    audio_key=str(sp_r),
+                    beat_times=race_bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=race_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                for sk_r, sp_r in race_songs
+            ]
+            conc_barrier = threading.Barrier(4)
+            race_out: list[np.ndarray] = []
+            race_lock = threading.Lock()
+
+            def _race_worker(fn) -> None:
+                conc_barrier.wait()
+                arr = fn(2)
+                with race_lock:
+                    race_out.append(arr)
+
+            threads = [
+                threading.Thread(target=_race_worker, args=(fn,)) for fn in race_loaders
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            self.assertEqual(len(race_out), 4)
+            n_memmap = sum(1 for a in race_out if isinstance(a, np.memmap))
+            self.assertEqual(n_memmap, 2)
+            self.assertEqual(conc_cache.cached_song_count, 4)
+            self.assertLessEqual(conc_cache.anon_bytes, 512)
+
+            # Combined train + val RAM headroom holds across 48 / 53 / 83.5 GiB hosts.
+            for host_gib in (48.0, 53.0, 83.5):
+                with (
+                    mock.patch.dict(
+                        os.environ, {"STEPCOVNET_LAZY_MERT_MAX_SONGS": ""}, clear=False
+                    ),
+                    mock.patch.object(
+                        datasets,
+                        "read_system_ram_gib",
+                        return_value=host_gib,
+                        autospec=True,
+                    ),
+                ):
+                    val_b = dataset_cache.resolve_val_anon_cache_bytes("val")
+                    assert val_b is not None
+                    val_gib = val_b / float(1024**3)
+                    for streams, n_f in ((1, 24), (2, 48), (3, 24), (3, 48)):
+                        cap = dataset_cache.effective_lazy_cache_size(
+                            1024,
+                            has_ssd_cache=True,
+                            n_ssl_streams=streams,
+                            split="train",
+                            n_frames_per_beat=n_f,
+                        )
+                        per_song = (
+                            0.10 * (float(streams) / 3.0) * (2.0 if n_f >= 48 else 1.0)
+                        )
+                        train_gib = cap * per_song
+                        headroom = host_gib - (train_gib + val_gib)
+                        self.assertGreaterEqual(
+                            headroom,
+                            22.5,
+                            msg=f"host={host_gib} s={streams} f={n_f} train={train_gib:.2f} val={val_gib:.2f}",
+                        )
+
+            # safe_file_size returning None must NOT bypass max_anon_bytes.
+            from stepcovnet.core import disk_cache as core_disk_cache
+
+            song_a = pathlib.Path(tmpdir) / "ov_a.ogg"
+            song_b = pathlib.Path(tmpdir) / "ov_b.ogg"
+            song_a.write_bytes(b"")
+            song_b.write_bytes(b"")
+            np.save(song_a.with_suffix(".mert.npy"), np.ones((20, 4), dtype=np.float32))
+            np.save(song_b.with_suffix(".mert.npy"), np.ones((20, 4), dtype=np.float32))
+            ov_dir = pathlib.Path(tmpdir) / "ov_ssd"
+            bt = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+            ov_cache = dataset_cache.LazyMertBeatCache(max_songs=4, max_anon_bytes=512)
+            la = dataset_cache.make_lazy_song_loader(
+                cache=ov_cache,
+                song_key="ov_a",
+                audio_key=str(song_a),
+                beat_times=bt,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=ov_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            lb = dataset_cache.make_lazy_song_loader(
+                cache=ov_cache,
+                song_key="ov_b",
+                audio_key=str(song_b),
+                beat_times=bt,
+                n_frames=4,
+                mert_cache_suffix=".mert.npy",
+                mert_cache_dtype="float32",
+                beat_cache_dir=ov_dir,
+                keep_in_ram=True,
+                max_cache_bytes=1024**3,
+            )
+            with mock.patch("shutil.disk_usage", return_value=high_disk, autospec=True):
+                arr_a = la(2)
+                arr_b = lb(2)
+                self.assertFalse(isinstance(arr_a, np.memmap))
+                self.assertFalse(isinstance(arr_b, np.memmap))
+                # Reloading from SSD with safe_file_size -> None falls back to mmap conservatively.
+                stat_none_cache = dataset_cache.LazyMertBeatCache(
+                    max_songs=4, max_anon_bytes=1024
+                )
+                la_none = dataset_cache.make_lazy_song_loader(
+                    cache=stat_none_cache,
+                    song_key="ov_a",
+                    audio_key=str(song_a),
+                    beat_times=bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=ov_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                with mock.patch.object(
+                    core_disk_cache, "safe_file_size", return_value=None, autospec=True
+                ):
+                    self.assertIsInstance(la_none(2), np.memmap)
+                # Reloading from SSD on a tight cache falls back to mmap without evicting pinned RAM.
+                tight_cache = dataset_cache.LazyMertBeatCache(
+                    max_songs=4, max_anon_bytes=16
+                )
+                la_ssd = dataset_cache.make_lazy_song_loader(
+                    cache=tight_cache,
+                    song_key="ov_a",
+                    audio_key=str(song_a),
+                    beat_times=bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=ov_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                arr_mm = la_ssd(2)
+                self.assertIsInstance(arr_mm, np.memmap)
+                # Fresh SSD write when keep_in_ram=True but over budget returns memmap.
+                song_c = pathlib.Path(tmpdir) / "ov_c.ogg"
+                song_c.write_bytes(b"")
+                np.save(
+                    song_c.with_suffix(".mert.npy"), np.ones((20, 4), dtype=np.float32)
+                )
+                lc = dataset_cache.make_lazy_song_loader(
+                    cache=tight_cache,
+                    song_key="ov_c",
+                    audio_key=str(song_c),
+                    beat_times=bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=ov_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                arr_c = lc(2)
+                self.assertIsInstance(arr_c, np.memmap)
+                # Shape-mismatched and corrupt SSD cache hits under keep_in_ram=True
+                # must roll back the pre-reserved anonymous-RAM bytes cleanly.
+                ssd_a = dataset_cache.beat_mert_cache_path(
+                    ov_dir,
+                    song_key="ov_a",
+                    mert_path=song_a.with_suffix(".mert.npy"),
+                    n_frames=4,
+                    mert_cache_dtype="float32",
+                    beat_times=bt,
+                )
+                assert ssd_a is not None
+                np.save(ssd_a, np.ones((2, 2, 4), dtype=np.float32))
+                rb_cache = dataset_cache.LazyMertBeatCache(
+                    max_songs=4, max_anon_bytes=4096
+                )
+                la_bad_shape = dataset_cache.make_lazy_song_loader(
+                    cache=rb_cache,
+                    song_key="ov_a",
+                    audio_key=str(song_a),
+                    beat_times=bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=ov_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                self.assertEqual(la_bad_shape(2).shape, (2, 4, 4))
+                ssd_a.write_bytes(b"corrupt_npy_bytes")
+                rb_cache2 = dataset_cache.LazyMertBeatCache(
+                    max_songs=4, max_anon_bytes=4096
+                )
+                la_corrupt = dataset_cache.make_lazy_song_loader(
+                    cache=rb_cache2,
+                    song_key="ov_a",
+                    audio_key=str(song_a),
+                    beat_times=bt,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=ov_dir,
+                    keep_in_ram=True,
+                    max_cache_bytes=1024**3,
+                )
+                self.assertEqual(la_corrupt(2).shape, (2, 4, 4))
+
+    def test_min_avail_ram_bytes_headroom_guard_and_meminfo_helpers(self) -> None:
+        """Live MemAvailable headroom floor denies anon pins before OOM and falls back to mmap."""
+        # read_available_ram_gib handles real/missing/malformed /proc/meminfo cleanly.
+        real_avail = dataset_cache.read_available_ram_gib()
+        if pathlib.Path("/proc/meminfo").is_file():
+            assert real_avail is not None and real_avail > 0.0
+        with mock.patch.object(
+            pathlib.Path, "read_text", side_effect=OSError("no proc"), autospec=True
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_gib())
+        with mock.patch.object(
+            pathlib.Path,
+            "read_text",
+            return_value="MemTotal: 1048576 kB\n",
+            autospec=True,
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_gib())
+        with mock.patch.object(
+            pathlib.Path,
+            "read_text",
+            return_value="MemAvailable: not_an_int kB\n",
+            autospec=True,
+        ):
+            self.assertIsNone(dataset_cache.read_available_ram_gib())
+
+        # resolve_val_anon_min_avail_bytes only active for val on >= 48 GiB hosts.
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=53.0, autospec=True
+        ):
+            self.assertEqual(
+                dataset_cache.resolve_val_anon_min_avail_bytes("val"),
+                int(dataset_cache.MIN_ANON_RAM_HEADROOM_GIB * float(1024**3)),
+            )
+            self.assertIsNone(dataset_cache.resolve_val_anon_min_avail_bytes("train"))
+        with mock.patch.object(
+            datasets, "read_system_ram_gib", return_value=40.0, autospec=True
+        ):
+            self.assertIsNone(dataset_cache.resolve_val_anon_min_avail_bytes("val"))
+
+        # min_avail_ram_bytes <= 0 normalizes to disabled (None).
+        disabled_floor = dataset_cache.LazyMertBeatCache(
+            max_songs=4, min_avail_ram_bytes=0
+        )
+        self.assertTrue(disabled_floor.can_keep_anon_bytes(1024))
+        self.assertTrue(disabled_floor.try_reserve_anon_bytes(1024))
+
+        # LazyMertBeatCache enforces min_avail_ram_bytes on both can_keep and try_reserve,
+        # supports already_allocated=True (post-write pinning), and handles NaN safely.
+        floor_bytes = 6 * (1024**3)
+        cache = dataset_cache.LazyMertBeatCache(
+            max_songs=8,
+            max_anon_bytes=20 * (1024**3),
+            min_avail_ram_bytes=floor_bytes,
+        )
+        chunk = 1 * (1024**3)
+        with mock.patch.object(
+            datasets, "read_available_ram_gib", return_value=10.0, autospec=True
+        ):
+            self.assertTrue(cache.can_keep_anon_bytes(chunk))
+            self.assertTrue(cache.try_reserve_anon_bytes(chunk))
+            self.assertFalse(cache.can_keep_anon_bytes(0))
+            self.assertFalse(cache.try_reserve_anon_bytes(0))
+            # Nested reservation preserves outer reservation on inner release.
+            with cache.reserve_anon_bytes(chunk) as nested_ok:
+                self.assertTrue(nested_ok)
+                self.assertEqual(cache._reserved_anon_bytes, 2 * chunk)
+            self.assertEqual(cache._reserved_anon_bytes, chunk)
+        cache.release_thread_anon_reservation()
+        self.assertEqual(cache._reserved_anon_bytes, 0)
+        # Below floor for new alloc (6.5 GiB - 1 GiB < 6 GiB), allowed if already_allocated.
+        with mock.patch.object(
+            datasets, "read_available_ram_gib", return_value=6.5, autospec=True
+        ):
+            self.assertFalse(cache.can_keep_anon_bytes(chunk))
+            self.assertFalse(cache.try_reserve_anon_bytes(chunk))
+            self.assertTrue(cache.can_keep_anon_bytes(chunk, already_allocated=True))
+            self.assertTrue(cache.try_reserve_anon_bytes(chunk, already_allocated=True))
+        cache.release_thread_anon_reservation()
+        # Unknown / non-finite MemAvailable does not block pinning.
+        for bad_avail in (None, float("nan"), -1.0):
+            with mock.patch.object(
+                datasets,
+                "read_available_ram_gib",
+                return_value=bad_avail,
+                autospec=True,
+            ):
+                self.assertTrue(cache.can_keep_anon_bytes(chunk))
+                self.assertTrue(cache.try_reserve_anon_bytes(chunk))
+            cache.release_thread_anon_reservation()
+        # End-to-end make_lazy_song_loader without SSD cache respects min_avail_ram_bytes
+        # and max_anon_bytes in get_or_load without caching or evicting pinned entries.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            a1 = root / "s1.ogg"
+            a2 = root / "s2.ogg"
+            a1.write_bytes(b"")
+            a2.write_bytes(b"")
+            np.save(a1.with_suffix(".mert.npy"), np.ones((40, 4), dtype=np.float32))
+            np.save(a2.with_suffix(".mert.npy"), np.ones((40, 4), dtype=np.float32))
+            bt1 = np.linspace(0.0, 1.0, 2, dtype=np.float64)
+            bt2 = np.linspace(0.0, 2.0, 3, dtype=np.float64)
+            # s1: 1 beat * 4 * 4 * 4B = 64B; s2: 2 beats * 4 * 4 * 4B = 128B.
+            no_ssd_cache = dataset_cache.LazyMertBeatCache(
+                max_songs=4, max_anon_bytes=160, min_avail_ram_bytes=floor_bytes
+            )
+            with mock.patch.object(
+                dataset_cache,
+                "resolve_beat_mert_cache_dir",
+                return_value=None,
+                autospec=True,
+            ):
+                l1 = dataset_cache.make_lazy_song_loader(
+                    cache=no_ssd_cache,
+                    song_key="s1",
+                    audio_key=str(a1),
+                    beat_times=bt1,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=None,
+                    keep_in_ram=True,
+                )
+                l2 = dataset_cache.make_lazy_song_loader(
+                    cache=no_ssd_cache,
+                    song_key="s2",
+                    audio_key=str(a2),
+                    beat_times=bt2,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=None,
+                    keep_in_ram=True,
+                )
+            with mock.patch.object(
+                datasets, "read_available_ram_gib", return_value=10.0, autospec=True
+            ):
+                self.assertEqual(l1(1).shape, (1, 4, 4))
+                self.assertTrue(no_ssd_cache.contains("s1"))
+                # Active 40B reservation leaves 160-40=120B < 128B (s2), so unreserved
+                # s2 returns uncached without stealing reserved budget or evicting s1.
+                with no_ssd_cache.reserve_anon_bytes(40) as got_res:
+                    self.assertTrue(got_res)
+                    self.assertEqual(l2(2).shape, (2, 4, 4))
+                    self.assertTrue(no_ssd_cache.contains("s1"))
+                    self.assertFalse(no_ssd_cache.contains("s2"))
+                # Without active reservation, LRU eviction keeps anon_bytes <= 160.
+                self.assertEqual(l2(2).shape, (2, 4, 4))
+                self.assertLessEqual(no_ssd_cache.anon_bytes, 160)
+            # Low MemAvailable prevents unreserved cold load from caching at all.
+            floor_only = dataset_cache.LazyMertBeatCache(
+                max_songs=4, min_avail_ram_bytes=floor_bytes
+            )
+            with mock.patch.object(
+                dataset_cache,
+                "resolve_beat_mert_cache_dir",
+                return_value=None,
+                autospec=True,
+            ):
+                lf = dataset_cache.make_lazy_song_loader(
+                    cache=floor_only,
+                    song_key="sf",
+                    audio_key=str(a1),
+                    beat_times=bt2,
+                    n_frames=4,
+                    mert_cache_suffix=".mert.npy",
+                    mert_cache_dtype="float32",
+                    beat_cache_dir=None,
+                    keep_in_ram=True,
+                )
+            with mock.patch.object(
+                datasets, "read_available_ram_gib", return_value=5.0, autospec=True
+            ):
+                self.assertFalse(floor_only.can_keep_anon_bytes(chunk))
+                self.assertFalse(floor_only.try_reserve_anon_bytes(chunk))
+                self.assertEqual(lf(2).shape, (2, 4, 4))
+                self.assertFalse(floor_only.contains("sf"))

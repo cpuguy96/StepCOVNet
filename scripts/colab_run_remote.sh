@@ -1817,6 +1817,17 @@ except ValueError:
     _aux_max_val = float("nan")
 if not (math.isfinite(_aux_max_val) and _aux_max_val > 0.0):
     env["STEPCOVNET_AUX_CACHE_MAX_GIB"] = "64"
+for _cache_env_key, _cache_default_gib in (
+    ("STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB", "36"),
+    ("STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB", "24"),
+):
+    _cache_raw = env.get(_cache_env_key, "").strip()
+    try:
+        _cache_val = float(_cache_raw)
+    except ValueError:
+        _cache_val = float("nan")
+    if not (math.isfinite(_cache_val) and _cache_val > 0.0):
+        env[_cache_env_key] = _cache_default_gib
 if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
     os.makedirs("/content/xla_cache", exist_ok=True)
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
@@ -1926,6 +1937,8 @@ if [[ -n "$DATASETS" || "$RESUME_SPECS" != "[]" ]]; then
       --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
       --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
       --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
+      --env "STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB=${STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB:-36}" \
+      --env "STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB=${STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB:-24}" \
       --env "STEPCOVNET_POOLED_MMAP=${STEPCOVNET_POOLED_MMAP:-}" \
       --env "STEPCOVNET_POOLED_RAM_HEADROOM_GIB=${STEPCOVNET_POOLED_RAM_HEADROOM_GIB:-}" \
       --env "STEPCOVNET_DECIMATE_SSL=${DECIMATE_SSL}" \
@@ -1960,6 +1973,8 @@ else
     --env "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS=${STEPCOVNET_ALLOW_MISSING_DRUM_STEMS:-}" \
     --env "STEPCOVNET_ALLOW_MISSING_CHROMA=${STEPCOVNET_ALLOW_MISSING_CHROMA:-}" \
     --env "STEPCOVNET_AUX_CACHE_MAX_GIB=${STEPCOVNET_AUX_CACHE_MAX_GIB:-64}" \
+    --env "STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB=${STEPCOVNET_BEAT_MERT_CACHE_MAX_GIB:-36}" \
+    --env "STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB=${STEPCOVNET_VAL_BEAT_MERT_CACHE_MAX_GIB:-24}" \
     --env "STEPCOVNET_POOLED_MMAP=${STEPCOVNET_POOLED_MMAP:-}" \
     --env "STEPCOVNET_POOLED_RAM_HEADROOM_GIB=${STEPCOVNET_POOLED_RAM_HEADROOM_GIB:-}" \
     --env "STEPCOVNET_DECIMATE_SSL=${DECIMATE_SSL}" \

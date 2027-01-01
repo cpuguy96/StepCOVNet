@@ -322,16 +322,22 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         n_beats = int(beat_mask.shape[1])
         n_f = self.subbeat_frames_out
         if int(h_sub24.shape[0]) != batch_size:
-            h_sub24 = h_sub24.expand(batch_size, n_beats, n_f, self.d_model)
+            h_sub24 = h_sub24.expand(
+                batch_size, n_beats, n_f, self.d_model
+            ).contiguous()
             beat_audio_delta = beat_audio_delta.expand(
                 batch_size, n_beats, self.d_model
-            )
-            beat_mask = beat_mask.expand(batch_size, n_beats)
-            audio_nonzero = audio_nonzero.expand(batch_size, n_beats)
+            ).contiguous()
+            beat_mask = beat_mask.expand(batch_size, n_beats).contiguous()
+            audio_nonzero = audio_nonzero.expand(batch_size, n_beats).contiguous()
             if transient_feat is not None:
-                transient_feat = transient_feat.expand(batch_size, n_beats, -1, -1)
+                transient_feat = transient_feat.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
             if transient_feat48 is not None:
-                transient_feat48 = transient_feat48.expand(batch_size, n_beats, -1, -1)
+                transient_feat48 = transient_feat48.expand(
+                    batch_size, n_beats, -1, -1
+                ).contiguous()
 
         bpm_cond, joint_cond = self.cond_encoder(bpm, difficulty)
         compress_factor = n_f // 6
@@ -427,10 +433,11 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         )
         seq_mask = torch.cat([cond_valid, beat_mask], dim=1)
         seq_attn_mask = common.build_sdpa_mask(seq_mask)
-        runtime.mark_dynamic_dims(seq_h, (0, 1))
+        runtime.mark_dynamic_dims(joint_cond, 0)
         runtime.mark_dynamic_dims(seq_mask, (0, 1))
         runtime.mark_dynamic_dims(seq_attn_mask, (0, 2, 3))
         for block in self.level6:
+            runtime.mark_dynamic_dims(seq_h, (0, 1))
             seq_h = block(
                 seq_h,
                 joint_cond,
@@ -438,6 +445,8 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
                 attn_mask=seq_attn_mask,
             )
         global_h = seq_h[:, 2:, :] * m_beat
+        runtime.mark_dynamic_dims(global_h, (0, 1))
+        runtime.mark_dynamic_dims(beat_mask, (0, 1))
         global_h = self.conv_head(global_h, beat_mask)
 
         logits = common.fp32_linear(global_h, self.onset_head)
@@ -477,12 +486,12 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         assert beat_mask is not None and audio_nonzero is not None
         batch_size = int(bpm.shape[0])
         bm_b = (
-            beat_mask.expand(batch_size, -1)
+            beat_mask.expand(batch_size, -1).contiguous()
             if int(beat_mask.shape[0]) != batch_size
             else beat_mask
         )
         anz_b = (
-            audio_nonzero.expand(batch_size, -1)
+            audio_nonzero.expand(batch_size, -1).contiguous()
             if int(audio_nonzero.shape[0]) != batch_size
             else audio_nonzero
         )

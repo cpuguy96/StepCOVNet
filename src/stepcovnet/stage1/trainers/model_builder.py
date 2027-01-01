@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
+from stepcovnet.nn import deltanet
 from stepcovnet.slot48 import constants as ddcl_constants
 from stepcovnet.slot48 import datasets as ddcl_datasets
 from stepcovnet.slot48 import placement_common as pc
@@ -575,7 +576,14 @@ def resolve_vram_microbatch_fusion(
     return bs * 2, ga // 2, spe // 2, 2
 
 
-def compile_placement_blocks(model: nn.Module) -> None:
+_AUTO_AMP_DTYPE: Any = object()
+
+
+def compile_placement_blocks(
+    model: nn.Module,
+    *,
+    amp_dtype: Any = _AUTO_AMP_DTYPE,
+) -> None:
     """Compile repeated Stage-1 blocks in-place with automatic dynamic shapes.
 
     Selectively compiles ``beat_mert``, ``beat_cnn``, ``early_bpm_film``,
@@ -584,20 +592,28 @@ def compile_placement_blocks(model: nn.Module) -> None:
     ``_compiled_pool_and_onset``), ``subbeat_skip``, ``beat_aux``,
     ``_compiled_pool_and_onset`` on :class:`Stage1Axial2DNet`,
     :class:`Axial2DBlock` sub-beat axial compute (plus ``inter_beat_block`` for
-    Conformer/BiGLA, or ``conv``/``ffn`` submodules when BiDelta),
+    Conformer/BiGLA, whole-block BiDelta when CUDA ``fla-core`` custom ops are
+    active, or ``conv``/``ffn`` submodules when falling back to WY),
     :class:`AdaLNZeroConformerBlock`, :class:`AdaLNZeroBiGLABlock`,
-    ``conv``/``ffn`` inside :class:`AdaLNZeroBiDeltaBlock` (keeping
-    ``ChunkedGatedDeltaNet``'s ``solve_triangular`` + chunk loop eager so
-    Inductor never stalls), and ``audio_context`` extractors using
-    ``dynamic=None`` (PyTorch automatic dynamic shapes; ``dynamic=True`` on
-    chained ``nn.Module.compile()`` calls triggers ``_has_dynamo_dim_marking``
-    recompile storms). Preserves ``state_dict()`` keys for checkpointing and EMA.
+    :class:`AdaLNZeroBiDeltaBlock` (whole block via ``fla-core`` custom ops on
+    eligible CUDA hosts, otherwise ``conv``/``ffn``/``_prep``/``_finish`` so
+    Inductor never stalls on the dynamic WY fallback loop), and
+    ``audio_context`` extractors using ``dynamic=None`` (PyTorch automatic
+    dynamic shapes; ``dynamic=True`` on chained ``nn.Module.compile()`` calls
+    triggers ``_has_dynamo_dim_marking`` recompile storms). Preserves
+    ``state_dict()`` keys for checkpointing and EMA.
 
     Args:
         model: Placement model whose submodules will be compiled in-place.
+        amp_dtype: Optional active AMP dtype (``None`` / ``torch.float32``
+            disables whole-block ``fla`` BiDelta compile; omitted auto-resolves
+            for CUDA devices).
     """
     first_param = next(model.parameters(), None)
-    if first_param is not None and runtime.is_tpu_device(first_param.device):
+    model_device = (
+        first_param.device if first_param is not None else torch.device("cpu")
+    )
+    if runtime.is_tpu_device(model_device):
         return
     runtime.configure_inductor_for_host()
     torch._dynamo.config.cache_size_limit = max(
@@ -652,6 +668,26 @@ def compile_placement_blocks(model: nn.Module) -> None:
     def _compile_bidelta_submodules(
         blk: arch_families.AdaLNZeroBiDeltaBlock,
     ) -> None:
+        auto_amp = amp_dtype is _AUTO_AMP_DTYPE
+        if (
+            blk.delta_fwd.chunk_size == blk.delta_bwd.chunk_size
+            and blk.delta_fwd.n_heads == blk.delta_bwd.n_heads
+            and blk.delta_fwd.head_dim == blk.delta_bwd.head_dim
+            and deltanet.can_compile_bidelta_block_with_fla(
+                model_device,
+                blk.delta_fwd.head_dim,
+                amp_dtype=None if auto_amp else amp_dtype,
+                auto_resolve_amp=auto_amp,
+            )
+        ):
+            # Whole-block compile fuses norm + QKV prep + fla custom_op scan +
+            # RMSNorm + output gate + Conformer conv + FFN into 1 graph (vs 6).
+            # Guard WY fallback with @torch.compiler.disable so seq_len==1 or a
+            # later runtime fallback never compiles the dynamic WY while-loop.
+            blk.delta_fwd._disable_compiled_wy_fallback = True
+            blk.delta_bwd._disable_compiled_wy_fallback = True
+            blk.compile(dynamic=None)
+            return
         blk.conv.compile(dynamic=None)
         blk.ffn.compile(dynamic=None)
         for branch in (blk.delta_fwd, blk.delta_bwd):

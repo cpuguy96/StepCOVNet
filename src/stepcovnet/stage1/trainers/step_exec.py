@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import inspect
 import random
 import time
 from typing import Any
@@ -22,6 +24,37 @@ from stepcovnet.stage1.trainers import (
     model_builder,
     tempo_octave_aug,
 )
+
+
+def supports_zero_sync_cuda_nonfinite_step(
+    optimizer: torch.optim.Optimizer,
+    target_device: torch.device,
+    *,
+    use_grad_scaler: bool,
+    is_tpu: bool,
+) -> bool:
+    """Return True when CUDA fused Adam/AdamW can skip non-finite steps device-side."""
+    return (
+        not use_grad_scaler
+        and not is_tpu
+        and target_device.type == "cuda"
+        and bool(getattr(optimizer, "_step_supports_amp_scaling", False))
+        and bool(optimizer.param_groups)
+        and all(bool(g.get("fused", False)) for g in optimizer.param_groups)
+    )
+
+
+def _ema_accepts_step_finite(ema: Any) -> bool:
+    """Return True when ``ema.update`` accepts a ``step_finite`` device scalar."""
+    if ema is None or isinstance(ema, runtime.ModelEMA):
+        return True
+    try:
+        sig = inspect.signature(ema.update)
+    except (TypeError, ValueError):
+        return False
+    return "step_finite" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
 
 
 @dataclasses.dataclass
@@ -608,6 +641,22 @@ def run_train_epoch(
     finite_step_count = torch.zeros((), device=target_device, dtype=torch.int64)
     accum_loss_finite: torch.Tensor | None = None
     skipped_nonfinite_microsteps = 0
+    use_zero_sync_nonfinite = supports_zero_sync_cuda_nonfinite_step(
+        optimizer,
+        target_device,
+        use_grad_scaler=use_grad_scaler,
+        is_tpu=is_tpu,
+    ) and _ema_accepts_step_finite(ema)
+    ones_scale_t = (
+        torch.ones((), device=target_device, dtype=torch.float32)
+        if use_zero_sync_nonfinite
+        else None
+    )
+    skipped_nonfinite_t = (
+        torch.zeros((), device=target_device, dtype=torch.int64)
+        if use_zero_sync_nonfinite
+        else None
+    )
     counters = TrainEpochCounters(global_step=global_step)
     t_wait0 = time.perf_counter()
 
@@ -804,6 +853,8 @@ def run_train_epoch(
             )
             if counters.accum_count >= grad_accum or is_last_step:
                 skip_nonfinite_step = False
+                step_handled_zero_sync = False
+                step_finite: torch.Tensor | None = None
                 if use_grad_scaler:
                     if clipnorm > 0.0:
                         scaler.unscale_(optimizer)
@@ -830,10 +881,39 @@ def run_train_epoch(
                                 if step_finite is None
                                 else (step_finite & grad_ok)
                             )
-                        skip_nonfinite_step = step_finite is not None and not bool(
-                            step_finite.item()
-                        )
-                    if skip_nonfinite_step:
+                        if (
+                            use_zero_sync_nonfinite
+                            and step_finite is not None
+                            and skipped_nonfinite_t is not None
+                        ):
+                            # Device-side skip via fused Adam/AdamW found_inf avoids
+                            # a per-step cudaStreamSynchronize (~14-15 ms/step on L4).
+                            step_bad = ~step_finite
+                            skipped_nonfinite_t = skipped_nonfinite_t + step_bad.to(
+                                torch.int64
+                            ) * int(counters.accum_count)
+                            opt_any: Any = optimizer
+                            opt_any.grad_scale = ones_scale_t
+                            opt_any.found_inf = step_bad.to(torch.float32)
+                            try:
+                                runtime.optimizer_step(
+                                    optimizer,
+                                    target_device,
+                                    barrier=(should_sync and ema is None),
+                                )
+                            finally:
+                                with contextlib.suppress(AttributeError):
+                                    delattr(opt_any, "grad_scale")
+                                with contextlib.suppress(AttributeError):
+                                    delattr(opt_any, "found_inf")
+                            step_handled_zero_sync = True
+                        else:
+                            skip_nonfinite_step = step_finite is not None and not bool(
+                                step_finite.item()
+                            )
+                    if step_handled_zero_sync:
+                        pass
+                    elif skip_nonfinite_step:
                         skipped_nonfinite_microsteps += counters.accum_count
                         print(
                             f"[PERF WARNING] epoch {epoch_num} step {step_in_epoch + 1}: "
@@ -848,7 +928,10 @@ def run_train_epoch(
                         )
                 optimizer.zero_grad(set_to_none=True)
                 if ema is not None and not skip_nonfinite_step:
-                    ema.update(raw_model)
+                    if step_handled_zero_sync:
+                        ema.update(raw_model, step_finite=step_finite)
+                    else:
+                        ema.update(raw_model)
                     if (not is_tpu) or should_sync:
                         runtime.mark_step(target_device)
                 accum_loss_finite = None
@@ -862,6 +945,8 @@ def run_train_epoch(
     t_sync0 = time.perf_counter()
     if is_tpu:
         runtime.synchronize(target_device)
+    if skipped_nonfinite_t is not None:
+        skipped_nonfinite_microsteps += int(skipped_nonfinite_t.detach().cpu().item())
     finite_steps = int(finite_step_count.detach().cpu().item())
     loss_nonfinite_steps = int(steps_per_epoch) - finite_steps
     nonfinite_steps = max(loss_nonfinite_steps, skipped_nonfinite_microsteps)

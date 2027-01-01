@@ -553,7 +553,15 @@ def test_loop_tight_dual_ssl_48f_and_epoch1_empty_cache(tmp_path: pathlib.Path) 
         mock.patch.object(
             torch.cuda,
             "get_device_properties",
-            return_value=types.SimpleNamespace(total_memory=int(14.56 * 1024**3)),
+            return_value=types.SimpleNamespace(
+                total_memory=int(14.56 * 1024**3), major=7, minor=5
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            torch.cuda,
+            "mem_get_info",
+            return_value=(int(10.0 * 1024**3), int(14.56 * 1024**3)),
             autospec=True,
         ),
         mock.patch.object(
@@ -752,3 +760,709 @@ def test_binary_auroc_nan_parity_large_array() -> None:
     got2 = s1_slot48._binary_auroc(scores_small_nan, y)
     ref2 = s1_slot48._binary_auroc_argsort(scores_small_nan, y, 500, n - 500)
     assert np.isclose(got2, ref2, rtol=0.0, atol=1e-12)
+
+
+def test_binary_auroc_large_minority_sort_large_path_exact_parity() -> None:
+    """Minority >= _AUROC_SORT_LARGE_MIN_MINORITY uses majority sort with exact parity."""
+    rng = np.random.default_rng(29)
+    n = 70_000
+    n_min = s1_slot48._AUROC_SORT_LARGE_MIN_MINORITY + 500
+    scores = rng.uniform(0.0, 1.0, size=n).astype(np.float32)
+    scores[:200] = 0.5
+    scores[n_min : n_min + 200] = 0.5
+
+    y_pos_small = np.zeros(n, dtype=np.bool_)
+    y_pos_small[:n_min] = True
+    ref_ps = s1_slot48._binary_auroc_argsort(scores, y_pos_small, n_min, n - n_min)
+    got_ps = s1_slot48._binary_auroc(scores, y_pos_small)
+    assert np.isclose(got_ps, ref_ps, rtol=0.0, atol=1e-12)
+
+    y_neg_small = ~y_pos_small
+    ref_ns = s1_slot48._binary_auroc_argsort(scores, y_neg_small, n - n_min, n_min)
+    got_ns = s1_slot48._binary_auroc(scores, y_neg_small)
+    assert np.isclose(got_ns, ref_ns, rtol=0.0, atol=1e-12)
+
+    # NaNs in majority class match argsort convention for both polarities.
+    scores_nan = scores.copy()
+    scores_nan[n_min + 10 : n_min + 25] = np.nan
+    assert np.isclose(
+        s1_slot48._binary_auroc(scores_nan, y_pos_small),
+        s1_slot48._binary_auroc_argsort(scores_nan, y_pos_small, n_min, n - n_min),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    assert np.isclose(
+        s1_slot48._binary_auroc(scores_nan, y_neg_small),
+        s1_slot48._binary_auroc_argsort(scores_nan, y_neg_small, n - n_min, n_min),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    # Exact threshold boundary n_small == _AUROC_SORT_LARGE_MIN_MINORITY & all-NaN majority.
+    y_exact = np.zeros(n, dtype=np.bool_)
+    y_exact[: s1_slot48._AUROC_SORT_LARGE_MIN_MINORITY] = True
+    scores_all_nan_maj = scores.copy()
+    scores_all_nan_maj[s1_slot48._AUROC_SORT_LARGE_MIN_MINORITY :] = np.nan
+    assert s1_slot48._binary_auroc(scores_all_nan_maj, y_exact) == 0.0
+    assert s1_slot48._binary_auroc(scores_all_nan_maj, ~y_exact) == 1.0
+
+
+def test_predict_sorts_lazy_songs_by_padded_len_descending_into_blocks() -> None:
+    """Interleaved short/long lazy songs sort by padded length before block chunking."""
+    cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=4)
+    # Interleave pad=128 (90/95 beats) and pad=64 (10/12 beats) songs so
+    # unsorted 2-song blocks would mix pad buckets, while sorted blocks pair
+    # matching lengths (descending by padded_len, then n_beats).
+    specs = [
+        ("s/short_0", 10),
+        ("s/long_0", 90),
+        ("s/short_1", 12),
+        ("s/long_1", 95),
+    ]
+    charts: list[ddcl_datasets.DdclChart] = []
+    for idx, (sk, nb) in enumerate(specs):
+        arr = np.full((nb, 4, 4), float(idx + 1), dtype=np.float16)
+
+        def _make_loader(_sk: str = sk, _arr: np.ndarray = arr, _nb: int = nb):
+            def _load() -> np.ndarray:
+                return cache.get_or_load(_sk, lambda: _arr.copy())[:_nb]
+
+            _load._lazy_cache = cache  # type: ignore[attr-defined]
+            _load._lazy_song_key = _sk  # type: ignore[attr-defined]
+            return _load
+
+        charts.append(
+            ddcl_datasets.DdclChart(
+                song_key=sk,
+                difficulty="hard",
+                meter=8,
+                beat_audio=np.empty((0, 4, 4), dtype=np.float16),
+                stream=np.full((nb, 2), 120.0, dtype=np.float32),
+                slots=np.zeros((nb, 48), dtype=np.float32),
+                memlen=0,
+                _beat_audio_loader=_make_loader(),
+            )
+        )
+
+    seen_blocks: list[list[str]] = []
+    seen_grad_states: list[tuple[bool, bool]] = []
+
+    class _RecordingModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.dummy = nn.Parameter(torch.zeros(1))
+
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            seen_grad_states.append(
+                (torch.is_grad_enabled(), torch.is_inference_mode_enabled())
+            )
+            audio = inputs["audio"]
+            return (
+                audio.mean(dim=(2, 3), keepdim=False).unsqueeze(-1).expand(-1, -1, 48)
+            )
+
+    orig_cache_cls = shared_prefix.SongEvalTensorCache
+
+    class _SpySongCache(orig_cache_cls):
+        def __init__(self, block_charts, **kw):
+            seen_blocks.append([ch.song_key for ch in block_charts])
+            super().__init__(block_charts, **kw)
+
+    with mock.patch.object(shared_prefix, "SongEvalTensorCache", _SpySongCache):
+        preds, _, _ = predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+
+    # max_songs=4 => lazy_block_songs=2; long songs grouped together, then short songs.
+    assert seen_blocks == [["s/long_1", "s/long_0"], ["s/short_1", "s/short_0"]]
+    # Predict runs under torch.no_grad() (not inference_mode) to share compiled eval guards.
+    assert seen_grad_states and all(
+        (not grad_on) and (not inf_on) for grad_on, inf_on in seen_grad_states
+    )
+    # Output predictions remain aligned to original input chart order and lengths.
+    assert [p.shape for p in preds] == [(10, 48), (90, 48), (12, 48), (95, 48)]
+    for idx, pred in enumerate(preds):
+        assert np.allclose(pred, float(idx + 1), atol=1e-3)
+
+    # When page-cache retention is active, repeated calls on the same lazy cache
+    # alternate block traversal order (MRU ping-pong) with identical outputs.
+    seen_blocks.clear()
+    with (
+        mock.patch.object(shared_prefix, "SongEvalTensorCache", _SpySongCache),
+        mock.patch.object(
+            predict, "should_drop_eval_page_cache", return_value=False, autospec=True
+        ),
+    ):
+        preds_pass1, _, _ = predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+        preds_pass2, _, _ = predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+        preds_pass3, _, _ = predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+    assert seen_blocks == [
+        ["s/long_1", "s/long_0"],
+        ["s/short_1", "s/short_0"],
+        ["s/short_1", "s/short_0"],
+        ["s/long_1", "s/long_0"],
+        ["s/long_1", "s/long_0"],
+        ["s/short_1", "s/short_0"],
+    ]
+    for p0, p1, p2, p3 in zip(
+        preds, preds_pass1, preds_pass2, preds_pass3, strict=True
+    ):
+        np.testing.assert_allclose(p1, p0, atol=0)
+        np.testing.assert_allclose(p2, p0, atol=0)
+        np.testing.assert_allclose(p3, p0, atol=0)
+
+    # Distinct LazyMertBeatCache instances maintain isolated ping-pong toggle state,
+    # and all-SSD vs mixed-SSD lazy charts forward conservative has_ssd_cache.
+    cache_b = ddcl_dataset_cache.LazyMertBeatCache(max_songs=4)
+    charts_b: list[ddcl_datasets.DdclChart] = []
+    for idx, (sk, nb) in enumerate(specs):
+        arr_b = np.full((nb, 4, 4), float(idx + 1), dtype=np.float16)
+
+        def _make_loader_b(
+            _sk: str = sk,
+            _arr: np.ndarray = arr_b,
+            _nb: int = nb,
+            _ssd: pathlib.Path | None = pathlib.Path(f"/tmp/ssd_{idx}.npy"),
+        ):
+            def _load() -> np.ndarray:
+                return cache_b.get_or_load(_sk, lambda: _arr.copy())[:_nb]
+
+            _load._lazy_cache = cache_b  # type: ignore[attr-defined]
+            _load._lazy_song_key = _sk  # type: ignore[attr-defined]
+            _load._lazy_ssd_path = _ssd  # type: ignore[attr-defined]
+            return _load
+
+        charts_b.append(
+            ddcl_datasets.DdclChart(
+                song_key=sk,
+                difficulty="hard",
+                meter=8,
+                beat_audio=np.empty((0, 4, 4), dtype=np.float16),
+                stream=np.full((nb, 2), 120.0, dtype=np.float32),
+                slots=np.zeros((nb, 48), dtype=np.float32),
+                memlen=0,
+                _beat_audio_loader=_make_loader_b(),
+            )
+        )
+
+    seen_ssd_flags: list[bool] = []
+
+    def _spy_drop(
+        device_type: str,
+        n_unique_songs: int,
+        host_ram_gib: float | None,
+        *,
+        lazy_cache_max_songs: int = 0,
+        has_ssd_cache: bool = False,
+    ) -> bool:
+        del device_type, n_unique_songs, host_ram_gib, lazy_cache_max_songs
+        seen_ssd_flags.append(bool(has_ssd_cache))
+        return False
+
+    seen_blocks.clear()
+    with (
+        mock.patch.object(shared_prefix, "SongEvalTensorCache", _SpySongCache),
+        mock.patch.object(
+            predict, "should_drop_eval_page_cache", side_effect=_spy_drop, autospec=True
+        ),
+    ):
+        # All 4 charts SSD-backed -> has_ssd_cache=True; cache_b starts unreversed.
+        predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            charts_b,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+        # Mixed SSD + non-SSD -> conservative has_ssd_cache=False.
+        mixed_charts = [charts_b[0], charts[1]]
+        predict.predict_charts_slots_and_holds(
+            _RecordingModel(),
+            mixed_charts,
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=2,
+        )
+    assert seen_ssd_flags == [True, False]
+    assert seen_blocks[:2] == [["s/long_1", "s/long_0"], ["s/short_1", "s/short_0"]]
+
+
+def test_predict_clamps_under_512_bucket_and_cascade_uses_no_grad() -> None:
+    """CUDA <512 padded buckets clamp by token budget, and cascade eval uses torch.no_grad."""
+    # 1. padded_len=448 (< 512) with eff_bs=5 exceeds L4 chunk_token_budget=2048 -> clamps to 4.
+    seen_chunk_lens: list[int] = []
+    fake_charts = [
+        ddcl_datasets.DdclChart(
+            song_key=f"pack/s{i}",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.zeros((440, 4, 4), dtype=np.float32),
+            stream=np.full((440, 2), 120.0, dtype=np.float32),
+            slots=np.zeros((440, 48), dtype=np.float32),
+            memlen=0,
+        )
+        for i in range(5)
+    ]
+
+    def _fake_score_chunk(
+        model: nn.Module,
+        chunk_charts: list[ddcl_datasets.DdclChart],
+        *,
+        padded_len: int,
+        **kwargs: object,
+    ) -> tuple[
+        torch.Tensor,
+        np.ndarray,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]:
+        del model, kwargs
+        seen_chunk_lens.append(len(chunk_charts))
+        bs = len(chunk_charts)
+        mask = torch.ones((bs, padded_len), dtype=torch.float32)
+        return (
+            mask,
+            np.zeros((bs, padded_len, 48), dtype=np.float32),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+
+    class _DummyMod(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.w = nn.Parameter(torch.zeros(1))
+
+        def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+            return inputs["audio"][..., :48]
+
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True, autospec=True),
+        mock.patch.object(
+            torch.cuda,
+            "get_device_properties",
+            return_value=types.SimpleNamespace(
+                total_memory=int(22.5 * (1024**3)), major=8, minor=9
+            ),
+            autospec=True,
+        ),
+        mock.patch.object(
+            predict.runtime,
+            "resolve_device",
+            return_value=torch.device("cuda", 0),
+            autospec=True,
+        ),
+        mock.patch.object(
+            shared_prefix,
+            "score_bucket_chunk",
+            side_effect=_fake_score_chunk,
+            autospec=True,
+        ),
+    ):
+        predict.predict_charts_slots_and_holds(
+            _DummyMod(),
+            fake_charts,
+            max_beats=512,
+            device=torch.device("cuda", 0),
+            batch_size=5,
+        )
+    assert seen_chunk_lens == [4, 1]
+
+    # 2. _predict_cascade_eval_charts runs under torch.no_grad() (not inference_mode).
+    cascade_states: list[tuple[bool, bool]] = []
+
+    class _CascadeModel(nn.Module):
+        use_hierarchical_cascade = True
+        hold_event_head = False
+        jump_event_head = False
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.cascade_head = nn.Identity()
+
+        def encode_audio_prefix(
+            self, inputs: dict[str, torch.Tensor]
+        ) -> dict[str, torch.Tensor]:
+            cascade_states.append(
+                (torch.is_grad_enabled(), torch.is_inference_mode_enabled())
+            )
+            bs, t = inputs["audio"].shape[:2]
+            return {
+                "beat_mask": torch.ones((bs, t), dtype=torch.bool),
+                "audio_nonzero": torch.ones((bs, t), dtype=torch.bool),
+            }
+
+        def forward_from_audio_prefix(
+            self,
+            prefix: dict[str, torch.Tensor],
+            *,
+            bpm: torch.Tensor,
+            difficulty: torch.Tensor,
+            parent_probs: torch.Tensor | None = None,
+            parent_density: torch.Tensor | None = None,
+        ) -> tuple[torch.Tensor, None]:
+            del difficulty, parent_probs, parent_density
+            cascade_states.append(
+                (torch.is_grad_enabled(), torch.is_inference_mode_enabled())
+            )
+            t = int(prefix["beat_mask"].shape[1])
+            return torch.zeros((int(bpm.shape[0]), t, 48), dtype=torch.float32), None
+
+    c_arr = np.ones((8, 4, 4), dtype=np.float32)
+    c_chart = ddcl_datasets.DdclChart(
+        song_key="pack/cas",
+        difficulty="hard",
+        meter=8,
+        beat_audio=c_arr,
+        stream=np.full((8, 2), 120.0, dtype=np.float32),
+        slots=np.zeros((8, 48), dtype=np.float32),
+        memlen=0,
+    )
+    preds_c, _, _ = s1_slot48._predict_cascade_eval_charts(
+        _CascadeModel(), [c_chart], max_beats=64, device=torch.device("cpu")
+    )
+    assert len(preds_c) == 1 and preds_c[0].shape == (8, 48)
+    assert cascade_states == [(False, False), (False, False)]
+
+
+def test_prepare_eval_tensor_inputs_pinned_staging_reuse_growth_and_fallback() -> None:
+    """CUDA eval H2D stages large audio/transient tensors via reusable pinned slabs."""
+    import contextlib
+
+    from stepcovnet.stage1.evaluation import forward as eval_forward
+
+    eval_forward.clear_eval_pinned_staging()
+    try:
+        # CPU path returns narrowed dtypes directly without touching pinned staging.
+        cpu_out = eval_forward.prepare_eval_tensor_inputs(
+            {
+                "audio": torch.ones((1, 4, 4, 4), dtype=torch.float32),
+                "bpm": torch.ones((1, 4), dtype=torch.float32),
+            },
+            torch.device("cpu"),
+            torch.bfloat16,
+        )
+        assert cpu_out["audio"].dtype == torch.bfloat16
+        assert cpu_out["bpm"].dtype == torch.float32
+
+        recorded_events: list[str] = []
+        created_slabs: list[int] = []
+        device_contexts: list[int] = []
+        stream_syncs: list[str] = []
+        fail_record = [False]
+        fail_stream_sync = [False]
+
+        class _FakeStream:
+            def synchronize(self) -> None:
+                if fail_stream_sync[0]:
+                    raise RuntimeError("sync failed")
+                stream_syncs.append("stream_sync")
+
+        class _FakeEvent:
+            def record(self, stream: object = None) -> None:
+                del stream
+                if fail_record[0]:
+                    raise RuntimeError("cross-device event")
+                recorded_events.append("record")
+
+            def synchronize(self) -> None:
+                recorded_events.append("sync")
+
+        @contextlib.contextmanager
+        def _fake_cuda_device(idx: int):
+            device_contexts.append(int(idx))
+            yield
+
+        real_empty = torch.empty
+
+        def _fake_empty(*size: object, **kwargs: object) -> torch.Tensor:
+            if kwargs.pop("pin_memory", False):
+                created_slabs.append(int(size[0]))  # type: ignore[arg-type]
+            return real_empty(*size, **kwargs)  # type: ignore[arg-type]
+
+        real_to = torch.Tensor.to
+
+        def _fake_to(
+            self_t: torch.Tensor, *args: object, **kwargs: object
+        ) -> torch.Tensor:
+            if "device" in kwargs and str(kwargs["device"]).startswith("cuda"):
+                kwargs = dict(kwargs)
+                kwargs["device"] = torch.device("cpu")
+            return real_to(self_t, *args, **kwargs)
+
+        big_a = torch.arange(131072, dtype=torch.float16).reshape(1, 32, 64, 64)
+        non_contig = big_a.transpose(2, 3)  # non-contiguous large tensor
+        bigger_a = torch.full((1, 64, 64, 64), 3.0, dtype=torch.float16)
+        small_audio = torch.ones((1, 4, 4, 4), dtype=torch.float16)  # < 256 KiB bypass
+        small_bpm = torch.ones((1, 32), dtype=torch.float32)
+        cuda_unindexed = torch.device("cuda")
+
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "current_device", return_value=1, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda, "device", side_effect=_fake_cuda_device, autospec=True
+            ),
+            mock.patch.object(
+                torch.cuda,
+                "current_stream",
+                return_value=_FakeStream(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                torch.cuda, "Event", side_effect=_FakeEvent, autospec=True
+            ),
+            mock.patch.object(torch, "empty", side_effect=_fake_empty, autospec=True),
+            mock.patch.object(torch.Tensor, "to", new=_fake_to),
+        ):
+            # Unindexed torch.device("cuda") resolves current_device() == 1.
+            out1 = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": non_contig, "bpm": small_bpm}, cuda_unindexed, torch.bfloat16
+            )
+            assert out1["audio"].dtype == torch.bfloat16
+            assert torch.equal(out1["audio"], non_contig.to(torch.bfloat16))
+            assert created_slabs == [262144]
+            assert device_contexts == [1]
+            assert recorded_events == ["record"]
+
+            # Small (<256 KiB) audio bypasses pinned staging cleanly.
+            out_small = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": small_audio}, cuda_unindexed, torch.float16
+            )
+            assert torch.equal(out_small["audio"], small_audio)
+            assert created_slabs == [262144]
+
+            # Second call reuses slab + syncs previous event; transient gets own slab.
+            out2 = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a, "transient": big_a.to(torch.float32)},
+                cuda_unindexed,
+                torch.bfloat16,
+            )
+            assert torch.equal(out2["audio"], big_a.to(torch.bfloat16))
+            assert torch.equal(out2["transient"], big_a.to(torch.bfloat16))
+            assert created_slabs == [262144, 262144]
+            assert recorded_events == ["record", "sync", "record", "record"]
+
+            # Larger tensor grows audio slab once and preserves exact values.
+            out3 = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": bigger_a}, cuda_unindexed, torch.bfloat16
+            )
+            assert torch.equal(out3["audio"], bigger_a.to(torch.bfloat16))
+            assert created_slabs == [262144, 262144, 524288]
+
+            # If Event.record() fails after .to(), stream.synchronize() guards DMA.
+            fail_record[0] = True
+            out_ev_err = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, cuda_unindexed, torch.float16
+            )
+            assert torch.equal(out_ev_err["audio"], big_a)
+            assert stream_syncs == ["stream_sync"]
+            # Reusing a slab stored with prev_ev=None skips event sync cleanly.
+            fail_record[0] = False
+            out_reuse_none = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, cuda_unindexed, torch.float16
+            )
+            assert torch.equal(out_reuse_none["audio"], big_a)
+            # Re-trigger stream-synced (slab, None), then clear to cover prev_ev=None
+            # skip inside clear_eval_pinned_staging as well.
+            fail_record[0] = True
+            _ = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, cuda_unindexed, torch.float16
+            )
+            sync_before_none_clear = recorded_events.count("sync")
+            eval_forward.clear_eval_pinned_staging()
+            assert recorded_events.count("sync") == sync_before_none_clear + 1
+            # If both Event.record() and stream.synchronize() fail, drop the slab
+            # rather than leaving an unguarded slab cached (next call re-allocates).
+            fail_stream_sync[0] = True
+            out_sync_err = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, cuda_unindexed, torch.float16
+            )
+            assert torch.equal(out_sync_err["audio"], big_a)
+            fail_record[0] = False
+            fail_stream_sync[0] = False
+            slabs_before_realloc = len(created_slabs)
+            _ = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, cuda_unindexed, torch.float16
+            )
+            assert len(created_slabs) == slabs_before_realloc + 1
+
+            # clear_eval_pinned_staging synchronizes the live "audio" slab event
+            # before dropping slabs.
+            sync_before_clear = recorded_events.count("sync")
+            eval_forward.clear_eval_pinned_staging()
+            assert recorded_events.count("sync") == sync_before_clear + 1
+
+        # RuntimeError during pinned allocation falls back gracefully to normal .to().
+        eval_forward.clear_eval_pinned_staging()
+        with (
+            mock.patch.object(
+                torch.cuda, "is_available", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                torch, "empty", side_effect=RuntimeError("no pinned"), autospec=True
+            ),
+            mock.patch.object(torch.Tensor, "to", new=_fake_to),
+        ):
+            out_fb = eval_forward.prepare_eval_tensor_inputs(
+                {"audio": big_a}, torch.device("cuda", 0), torch.float16
+            )
+            assert torch.equal(out_fb["audio"], big_a)
+    finally:
+        eval_forward.clear_eval_pinned_staging()
+
+
+def test_prefix_suffix_expanded_tensors_are_contiguous_across_families() -> None:
+    """Expanded B=1->B>1 prefix tensors must be contiguous to prevent stride-0 recompiles."""
+    from stepcovnet.stage1.models import families as arch_families
+
+    seen_families: set[str] = set()
+    non_contiguous: list[tuple[str, tuple[int, ...], int]] = []
+
+    def _run_family(name: str, model: nn.Module, *, shared_bpm: bool = False) -> None:
+        model.eval()
+        audio = torch.randn((1, 8, 24, 16), dtype=torch.float32)
+        inp = {
+            "audio": audio,
+            "bpm": torch.full((1, 1), 120.0),
+            "difficulty": torch.full((1, 1), 5.0),
+            "beat_mask": torch.ones((1, 8), dtype=torch.float32),
+            "transient": torch.randn((1, 8, 24, 32), dtype=torch.float32),
+        }
+        prefix = model.encode_audio_prefix(inp)
+        if shared_bpm:
+            prefix["_shared_bpm"] = torch.tensor(True)
+        hooks: list[torch.utils.hooks.RemovableHandle] = []
+
+        def _check_contiguous(
+            _mod: nn.Module, args: tuple[object, ...], kwargs: dict[str, object]
+        ) -> None:
+            for val in (*args, *kwargs.values()):
+                if (
+                    isinstance(val, torch.Tensor)
+                    and val.ndim >= 2
+                    and val.shape[0] == 3
+                ):
+                    seen_families.add(name)
+                    if int(val.stride(0)) == 0:
+                        non_contiguous.append(
+                            (name, tuple(val.shape), int(val.stride(0)))
+                        )
+
+        for attr in ("blocks",):
+            mod_list = getattr(model, attr, None)
+            if isinstance(mod_list, nn.ModuleList) and len(mod_list) > 0:
+                hooks.append(
+                    mod_list[0].register_forward_pre_hook(
+                        _check_contiguous, with_kwargs=True
+                    )
+                )
+        for attr in ("subbeat_skip", "dec6_block", "conv_head"):
+            mod = getattr(model, attr, None)
+            if isinstance(mod, nn.Module):
+                hooks.append(
+                    mod.register_forward_pre_hook(_check_contiguous, with_kwargs=True)
+                )
+        try:
+            with torch.no_grad():
+                logits, _ = model.forward_from_audio_prefix(
+                    prefix,
+                    bpm=torch.full((3, 1), 120.0),
+                    difficulty=torch.tensor([[3.0], [6.0], [9.0]], dtype=torch.float32),
+                )
+            assert logits.shape == (3, 8, 48)
+        finally:
+            for h in hooks:
+                h.remove()
+
+    common_kw: dict[str, object] = {
+        "d_model": 16,
+        "n_heads": 2,
+        "n_layers": 1,
+        "cnn_hidden": 8,
+        "dropout_rate": 0.0,
+        "audio_feature_type": "mert",
+        "n_frames_per_beat": 24,
+        "feature_dim": 16,
+        "n_mert_layers": 1,
+        "use_transient_stream": True,
+    }
+    _run_family("conformer", arch_families.Stage1Conformer(**common_kw))  # type: ignore[arg-type]
+    _run_family("selective_ssm", arch_families.Stage1SelectiveSSM(**common_kw))  # type: ignore[arg-type]
+    _run_family("axial2d", arch_families.Stage1Axial2DNet(**common_kw))  # type: ignore[arg-type]
+    _run_family(
+        "axial2d_shared_bpm",
+        arch_families.Stage1Axial2DNet(self_cond_prob=0.5, **common_kw),  # type: ignore[arg-type]
+        shared_bpm=True,
+    )
+    _run_family(
+        "itgpt_v2",
+        arch_families.ItgptPlacementV2(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            cnn_hidden=8,
+            dropout_rate=0.0,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            feature_dim=16,
+            n_mert_layers=1,
+            use_transient_stream=True,
+        ),
+    )
+    _run_family(
+        "unet_bigru",
+        arch_families.Stage1SubBeatUNetBiGRU(
+            d_sub24=16,
+            d_sub6=16,
+            d_beat=16,
+            cnn_hidden=8,
+            dropout_rate=0.0,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            feature_dim=16,
+            n_mert_layers=1,
+            use_transient_stream=True,
+        ),
+    )
+    assert seen_families == {
+        "conformer",
+        "selective_ssm",
+        "axial2d",
+        "axial2d_shared_bpm",
+        "itgpt_v2",
+        "unet_bigru",
+    }
+    assert non_contiguous == [], f"non-contiguous/stride-0 leaked: {non_contiguous}"

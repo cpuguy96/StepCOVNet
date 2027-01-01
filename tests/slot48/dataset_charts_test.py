@@ -118,11 +118,16 @@ class DatasetChartsModuleTest(unittest.TestCase):
         self.assertEqual(chart.slots.dtype, np.uint8)
         self.assertEqual(chart.hold_start_slots.dtype, np.uint8)
         self.assertEqual(chart.hold_end_slots.dtype, np.uint8)
+        assert chart.hold_dur_slots is not None
+        self.assertEqual(chart.hold_start_slots.dtype, np.uint8)
+        self.assertEqual(chart.hold_end_slots.dtype, np.uint8)
         self.assertEqual(chart.active_hold_slots.shape, (4, 48))
         self.assertEqual(chart.active_hold_slots.dtype, np.uint8)
         self.assertEqual(chart.jump_slots.shape, (4, 48))
         self.assertEqual(chart.jump_slots.dtype, np.uint8)
         self.assertEqual(chart.hold_dur_slots.shape, (4, 48))
+        self.assertEqual(chart.hold_dur_slots.dtype, np.int8)
+        self.assertEqual(chart.jump_slots.dtype, np.uint8)
         self.assertEqual(chart.hold_dur_slots.dtype, np.int8)
 
         # hold_start includes both "2" and "4"
@@ -1010,3 +1015,161 @@ class DatasetChartsModuleTest(unittest.TestCase):
                 self.assertEqual(
                     len(dataset_charts.load_split_charts(cfg_lazy, "train")), 1
                 )
+
+    def test_load_split_charts_split_timing_stays_lazy_without_eager_mert(
+        self,
+    ) -> None:
+        """Charts with per-chart timing_segments must stay lazy when lazy_mert_cache_size > 0."""
+        from unittest import mock
+
+        from stepcovnet.slot48 import dataset_cache
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            song_dir = root / "b" / "split_song"
+            song_dir.mkdir(parents=True)
+            audio = song_dir / "split_song.ogg"
+            audio.write_bytes(b"")
+            np.save(audio.with_suffix(".mert.npy"), np.ones((80, 4), dtype=np.float16))
+            pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="b",
+                normalized_id="split_song",
+                source_pack_relpath="b",
+                source_simfile="split_song.sm",
+                metadata=prep_models.SimfileMetadata(
+                    title="Split",
+                    artist="A",
+                    subtitle="",
+                    music_filename="split_song.ogg",
+                    offset_sec=0.0,
+                    initial_bpm=120.0,
+                    bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+                    selectable=True,
+                ),
+                charts=[
+                    prep_models.ParsedChart(
+                        summary=prep_models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty="hard",
+                            difficulty_kind="standard",
+                            meter=10,
+                            chart_name="",
+                            credit="",
+                            num_steps=3,
+                        ),
+                        times_sec=[0.0, 0.5, 1.0],
+                        arrow_rows=["1000", "0100", "0010"],
+                        column_codes=[1, 2, 4],
+                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
+                    ),
+                    prep_models.ParsedChart(
+                        summary=prep_models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty="challenge",
+                            difficulty_kind="standard",
+                            meter=12,
+                            chart_name="",
+                            credit="",
+                            num_steps=4,
+                        ),
+                        times_sec=[0.0, 0.5, 1.0, 1.5],
+                        arrow_rows=["1000", "0100", "0010", "0001"],
+                        column_codes=[1, 2, 4, 8],
+                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 120.0)],
+                    ),
+                    prep_models.ParsedChart(
+                        summary=prep_models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty="medium",
+                            difficulty_kind="standard",
+                            meter=7,
+                            chart_name="",
+                            credit="",
+                            num_steps=3,
+                        ),
+                        times_sec=[0.0, 0.4, 0.8],
+                        arrow_rows=["1000", "0100", "0010"],
+                        column_codes=[1, 2, 4],
+                        timing_segments=[prep_models.TimingSegment(0.0, 0.0, 150.0)],
+                    ),
+                ],
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="split_song.ogg",
+                audio_source="music_tag",
+                audio_resolved_relpath="b/split_song/split_song.ogg",
+                warnings=[],
+            )
+            entries = [
+                training_index.TrainingIndexEntry(
+                    split="train",
+                    normalized_bundle="b",
+                    normalized_id="split_song",
+                    chart_index=idx,
+                    difficulty=diff,
+                    meter=meter,
+                    num_steps=3,
+                    audio_relpath="b/split_song/split_song.ogg",
+                    output_relpath="b/split_song/split_song.chart.json",
+                    chart_relpath="b/split_song/split_song.chart.json",
+                )
+                for idx, (diff, meter) in enumerate(
+                    [("hard", 10), ("challenge", 12), ("medium", 7)]
+                )
+            ]
+            cfg = config.DdclDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="mert",
+                n_frames_per_beat=4,
+                lazy_mert_cache_size=4,
+                mert_cache_dtype="float16",
+            )
+            with (
+                mock.patch.object(
+                    dataset_cache,
+                    "list_split_sources",
+                    return_value=[(str(root), entries)],
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.prep_models,
+                    "load_parsed_song",
+                    return_value=pack,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_cache,
+                    "resolve_beat_mert_cache_dir",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    dataset_charts.features,
+                    "beats_to_mert_tensor",
+                    side_effect=AssertionError("eager beats_to_mert_tensor called"),
+                    autospec=True,
+                ),
+            ):
+                charts = dataset_charts.load_split_charts(cfg, "train")
+            self.assertEqual(len(charts), 3)
+            for ch in charts:
+                self.assertIsNotNone(ch._beat_audio_loader)
+            # Identical split-timing charts share one deduplicated subgroup loader;
+            # distinct split-timing chart gets its own subgroup loader.
+            _, k0, *_ = dataset_cache.extract_lazy_chart_meta(charts[0])
+            _, k1, *_ = dataset_cache.extract_lazy_chart_meta(charts[1])
+            _, k2, *_ = dataset_cache.extract_lazy_chart_meta(charts[2])
+            self.assertEqual(k0, k1)
+            self.assertNotEqual(k0, k2)
+            assert charts[0]._beat_audio_loader is not None
+            assert charts[1]._beat_audio_loader is not None
+            self.assertIs(
+                charts[0]._beat_audio_loader.__defaults__[0],  # type: ignore[index]
+                charts[1]._beat_audio_loader.__defaults__[0],  # type: ignore[index]
+            )
+            # On-demand resolution loads lazily with float16 dtype and full subgroup max beats.
+            self.assertEqual(charts[0].beat_audio.shape[1:], (4, 4))
+            self.assertEqual(charts[1].beat_audio.shape[0], charts[1].n_beats)
+            self.assertEqual(charts[0].beat_audio.dtype, np.float16)

@@ -501,9 +501,10 @@ def test_axial2d_compiled_pool_and_onset_parity_and_mark_dynamic_dedup() -> None
                     assert p_c.grad is not None, name_e
                     torch.testing.assert_close(p_c.grad, p_e.grad, atol=1e-5, rtol=1e-5)
 
-        # Standalone Axial2DBlock(mark_dynamic=True) marks all 10 block-local tensors
-        # (+ 3 inter-beat DeltaNet marks = 13); mark_dynamic=False skips only the 7
-        # loop-invariant marks while keeping fresh h_2d marked before _compiled_subbeat_bcast.
+        # Standalone Axial2DBlock(mark_dynamic=True) marks all 12 block-local tensors
+        # (+ 3 inter-beat DeltaNet marks = 15); mark_dynamic=False skips only the 8
+        # loop-invariant marks (6 sub-beat + beat_attn_mask + m_2d bcast) while
+        # keeping fresh h_2d and h_beat marked before compiled boundaries.
         blk0 = mdl_comp.blocks[0]
         assert isinstance(blk0, axial2d.Axial2DBlock)
         seen_bcast_dyn_dims: list[set[int] | None] = []
@@ -544,7 +545,7 @@ def test_axial2d_compiled_pool_and_onset_parity_and_mark_dynamic_dedup() -> None
                 mark_dynamic=False,
             )
         calls_dynamic_false = mark_spy.call_count
-        assert calls_dynamic_true - calls_dynamic_false == 7
+        assert calls_dynamic_true - calls_dynamic_false == 8
 
         # Real mark_dynamic_dims marks fresh h_2d with {0, 1} before _compiled_subbeat_bcast.
         seen_bcast_dyn_dims.clear()
