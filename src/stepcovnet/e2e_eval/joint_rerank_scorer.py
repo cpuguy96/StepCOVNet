@@ -186,6 +186,10 @@ def _build_candidate_chart(
     use_foot_stance: bool,
     use_panel_recency: bool,
     init_hold_bits: int = 0,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
+    disallow_sibling_chroma: bool = False,
 ) -> selection_datasets.SelectionChart:
     """Build a causal ``SelectionChart`` joining history tail and candidate window."""
     times_sec = np.concatenate([hist_times, win_times]).astype(np.float64, copy=False)
@@ -225,6 +229,10 @@ def _build_candidate_chart(
             if use_foot_stance
             else None
         ),
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
+        disallow_sibling_chroma=bool(disallow_sibling_chroma),
         _song_audio_loader=(lambda arr=song_audio: arr)
         if song_audio is not None
         else None,
@@ -245,6 +253,10 @@ def build_stage2_window_scorer(
     max_history_steps: int = _DEFAULT_MAX_HISTORY_STEPS,
     precision: str | None = "auto",
     device: str | torch.device | None = None,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
+    disallow_sibling_chroma: bool = False,
 ) -> joint_rerank_types.WindowBatchScorer | None:
     """Build a batched GPU/CPU ``WindowBatchScorer`` using the top-M Stage-2 models."""
     resolved = _resolve_surrogate_members(arrow_model, int(top_m))
@@ -275,6 +287,9 @@ def build_stage2_window_scorer(
         int(meter),
         float(target_density),
         max(0, int(max_history_steps)),
+    )
+    eff_chroma = (
+        chroma if chroma is not None else getattr(preloaded_audio, "chroma", None)
     )
 
     def _score_window(
@@ -351,6 +366,10 @@ def build_stage2_window_scorer(
                         use_foot_stance=bool(exp.dataset.use_foot_stance_input),
                         use_panel_recency=bool(exp.dataset.use_panel_recency_input),
                         init_hold_bits=pre_trunc_hb,
+                        stems48_44k=stems48_44k,
+                        disallow_sibling_stems48=bool(disallow_sibling_stems48),
+                        chroma=eff_chroma,
+                        disallow_sibling_chroma=bool(disallow_sibling_chroma),
                     )
                     for wt, wb in zip(win_times_list, win_beats_list, strict=True)
                 ]
@@ -395,6 +414,10 @@ def rerank_chart_onsets(
     max_candidates: int = 8,
     precision: str | None = "auto",
     device: str | torch.device | None = None,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
+    disallow_sibling_chroma: bool = False,
 ) -> tuple[np.ndarray, joint_rerank_types.RerankResult | None]:
     """Rerank ambiguous Stage-1 onset slots with top-M Stage-2 models before generation."""
     base_arr = np.asarray(base_onsets, dtype=np.float64).reshape(-1)
@@ -426,6 +449,10 @@ def rerank_chart_onsets(
         top_m=int(top_m),
         precision=precision,
         device=device,
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
+        disallow_sibling_chroma=bool(disallow_sibling_chroma),
     )
     if scorer is None:
         return base_arr, None
@@ -457,6 +484,10 @@ def maybe_rerank_and_align_chart(
     jp_i: np.ndarray | None,
     sp_i: np.ndarray | None,
     device: str | torch.device | None = None,
+    stems48_44k: np.ndarray | None = None,
+    disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
+    disallow_sibling_chroma: bool = False,
 ) -> tuple[
     np.ndarray,
     np.ndarray | None,
@@ -492,6 +523,10 @@ def maybe_rerank_and_align_chart(
         max_candidates=cfg.joint_rerank_max_candidates,
         precision=cfg.selection_precision,
         device=device,
+        stems48_44k=stems48_44k,
+        disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
+        disallow_sibling_chroma=bool(disallow_sibling_chroma),
     )
     if rr_res is not None and (rr_res.n_added > 0 or rr_res.n_dropped > 0):
         return (

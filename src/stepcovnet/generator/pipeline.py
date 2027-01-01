@@ -109,6 +109,7 @@ def predict_notes_for_onsets(
     selection_roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -174,6 +175,7 @@ def predict_notes_for_onsets(
             roll_threshold=selection_roll_threshold,
             stems48_44k=stems48_44k,
             disallow_sibling_stems48=bool(disallow_sibling_stems48),
+            chroma=chroma,
             seed=seed,
         )
     assert sel_pair is not None
@@ -237,6 +239,7 @@ def predict_notes_for_onsets(
         roll_threshold=selection_roll_threshold,
         stems48_44k=stems48_44k,
         disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
         seed=seed,
     )
 
@@ -1022,6 +1025,7 @@ def generate_output_data(
                 selection_roll_threshold=selection_roll_threshold,
                 stems48_44k=single_stems48,
                 disallow_sibling_stems48=True,
+                chroma=preloaded.chroma,
                 seed=int(seed),
             )
 

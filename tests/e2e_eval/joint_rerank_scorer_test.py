@@ -869,3 +869,207 @@ def test_joint_rerank_scorer_remaining_edge_branches() -> None:
     assert (
         hp_o is not None and he_o is not None and jp_o is not None and sp_o is not None
     )
+
+
+def test_joint_rerank_forwards_stems48_and_chroma_without_warnings() -> None:
+    import types as py_types
+    import warnings
+
+    torch.manual_seed(11)
+    exp = s2_config.SelectionExperimentConfig(
+        dataset=s2_config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=s2_constants.AUDIO_TYPE_NONE,
+            context_len=16,
+            use_drum_local_sim_input=True,
+            use_chroma_contour_sim_input=True,
+        ),
+        model=s2_config.SelectionModelConfig(
+            model_type=s2_constants.MODEL_TYPE_K4_ITGPT,
+            d_model=16,
+            n_heads=2,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=1,
+            dropout_rate=0.0,
+        ),
+        run=s2_config.SelectionRunConfig(),
+    )
+    mdl = s2_models.build_selection_model(exp).eval()
+    with torch.no_grad():
+        for name, param in mdl.named_parameters():
+            if "film" in name:
+                param.normal_(std=0.25)
+    wrapper = arrow_models.SelectionArrowModelWrapper(model=mdl, experiment=exp)
+    grid = _make_grid(6, bpm=120.0)
+    rng = np.random.default_rng(77)
+    stems_a = rng.uniform(0.1, 1.0, size=(6, 48, 36)).astype(np.float16)
+    stems_zero = np.zeros_like(stems_a)
+    chroma_a = rng.uniform(0.1, 1.0, size=(12, 300)).astype(np.float32)
+    chroma_zero = np.zeros_like(chroma_a)
+    preloaded_with_chroma = selection_audio.PreloadedSelectionAudio(
+        sel_pair=(mdl, exp),
+        sel_ens=None,
+        song_audio=None,
+        song_audio_map=None,
+        chroma=chroma_a,
+    )
+    duck_preloaded = py_types.SimpleNamespace(chroma=chroma_a)
+
+    # build_stage2_window_scorer uses preloaded_audio.chroma fallback (dataclass + duck-typed)
+    # and explicit stems48_44k / chroma overrides without emitting RuntimeWarnings even when
+    # disallow_sibling_stems48=False and disallow_sibling_chroma=False.
+    scorer_a = joint_rerank_scorer.build_stage2_window_scorer(
+        wrapper,
+        audio_path="/nonexistent/unseen.mp3",
+        bpm=120.0,
+        beat_grid=grid,
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=preloaded_with_chroma,
+        precision="fp32",
+        device="cpu",
+        stems48_44k=stems_a,
+        disallow_sibling_stems48=False,
+        disallow_sibling_chroma=False,
+    )
+    scorer_duck = joint_rerank_scorer.build_stage2_window_scorer(
+        wrapper,
+        audio_path="/nonexistent/unseen.mp3",
+        bpm=120.0,
+        beat_grid=grid,
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=duck_preloaded,  # type: ignore[arg-type]
+        precision="fp32",
+        device="cpu",
+        stems48_44k=stems_a,
+        disallow_sibling_stems48=False,
+        disallow_sibling_chroma=False,
+    )
+    scorer_explicit = joint_rerank_scorer.build_stage2_window_scorer(
+        wrapper,
+        audio_path="/nonexistent/unseen.mp3",
+        bpm=120.0,
+        beat_grid=grid,
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=None,
+        precision="fp32",
+        device="cpu",
+        stems48_44k=stems_a,
+        disallow_sibling_stems48=False,
+        chroma=chroma_a,
+        disallow_sibling_chroma=False,
+    )
+    scorer_zero_stems = joint_rerank_scorer.build_stage2_window_scorer(
+        wrapper,
+        audio_path="/nonexistent/unseen.mp3",
+        bpm=120.0,
+        beat_grid=grid,
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=None,
+        precision="fp32",
+        device="cpu",
+        stems48_44k=stems_zero,
+        disallow_sibling_stems48=False,
+        chroma=chroma_a,
+        disallow_sibling_chroma=False,
+    )
+    scorer_zero_chroma = joint_rerank_scorer.build_stage2_window_scorer(
+        wrapper,
+        audio_path="/nonexistent/unseen.mp3",
+        bpm=120.0,
+        beat_grid=grid,
+        difficulty="challenge",
+        meter=10,
+        target_density=1.0,
+        preloaded_audio=preloaded_with_chroma,
+        precision="fp32",
+        device="cpu",
+        stems48_44k=stems_a,
+        disallow_sibling_stems48=False,
+        chroma=chroma_zero,
+        disallow_sibling_chroma=False,
+    )
+    assert (
+        scorer_a is not None
+        and scorer_duck is not None
+        and scorer_explicit is not None
+        and scorer_zero_stems is not None
+        and scorer_zero_chroma is not None
+    )
+    w_slots = [np.array([0, 24, 48, 72], dtype=np.int64)]
+    w_beats = [np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)]
+    w_times = [np.array([0.0, 0.25, 0.5, 0.75], dtype=np.float64)]
+    empty_i = np.zeros((0,), dtype=np.int64)
+    empty_f = np.zeros((0,), dtype=np.float64)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        out_a = scorer_a(w_slots, w_beats, w_times, empty_i, empty_f, empty_f, 0)
+        out_duck = scorer_duck(w_slots, w_beats, w_times, empty_i, empty_f, empty_f, 0)
+        out_exp = scorer_explicit(
+            w_slots, w_beats, w_times, empty_i, empty_f, empty_f, 0
+        )
+        out_zs = scorer_zero_stems(
+            w_slots, w_beats, w_times, empty_i, empty_f, empty_f, 0
+        )
+        out_zc = scorer_zero_chroma(
+            w_slots, w_beats, w_times, empty_i, empty_f, empty_f, 0
+        )
+    assert [w for w in caught if issubclass(w.category, RuntimeWarning)] == []
+    np.testing.assert_allclose(out_a[0].step_logprobs, out_duck[0].step_logprobs)
+    np.testing.assert_allclose(out_a[0].step_logprobs, out_exp[0].step_logprobs)
+    assert not np.allclose(out_a[0].step_logprobs, out_zs[0].step_logprobs, atol=1e-6)
+    assert not np.allclose(out_a[0].step_logprobs, out_zc[0].step_logprobs, atol=1e-6)
+
+    # Unmocked end-to-end maybe_rerank_and_align_chart -> rerank_chart_onsets ->
+    # build_stage2_window_scorer forwards stems48_44k and chroma with zero warnings.
+    probs = np.full((6, stage1_constants.N_SLOTS), 0.05, dtype=np.float32)
+    probs[0, 0] = 0.95
+    probs[1, 0] = 0.49
+    base_onsets = np.array([0.0], dtype=np.float64)
+    chart = e2e_eval.E2eChartGroundTruth(
+        song_key="s1",
+        normalized_id="s1",
+        difficulty="challenge",
+        meter=10,
+        gt_times_sec=base_onsets,
+        gt_arrow_codes=np.array([64], dtype=np.int64),
+        n_gt_beats=6,
+        target_density=1.0,
+        gt_beats=np.array([0.0], dtype=np.float64),
+    )
+    with warnings.catch_warnings(record=True) as caught_e2e:
+        warnings.simplefilter("always", RuntimeWarning)
+        new_o, _hp, _he, _jp, _sp = joint_rerank_scorer.maybe_rerank_and_align_chart(
+            mode=e2e_eval.MODE_E2E,
+            cfg=e2e_eval.E2eDecodingConfig(
+                joint_rerank_lambda=0.35,
+                selection_precision="fp32",
+            ),
+            chart_idx=0,
+            chart=chart,
+            song_audio_path="/nonexistent/unseen.mp3",
+            grid=grid,
+            arrow_model=wrapper,
+            preloaded=preloaded_with_chroma,
+            mode_slot_grids=[probs],
+            orig_onsets=base_onsets,
+            hp_i=None,
+            he_i=None,
+            jp_i=None,
+            sp_i=None,
+            device="cpu",
+            stems48_44k=stems_a,
+            disallow_sibling_stems48=False,
+            chroma=chroma_a,
+            disallow_sibling_chroma=False,
+        )
+    assert [w for w in caught_e2e if issubclass(w.category, RuntimeWarning)] == []
+    assert new_o.ndim == 1 and new_o.size >= 1

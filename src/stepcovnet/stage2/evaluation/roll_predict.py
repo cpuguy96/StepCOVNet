@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import json
 import pathlib
@@ -32,6 +33,11 @@ def _rebuild_decoded_chart(
 ) -> datasets.SelectionChart:
     """Construct a lightweight SelectionChart copy reflecting decoded ``codes``."""
     codes_arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    if codes_arr.shape[0] != chart.times_sec.shape[0]:
+        raise ValueError(
+            f"codes length ({codes_arr.shape[0]}) must match "
+            f"chart.times_sec ({chart.times_sec.shape[0]})"
+        )
     h_states = hold_state.compute_causal_hold_states(codes_arr)
     recency = hold_state.compute_causal_panel_recency(codes_arr, chart.beats)
     f_stance = (
@@ -39,28 +45,14 @@ def _rebuild_decoded_chart(
         if ds.use_foot_stance_input
         else None
     )
-    return datasets.SelectionChart(
-        song_key=chart.song_key,
-        difficulty=chart.difficulty,
-        meter=chart.meter,
-        bpm=chart.bpm,
-        density=chart.density,
-        times_sec=chart.times_sec,
-        beats=chart.beats,
+    return dataclasses.replace(
+        chart,
         arrow_codes=codes_arr,
-        delta_beat_prev=chart.delta_beat_prev,
-        delta_beat_next=chart.delta_beat_next,
-        beat_phase=chart.beat_phase,
         hold_states=h_states,
-        audio_path=chart.audio_path,
         panel_recency=recency,
         foot_stance=f_stance,
-        s1_hold_start_probs=chart.s1_hold_start_probs,
-        s1_hold_end_probs=chart.s1_hold_end_probs,
-        s1_slot_probs=chart.s1_slot_probs,
-        motif_prior_alpha=chart.motif_prior_alpha,
-        motif_prior_min_sim=chart.motif_prior_min_sim,
-        _song_audio_loader=chart._song_audio_loader,
+        hold_dur_targets=None,
+        roll_targets=None,
     )
 
 

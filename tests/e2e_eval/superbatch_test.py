@@ -1247,3 +1247,129 @@ class SuperbatchTest(unittest.TestCase):
                     self.assertIsNone(active_bt)
                 self.assertEqual(spy_load.call_count, 1)
             bt_verifier.clear_bt_verifier_cache()
+
+    def test_superbatch_forwards_stems48_and_chroma_to_joint_rerank(self) -> None:
+        from stepcovnet.e2e_eval import joint_rerank_scorer
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        onsets = np.array([0.5, 1.0], dtype=np.float64)
+
+        def _make_song(key: str) -> types.E2eSongGroup:
+            ch = types.E2eChartGroundTruth(
+                song_key=key,
+                normalized_id=key.split("/")[-1],
+                difficulty="challenge",
+                meter=10,
+                gt_times_sec=onsets,
+                gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+                n_gt_beats=5,
+                target_density=0.5,
+                gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+            )
+            return types.E2eSongGroup(
+                song_key=key,
+                normalized_id=key.split("/")[-1],
+                audio_path="/nonexistent/unseen.mp3",
+                oracle_grid=grid,
+                gt_bpm=120.0,
+                charts=(ch,),
+            )
+
+        song1, song2 = _make_song("pack/s1"), _make_song("pack/s2")
+        stems_arr = np.ones((5, 48, 36), dtype=np.float16)
+        chroma_arr = np.ones((12, 100), dtype=np.float32)
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=None,
+            song_audio=None,
+            song_audio_map=None,
+            chroma=chroma_arr,
+        )
+        stems_map = {
+            "pack/s1": {"e2e": stems_arr, "oracle_grid": stems_arr},
+            "pack/s2": {"e2e": stems_arr, "oracle_grid": stems_arr},
+        }
+        items = [
+            (
+                song1,
+                {"e2e": grid, "oracle_grid": grid},
+                {"e2e": [onsets], "oracle_grid": [onsets]},
+            ),
+            (
+                song2,
+                {"e2e": grid, "oracle_grid": grid},
+                {"e2e": [onsets], "oracle_grid": [onsets]},
+            ),
+        ]
+        with (
+            mock.patch.object(
+                joint_rerank_scorer,
+                "maybe_rerank_and_align_chart",
+                wraps=joint_rerank_scorer.maybe_rerank_and_align_chart,
+                autospec=True,
+            ) as spy_rr,
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=lambda specs, **_kw: [
+                    (onsets, np.array([1, 4], dtype=np.int64)) for _ in specs
+                ],
+                autospec=True,
+            ),
+        ):
+            superbatch.evaluate_superbatch_with_decoding(
+                items,
+                modes=("e2e", "oracle_grid"),
+                cfg=types.E2eDecodingConfig(),
+                seed_list=(42,),
+                preloaded_per_song=[preloaded, preloaded],
+                arrow_model=object(),
+                max_batch_size=16,
+                timings={
+                    "stage2_s": 0.0,
+                    "scoring_s": 0.0,
+                    "mode_elapsed:e2e": 0.0,
+                    "mode_elapsed:oracle_grid": 0.0,
+                },
+                records_by_mode={"e2e": [], "oracle_grid": []},  # type: ignore[arg-type]
+                counts_by_mode={
+                    "e2e": {"pack/s1": [], "pack/s2": []},
+                    "oracle_grid": {"pack/s1": [], "pack/s2": []},
+                },
+                stems48_44k_by_song=stems_map,
+            )
+            superbatch.evaluate_song_with_decoding(
+                song1,
+                modes=("e2e", "oracle_grid"),
+                cfg=types.E2eDecodingConfig(),
+                seed_list=(42,),
+                grids_by_mode={"e2e": grid, "oracle_grid": grid},
+                onsets_by_mode={"e2e": [onsets], "oracle_grid": [onsets]},
+                preloaded=preloaded,
+                arrow_model=object(),
+                timings={
+                    "stage2_s": 0.0,
+                    "scoring_s": 0.0,
+                    "mode_elapsed:e2e": 0.0,
+                    "mode_elapsed:oracle_grid": 0.0,
+                },
+                records_by_mode={"e2e": [], "oracle_grid": []},  # type: ignore[arg-type]
+                counts_by_mode={
+                    "e2e": {"pack/s1": []},
+                    "oracle_grid": {"pack/s1": []},
+                },
+                stems48_44k_by_mode=stems_map["pack/s1"],
+            )
+        self.assertEqual(spy_rr.call_count, 6)
+        for call in spy_rr.call_args_list:
+            kw = call.kwargs
+            self.assertIs(kw["stems48_44k"], stems_arr)
+            self.assertIs(kw["chroma"], chroma_arr)
+            self.assertEqual(
+                kw["disallow_sibling_stems48"], kw["mode"] != "oracle_grid"
+            )

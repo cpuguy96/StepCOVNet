@@ -187,6 +187,7 @@ def predict_selection_arrow_codes_for_onsets(
     motif_prior_alpha: float = 0.0,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
@@ -275,6 +276,7 @@ def predict_selection_arrow_codes_for_onsets(
         motif_prior_alpha=float(motif_prior_alpha),
         stems48_44k=stems48_44k,
         disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
     )
     chart.s1_slot_probs = aligned_sp
     chart.stage2a_posteriors = aligned_s2a
@@ -440,6 +442,7 @@ def predict_selection_arrows_for_onsets(
     roll_threshold: float = selection_eval.DEFAULT_ROLL_THRESHOLD,
     stems48_44k: np.ndarray | None = None,
     disallow_sibling_stems48: bool = False,
+    chroma: np.ndarray | None = None,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows."""
@@ -505,6 +508,7 @@ def predict_selection_arrows_for_onsets(
         motif_prior_alpha=motif_prior_alpha,
         stems48_44k=stems48_44k,
         disallow_sibling_stems48=bool(disallow_sibling_stems48),
+        chroma=chroma,
         seed=seed,
     )
     roll_probs = None
@@ -523,6 +527,7 @@ def predict_selection_arrows_for_onsets(
             motif_prior_alpha=float(motif_prior_alpha),
             stems48_44k=stems48_44k,
             disallow_sibling_stems48=bool(disallow_sibling_stems48),
+            chroma=chroma,
         )
         sel_dev = arrow_models.model_device(selection_model)
         eff_precision, _ = resolve_selection_precision_and_compile(

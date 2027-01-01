@@ -150,6 +150,7 @@ def _predict_optional_roll_probs(
                 motif_prior_alpha=motif_alpha,
                 stems48_44k=stems48_44k,
                 disallow_sibling_stems48=disallow_sibling_stems48,
+                chroma=preloaded.chroma,
             )
             ch.s1_slot_probs = aligned_sp
             variants.append(ch)
@@ -184,6 +185,7 @@ def _predict_optional_roll_probs(
         motif_prior_alpha=motif_alpha,
         stems48_44k=stems48_44k,
         disallow_sibling_stems48=disallow_sibling_stems48,
+        chroma=preloaded.chroma,
     )
     ch.s1_slot_probs = aligned_sp
     if ch.times_sec.size != codes.size:

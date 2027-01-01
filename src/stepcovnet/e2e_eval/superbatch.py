@@ -464,6 +464,12 @@ def evaluate_superbatch_with_decoding(
                         he_i=he_i,
                         jp_i=jp_i,
                         sp_i=sp_i,
+                        stems48_44k=mode_stems48,
+                        disallow_sibling_stems48=(
+                            mode
+                            not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
+                        ),
+                        chroma=getattr(preloaded, "chroma", None),
                     )
                 )
                 post_i: np.ndarray | None = None
@@ -901,6 +907,11 @@ def evaluate_song_with_decoding(
                     he_i=he_i,
                     jp_i=jp_i,
                     sp_i=sp_i,
+                    stems48_44k=mode_stems48,
+                    disallow_sibling_stems48=(
+                        mode not in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS)
+                    ),
+                    chroma=getattr(preloaded, "chroma", None),
                 )
             )
             post_i: np.ndarray | None = None

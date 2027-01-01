@@ -268,6 +268,7 @@ def decode_arrows_for_onsets(
             diverse_kinds=bool(selection_hold_lookahead_diverse_kinds),
             biomech_weight=float(selection_hold_lookahead_biomech_w),
             beam_motif_alpha=float(selection_hold_lookahead_motif_alpha),
+            chroma=getattr(loaded, "chroma", None),
             seed=seed,
         )
     assert loaded.sel_pair is not None
@@ -331,6 +332,7 @@ def decode_arrows_for_onsets(
         diverse_kinds=bool(selection_hold_lookahead_diverse_kinds),
         biomech_weight=float(selection_hold_lookahead_biomech_w),
         beam_motif_alpha=float(selection_hold_lookahead_motif_alpha),
+        chroma=getattr(loaded, "chroma", None),
         seed=seed,
     )
 
