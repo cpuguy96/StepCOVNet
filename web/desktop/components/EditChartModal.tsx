@@ -29,6 +29,15 @@ const EMPTY_ART: ArtSlotState = {
   cleared: false,
 };
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+export function resolveInitialOffsetMs(offsetSec: number | null | undefined): number {
+  return typeof offsetSec === "number" && Number.isFinite(offsetSec)
+    ? Math.round(offsetSec * 1000)
+    : 0;
+}
+
 export function EditChartModal({
   open,
   chart,
@@ -40,7 +49,7 @@ export function EditChartModal({
   const [artist, setArtist] = useState(chart.artist);
   const [subtitle, setSubtitle] = useState(chart.subtitle);
   const [genre, setGenre] = useState(chart.genre ?? "");
-  const [offsetMs, setOffsetMs] = useState(String(Math.round(chart.offset_sec * 1000)));
+  const [offsetMs, setOffsetMs] = useState(String(resolveInitialOffsetMs(chart.offset_sec)));
   const [sampleStart, setSampleStart] = useState(
     String(chart.sample_start_sec ?? 0),
   );
@@ -50,11 +59,104 @@ export function EditChartModal({
   const [cover, setCover] = useState<ArtSlotState>(EMPTY_ART);
   const [banner, setBanner] = useState<ArtSlotState>(EMPTY_ART);
   const [bg, setBg] = useState<ArtSlotState>(EMPTY_ART);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const isOpenRef = useRef(false);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const restoreRafRef = useRef<number>(0);
   const slotReqRef = useRef<{ cover: number; banner: number; bg: number }>({
     cover: 0,
     banner: 0,
     bg: 0,
   });
+
+  useEffect(() => {
+    isOpenRef.current = open;
+    if (!open || typeof document === "undefined") return;
+    if (restoreRafRef.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(restoreRafRef.current);
+      restoreRafRef.current = 0;
+    }
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      !restoreFocusRef.current &&
+      activeEl &&
+      activeEl !== document.body &&
+      !dialogRef.current?.contains(activeEl)
+    ) {
+      restoreFocusRef.current = activeEl;
+    }
+
+    // Occlude background document.body siblings from assistive tech & Tab order
+    // while keeping live regions and portaled tooltips untouched.
+    const occluded: Array<{
+      el: HTMLElement;
+      prevAriaHidden: string | null;
+      prevInert: boolean;
+      hadInertAttr: boolean;
+    }> = [];
+    const hostBackdrop = backdropRef.current;
+    for (const child of Array.from(document.body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === hostBackdrop || (hostBackdrop && child.contains(hostBackdrop))) {
+        continue;
+      }
+      const tag = child.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || tag === "NOSCRIPT") {
+        continue;
+      }
+      const role = child.getAttribute("role");
+      if (
+        role === "status" ||
+        role === "alert" ||
+        role === "tooltip" ||
+        child.hasAttribute("aria-live")
+      ) {
+        continue;
+      }
+      occluded.push({
+        el: child,
+        prevAriaHidden: child.getAttribute("aria-hidden"),
+        prevInert: Boolean((child as HTMLElement & { inert?: boolean }).inert),
+        hadInertAttr: child.hasAttribute("inert"),
+      });
+      child.setAttribute("aria-hidden", "true");
+      (child as HTMLElement & { inert?: boolean }).inert = true;
+      child.setAttribute("inert", "");
+    }
+
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      for (const entry of occluded) {
+        if (entry.prevAriaHidden === null) {
+          entry.el.removeAttribute("aria-hidden");
+        } else {
+          entry.el.setAttribute("aria-hidden", entry.prevAriaHidden);
+        }
+        (entry.el as HTMLElement & { inert?: boolean }).inert = entry.prevInert;
+        if (!entry.hadInertAttr) {
+          entry.el.removeAttribute("inert");
+        }
+      }
+      isOpenRef.current = false;
+      const prev = restoreFocusRef.current;
+      if (typeof requestAnimationFrame === "function") {
+        restoreRafRef.current = requestAnimationFrame(() => {
+          restoreRafRef.current = 0;
+          if (isOpenRef.current) return;
+          restoreFocusRef.current = null;
+          if (prev && prev.isConnected) {
+            prev.focus({ preventScroll: true });
+          }
+        });
+      } else {
+        restoreFocusRef.current = null;
+        if (prev && prev.isConnected) {
+          prev.focus({ preventScroll: true });
+        }
+      }
+    };
+  }, [open]);
 
   const hasSongDir = Boolean(
     chart.song_dir &&
@@ -71,7 +173,7 @@ export function EditChartModal({
     setArtist(chart.artist);
     setSubtitle(chart.subtitle);
     setGenre(chart.genre ?? "");
-    setOffsetMs(String(Math.round(chart.offset_sec * 1000)));
+    setOffsetMs(String(resolveInitialOffsetMs(chart.offset_sec)));
     setSampleStart(String(chart.sample_start_sec ?? 0));
     setSampleLength(String(chart.sample_length_sec ?? 15));
     setCover(EMPTY_ART);
@@ -96,6 +198,34 @@ export function EditChartModal({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.tabIndex >= 0);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (
+            !active ||
+            active === first ||
+            active === dialogRef.current ||
+            !dialogRef.current.contains(active)
+          ) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !dialogRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -138,13 +268,13 @@ export function EditChartModal({
 
   const nudgeOffset = (delta: number) => {
     const cur = Number.parseFloat(offsetMs);
-    const base = Number.isFinite(cur) ? cur : Math.round(chart.offset_sec * 1000);
+    const base = Number.isFinite(cur) ? cur : resolveInitialOffsetMs(chart.offset_sec);
     setOffsetMs(String(Math.round(base + delta)));
   };
 
   const handleSubmit = async () => {
     const parsedOffsetMs = Number.parseFloat(offsetMs);
-    const initialOffsetMs = Math.round(chart.offset_sec * 1000);
+    const initialOffsetMs = resolveInitialOffsetMs(chart.offset_sec);
     const parsedSampleStart = Number.parseFloat(sampleStart);
     const parsedSampleLength = Number.parseFloat(sampleLength);
 
@@ -227,19 +357,22 @@ export function EditChartModal({
 
   const dialog = (
     <div
+      ref={backdropRef}
       className="fixed inset-0 z-[75] flex items-center justify-center p-3 sm:p-4 bg-[#03050A]/75 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Edit chart info"
-        className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden"
+        tabIndex={-1}
+        className="w-full max-w-xl max-h-[92vh] flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden focus:outline-none"
       >
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
             <p className="text-xs text-[#94A3B8]">
@@ -258,9 +391,9 @@ export function EditChartModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-4 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-3 space-y-3.5">
           {/* 1. Track Info */}
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-xs font-medium text-[#94A3B8]">Song Metadata</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="space-y-1">
@@ -311,7 +444,7 @@ export function EditChartModal({
           </section>
 
           {/* 2. Timing & Song-Select Preview */}
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <h3 className="text-xs font-medium text-[#94A3B8]">Timing &amp; Song Preview</h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="space-y-1">
@@ -338,6 +471,7 @@ export function EditChartModal({
                     type="number"
                     step="1"
                     value={offsetMs}
+                    placeholder="0"
                     onChange={(e) => setOffsetMs(e.target.value)}
                     aria-label="Timing offset in milliseconds"
                     className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#38BDF8] font-semibold tabular-nums focus:outline-none"
@@ -382,7 +516,7 @@ export function EditChartModal({
           </section>
 
           {/* 3. Artwork (Cover, Banner, Background) */}
-          <section className="space-y-2.5">
+          <section className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-medium text-[#94A3B8]">Artwork</h3>
               {!hasSongDir && (
@@ -391,7 +525,7 @@ export function EditChartModal({
                 </span>
               )}
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {artSlots.map((slot) => {
                 const activeUrl = slot.state.cleared
                   ? ""
@@ -417,7 +551,7 @@ export function EditChartModal({
                   <div
                     key={slot.key}
                     data-art-slot={slot.key}
-                    className="flex flex-col min-[460px]:flex-row min-[460px]:items-center gap-2.5 min-[460px]:gap-3 p-2.5 min-[460px]:p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
+                    className="flex flex-col min-[460px]:flex-row min-[460px]:items-center gap-2 min-[460px]:gap-3 p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
                   >
                     <div className="flex items-center gap-2.5 min-[460px]:gap-3 min-w-0 flex-1">
                       {activeUrl ? (

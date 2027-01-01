@@ -43,7 +43,8 @@ import {
   filterConsoleEntries,
   formatLogTimestamp,
 } from "../desktop/components/ConsoleLogsDrawer";
-import { EditChartModal } from "../desktop/components/EditChartModal";
+import { EditChartModal, resolveInitialOffsetMs } from "../desktop/components/EditChartModal";
+import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { HardwareMenu } from "../desktop/components/HardwareMenu";
 import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
@@ -398,11 +399,27 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(step0Html).toContain('data-walkthrough-overlay="true"');
     expect(step0Html).toContain('role="dialog"');
+    expect(step0Html).toContain('aria-modal="false"');
     expect(step0Html).toContain("Pick a song");
     expect(step0Html).toContain("1 / 4");
     expect(step0Html).toContain(">Next<");
     expect(step0Html).toContain('aria-label="Close walkthrough"');
     expect(step0Html).not.toContain(">Back<");
+
+    // Step 0 adapts when Quick Tour is reopened with a chart already loaded (no stale Choose File copy).
+    const step0ReadyHtml = renderToStaticMarkup(
+      createElement(WalkthroughOverlay, {
+        open: true,
+        step: 0,
+        hasTrack: true,
+        hasChart: true,
+        onStepChange: () => {},
+        onComplete: () => {},
+      }),
+    );
+    expect(step0ReadyHtml).toContain("Current song");
+    expect(step0ReadyHtml).toContain("Switch to the Generate tab");
+    expect(step0ReadyHtml).not.toContain("Choose File");
 
     // Step 2 adapts copy when no song is loaded yet and avoids unnecessary hotkey clutter.
     const step2EmptyHtml = renderToStaticMarkup(
@@ -600,6 +617,55 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modalHtml).toContain("flex-col min-[460px]:flex-row");
     expect(modalHtml).toContain("min-w-0 flex-1 overflow-hidden");
     expect(modalHtml).toContain("text-xs font-medium text-[#F8FAFC] truncate");
+    expect(modalHtml).toContain('placeholder="0"');
+
+    // Missing or non-finite offset_sec must resolve to 0 and render "0" instead of blank/NaN.
+    expect(resolveInitialOffsetMs(undefined)).toBe(0);
+    expect(resolveInitialOffsetMs(Number.NaN)).toBe(0);
+    expect(resolveInitialOffsetMs(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(resolveInitialOffsetMs(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(resolveInitialOffsetMs(-0.0154)).toBe(-15);
+
+    for (const badOffset of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const missingOffsetHtml = renderToStaticMarkup(
+        createElement(EditChartModal, {
+          open: true,
+          chart: { ...chartFixture, offset_sec: badOffset },
+          busy: false,
+          onClose: () => {},
+          onSave: async () => {},
+        }),
+      );
+      expect(missingOffsetHtml).toContain('aria-modal="true"');
+      expect(missingOffsetHtml).toContain('id="edit-chart-offset"');
+      expect(missingOffsetHtml).toContain('value="0"');
+      expect(missingOffsetHtml).not.toContain('value="NaN"');
+      expect(missingOffsetHtml).not.toContain('value="Infinity"');
+    }
+
+    // ChartControlsBar keeps Exit full height clickable below sm: even when scroll toggle is omitted.
+    const fullStageBarHtml = renderToStaticMarkup(
+      createElement(ChartControlsBar, {
+        charts: [],
+        activeDifficulty: undefined,
+        speed: 1.0,
+        mode: "watch",
+        isPlaying: false,
+        inFullStage: true,
+        currentTime: 0,
+        onSelectDifficulty: () => {},
+        onStepSpeed: () => {},
+        onSelectWatchMode: () => {},
+        onSelectPlayMode: () => {},
+        onRestart: () => {},
+        onExitFullStage: () => {},
+      }),
+    );
+    expect(fullStageBarHtml).toContain('aria-label="Exit full height"');
+    expect(fullStageBarHtml).toContain('class="flex items-center gap-1 shrink-0 sm:ml-auto"');
+    expect(fullStageBarHtml).not.toContain('class="hidden sm:flex items-center gap-1 shrink-0 sm:ml-auto"');
+    expect(fullStageBarHtml).not.toMatch(/aria-label="Exit full height"[^>]*class="[^"]*hidden sm:inline-flex/);
+    expect(fullStageBarHtml).toContain("w-11 h-11 sm:w-8 sm:h-8");
   });
 
   it("clarifies Fast vs Best quality presets and Models vs Cache storage in StudioView and ModelsView", () => {

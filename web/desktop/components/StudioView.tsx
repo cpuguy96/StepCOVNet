@@ -450,9 +450,9 @@ export function StudioView({
       : activeChart?.cover_url || track?.cover_url || "";
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden sc-scroll">
       {/* Left Pane: contextual 2-tab inspector (Chart | Generate when chart ready; pure Generate before) */}
-      <aside className="w-full lg:w-[304px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-4 overflow-y-auto sc-scroll">
+      <aside className="w-full md:w-[296px] lg:w-[304px] shrink-0 border-b md:border-b-0 md:border-r border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-4 md:overflow-y-auto sc-scroll">
         {stageState === "ready" && activeChart && (
           <div className="relative flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08] shrink-0">
             <div
@@ -852,7 +852,11 @@ export function StudioView({
                     }
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                      <span
+                        className={`text-xs font-semibold truncate ${
+                          active ? "text-[#F8FAFC]" : "text-[#CBD5E1]"
+                        }`}
+                      >
                         {opt.label}
                       </span>
                       {ready === true && (
@@ -861,7 +865,7 @@ export function StudioView({
                           height="13"
                           viewBox="0 0 24 24"
                           fill="none"
-                          stroke="#10B981"
+                          stroke={active ? "#10B981" : "#64748B"}
                           strokeWidth="2.5"
                           strokeLinecap="round"
                           strokeLinejoin="round"
@@ -1049,7 +1053,7 @@ export function StudioView({
             type="button"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 py-1 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+            className="w-full min-h-[32px] flex items-center justify-between gap-2 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
           >
             <span className="inline-flex items-center gap-1.5">
               <svg
@@ -1200,22 +1204,22 @@ export function StudioView({
           const file = e.dataTransfer.files[0];
           if (file) onDropTrackFile(file);
         }}
-        className={`flex-1 min-w-0 min-h-0 bg-[#06080C] ${
+        className={`flex-none md:flex-1 min-w-0 md:min-h-0 bg-[#06080C] flex flex-col ${
           stageState === "ready"
-            ? "flex flex-col overflow-hidden p-3 lg:p-4"
-            : "overflow-y-auto sc-scroll p-4 lg:p-6"
+            ? "min-h-[620px] md:overflow-y-auto sc-scroll p-3 lg:p-4"
+            : "md:overflow-y-auto sc-scroll p-4 lg:p-6"
         } ${
           dragOver ? "ring-2 ring-inset ring-[#38BDF8]/60 bg-[#38BDF8]/[0.03]" : ""
         }`}
       >
         {walkthroughStagePreview && (stageState === "empty" || stageState === "loaded") ? (
-          <div className="h-full min-h-[420px] flex flex-col items-center justify-center">
+          <div className="my-auto w-full min-h-[320px] lg:min-h-[420px] flex flex-col items-center justify-center">
             <WalkthroughStagePreview />
           </div>
         ) : (
           <>
         {stageState === "empty" && (
-          <div className="h-full min-h-[420px] max-w-3xl mx-auto flex flex-col justify-center gap-6">
+          <div className="my-auto w-full max-w-3xl mx-auto flex flex-col gap-5">
             <div
               data-walkthrough-target="stage"
               onClick={onPickTrack}
@@ -1227,7 +1231,7 @@ export function StudioView({
                   onPickTrack();
                 }
               }}
-              className="rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/70 px-6 py-16 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
+              className="rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/70 px-6 py-10 lg:py-14 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
             >
               <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#38BDF8]">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -1342,7 +1346,7 @@ export function StudioView({
         {stageState === "loaded" && track && (
           <div
             data-walkthrough-target="stage"
-            className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5"
+            className="my-auto w-full max-w-3xl mx-auto flex flex-col gap-5"
           >
             <div className="flex items-center gap-4 min-w-0">
               {track.cover_url ? (
@@ -1396,7 +1400,7 @@ export function StudioView({
         {stageState === "generating" && activeJob && (
           <div
             data-walkthrough-target="stage"
-            className="max-w-3xl mx-auto h-full flex flex-col justify-center gap-5"
+            className="my-auto w-full max-w-3xl mx-auto flex flex-col gap-5"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">

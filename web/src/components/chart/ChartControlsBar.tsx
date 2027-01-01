@@ -149,7 +149,9 @@ export function ChartControlsBar({
       {/* Right: borderless h-8 Speed · fixed-width Down/Up · Pause or Expand/Collapse */}
       <div
         className={`${
-          onToggleScrollDirection ? "flex" : "hidden sm:flex"
+          onToggleScrollDirection || (inFullStage && Boolean(onExitFullStage))
+            ? "flex"
+            : "hidden sm:flex"
         } items-center gap-1 shrink-0 sm:ml-auto`}
       >
         <div
@@ -276,7 +278,7 @@ export function ChartControlsBar({
                 }}
                 title="Exit full height"
                 aria-label="Exit full height"
-                className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer"
+                className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer"
               >
                 <svg
                   width="14"

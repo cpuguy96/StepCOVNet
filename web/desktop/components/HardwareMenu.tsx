@@ -142,11 +142,11 @@ export function HardwareMenu({
               : "CPU";
 
   return (
-    <div ref={containerRef} className="relative shrink-0 min-w-0">
+    <div ref={containerRef} className="relative min-w-0">
       <Tooltip
         side="bottom"
         disabled={open}
-        className="inline-flex max-w-full"
+        className="inline-flex max-w-full min-w-0"
         content={
           session?.warm_preset
             ? "Compute device & memory (models loaded). Click to view VRAM, unload, or switch CPU/GPU."
@@ -159,21 +159,21 @@ export function HardwareMenu({
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={onToggle}
-          className={`h-8 w-8 px-0 justify-center min-[420px]:w-auto min-[420px]:px-2 sm:px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer max-w-full sm:max-w-[260px] overflow-hidden transition ${
+          className={`h-8 px-2 sm:px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer max-w-full sm:max-w-[260px] overflow-hidden transition ${
             open
               ? "border-white/[0.14] bg-[#1E293B] text-[#F8FAFC]"
               : "border-transparent bg-transparent hover:bg-white/[0.06] text-[#CBD5E1] hover:text-[#F8FAFC]"
           }`}
         >
           <span
-            className={`w-2 h-2 min-[420px]:w-1.5 min-[420px]:h-1.5 rounded-full shrink-0 ${accelRunning ? "animate-pulse" : ""}`}
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${accelRunning ? "animate-pulse" : ""}`}
             style={{ backgroundColor: dotColor }}
             aria-hidden="true"
           />
           <span className="hidden md:inline truncate">
             {accelRunning ? "Installing…" : shortDevice}
           </span>
-          <span className="hidden min-[420px]:inline md:hidden truncate">
+          <span className="inline md:hidden truncate">
             {compactBadge}
           </span>
           <svg

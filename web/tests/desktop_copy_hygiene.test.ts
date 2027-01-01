@@ -29,6 +29,45 @@ function stripComments(source: string): string {
     .replace(/^\s*\/\/.*$/gm, "");
 }
 
+function extractJsxTags(src: string, tagName: string): string[] {
+  const tags: string[] = [];
+  const needle = `<${tagName}`;
+  let idx = 0;
+  while ((idx = src.indexOf(needle, idx)) !== -1) {
+    const nextChar = src[idx + needle.length] ?? "";
+    if (!/\s/.test(nextChar) && nextChar !== ">") {
+      idx += needle.length;
+      continue;
+    }
+    let depth = 0;
+    let quote: string | null = null;
+    let end = idx + needle.length;
+    while (end < src.length) {
+      const ch = src[end];
+      if (quote) {
+        if (ch === "\\" && end + 1 < src.length) {
+          end += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth = Math.max(0, depth - 1);
+      } else if (ch === ">" && depth === 0) {
+        tags.push(src.slice(idx, end + 1));
+        end += 1;
+        break;
+      }
+      end += 1;
+    }
+    idx = end;
+  }
+  return tags;
+}
+
 describe("Desktop Studio UI copy hygiene", () => {
   it("bans alternative game names, raw CLI flags, internal ML jargon, and em-dashes", () => {
     const forbidden: Array<[string, RegExp]> = [
@@ -92,49 +131,10 @@ describe("Desktop Studio UI copy hygiene", () => {
   });
 
   it("ensures desktop range sliders use bare min-w-0 and w-full", () => {
-    // Brace-aware JSX <input .../> extractor so arrow functions (=>) never truncate the tag
-    const extractInputTags = (src: string): string[] => {
-      const tags: string[] = [];
-      let idx = 0;
-      while ((idx = src.indexOf("<input", idx)) !== -1) {
-        const nextChar = src[idx + 6] ?? "";
-        if (!/\s/.test(nextChar)) {
-          idx += 6;
-          continue;
-        }
-        let depth = 0;
-        let quote: string | null = null;
-        let end = idx + 6;
-        while (end < src.length) {
-          const ch = src[end];
-          if (quote) {
-            if (ch === "\\" && end + 1 < src.length) {
-              end += 2;
-              continue;
-            }
-            if (ch === quote) quote = null;
-          } else if (ch === '"' || ch === "'" || ch === "`") {
-            quote = ch;
-          } else if (ch === "{") {
-            depth += 1;
-          } else if (ch === "}") {
-            depth = Math.max(0, depth - 1);
-          } else if (ch === ">" && depth === 0) {
-            tags.push(src.slice(idx, end + 1));
-            end += 1;
-            break;
-          }
-          end += 1;
-        }
-        idx = end;
-      }
-      return tags;
-    };
-
     let rangeCount = 0;
     for (const { relPath, content } of collectDesktopFiles()) {
       const cleaned = stripComments(content);
-      for (const tag of extractInputTags(cleaned)) {
+      for (const tag of extractJsxTags(cleaned, "input")) {
         if (!/(?:^|\s)type=(?:["']range["']|\{\s*["'`]range["'`]\s*\})/.test(tag)) {
           continue;
         }
@@ -307,5 +307,71 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(appSrc).toContain('document.title = isNightly ? "StepCOVNet Nightly" : "StepCOVNet"');
     expect(appSrc).toContain("release_channel");
     expect(appSrc).toMatch(/isNightly\s*&&[\s\S]*?>\s*Nightly\s*</);
+  });
+
+  it("keeps 2-pane Studio side-by-side at MIN_WINDOW_SIZE (940x640) and unifies Desktop Studio HIG heights", () => {
+    const studioSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "StudioView.tsx"), "utf-8"),
+    );
+    expect(studioSrc).toContain("flex-col md:flex-row");
+    expect(studioSrc).not.toContain("flex-col lg:flex-row");
+    expect(studioSrc).toContain("flex-none md:flex-1 min-w-0 md:min-h-0");
+    expect(studioSrc).toContain("md:overflow-y-auto");
+    expect(studioSrc).toContain("my-auto w-full");
+    expect(studioSrc).not.toMatch(/h-full[^"]*justify-center/);
+    expect(studioSrc).toContain('stroke={active ? "#10B981" : "#64748B"}');
+    expect(studioSrc).toMatch(
+      /aria-expanded=\{advancedOpen\}[\s\S]{0,180}min-h-\[32px\]/,
+    );
+
+    const modelsSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8"),
+    );
+    // Inspect EVERY <button> tag via brace-aware extraction (never truncated by onClick={() => ...}).
+    const modelsButtons = extractJsxTags(modelsSrc, "button");
+    expect(modelsButtons.length).toBeGreaterThanOrEqual(15);
+    for (const btnTag of modelsButtons) {
+      expect(
+        btnTag,
+        `ModelsView button uses vertical padding instead of fixed h-8/h-7: ${btnTag}`,
+      ).not.toMatch(/\bpy-(?:1\.5|2)\b/);
+      expect(
+        btnTag,
+        `ModelsView button missing explicit h-7 or h-8 height: ${btnTag}`,
+      ).toMatch(/\bh-[78]\b/);
+    }
+
+    const quickPolishSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QuickPolish.tsx"), "utf-8"),
+    );
+    expect(quickPolishSrc).not.toContain("xl:h-8");
+
+    const hwSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "HardwareMenu.tsx"), "utf-8"),
+    );
+    expect(hwSrc).not.toContain("hidden min-[420px]:inline");
+    expect(hwSrc).toContain('<div ref={containerRef} className="relative min-w-0">');
+    expect(hwSrc).toContain('className="inline-flex max-w-full min-w-0"');
+
+    const logsSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8"),
+    );
+    expect(logsSrc).toContain("h-[min(18rem,36vh)] min-h-[168px]");
+
+    const editModalSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8"),
+    );
+    expect(editModalSrc).toContain('e.key === "Tab"');
+    expect(editModalSrc).toContain("active === dialogRef.current");
+    expect(editModalSrc).toContain('child.setAttribute("inert", "")');
+
+    const previewerSrc = stripComments(
+      fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "..", "src", "components", "chart", "ChartPreviewer.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(previewerSrc).toContain("flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2");
+    expect(previewerSrc).toContain("flex-1 min-h-[220px] xl:min-h-[320px]");
   });
 });

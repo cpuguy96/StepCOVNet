@@ -94,7 +94,7 @@ export function ConsoleLogsDrawer({
       id="console-logs-panel"
       role="region"
       aria-label="Console logs"
-      className="h-64 sm:h-72 shrink-0 border-t border-white/[0.1] bg-[#06080C] flex flex-col min-h-0"
+      className="h-[min(18rem,36vh)] min-h-[168px] shrink-0 border-t border-white/[0.1] bg-[#06080C] flex flex-col"
     >
       {/* Drawer Header */}
       <div className="px-3 sm:px-4 py-2 border-b border-white/[0.08] bg-[#0C1019] flex flex-wrap items-center justify-between gap-2 shrink-0">

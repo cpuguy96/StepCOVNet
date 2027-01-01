@@ -21,6 +21,9 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     target: "track",
     title: "Pick a song",
     hint: "Drop an audio file anywhere or click Choose File to load a track.",
+    readyTitle: "Current song",
+    readyHint:
+      "Your open chart appears here. Switch to the Generate tab anytime to load a new song or adjust settings.",
   },
   {
     id: 1,
@@ -53,6 +56,12 @@ export function resolveWalkthroughStepCopy(
   step: WalkthroughStepDef,
   state: { hasTrack: boolean; hasChart: boolean },
 ): { title: string; hint: string } {
+  if (step.target === "track" && state.hasChart) {
+    return {
+      title: step.readyTitle ?? step.title,
+      hint: step.readyHint ?? step.hint,
+    };
+  }
   if (step.target === "generate" && !state.hasTrack && step.emptyTrackHint) {
     return { title: step.title, hint: step.emptyTrackHint };
   }
@@ -240,7 +249,49 @@ export function WalkthroughOverlay({
 }: WalkthroughOverlayProps) {
   const prevHasTrackRef = useRef(hasTrack);
   const popoverRef = useRef<HTMLElement | null>(null);
+  const isOpenRef = useRef(false);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const restoreRafRef = useRef<number>(0);
   const [spot, setSpot] = useState<SpotlightRect | null>(null);
+
+  // Move focus into the walkthrough dialog on open and restore it cleanly on close/unmount.
+  useEffect(() => {
+    isOpenRef.current = open;
+    if (!open || typeof document === "undefined") return;
+    if (restoreRafRef.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(restoreRafRef.current);
+      restoreRafRef.current = 0;
+    }
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      !restoreFocusRef.current &&
+      activeEl &&
+      activeEl !== document.body &&
+      !popoverRef.current?.contains(activeEl)
+    ) {
+      restoreFocusRef.current = activeEl;
+    }
+    popoverRef.current?.focus({ preventScroll: true });
+    return () => {
+      isOpenRef.current = false;
+      const prev = restoreFocusRef.current;
+      if (typeof requestAnimationFrame === "function") {
+        restoreRafRef.current = requestAnimationFrame(() => {
+          restoreRafRef.current = 0;
+          if (isOpenRef.current) return;
+          restoreFocusRef.current = null;
+          if (prev && prev.isConnected) {
+            prev.focus({ preventScroll: true });
+          }
+        });
+      } else {
+        restoreFocusRef.current = null;
+        if (prev && prev.isConnected) {
+          prev.focus({ preventScroll: true });
+        }
+      }
+    };
+  }, [open]);
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
@@ -478,8 +529,10 @@ export function WalkthroughOverlay({
       <aside
         ref={popoverRef}
         role="dialog"
+        aria-modal="false"
         aria-label="Get started walkthrough"
-        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-[#38BDF8]/55 shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover"
+        tabIndex={-1}
+        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-[#38BDF8]/55 shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
         style={{ top: placement.top, left: placement.left }}
       >
         {computedArrowStyle && (

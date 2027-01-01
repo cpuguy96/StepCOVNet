@@ -3198,7 +3198,7 @@ export default function ChartPreviewer({
         <div
           className={
             showDesktopFullChrome
-              ? "px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0 flex items-center justify-between gap-3"
+              ? "px-3 sm:px-4 py-2 border-b border-white/[0.08] bg-[#080B12] shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2"
               : compactMobileWeb
                 ? "hidden sm:block"
                 : ""
@@ -3236,7 +3236,7 @@ export default function ChartPreviewer({
                 </span>
               </div>
             ))}
-          <div className={showDesktopFullChrome ? "flex-1 min-w-0" : ""}>
+          <div className={showDesktopFullChrome ? "w-full sm:w-auto sm:flex-1 min-w-0" : ""}>
             <ChartControlsBar
               charts={simfile.charts}
               activeDifficulty={activeChart?.difficulty}
@@ -3294,7 +3294,7 @@ export default function ChartPreviewer({
             ? "relative flex-1 min-h-0 overflow-hidden bg-[#06080C]"
             : `relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#06080C] transition-[height] duration-300 ease-out motion-reduce:transition-none ${
                 inlineLayout === "studio"
-                  ? "flex-1 min-h-[420px]"
+                  ? "flex-1 min-h-[220px] xl:min-h-[320px]"
                   : showInlineResults
                     ? "h-[430px] sm:h-[598px]"
                     : mode === "play"

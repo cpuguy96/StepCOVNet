@@ -257,7 +257,7 @@ export function ModelsView({
                             <button
                               type="button"
                               onClick={() => setConfirmRemovePreset(null)}
-                              className="px-3 py-2 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                              className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -268,7 +268,7 @@ export function ModelsView({
                                 setConfirmRemovePreset(null);
                                 onRemovePreset(removablePreset);
                               }}
-                              className="px-3 py-2 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                              className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                             >
                               Confirm Remove
                             </button>
@@ -317,7 +317,7 @@ export function ModelsView({
                                 setConfirmClear(false);
                                 setConfirmRemovePreset(removablePreset);
                               }}
-                              className="w-full py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                              className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                             >
                               Remove
                             </button>
@@ -361,7 +361,7 @@ export function ModelsView({
                                 onImportFolder();
                               }
                             }}
-                            className="flex-1 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            className="flex-1 h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
                           >
                             {label}
                           </button>
@@ -378,7 +378,7 @@ export function ModelsView({
                                   setConfirmClear(false);
                                   setConfirmRemovePreset(removablePreset);
                                 }}
-                                className="px-3 py-2 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+                                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
                               >
                                 Remove
                               </button>
@@ -550,7 +550,7 @@ export function ModelsView({
                           <button
                             type="button"
                             onClick={() => setConfirmRemoveAll(false)}
-                            className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -561,7 +561,7 @@ export function ModelsView({
                               setConfirmRemoveAll(false);
                               onRemovePreset(onlyLocalEncoders ? "encoders" : "all");
                             }}
-                            className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                           >
                             {onlyLocalEncoders
                               ? "Confirm Remove Encoders"
@@ -578,7 +578,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmRemoveAll(true);
                             }}
-                            className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                            className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                           >
                             {onlyLocalEncoders ? "Remove Encoders" : "Remove Models"}
                           </button>
@@ -591,7 +591,7 @@ export function ModelsView({
                           <button
                             type="button"
                             onClick={() => setConfirmClear(false)}
-                            className="px-3 py-1.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -602,7 +602,7 @@ export function ModelsView({
                               setConfirmClear(false);
                               onClearCache();
                             }}
-                            className="px-3 py-1.5 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] cursor-pointer disabled:opacity-40"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
                           >
                             Confirm Clear
                           </button>
@@ -620,7 +620,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmClear(true);
                             }}
-                            className="px-3 py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                            className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                           >
                             Clear Cache
                           </button>
