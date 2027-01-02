@@ -47,22 +47,11 @@ jobs:
       - name: File size soft-hint report
         run: python scripts/audit_file_sizes.py --report --top 15
 
-      - name: Mock hygiene AST ratchet
-        run: python scripts/audit_test_mocks.py
-
       - name: Pragma hygiene ratchet
         run: python scripts/audit_pragma_hygiene.py
 
-      - name: Magic math constant AST gate
-        run: python scripts/audit_magic_math.py
-
       - name: Workflow security ratchet
         run: python scripts/audit_workflows.py
-
-      - name: Pyright type check
-        run: |
-          pyright --threads 4 --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
-          python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
       - name: Cache Numba librosa kernels
         uses: actions/cache@v6
@@ -70,12 +59,12 @@ jobs:
           path: ${{ runner.temp }}/numba_seed
           key: numba-v1-${{ runner.os }}-${{ runner.arch }}-py3.14-${{ hashFiles('pyproject.toml', 'tools/ci/warm_numba_cache.py') }}
 
-      # Run notebook checks in the already-provisioned Python 3.14 static-checks
-      # runner to avoid ~29s of queue + duplicate uv/PyTorch setup while keeping
-      # combined initial push-to-master concurrency at <= 20 jobs
-      # (1 static + 8 py314 + 7 py313 + 2 CodeQL + 1 Web Checks + 1 Mobile Checks = 20).
-      - name: Test Jupyter Notebooks
-        id: nbmake
+      # Overlap Pyright (--threads 2, ~70s) with one sequential single-threaded companion
+      # pipeline (mock AST + magic math AST + nbmake, ~49s total) so peak runnable threads
+      # stay <= 3 on the 2-vCPU runner (vs old sequential --threads 4) while keeping combined
+      # initial push-to-master concurrency at <= 20 jobs (1 static + 8 py314 + 7 py313 +
+      # 2 CodeQL + 1 Web + 1 Mobile).
+      - name: Pyright, AST gates & Jupyter Notebooks (parallel)
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
@@ -85,11 +74,67 @@ jobs:
           NUMBA_CACHE_DIR: "${{ runner.temp }}/numba_seed"
         run: |
           python -m tools.ci.warm_numba_cache --cache-dir "${RUNNER_TEMP}/numba_seed"
-          pytest --nbmake notebooks --ignore=notebooks/generate_charts_colab.ipynb --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2
 
-      - name: Emit Notebook Failure Annotations
-        if: ${{ failure() && steps.nbmake.outcome == 'failure' }}
-        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
+          set +e
+          pyright --threads 2 --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" 2> "${RUNNER_TEMP}/pyright.stderr.log" &
+          pid_pyright=$!
+
+          (
+            python scripts/audit_test_mocks.py > "${RUNNER_TEMP}/mocks.log" 2>&1
+            echo $? > "${RUNNER_TEMP}/mocks.rc"
+            python scripts/audit_magic_math.py > "${RUNNER_TEMP}/magic.log" 2>&1
+            echo $? > "${RUNNER_TEMP}/magic.rc"
+            pytest --nbmake notebooks --ignore=notebooks/generate_charts_colab.ipynb --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2 > "${RUNNER_TEMP}/nbmake.log" 2>&1
+            echo $? > "${RUNNER_TEMP}/nbmake.rc"
+          ) &
+          pid_aux=$!
+
+          wait "$pid_aux"
+          wait "$pid_pyright"; rc_pyright=$?
+          rc_mocks=$(cat "${RUNNER_TEMP}/mocks.rc" 2>/dev/null)
+          rc_mocks=${rc_mocks:-1}
+          rc_magic=$(cat "${RUNNER_TEMP}/magic.rc" 2>/dev/null)
+          rc_magic=${rc_magic:-1}
+          rc_nbmake=$(cat "${RUNNER_TEMP}/nbmake.rc" 2>/dev/null)
+          rc_nbmake=${rc_nbmake:-1}
+
+          is_nonzero_rc() {
+            [[ "$1" != "0" ]]
+          }
+
+          echo "::group::Mock hygiene AST ratchet (rc=${rc_mocks})"
+          cat "${RUNNER_TEMP}/mocks.log"
+          echo "::endgroup::"
+          if is_nonzero_rc "$rc_mocks"; then
+            echo "::error title=Mock hygiene AST ratchet::Mock hygiene AST ratchet failed (rc=${rc_mocks}); see log group above."
+          fi
+
+          echo "::group::Magic math constant AST gate (rc=${rc_magic})"
+          cat "${RUNNER_TEMP}/magic.log"
+          echo "::endgroup::"
+          if is_nonzero_rc "$rc_magic"; then
+            echo "::error title=Magic math constant AST gate::Magic math constant AST gate failed (rc=${rc_magic}); see log group above."
+          fi
+
+          echo "::group::Test Jupyter Notebooks (rc=${rc_nbmake})"
+          cat "${RUNNER_TEMP}/nbmake.log"
+          echo "::endgroup::"
+          if is_nonzero_rc "$rc_nbmake"; then
+            python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
+          fi
+
+          echo "::group::Pyright type check (rc=${rc_pyright})"
+          if [[ -s "${RUNNER_TEMP}/pyright.stderr.log" ]]; then
+            cat "${RUNNER_TEMP}/pyright.stderr.log"
+          fi
+          python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
+          rc_pyright_ann=$?
+          echo "::endgroup::"
+
+          if is_nonzero_rc "$rc_mocks" || is_nonzero_rc "$rc_magic" || is_nonzero_rc "$rc_nbmake" || is_nonzero_rc "$rc_pyright" || is_nonzero_rc "$rc_pyright_ann"; then
+            echo "::error title=static-checks::Parallel checks failed (mocks=${rc_mocks}, magic=${rc_magic}, nbmake=${rc_nbmake}, pyright=${rc_pyright}/${rc_pyright_ann})"
+            exit 1
+          fi
 
   unit-tests-314:
     runs-on: ubuntu-latest
