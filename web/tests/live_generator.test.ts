@@ -64,6 +64,8 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(idle.ariaDisabled).toBe(false);
     expect(idle.tabIndex).toBe(0);
     expect(idle.headline).toBe("Drop your song here");
+    expect(idle.subtext).toContain("M4A");
+    expect(idle.subtext).toContain("Audio is deleted right after.");
     expect(idle.ctaLabel).toBe("Choose Audio File");
 
     const busy = getDropzoneUiState(true);
@@ -87,6 +89,9 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(idleHtml).toContain("Choose Audio File");
     expect(idleHtml).toContain('aria-label="Supported audio formats"');
     expect(idleHtml).toContain(">M4A<");
+    expect(idleHtml).toContain("Audio is deleted right after.");
+    expect(idleHtml).not.toContain("Audio is not kept");
+    expect(idleHtml).not.toContain("Audio is removed");
     expect(idleHtml).not.toContain("Upload a song to begin");
     expect(idleHtml).not.toContain(">Waiting<");
 

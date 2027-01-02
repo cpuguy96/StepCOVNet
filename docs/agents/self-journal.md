@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20270101-03](journal/2027-01-01/JRN-20270101-03.md) | 2027-01-01 21:33:00 | steering | Ban decorative marketing strips in app tool screens and standardize plain 'deleted' upload privacy copy |
 | [JRN-20270101-02](journal/2027-01-01/JRN-20270101-02.md) | 2027-01-01 19:19:30 | steering | Enforce red-CI fast-track isolation, immediate user alert, and Pre-Submit duration-warning preservation |
 | [JRN-20270101-01](journal/2027-01-01/JRN-20270101-01.md) | 2027-01-01 14:15:00 | fix | Prevent stuck pressed arrows on website Before Play / Paused screens and unpressed-lane flashes on release |
 | [JRN-20261231-05](journal/2026-12-31/JRN-20261231-05.md) | 2026-12-31 21:55:00 | fix | Centralize Android swipe-back navigation across all mobile screens, sheets, modals, and root tabs |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261229-14](journal/2026-12-29/JRN-20261229-14.md) | 2026-12-29 21:13:54 | steering | Enforce hands-on-keys Space Resume with 1.8s countdown, hugged song pill, calm inline Results, Full-Screen Next song continuity, honest Watch CTA, and plain-English restart copy |
 | [JRN-20261229-13](journal/2026-12-29/JRN-20261229-13.md) | 2026-12-29 19:14:00 | steering | Enforce Spatial Continuity across Inline Desktop Pause vs Full-Screen 2-Column Pause with zero control duplication |
 | [JRN-20261229-12](journal/2026-12-29/JRN-20261229-12.md) | 2026-12-29 18:49:00 | steering | Enforce borderless-first desktop chrome, 2-pane Studio sidebar, Spatial Continuity Results, Gestalt Common Region restart box, and online difficulty selection |
-| [JRN-20261229-11](journal/2026-12-29/JRN-20261229-11.md) | 2026-12-29 18:15:00 | steering | Remove orphan modal sub-headers, enforce 60-30-10 neutral chrome & WCAG >= 6:1 tonal difficulty text, and lock symmetric Space/Esc/Enter desktop shortcuts |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

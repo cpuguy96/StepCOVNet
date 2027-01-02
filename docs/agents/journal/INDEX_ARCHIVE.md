@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-11](2026-12-29/JRN-20261229-11.md) | 2026-12-29 18:15:00 | steering | Remove orphan modal sub-headers, enforce 60-30-10 neutral chrome & WCAG >= 6:1 tonal difficulty text, and lock symmetric Space/Esc/Enter desktop shortcuts |
 | [JRN-20261229-10](2026-12-29/JRN-20261229-10.md) | 2026-12-29 18:04:00 | steering | Ban echoed section headers & cross-modal Options duplication, keep Mobile App Settings a frameless tab, and align Web Upload with live LiveGenerator |
 | [JRN-20261229-09](2026-12-29/JRN-20261229-09.md) | 2026-12-29 17:50:00 | steering | Enforce device-native Desktop mouse+keyboard ergonomics vs Mobile thumb ergonomics, Top-Right Pause, monochrome SVG Export icon, and zero instructional filler |
 | [JRN-20261229-08](2026-12-29/JRN-20261229-08.md) | 2026-12-29 17:12:00 | steering | Enforce holistic 4-edge ergonomics, both-direction playfield symmetry, concise sentence-case verbs, unified Results stepper parity, and pre-presentation sweep gate |

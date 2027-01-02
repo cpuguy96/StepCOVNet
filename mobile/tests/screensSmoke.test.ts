@@ -890,8 +890,44 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Chart ready to resume");
     expect(html).toContain("Pending Track");
     expect(html).toContain("Select Audio File");
-    expect(html).toContain("Audio is removed after your chart is made.");
+    expect(html).toContain("Your audio is deleted right after your chart is made.");
+    expect(html).not.toMatch(/Audio is (?:removed|not kept)/i);
     expect(html).not.toMatch(/ephemerally|storage permission|system picker|our servers/i);
+
+    // Pure idle Add Song screen stays calm and task-focused: zero marketing pitch strips, fake 01-03 <ol>, or idle cyan chrome
+    const idleHtml = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "idle",
+        selectedAudio: null,
+        customTitle: "",
+        customArtist: "",
+        customCover: null,
+        elapsedSec: 0,
+        statusHint: "Ready",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(idleHtml).toContain("Select Audio File");
+    expect(idleHtml).toContain("Your audio is deleted right after your chart is made.");
+    expect(idleHtml).not.toMatch(/Audio is (?:removed|not kept)/i);
+    expect(idleHtml).not.toContain("<ol");
+    expect(idleHtml).not.toContain("<dl");
+    expect(idleHtml).not.toMatch(/\b(?:Any song|Beat-synced|5 levels|5 difficulties)\b/i);
+    expect(
+      idleHtml.replace(
+        /focus-visible:ring-\[#38BDF8\](?:\/(?:[1-9]\d|100)\b)?(?!\/)/g,
+        "",
+      ),
+    ).not.toMatch(/#(?:38BDF8|7DD3FC)/i);
   });
 
   it("renders frameless SettingsScreen with Gameplay, Audio Sync Calibrate, Storage, and Privacy Policy (zero raw sliders or backend filler)", () => {

@@ -419,7 +419,10 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(activeFilterMatch![0]).toContain("min-h-[44px]");
     expect(activeFilterMatch![0]).toContain("bg-[#1E293B]");
     expect(
-      activeFilterMatch![0].replace(/focus-visible:ring-\[#38BDF8\](?:\/\d+)?/g, ""),
+      activeFilterMatch![0].replace(
+        /focus-visible:ring-\[#38BDF8\](?:\/(?:[1-9]\d|100)\b)?(?!\/)/g,
+        "",
+      ),
     ).not.toContain("#38BDF8");
     expect(emptyLibHtml).toContain("line-clamp-2");
     expect(emptyLibHtml).not.toContain('aria-label="Add song"');
@@ -484,10 +487,25 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     );
     expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
     expect(genSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
-    expect(genSrc).toContain("Any song");
-    expect(genSrc).toContain("Beat-synced");
-    expect(genSrc).toContain("5 levels");
     expect(genSrc).not.toContain("<dl");
+    // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens
+    for (const { relPath, content } of screenFiles) {
+      const cleaned = stripComments(content);
+      expect(cleaned, `Marketing strip copy found in ${relPath}`).not.toMatch(
+        /\b(?:Beat-synced|5 levels|5 difficulties)\b/i,
+      );
+      if (!relPath.endsWith("LibraryScreen.tsx")) {
+        expect(cleaned, `Promotional "Any song" copy found in ${relPath}`).not.toMatch(
+          /\bAny song\b/i,
+        );
+      }
+      expect(cleaned, `Decorative 01-03 badge found in ${relPath}`).not.toMatch(
+        />\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</,
+      );
+      expect(cleaned, `Vague upload deletion copy found in ${relPath}`).not.toMatch(
+        /\bAudio is (?:removed|not kept)\b/i,
+      );
+    }
 
     const resultsSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayResultsView.tsx"), "utf-8"),
@@ -685,18 +703,20 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       expect(
         cleaned,
         `ASCII -5 stepper label found in ${relPath}; use typographic minus −5`,
-      ).not.toMatch(/>\s*(?:-5|\{\s*["']-5["']\s*\})\s*</);
+      ).not.toMatch(/>\s*(?:-5|\{\s*(?:["'`]-5["'`]|-5)\s*\})\s*</);
       for (const btn of extractMatchingJsxTags(cleaned, /<button\b/g)) {
         if (/\bsc-sheet-backdrop\b/.test(btn) && /\babsolute\s+inset-0\b/.test(btn)) continue;
         totalMobileButtons += 1;
         expect(
           btn,
           `Mobile button missing explicit focus-visible ring width in ${relPath}: ${btn.slice(0, 140)}`,
-        ).toMatch(/\bfocus-visible:ring-(?:[1-9]|\[)/);
+        ).toMatch(/\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/);
         expect(
           btn,
-          `Mobile button missing explicit focus-visible ring color in ${relPath}: ${btn.slice(0, 140)}`,
-        ).toMatch(/\bfocus-visible:ring-(?:\[#|white\b)/);
+          `Mobile button missing visible focus-visible ring color in ${relPath}: ${btn.slice(0, 140)}`,
+        ).toMatch(
+          /\bfocus-visible:ring-(?:\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\]|white\b)(?:\/(?:[1-9]\d|100)\b)?(?!\/)/,
+        );
       }
     }
     expect(totalMobileButtons).toBeGreaterThanOrEqual(70);

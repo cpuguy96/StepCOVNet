@@ -403,11 +403,16 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(modelsSrc).not.toContain("#818CF8");
     expect(modelsSrc).toContain("border-[#FF3B5C]/25");
 
-    // Lock semantic <ul aria-label="Supported audio formats"> (no roleless <div aria-label>) across Desktop Studio
+    // Lock semantic <ul aria-label="Supported audio formats"> (no roleless <div aria-label>) and zero marketing pitch strips across Desktop Studio
     expect(studioSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
     expect(queueSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
     expect(studioSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
     expect(queueSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
+    for (const toolSrc of [studioSrc, queueSrc, modelsSrc]) {
+      expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
+      expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);
+      expect(toolSrc).not.toMatch(/\bAudio is (?:removed|not kept)\b/i);
+    }
 
     // Lock EditChartModal unified divide-y Artwork container + WCAG AA contrast & ConsoleLogsDrawer timestamp contrast
     expect(editModalSrc).toContain("divide-y divide-white/[0.06]");

@@ -119,7 +119,7 @@ export function getDropzoneUiState(
     ariaDisabled: false,
     tabIndex: 0,
     headline: "Drop your song here",
-    subtext: "MP3, WAV, OGG, or FLAC, up to 6 minutes. Audio is not kept.",
+    subtext: "MP3, WAV, OGG, FLAC, or M4A, up to 6 minutes. Audio is deleted right after.",
     ctaLabel: "Choose Audio File",
   };
 }
@@ -835,7 +835,7 @@ export default function LiveGenerator({
               ))}
             </ul>
             <p className="text-xs text-[#94A3B8] mt-2">
-              Up to 6 minutes · Audio is not kept.
+              Up to 6 minutes · Audio is deleted right after.
             </p>
           </>
         ) : (

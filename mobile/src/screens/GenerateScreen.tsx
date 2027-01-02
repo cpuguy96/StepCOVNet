@@ -245,7 +245,7 @@ export function GenerateScreen({
       )}
 
       {/* Main studio card (vertically centered when idle so thumb zone stays balanced) */}
-      <div className={!selectedAudio && !busy ? "my-auto space-y-5" : "space-y-4"}>
+      <div className={!selectedAudio && !busy ? "my-auto space-y-4" : "space-y-4"}>
       <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-5 space-y-4">
         {!selectedAudio && !busy && (
           <div className="space-y-5 text-center py-3">
@@ -508,23 +508,6 @@ export function GenerateScreen({
         )}
       </section>
 
-      {!selectedAudio && !busy && (
-        <ol className="grid grid-cols-3 gap-3 border-t border-white/[0.08] pt-4 text-center list-none m-0">
-          <li className="space-y-0.5">
-            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">01</span>
-            <span className="block text-[12px] font-medium text-[#CBD5E1]">Any song</span>
-          </li>
-          <li className="space-y-0.5">
-            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">02</span>
-            <span className="block text-[12px] font-medium text-[#CBD5E1]">Beat-synced</span>
-          </li>
-          <li className="space-y-0.5">
-            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">03</span>
-            <span className="block text-[12px] font-medium text-[#CBD5E1]">5 levels</span>
-          </li>
-        </ol>
-      )}
-
       {errorMsg && (
         <div
           role="alert"
@@ -537,7 +520,7 @@ export function GenerateScreen({
       </div>
 
       <p className="text-[12px] text-[#94A3B8] text-center px-2 shrink-0">
-        Audio is removed after your chart is made.
+        Your audio is deleted right after your chart is made.
       </p>
     </div>
   );

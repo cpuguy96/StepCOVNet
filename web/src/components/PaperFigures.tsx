@@ -128,11 +128,11 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 aria-controls="paper-fig-panel"
                 onClick={() => selectFigure(idx)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={
+                className={`min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
-                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
-                }
+                    ? "bg-[#1E293B] border-white/[0.18] text-[#F8FAFC]"
+                    : "bg-[#080B13] border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16]"
+                }`}
               >
                 <span
                   className={`sc-mono text-xs ${

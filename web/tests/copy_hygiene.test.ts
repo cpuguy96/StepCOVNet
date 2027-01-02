@@ -1014,6 +1014,15 @@ describe("Customer-facing website copy hygiene", () => {
     );
     expect(liveGenClean).not.toMatch(/grid-cols-2[^\n]*divide-y/);
     expect(liveGenClean).toContain("sm:border-t-0");
+    // Ban landing-page marketing feature strips, fake 01-03 slogans, and vague upload deletion wording across interactive upload tools
+    const studioWidgetClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "StudioWidget.tsx"), "utf-8"),
+    );
+    for (const toolSrc of [liveGenClean, studioWidgetClean]) {
+      expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
+      expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);
+      expect(toolSrc).not.toMatch(/\bAudio is (?:removed|not kept)\b/i);
+    }
 
     const verifyModalSrc = stripCodeComments(
       fs.readFileSync(
