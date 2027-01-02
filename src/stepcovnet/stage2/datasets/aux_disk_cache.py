@@ -494,8 +494,10 @@ def save_cached_aux(
         *_q8.quantized_sidecar_paths(pooled_path),
         *protected_filenames,
     )
-    max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-        AUX_CACHE_MAX_GIB_ENV_VAR, DEFAULT_AUX_CACHE_MAX_GIB
+    max_cache_bytes = _budget.resolve_pooled_cache_max_bytes(
+        dataset_config,
+        env_var=AUX_CACHE_MAX_GIB_ENV_VAR,
+        default_gib=DEFAULT_AUX_CACHE_MAX_GIB,
     )
     core_saved = _core._save_core_bundle(
         core_path,

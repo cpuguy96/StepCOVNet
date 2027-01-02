@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 import contextlib
+import math
 import os
 import pathlib
 import shutil
@@ -15,7 +16,11 @@ from numpy.lib import format as np_format
 
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
-from stepcovnet.stage2.datasets import aux_disk_cache, aux_disk_cache_core
+from stepcovnet.stage2.datasets import (
+    aux_disk_cache,
+    aux_disk_cache_core,
+    aux_pooled_budget,
+)
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 AUX_CHECKPOINT_EVERY_SONGS_ENV_VAR = "STEPCOVNET_AUX_CHECKPOINT_EVERY_SONGS"
@@ -118,6 +123,56 @@ def _write_pooled_shard(
     return True
 
 
+def _stream_pooled_shard_from_getter(
+    pooled_path: pathlib.Path,
+    *,
+    tail_shape: tuple[int, ...],
+    total_rows: int,
+    out_dtype: np.dtype[Any],
+    indexed_charts: collections.abc.Sequence[tuple[int, chart_mod.SelectionChart]],
+    r_key: int,
+    pooled_slice_fn: (collections.abc.Callable[[int], np.ndarray | None] | None),
+    prefetched: dict[int, np.ndarray],
+) -> bool:
+    """Atomically write a Mode-B mini-shard ``.pooled.npy`` one chart at a time."""
+    expected_shape = (total_rows, *tail_shape)
+
+    def _stream(handle: Any) -> None:
+        np_format.write_array_header_2_0(
+            handle,
+            {
+                "descr": np_format.dtype_to_descr(out_dtype),
+                "fortran_order": False,
+                "shape": expected_shape,
+            },
+        )
+        for pos, (chart_idx, ch) in enumerate(indexed_charts):
+            if ch.n_steps <= 0:
+                continue
+            arr = prefetched.pop(pos, None)
+            if arr is None:
+                if ch._ddcl_mert_pooled_cache is not None and (
+                    ch._ddcl_mert_pooled_cache[0] == r_key
+                ):
+                    arr = ch._ddcl_mert_pooled_cache[1]
+                elif pooled_slice_fn is not None:
+                    arr = pooled_slice_fn(chart_idx)
+            if (
+                arr is None
+                or int(arr.shape[0]) != int(ch.n_steps)
+                or tuple(int(d) for d in arr.shape[1:]) != tail_shape
+            ):
+                raise ValueError("pooled mini-shard slice missing or shape mismatch")
+            handle.write(np.ascontiguousarray(arr, dtype=out_dtype).tobytes())
+            del arr
+
+    try:
+        aux_disk_cache_core._atomic_write(pooled_path, _stream)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def flush_checkpoint_shard(
     cache_dir: pathlib.Path,
     cache_key: str,
@@ -159,9 +214,12 @@ def flush_checkpoint_shard(
 
     pooled_saved = False
     if need_pooled:
-        pooled_parts: list[np.ndarray] = []
-        complete = True
-        for chart_idx, ch in indexed_charts:
+        out_dtype = aux_disk_cache._expected_pooled_dtype(dataset_config)
+        prefetched: dict[int, np.ndarray] = {}
+        tail_shape: tuple[int, ...] | None = None
+        for pos, (chart_idx, ch) in enumerate(indexed_charts):
+            if ch.n_steps <= 0:
+                continue
             arr: np.ndarray | None = None
             if ch._ddcl_mert_pooled_cache is not None and (
                 ch._ddcl_mert_pooled_cache[0] == r_key
@@ -170,16 +228,18 @@ def flush_checkpoint_shard(
             elif pooled_slice_fn is not None:
                 arr = pooled_slice_fn(chart_idx)
             if arr is None:
-                complete = False
-                break
-            pooled_parts.append(arr)
-        if not complete:
+                return False, False
+            tail_shape = tuple(int(d) for d in arr.shape[1:])
+            prefetched[pos] = arr
+            break
+        if tail_shape is None:
             return False, False
-        out_dtype = aux_disk_cache._expected_pooled_dtype(dataset_config)
-        pooled_nbytes = sum(int(arr.nbytes) for arr in pooled_parts if arr.shape[0] > 0)
-        max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-            aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
-            aux_disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
+        total_rows = int(step_counts.sum())
+        pooled_nbytes = total_rows * math.prod(tail_shape) * out_dtype.itemsize
+        max_cache_bytes = aux_pooled_budget.resolve_pooled_cache_max_bytes(
+            dataset_config,
+            env_var=aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+            default_gib=aux_disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
         )
         try:
             free_bytes = int(shutil.disk_usage(cache_dir).free)
@@ -202,10 +262,20 @@ def flush_checkpoint_shard(
             )
         )
         if fits_budget:
-            pooled_saved = _write_pooled_shard(pooled_path, pooled_parts, out_dtype)
+            pooled_saved = _stream_pooled_shard_from_getter(
+                pooled_path,
+                tail_shape=tail_shape,
+                total_rows=total_rows,
+                out_dtype=out_dtype,
+                indexed_charts=indexed_charts,
+                r_key=r_key,
+                pooled_slice_fn=pooled_slice_fn,
+                prefetched=prefetched,
+            )
             if not pooled_saved:
                 return False, False
         else:
+            prefetched.clear()
             warnings.warn(
                 f"[selection_aux] skipping pooled mini-shard {seq:04d} due to low disk "
                 f"free space/budget (free={free_bytes}, need={pooled_nbytes}); "

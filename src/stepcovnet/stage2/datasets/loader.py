@@ -40,6 +40,7 @@ def resolve_host_capped_audio_cache_size(
     n_charts: int,
     split: str,
     host_total_gib: float | None = None,
+    is_dual_ssl: bool = False,
 ) -> int:
     """Cap Stage-2 lazy song-audio LRU size on <=50 GiB hosts for large corpora.
 
@@ -47,12 +48,15 @@ def resolve_host_capped_audio_cache_size(
     tables (~18–20 GiB) plus XLA/TorchInductor runtime buffers (~12–14 GiB) leave
     tight headroom for full-song SSL caches. Capping the train audio LRU to 96 songs
     and val to 48 songs prevents >=85% RSS cliffs while keeping Stage-2 data time
-    under 0.5s/epoch.
+    under 0.5s/epoch. On <=20 GiB hosts with Dual-SSL (in-RAM concatenated arrays),
+    caps train to 16 songs and val to 8 songs.
     """
     base = max(1, int(configured_max_songs))
     ram_gib = _host_total_ram_gib() if host_total_gib is None else host_total_gib
     if ram_gib is None or ram_gib > 50.0:
         return base
+    if is_dual_ssl and ram_gib <= 20.0:
+        return min(base, 16 if split == "train" else 8)
     if split != "train":
         return min(base, 48)
     if int(n_charts) >= 4000:
@@ -302,9 +306,13 @@ def _make_song_audio_loader(
     class _CachedSongAudioLoader:
         def __init__(self) -> None:
             self._song_audio_cache = cache
+            self._song_key = song_key
 
         def __call__(self) -> np.ndarray:
             return cache.get_or_load(song_key, _load)
+
+        def evict(self) -> bool:
+            return cache.evict(self._song_key)
 
     return _CachedSongAudioLoader()
 
@@ -368,6 +376,7 @@ def load_selection_split(
             dataset_config.lazy_audio_cache_size,
             n_charts=len(merged_items),
             split=split,
+            is_dual_ssl=bool(dataset_config.secondary_mert_file_suffix),
         )
     )
     pack_cache: dict[tuple[str, str], prep_models.ParsedSongPack] = {}

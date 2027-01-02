@@ -259,3 +259,82 @@ def test_load_pooled_bundle_respects_register_active_mmap_false(
         chart._ddcl_mert_pooled_cache = None
         aux_disk_cache._ACTIVE_POOLED_MMAPS.clear()
         aux_disk_cache._ACTIVE_POOLED_MMAPS.update(saved)
+
+
+def test_dual_ssl_pooled_budget_scales_default_and_streams_53gib_on_15gib_host(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dual-SSL default budget scales to 96 GiB so 53.17 GiB streams to disk."""
+    disk_cache.reset_dir_size_tracker()
+    monkeypatch.delenv(disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR, raising=False)
+    monkeypatch.delenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, raising=False)
+    monkeypatch.delenv(aux_disk_cache.POOLED_RAM_HEADROOM_GIB_ENV_VAR, raising=False)
+
+    single_cfg = _make_ds_cfg(tmp_path, radius=7)
+    dual_cfg = config.SelectionDatasetConfig(
+        training_index_path=str(tmp_path / "idx.json"),
+        data_root=str(tmp_path),
+        audio_feature_type="mert",
+        mert_file_suffix=".mert.npy",
+        secondary_mert_file_suffix=".muq.npy",
+        audio_radius=7,
+        audio_cache_dtype="float16",
+        use_mert_accent_input=True,
+        use_sustain_to_next_input=True,
+        use_motif_input=False,
+        mirror_augment=False,
+    )
+    assert aux_pooled_budget.resolve_pooled_cache_max_bytes(single_cfg) == 48 * _GIB
+    assert aux_pooled_budget.resolve_pooled_cache_max_bytes(dual_cfg) == 96 * _GIB
+    with mock.patch.dict(os.environ, {disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: "32"}):
+        assert aux_pooled_budget.resolve_pooled_cache_max_bytes(dual_cfg) == 32 * _GIB
+
+    total_steps = 6_968_729
+    tail_shape = (2, 2048)
+    pooled_nbytes = (
+        total_steps * tail_shape[0] * tail_shape[1] * np.dtype(np.float16).itemsize
+    )
+    assert 53.0 * _GIB < pooled_nbytes < 53.3 * _GIB
+
+    orig_open = pathlib.Path.open
+    meminfo_path = pathlib.Path("/proc/meminfo")
+
+    def _fake_meminfo_15g(
+        self_p: pathlib.Path, *args: object, **kwargs: object
+    ) -> object:
+        if self_p == meminfo_path:
+            return io.StringIO(f"MemAvailable: {15 * 1024 * 1024} kB\n")
+        return orig_open(self_p, *args, **kwargs)  # type: ignore[arg-type]
+
+    fake_usage = types.SimpleNamespace(free=641 * _GIB)
+    chart = _make_chart("mv2/dual", 4)
+    with (
+        mock.patch.object(
+            pathlib.Path, "open", side_effect=_fake_meminfo_15g, autospec=True
+        ),
+        mock.patch.object(
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        mock.patch.object(
+            aux_pooled_stream.aux_pooled_io,
+            "write_npy_header",
+            return_value=128,
+            autospec=True,
+        ),
+        mock.patch.object(
+            aux_pooled_stream.os,
+            "ftruncate",
+            autospec=True,
+        ),
+        aux_pooled_stream.StreamingPooledWriter(
+            tmp_path, "k_dual_53g", [chart], dual_cfg
+        ) as writer,
+    ):
+        writer._total_steps = total_steps
+        writer._init_mode_locked(tail_shape)
+        assert writer.is_streaming is True
+        assert writer.entered_stream is True

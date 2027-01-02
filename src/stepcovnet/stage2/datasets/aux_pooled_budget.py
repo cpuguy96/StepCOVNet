@@ -20,9 +20,40 @@ from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 
 POOLED_RAM_HEADROOM_GIB_ENV_VAR = "STEPCOVNET_POOLED_RAM_HEADROOM_GIB"
+DEFAULT_DUAL_SSL_AUX_CACHE_MAX_GIB = 96.0
 _POOLED_RAM_HEADROOM_BYTES = 16 * 1024 * 1024 * 1024
 _GIB_FLOAT = float(1024**3)
 _FREE_SPACE_SAFETY_BYTES = 1024 * 1024 * 1024
+
+
+def resolve_pooled_cache_max_bytes(
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    env_var: str = disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+    default_gib: float = disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
+) -> int:
+    """Resolve disk-cache budget in bytes, scaling default cap 2x for Dual-SSL.
+
+    Honors any explicit ``STEPCOVNET_AUX_CACHE_MAX_GIB`` override verbatim; when
+    unset, Dual-SSL runs (``secondary_mert_file_suffix`` set, 2x feature width)
+    use ``max(default_gib * 2.0, DEFAULT_DUAL_SSL_AUX_CACHE_MAX_GIB)`` so ~53 GiB
+    ``.pooled.npy`` caches stream to disk instead of falling back to host RAM.
+
+    Args:
+        dataset_config: Dataset config indicating whether Dual-SSL is enabled.
+        env_var: Environment variable name overriding the default GiB cap.
+        default_gib: Single-SSL default cap in GiB.
+
+    Returns:
+        Positive cache budget in bytes.
+    """
+    is_dual = bool(str(dataset_config.secondary_mert_file_suffix or "").strip())
+    eff_default = (
+        max(float(default_gib) * 2.0, DEFAULT_DUAL_SSL_AUX_CACHE_MAX_GIB)
+        if is_dual
+        else float(default_gib)
+    )
+    return disk_cache.resolve_cache_max_bytes(env_var, eff_default)
 
 
 def _available_ram_bytes() -> int | None:
@@ -260,6 +291,7 @@ def _stream_pooled_to_disk(
 
 
 __all__ = [
+    "DEFAULT_DUAL_SSL_AUX_CACHE_MAX_GIB",
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
     "_POOLED_RAM_HEADROOM_BYTES",
     "_advise_dontneed",
@@ -272,4 +304,5 @@ __all__ = [
     "_resolve_cache_dir",
     "_stream_pooled_to_disk",
     "check_pooled_write_budget",
+    "resolve_pooled_cache_max_bytes",
 ]

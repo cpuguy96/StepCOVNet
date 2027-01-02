@@ -557,9 +557,8 @@ class SelectionDatasetsLoaderTest(unittest.TestCase):
                 secondary_mert_file_suffix=".muq.npy",
                 audio_cache_dtype="float16",
             )
-            dual_tr = loader.load_selection_split(dual_cfg, split="train")[
-                0
-            ].load_song_audio()
+            dual_tr_chart = loader.load_selection_split(dual_cfg, split="train")[0]
+            dual_tr = dual_tr_chart.load_song_audio()
             assert dual_tr is not None
             self.assertEqual(dual_tr.shape, (99, 10))
             self.assertEqual(dual_tr.dtype, np.float16)
@@ -567,6 +566,16 @@ class SelectionDatasetsLoaderTest(unittest.TestCase):
                 [p_tr[:99].astype(np.float16), s_tr[:99].astype(np.float16)], axis=-1
             )
             np.testing.assert_array_equal(dual_tr, expected)
+            song_loader = dual_tr_chart._song_audio_loader
+            raw_cache = getattr(song_loader, "_song_audio_cache", None)
+            evict_fn = getattr(song_loader, "evict", None)
+            self.assertIsNotNone(raw_cache)
+            self.assertTrue(callable(evict_fn))
+            assert raw_cache is not None and callable(evict_fn)
+            self.assertEqual(raw_cache.cached_song_count, 1)
+            self.assertTrue(evict_fn())
+            self.assertEqual(raw_cache.cached_song_count, 0)
+            self.assertFalse(evict_fn())
 
             dual_val_chart = loader.load_selection_split(dual_cfg, split="val")[0]
             with self.assertRaises(ValueError):

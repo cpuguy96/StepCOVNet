@@ -208,6 +208,11 @@ class SslCacheModuleTest(unittest.TestCase):
         result = cache.get_or_load("k", _reentrant_loader)
         np.testing.assert_allclose(result, first_arr)
         self.assertEqual(cache.cached_song_count, 1)
+        self.assertFalse(cache.evict("missing"))
+        cache.get_or_load("keep", lambda: second_arr.copy())
+        self.assertTrue(cache.evict("k"))
+        self.assertFalse(cache.evict("k"))
+        self.assertEqual(cache.cached_song_count, 1)
         cache.clear()
         self.assertEqual(cache.cached_song_count, 0)
 

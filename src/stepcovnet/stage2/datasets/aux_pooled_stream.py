@@ -214,9 +214,10 @@ class StreamingPooledWriter:
             return
 
         expected_shape = (self._total_steps, *tail_shape)
-        max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-            aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
-            aux_disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
+        max_cache_bytes = _budget.resolve_pooled_cache_max_bytes(
+            self.dataset_config,
+            env_var=aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+            default_gib=aux_disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
         )
         stale = self._pooled_path.is_file() and not aux_disk_cache._pooled_file_matches(
             self._pooled_path,

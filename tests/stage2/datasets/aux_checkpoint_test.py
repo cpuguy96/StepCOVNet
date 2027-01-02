@@ -178,6 +178,68 @@ def test_aux_checkpoint_env_and_failure_paths(tmp_path: pathlib.Path) -> None:
         tmp_path, "k_ram", 1, [(0, charts[0])], cfg, motif_k=1, need_pooled=True
     ) == (False, False)
 
+    # All-zero-step charts abort cleanly before writing pooled mini-shard.
+    c_zero = aux_shard_reuse_test._make_chart(
+        "pack/song_zero", "challenge", tmp_path / "z.ogg", n_steps=0, seed=99
+    )
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path, "k_allzero", 1, [(0, c_zero)], cfg, motif_k=1, need_pooled=True
+    ) == (False, False)
+
+    # Zero-step leading chart followed by non-empty chart fetches slice once.
+    c_lead = _build_songs(tmp_path / "sub_lead", 1)[0]
+    seen_calls: list[int] = []
+
+    def _once_slice(idx: int) -> np.ndarray:
+        seen_calls.append(idx)
+        return np.ones((6, 2, 8), dtype=np.float32)
+
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path,
+        "k_zlead",
+        1,
+        [(0, c_zero), (1, c_lead)],
+        cfg,
+        motif_k=1,
+        need_pooled=True,
+        pooled_slice_fn=_once_slice,
+    ) == (False, False)
+    assert seen_calls == [1]
+
+    # Second chart reading from _ddcl_mert_pooled_cache while first used pooled_slice_fn.
+    c_ram2 = _build_songs(tmp_path / "sub_ram2", 1)[0]
+    c_ram2._ddcl_mert_pooled_cache = (
+        cfg.audio_radius,
+        np.ones((6, 2, 8), dtype=np.float32),
+    )
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path,
+        "k_mix",
+        1,
+        [(0, c_lead), (1, c_ram2)],
+        cfg,
+        motif_k=1,
+        need_pooled=True,
+        pooled_slice_fn=_once_slice,
+    ) == (False, False)
+
+    # Missing slice on second chart aborts cleanly and leaves no temp/shard file.
+    c_m2_a = _build_songs(tmp_path / "sub_m2a", 1)[0]
+    c_m2_b = _build_songs(tmp_path / "sub_m2b", 1)[0]
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path,
+        "k_miss2",
+        1,
+        [(0, c_m2_a), (1, c_m2_b)],
+        cfg,
+        motif_k=1,
+        need_pooled=True,
+        pooled_slice_fn=lambda i: (
+            np.ones((6, 2, 8), dtype=np.float32) if i == 0 else None
+        ),
+    ) == (False, False)
+    assert not list(tmp_path.glob("k_miss2.__ckpt_*"))
+
     # Low disk free space and disk_usage OSError warn and skip pooled mini-shard cleanly.
     with (
         mock.patch.object(

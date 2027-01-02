@@ -50,6 +50,18 @@ class BoundedArrayLruCache:
         with self._lock:
             self._cache.clear()
 
+    def evict(self, song_key: str) -> bool:
+        """Evict ``song_key`` from the LRU cache if present.
+
+        Args:
+            song_key: Cache key to remove.
+
+        Returns:
+            ``True`` if an entry was removed, else ``False``.
+        """
+        with self._lock:
+            return self._cache.pop(song_key, None) is not None
+
     def get_or_load(
         self,
         song_key: str,

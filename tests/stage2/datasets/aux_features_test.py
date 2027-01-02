@@ -238,6 +238,108 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertEqual(len(ch0._aux_cache), 1)
             self.assertEqual(len(ch0._motif_v3_cand_cache), 1)
 
+    def test_precompute_evicts_dual_ssl_per_song_and_trims_periodically(self) -> None:
+        """One-pass warming evicts each song immediately (even on error) and trims every 32."""
+        from stepcovnet.stage2.datasets import chart as chart_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            n_songs = 34
+            cache = audio._SongAudioCache(max_songs=96)
+            peak_cached = 0
+            evict_calls: list[str] = []
+            charts = []
+            for i in range(n_songs):
+                ap = root / f"song_{i}.ogg"
+                arr = np.full((60, 8), float(i + 1), dtype=np.float16)
+
+                class _SongLoader:
+                    def __init__(self, key: str, data: np.ndarray) -> None:
+                        self._song_audio_cache = cache
+                        self._song_key = key
+                        self._data = data
+
+                    def __call__(self) -> np.ndarray:
+                        nonlocal peak_cached
+                        out = cache.get_or_load(
+                            self._song_key, lambda: self._data.copy()
+                        )
+                        peak_cached = max(peak_cached, cache.cached_song_count)
+                        return out
+
+                    def evict(self) -> bool:
+                        evict_calls.append(self._song_key)
+                        return cache.evict(self._song_key)
+
+                charts.append(
+                    chart_mod.SelectionChart(
+                        song_key=f"pack/s{i}",
+                        difficulty="hard",
+                        meter=8,
+                        bpm=140.0,
+                        density=2.0,
+                        times_sec=np.array([0.1, 0.2, 0.3], dtype=np.float64),
+                        beats=np.array([0.25, 0.5, 0.75], dtype=np.float64),
+                        arrow_codes=np.array([0, 1, 2], dtype=np.int64),
+                        delta_beat_prev=np.array([0.0, 0.25, 0.25], dtype=np.float32),
+                        delta_beat_next=np.array([0.25, 0.25, 0.0], dtype=np.float32),
+                        beat_phase=np.array([0.25, 0.5, 0.75], dtype=np.float32),
+                        hold_states=np.zeros((3, 4), dtype=np.float32),
+                        audio_path=str(ap),
+                        _song_audio_loader=_SongLoader(f"pack/s{i}", arr),
+                    )
+                )
+
+            ds_dual = config.SelectionDatasetConfig(
+                training_index_path=str(root / "idx.json"),
+                data_root=str(root),
+                audio_feature_type="mert",
+                mert_file_suffix=".mert.npy",
+                secondary_mert_file_suffix=".muq.npy",
+                audio_radius=1,
+                use_mert_accent_input=True,
+                use_sustain_to_next_input=False,
+                use_motif_input=False,
+                mirror_augment=False,
+            )
+            with mock.patch.object(
+                aux_disk_cache.gc,
+                "collect",
+                wraps=aux_disk_cache.gc.collect,
+                autospec=True,
+            ) as mock_gc:
+                aux_features.precompute_selection_aux(
+                    charts,
+                    ds_dual,
+                    include_ddcl_mert_pooled=False,
+                    num_workers=1,
+                    progress_every_songs=250,
+                )
+            self.assertEqual(cache.cached_song_count, 0)
+            self.assertEqual(peak_cached, 1)
+            self.assertEqual(len(evict_calls), n_songs)
+            self.assertGreaterEqual(mock_gc.call_count, 1)
+
+            # Exception inside _warm_song_group still evicts via finally:.
+            boom_chart = charts[0]
+            boom_chart._mert_accent_cache = None
+            with (
+                mock.patch.object(
+                    aux_features.motif_audio,
+                    "compute_mert_accent_with_means",
+                    side_effect=RuntimeError("boom"),
+                    autospec=True,
+                ),
+                self.assertRaisesRegex(RuntimeError, "boom"),
+            ):
+                aux_features.precompute_selection_aux(
+                    [boom_chart],
+                    ds_dual,
+                    include_ddcl_mert_pooled=False,
+                    num_workers=1,
+                )
+            self.assertEqual(cache.cached_song_count, 0)
+
     def test_b1_sustain_to_next_and_precompute_numeric_parity(self) -> None:
         """Verify <1e-5 parity for B1 sliced sustain_to_next, song norms, and pooled reuse."""
         rng = np.random.default_rng(17)
