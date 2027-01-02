@@ -1138,5 +1138,37 @@ describe("Desktop Studio UI copy hygiene", () => {
       );
     }
     expect(modelsSrc).toContain(">Saved Models<");
+
+    // Lock Wave 32B compact <=700px height rhythm across StudioView Chart + Generate sidebar & Advanced panel
+    const studioViewSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "StudioView.tsx"), "utf-8"),
+    );
+    const asideTag = extractJsxTags(studioViewSrc, "aside")[0];
+    expect(asideTag, "Missing StudioView <aside>").toBeDefined();
+    expect(asideTag).toContain("[@media(max-height:700px)]:p-3");
+    expect(asideTag).toContain("[@media(max-height:700px)]:gap-2.5");
+
+    const fieldsetTag = extractJsxTags(studioViewSrc, "fieldset")[0];
+    expect(fieldsetTag, "Missing StudioView Generate <fieldset>").toBeDefined();
+    expect(fieldsetTag).toContain("[@media(max-height:700px)]:gap-2.5");
+
+    const studioDivs = extractJsxTags(studioViewSrc, "div");
+    const chartPanelTag = studioDivs.find((t) =>
+      t.includes('id="studio-sidebar-panel-chart"'),
+    );
+    expect(chartPanelTag, "Missing StudioView Chart tab panel").toBeDefined();
+    expect(chartPanelTag).toContain("[@media(max-height:700px)]:gap-2.5");
+
+    const optionsGroupTag = studioDivs.find((t) =>
+      t.includes('data-walkthrough-target="options"'),
+    );
+    expect(optionsGroupTag, "Missing StudioView options container").toBeDefined();
+    expect(optionsGroupTag).toContain("[@media(max-height:700px)]:space-y-2.5");
+
+    const advancedTag = studioDivs.find((t) => t.includes("ref={advancedSectionRef}"));
+    expect(advancedTag, "Missing StudioView Advanced section container").toBeDefined();
+    expect(advancedTag).toContain("[@media(max-height:700px)]:pt-2");
+    expect(advancedTag).toContain("[@media(max-height:700px)]:space-y-2");
+    expect(advancedTag).toContain("scroll-mb-3");
   });
 });

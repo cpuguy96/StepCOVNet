@@ -481,9 +481,9 @@ export function StudioView({
       className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden sc-scroll"
     >
       {/* Left Pane: contextual 2-tab inspector (Chart | Generate when chart ready; pure Generate before) */}
-      <aside className="w-full md:w-[296px] lg:w-[304px] shrink-0 border-b md:border-b-0 md:border-r border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-4 md:overflow-y-auto sc-scroll">
+      <aside className="w-full md:w-[296px] lg:w-[304px] shrink-0 border-b md:border-b-0 md:border-r border-white/[0.08] bg-[#0C1019] p-4 [@media(max-height:700px)]:p-3 flex flex-col gap-4 [@media(max-height:700px)]:gap-2.5 md:overflow-y-auto sc-scroll">
         {stageState === "ready" && activeChart && (
-          <div className="relative flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08] shrink-0">
+          <div className="relative flex items-center justify-between gap-2 pb-3 [@media(max-height:700px)]:pb-2 border-b border-white/[0.08] shrink-0">
             <div
               role="tablist"
               aria-label="Sidebar mode"
@@ -580,7 +580,7 @@ export function StudioView({
             role="tabpanel"
             id="studio-sidebar-panel-chart"
             aria-labelledby="studio-sidebar-tab-chart"
-            className="flex flex-col gap-4 min-w-0"
+            className="flex flex-col gap-4 [@media(max-height:700px)]:gap-2.5 min-w-0"
           >
             {/* Compact Track Identity */}
             <section data-walkthrough-target="track" className="flex items-center gap-2.5 min-w-0">
@@ -618,7 +618,7 @@ export function StudioView({
             </section>
 
             {/* Groove Radar & Stats synced live to stage active difficulty */}
-            <div className="pt-3 border-t border-white/[0.08]">
+            <div className="pt-3 [@media(max-height:700px)]:pt-2 border-t border-white/[0.08]">
               <GrooveRadar
                 sidebar
                 difficulty={selectedDifficultySummary}
@@ -627,7 +627,7 @@ export function StudioView({
             </div>
 
             {/* Output & Metadata Actions (Save / Open Folder + .ZIP, Edit Info) */}
-            <div className="pt-3 border-t border-white/[0.08]">
+            <div className="pt-3 [@media(max-height:700px)]:pt-2 border-t border-white/[0.08]">
               <QuickPolish
                 sidebar
                 hideRegenerate
@@ -658,7 +658,7 @@ export function StudioView({
         <fieldset
           disabled={isGenerating}
           aria-disabled={isGenerating}
-          className={`min-w-0 border-0 p-0 m-0 flex flex-col gap-4 transition-opacity ${
+          className={`min-w-0 border-0 p-0 m-0 flex flex-col gap-4 [@media(max-height:700px)]:gap-2.5 transition-opacity ${
             isGenerating ? "opacity-55 select-none" : ""
           }`}
         >
@@ -768,7 +768,10 @@ export function StudioView({
         </section>
 
         {/* 2 & 3. Mode + Difficulties + Quality */}
-        <div data-walkthrough-target="options" className="space-y-4">
+        <div
+          data-walkthrough-target="options"
+          className="space-y-4 [@media(max-height:700px)]:space-y-2.5"
+        >
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Run Mode</span>
@@ -1176,7 +1179,10 @@ export function StudioView({
           </button>
 
           {advancedOpen && (
-            <div ref={advancedSectionRef} className="pt-2.5 space-y-3">
+            <div
+              ref={advancedSectionRef}
+              className="pt-2.5 [@media(max-height:700px)]:pt-2 space-y-3 [@media(max-height:700px)]:space-y-2 scroll-mb-3"
+            >
               <div className="space-y-1.5">
                 <Tooltip
                   side="right"

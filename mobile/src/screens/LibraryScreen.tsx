@@ -128,16 +128,16 @@ export function LibraryScreen({
     return (
       <article
         key={song.id}
-        className="group rounded-2xl bg-[#0B0F17] border border-white/[0.08] hover:border-white/[0.14] transition flex items-center gap-2 pr-1.5 pl-2.5 py-2.5"
+        className="group rounded-2xl bg-[#0B0F17] border border-white/[0.08] hover:border-white/[0.14] transition flex items-center gap-1 min-[360px]:gap-2 pr-1 pl-2 py-2 min-[360px]:pr-1.5 min-[360px]:pl-2.5 min-[360px]:py-2.5"
       >
         {/* Tap-anywhere main row opening Song Prep */}
         <button
           type="button"
           onClick={() => onPlaySong(song)}
           aria-label={`Open ${song.title}`}
-          className="min-w-0 flex-1 rounded-xl flex items-center gap-3 text-left cursor-pointer active:opacity-85 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+          className="min-w-0 flex-1 rounded-xl flex items-center gap-2 min-[360px]:gap-3 text-left cursor-pointer active:opacity-85 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
-          <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.08] shrink-0">
+          <div className="relative w-12 h-12 min-[360px]:w-16 min-[360px]:h-16 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.08] shrink-0">
             {thumbUrl ? (
               <img
                 src={thumbUrl}
@@ -154,8 +154,8 @@ export function LibraryScreen({
             )}
           </div>
 
-          <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="text-[15px] font-semibold text-[#F8FAFC] line-clamp-2 leading-snug break-words">
+          <div className="min-w-0 flex-1 space-y-0.5 min-[360px]:space-y-1">
+            <h3 className="text-[14px] min-[360px]:text-[15px] font-semibold text-[#F8FAFC] line-clamp-2 leading-snug break-words">
               {song.title}
             </h3>
             <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center gap-1.5 min-w-0">
@@ -168,9 +168,9 @@ export function LibraryScreen({
               )}
             </div>
             {(rangeLabel || song.subtitle || best) && (
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-1 min-[360px]:gap-x-1.5 gap-y-1 pt-0.5 min-w-0">
                 {rangeLabel && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#CBD5E1] leading-none whitespace-nowrap shrink-0">
+                  <span className="px-1 min-[360px]:px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#CBD5E1] leading-none whitespace-nowrap shrink-0">
                     {rangeLabel}
                   </span>
                 )}
@@ -193,7 +193,7 @@ export function LibraryScreen({
         </button>
 
         {/* Compact right-side actions (>= 44x44 touch targets) */}
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-0 min-[360px]:gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => onPlaySong(song)}
@@ -206,7 +206,7 @@ export function LibraryScreen({
             type="button"
             onClick={() => onEditSong(song)}
             aria-label={`More options for ${song.title}`}
-            className="w-11 h-11 rounded-full text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="relative w-11 h-11 rounded-full text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <MoreHorizontalIcon />
           </button>
@@ -271,7 +271,7 @@ export function LibraryScreen({
   ];
 
   return (
-    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-4">
+    <div className="px-3 min-[360px]:px-4 pt-2.5 min-[360px]:pt-3 pb-6 max-w-lg mx-auto space-y-3 min-[360px]:space-y-4">
       {/* Studio header */}
       <header className="flex items-center justify-between gap-3 pt-1">
         <div className="flex items-center gap-2.5 min-w-0">

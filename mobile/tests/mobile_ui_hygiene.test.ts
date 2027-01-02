@@ -1038,8 +1038,18 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const libPlayBtn = libButtons.find((t) => t.includes("Play ${song.title}"));
     expect(libPlayBtn, "Missing LibraryScreen row Play button").toBeDefined();
     expect(libPlayBtn).toContain("focus-visible:z-10");
+    const libMoreBtn = libButtons.find((t) =>
+      t.includes("More options for ${song.title}"),
+    );
+    expect(libMoreBtn, "Missing LibraryScreen row More button").toBeDefined();
+    expect(libPlayBtn).toContain("w-11 h-11");
+    expect(libMoreBtn).toContain("w-11 h-11");
+    expect(libMoreBtn).toContain("relative");
+    expect(libMoreBtn).toContain("focus-visible:z-10");
     const libInputs = extractMatchingJsxTags(libSrc, /<input\b/g);
-    expect(libSrc).toContain("flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 min-w-0");
+    expect(libSrc).toContain(
+      "flex flex-wrap items-center gap-x-1 min-[360px]:gap-x-1.5 gap-y-1 pt-0.5 min-w-0",
+    );
     expect(libSrc).toContain("whitespace-nowrap shrink-0");
     expect(libSrc).toContain("Clear search");
     expect(libSrc).not.toContain("Clear Search");
@@ -1073,5 +1083,19 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const playSteppers = extractMatchingJsxTags(playScreenSrc, /<DifficultyStepper\b/g);
     expect(playSteppers).toHaveLength(1);
     expect(playSteppers[0]).toContain('className="w-full"');
+
+    // Lock Wave 32B <360px compact LibraryScreen song rows (frees +38px title width & keeps 44x44 actions)
+    expect(libSrc).toContain(
+      "gap-1 min-[360px]:gap-2 pr-1 pl-2 py-2 min-[360px]:pr-1.5 min-[360px]:pl-2.5 min-[360px]:py-2.5",
+    );
+    expect(libSrc).toContain("gap-2 min-[360px]:gap-3");
+    expect(libSrc).toContain("w-12 h-12 min-[360px]:w-16 min-[360px]:h-16");
+    expect(libSrc).toContain("space-y-0.5 min-[360px]:space-y-1");
+    expect(libSrc).toContain("text-[14px] min-[360px]:text-[15px]");
+    expect(libSrc).toContain("px-1 min-[360px]:px-1.5");
+    expect(libSrc).toContain("gap-0 min-[360px]:gap-0.5");
+    expect(libSrc).toContain(
+      "px-3 min-[360px]:px-4 pt-2.5 min-[360px]:pt-3 pb-6 max-w-lg mx-auto space-y-3 min-[360px]:space-y-4",
+    );
   });
 });
