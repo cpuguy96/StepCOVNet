@@ -3,10 +3,12 @@ import {
   createMobileJob,
   fetchMobileChallenge,
   getMobileJobStatus,
+  isCloudApiError,
   pollMobileJobUntilDone,
   resolveDevSecret,
   type CloudApiError,
 } from "../src/services/cloudApi";
+import { toFriendlyMobileError, UserFacingError } from "../src/services/userError";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -281,5 +283,207 @@ describe("cloudApi", () => {
         },
       ),
     ).rejects.toMatchObject({ code: "offline" } satisfies Partial<CloudApiError>);
+  });
+
+  it("handles malformed 200 HTML proxy bodies and native Play Integrity exceptions cleanly without raw SyntaxError or SDK text", async () => {
+    const html200 = () =>
+      new Response("<html><body>Gateway Page</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+
+    await expect(
+      fetchMobileChallenge({ fetchImpl: (async () => html200()) as typeof fetch }),
+    ).rejects.toMatchObject({
+      status: 200,
+      code: "server",
+      message: "Could not verify your device. Please try again.",
+    });
+
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () => html200()) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 200,
+      code: "server",
+      message: "Could not start making your chart. Please try again.",
+    });
+
+    await expect(
+      getMobileJobStatus("job-html", {
+        fetchImpl: (async () => html200()) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({
+      status: 200,
+      code: "server",
+      message: "Could not check chart progress right now. Please try again.",
+    });
+
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () =>
+            jsonResponse({ nonce: "nonce-123", expires_in_sec: 120 })) as typeof fetch,
+          requestIntegrityToken: async () => {
+            throw new Error("Play Integrity API error (-9): BINDING_ERROR");
+          },
+          isReleaseBuildOverride: true,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "auth",
+      message: "Could not verify the app. Update StepCOVNet and try again.",
+    });
+
+    // Native Capacitor/Android plugin rejections with a .code field must NEVER bypass sanitization
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () =>
+            jsonResponse({ nonce: "nonce-123", expires_in_sec: 120 })) as typeof fetch,
+          requestIntegrityToken: async () => {
+            throw { code: "-9", message: "Play Integrity API error (-9): BINDING_ERROR" };
+          },
+          isReleaseBuildOverride: true,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "auth",
+      message: "Could not verify the app. Update StepCOVNet and try again.",
+    });
+
+    // Unexpected status strings, arrays, or primitive JSON must fail immediately instead of hanging 90 polls
+    for (const badBody of [{ status: "ok" }, { status: "" }, [], "running"]) {
+      await expect(
+        getMobileJobStatus("job-bad-shape", {
+          fetchImpl: (async () => jsonResponse(badBody)) as typeof fetch,
+        }),
+      ).rejects.toMatchObject({
+        status: 200,
+        code: "server",
+        message: "Could not check chart progress right now. Please try again.",
+      });
+    }
+
+    // Non-string error/detail bodies and whitespace-only sm_text never coerce to "[object Object]"
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () =>
+            jsonResponse({ detail: [{ loc: ["body"], msg: "bad" }] }, 422)) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "server",
+      message: "Could not upload your song right now. Please try again.",
+    });
+
+    await expect(
+      pollMobileJobUntilDone("job-obj-err", {
+        fetchImpl: (async () => jsonResponse({ status: "failed", error: { raw: 1 } })) as typeof fetch,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "server",
+      message: "Could not make a chart for this song. Please try again.",
+    });
+
+    await expect(
+      pollMobileJobUntilDone("job-blank-sm", {
+        fetchImpl: (async () => jsonResponse({ status: "completed", sm_text: "   \n  " })) as typeof fetch,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "server",
+      message: "Could not build a chart for this song. Please try again.",
+    });
+
+    // AbortSignal propagates cleanly through fetchMobileChallenge & requestIntegrityToken without misclassifying as "auth"
+    const ac = new AbortController();
+    ac.abort();
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+          signal: ac.signal,
+        },
+        {
+          fetchImpl: (async (_u, init) => {
+            expect(init?.signal).toBe(ac.signal);
+            throw abortErr;
+          }) as typeof fetch,
+          isReleaseBuildOverride: true,
+        },
+      ),
+    ).rejects.toBe(abortErr);
+
+    const ac2 = new AbortController();
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+          signal: ac2.signal,
+        },
+        {
+          fetchImpl: (async () =>
+            jsonResponse({ nonce: "nonce-123", expires_in_sec: 120 })) as typeof fetch,
+          requestIntegrityToken: async () => {
+            ac2.abort();
+            throw abortErr;
+          },
+          isReleaseBuildOverride: true,
+        },
+      ),
+    ).rejects.toBe(abortErr);
+
+    // toFriendlyMobileError allows branded UserFacingError / CloudApiError and sanitizes raw/empty errors
+    expect(toFriendlyMobileError(new UserFacingError("Friendly message"), "Fallback")).toBe(
+      "Friendly message",
+    );
+    expect(toFriendlyMobileError(new UserFacingError("   "), "Fallback")).toBe("Fallback");
+    expect(toFriendlyMobileError(new TypeError("Failed to fetch"), "Fallback")).toBe("Fallback");
+    expect(isCloudApiError({ code: "auth" })).toBe(false);
   });
 });

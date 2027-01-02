@@ -14,6 +14,7 @@ import {
   type PickedAudioFile,
   type PickedCoverImage,
 } from "../services/audioPick";
+import { toFriendlyMobileError } from "../services/userError";
 import { formatBytes } from "../services/audioValidate";
 import type { PendingJobRecord } from "../types/song";
 
@@ -184,7 +185,7 @@ export function GenerateScreen({
     } catch (err) {
       if (isFilePickerCanceledError(err)) return;
       setCoverError(
-        err instanceof Error ? err.message : "Could not read selected image.",
+        toFriendlyMobileError(err, "Could not read that image. Please choose another image."),
       );
     } finally {
       setPickingCover(false);
@@ -194,7 +195,7 @@ export function GenerateScreen({
   const pipeline = resolvePipelineState(phase);
   const effectiveHint =
     phase === "generating" && elapsedSec >= 25
-      ? "Taking a moment to start up..."
+      ? "Taking a moment to start up…"
       : statusHint;
   const safeDuration = Math.max(
     previewDuration,
@@ -398,7 +399,7 @@ export function GenerateScreen({
                   onClick={() => void handlePickCover()}
                   className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
-                  {pickingCover ? "..." : customCover ? "Change" : "Choose"}
+                  {pickingCover ? "Opening…" : customCover ? "Change" : "Choose"}
                 </button>
                 {customCover && (
                   <button

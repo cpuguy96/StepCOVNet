@@ -13,6 +13,7 @@ import {
   pickCoverImage,
   type PickedCoverImage,
 } from "../services/audioPick";
+import { toFriendlyMobileError } from "../services/userError";
 import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { personalBestKey } from "../services/libraryStore";
 import { parseSmOffsetSec, parseSmTag } from "../services/smEdit";
@@ -178,7 +179,7 @@ export function SongEditSheet({
     } catch (err) {
       if (isFilePickerCanceledError(err)) return;
       setCoverError(
-        err instanceof Error ? err.message : "Could not read selected image.",
+        toFriendlyMobileError(err, "Could not read that image. Please choose another image."),
       );
     } finally {
       setPickingCover(false);
@@ -209,6 +210,7 @@ export function SongEditSheet({
       {/* Frosted tap-to-close backdrop */}
       <button
         type="button"
+        tabIndex={-1}
         disabled={saving}
         aria-label="Close song sheet"
         onClick={onClose}
@@ -312,7 +314,7 @@ export function SongEditSheet({
                     className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#F8FAFC] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     <ImageIcon />
-                    <span>{pickingCover ? "Opening..." : "Change Cover"}</span>
+                    <span>{pickingCover ? "Opening…" : "Change Cover"}</span>
                   </button>
                   <div className="text-[12px] text-[#94A3B8] truncate">
                     {pickedCover
@@ -443,9 +445,9 @@ export function SongEditSheet({
               <button
                 type="submit"
                 disabled={!canSave}
-                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F18]"
               >
-                {saving ? "Saving..." : "Save Changes"}
+                {saving ? "Saving…" : "Save Changes"}
               </button>
             </form>
           )}
@@ -463,7 +465,7 @@ export function SongEditSheet({
               }`}
             >
               <ShareIcon />
-              <span>{exporting ? "Exporting..." : "Export Chart (.zip)"}</span>
+              <span>{exporting ? "Exporting…" : "Export Chart (.zip)"}</span>
             </button>
 
             {hasScores &&

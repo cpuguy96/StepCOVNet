@@ -40,6 +40,7 @@ import {
 } from "../components/MobilePlayCanvas";
 import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
+import { toFriendlyMobileError } from "../services/userError";
 import { triggerHoldCompleteHaptic, triggerTapHaptic } from "../services/haptics";
 import { shouldReplacePersonalBest } from "../services/libraryStore";
 import {
@@ -1039,7 +1040,12 @@ export function PlayAlongScreen({
       }
     } catch (err) {
       if (!isShareCanceledError(err)) {
-        onStatusToast(err instanceof Error ? err.message : "Export failed.");
+        onStatusToast(
+          toFriendlyMobileError(
+            err,
+            "Could not export this song. Please try again.",
+          ),
+        );
       }
     } finally {
       setExporting(false);
@@ -1205,7 +1211,7 @@ export function PlayAlongScreen({
                 <button
                   type="button"
                   onClick={handleResume}
-                  className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                 >
                   <PlayIcon />
                   <span>Resume</span>
@@ -1392,7 +1398,7 @@ export function PlayAlongScreen({
                     handleResume();
                   }
                 }}
-                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
               >
                 {difficultyChanged ? "Apply & restart" : "Resume"}
               </button>

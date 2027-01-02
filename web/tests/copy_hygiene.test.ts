@@ -1182,7 +1182,7 @@ describe("Customer-facing website copy hygiene", () => {
     const webTsxFiles = collectSourceFiles(WEB_SRC, "src")
       .filter((f) => f.relPath.endsWith(".tsx"))
       .map((f) => path.relative("src", f.relPath));
-    expect(webTsxFiles.length).toBeGreaterThanOrEqual(16);
+    expect(webTsxFiles.length).toBeGreaterThanOrEqual(18);
     let webTsxControlCount = 0;
     for (const rel of webTsxFiles) {
       const raw = fs.readFileSync(path.join(WEB_SRC, rel), "utf-8");
@@ -1229,7 +1229,7 @@ describe("Customer-facing website copy hygiene", () => {
       };
       visit(sf);
     }
-    expect(webTsxControlCount).toBeGreaterThanOrEqual(105);
+    expect(webTsxControlCount).toBeGreaterThanOrEqual(110);
 
     // Every button/anchor/role="button" across Astro layouts & pages must carry explicit focus-visible ring width + bright color
     const webAstroFiles = [
@@ -1343,6 +1343,16 @@ describe("Customer-facing website copy hygiene", () => {
       expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
       expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);
     }
+
+    const desktopVerifyClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "desktop-verify.astro"), "utf-8"),
+    );
+    expect(desktopVerifyClean).toContain("Running a quick security check…");
+    expect(desktopVerifyClean).not.toMatch(/\bonline chart generation\b/i);
+    expect(desktopVerifyClean).not.toMatch(/\bOnline (?:security check|verification)\b/i);
+    expect(desktopVerifyClean).not.toMatch(/\bPlease retry\b/i);
+    expect(desktopVerifyClean).not.toMatch(/\b(?:Play Integrity|Finished job)\b/i);
+    expect(desktopVerifyClean).not.toContain("...");
 
     const verifyModalSrc = stripCodeComments(
       fs.readFileSync(

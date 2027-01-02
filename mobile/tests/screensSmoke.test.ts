@@ -130,7 +130,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Starter Tracks");
     expect(html).toContain("My Saved Track");
     expect(html).toContain("Cyberpunk Moonlight");
-    expect(html).toContain("Lv 4-9");
+    expect(html).toContain("Lv 4–9");
     expect(html).toContain("S 96%");
     expect(html).toContain("Open Cyberpunk Moonlight");
     expect(html).toContain("Play Cyberpunk Moonlight");
@@ -840,7 +840,7 @@ describe("mobile screen smoke renders", () => {
         customArtist: "",
         customCover: null,
         elapsedSec: 58,
-        statusHint: "Saving to your library...",
+        statusHint: "Saving to your library…",
         errorMsg: null,
         pendingJob: null,
         onChangeTitle: () => {},

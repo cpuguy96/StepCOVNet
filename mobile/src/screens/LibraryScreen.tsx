@@ -46,7 +46,7 @@ function difficultyRangeLabel(song: LibrarySong): string | null {
   if (meters.length === 0) return null;
   const min = Math.min(...meters);
   const max = Math.max(...meters);
-  return min === max ? `Lv ${min}` : `Lv ${min}-${max}`;
+  return min === max ? `Lv ${min}` : `Lv ${min}–${max}`;
 }
 
 export function shouldLibraryBackClearSearch(
@@ -352,7 +352,7 @@ export function LibraryScreen({
 
       {loading && songs.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center text-[14px] text-[#94A3B8]">
-          Loading...
+          Loading…
         </div>
       ) : (
         <div className="space-y-4">

@@ -4,6 +4,7 @@ import { Share } from "@capacitor/share";
 import { buildStepManiaZip } from "@chart/SmPackager";
 import type { LibrarySong } from "../types/song";
 import { libraryStore, uint8ArrayToBase64 } from "./libraryStore";
+import { UserFacingError } from "./userError";
 
 async function fetchAssetBytes(url: string | undefined): Promise<Uint8Array | null> {
   if (!url) return null;
@@ -55,7 +56,7 @@ export async function exportSongAsSmZip(song: LibrarySong): Promise<string | nul
   }
 
   if (!audioData || audioData.byteLength === 0) {
-    throw new Error("Could not read song audio for export.");
+    throw new UserFacingError("Could not read song audio for export.");
   }
 
   const { zipBlob, zipFilename } = await buildStepManiaZip({

@@ -11,7 +11,7 @@ const turnstileSiteKey =
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="color-scheme" content="dark" />
-    <title>StepCOVNet Verification</title>
+    <title>StepCOVNet Security Check</title>
     <style>
       :root {
         color-scheme: dark;
@@ -58,7 +58,7 @@ const turnstileSiteKey =
     <main class="wrap">
       <p class="title">Quick security check</p>
       <p id="verify-status" class="hint">
-        Verifying your request for online chart generation...
+        Running a quick security check…
       </p>
       <div id="turnstile-host"></div>
     </main>
@@ -88,16 +88,16 @@ const turnstileSiteKey =
         }
 
         if (!targetOrigin) {
-          setStatus("This verification page is only used by StepCOVNet Desktop.");
+          setStatus("This page is only used by StepCOVNet Desktop.");
           return;
         }
 
         if (!turnstileSiteKey) {
-          setStatus("Online verification is not configured on this server.");
+          setStatus("Security check isn't available right now.");
           post({
             type: "stepcovnet:turnstile:error",
             code: "missing_site_key",
-            message: "Online verification is not configured yet.",
+            message: "Security check isn't available right now.",
           });
           return;
         }
@@ -135,15 +135,15 @@ const turnstileSiteKey =
               post({
                 type: "stepcovnet:turnstile:error",
                 code: "expired",
-                message: "Verification expired. Please retry.",
+                message: "Security check expired. Please try again.",
               });
             },
             "timeout-callback": function () {
-              setStatus("Verification timed out. Please retry.");
+              setStatus("Security check timed out. Please try again.");
               post({
                 type: "stepcovnet:turnstile:error",
                 code: "timeout",
-                message: "Verification timed out. Please retry.",
+                message: "Security check timed out. Please try again.",
               });
             },
           });
@@ -156,12 +156,12 @@ const turnstileSiteKey =
         script.defer = true;
         script.onload = renderWidget;
         script.onerror = function () {
-          setStatus("Could not reach verification service.");
+          setStatus("Could not reach the security check.");
           post({
             type: "stepcovnet:turnstile:error",
             code: "script_load_failed",
             message:
-              "Could not reach stepcov.net verification. Check your internet connection.",
+              "Could not reach stepcov.net. Check your internet connection and try again.",
           });
         };
         document.head.appendChild(script);

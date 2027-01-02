@@ -203,7 +203,7 @@ export function SettingsScreen({
             onClick={onClearCache}
             className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
-            {clearingCache ? "Clearing..." : "Clear Cache"}
+            {clearingCache ? "Clearing…" : "Clear Cache"}
           </button>
         </div>
       </section>

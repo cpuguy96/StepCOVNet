@@ -7,6 +7,7 @@ import {
   validateAudioCandidate,
   type AllowedAudioExt,
 } from "./audioValidate";
+import { UserFacingError } from "./userError";
 
 export interface PickedAudioFile {
   filename: string;
@@ -117,22 +118,27 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     rawMime = picked.mimeType || "application/octet-stream";
 
     if (typeof picked.size === "number" && picked.size > MAX_AUDIO_BYTES) {
-      throw new Error("Audio file exceeds the 25 MB upload limit.");
+      throw new UserFacingError("That file is over 25 MB. Please choose a smaller audio file.");
     }
 
     const fileUrl =
       picked.webPath ??
       (picked.path ? Capacitor.convertFileSrc(picked.path) : undefined);
     if (fileUrl) {
-      const resp = await fetch(fileUrl);
+      let resp: Response;
+      try {
+        resp = await fetch(fileUrl);
+      } catch {
+        throw new UserFacingError("Could not read that audio file. Please choose another song.");
+      }
       if (!resp.ok) {
-        throw new Error("Could not read the selected audio file.");
+        throw new UserFacingError("Could not read that audio file. Please choose another song.");
       }
       blob = await resp.blob();
     } else if (picked.blob) {
       blob = picked.blob;
     } else {
-      throw new Error("Selected audio file could not be read.");
+      throw new UserFacingError("Could not read that audio file. Please choose another song.");
     }
   } else {
     const file = await pickFileInBrowser(".mp3,.m4a,.wav,.flac,.ogg,audio/*");
@@ -149,7 +155,9 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     headerBytes,
   });
   if (!initialCheck.ok || !initialCheck.ext) {
-    throw new Error(initialCheck.error || "Unsupported audio file.");
+    throw new UserFacingError(
+      initialCheck.error || "Please choose an MP3, M4A, WAV, FLAC, or OGG song.",
+    );
   }
 
   const durationSec = await probeAudioDurationSec(blob);
@@ -160,7 +168,9 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     durationSec: durationSec > 0 ? durationSec : undefined,
   });
   if (!finalCheck.ok || !finalCheck.ext) {
-    throw new Error(finalCheck.error || "Audio file validation failed.");
+    throw new UserFacingError(
+      finalCheck.error || "Could not read this audio file. Please choose another song.",
+    );
   }
 
   const mimeType =
@@ -224,7 +234,7 @@ export function validateCoverImageCandidate(input: {
     return { ok: false, error: "Selected image file is empty." };
   }
   if (input.sizeBytes > MAX_COVER_BYTES) {
-    return { ok: false, error: "Cover image exceeds the 5 MB limit." };
+    return { ok: false, error: "That image is over 5 MB. Please choose a smaller image." };
   }
   return { ok: true, ext, mimeType: coverMimeFromExt(ext) };
 }
@@ -285,27 +295,32 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
     rawMime = picked.mimeType || "";
 
     if (typeof picked.size === "number" && picked.size > MAX_COVER_BYTES) {
-      throw new Error("Cover image exceeds the 5 MB limit.");
+      throw new UserFacingError("That image is over 5 MB. Please choose a smaller image.");
     }
 
     const extCheck = coverExtFromFilename(filename);
     if (!extCheck) {
-      throw new Error("Please choose a PNG, JPG, JPEG, or WebP cover image.");
+      throw new UserFacingError("Please choose a PNG, JPG, JPEG, or WebP cover image.");
     }
 
     const fileUrl =
       picked.webPath ??
       (picked.path ? Capacitor.convertFileSrc(picked.path) : undefined);
     if (fileUrl) {
-      const resp = await fetch(fileUrl);
+      let resp: Response;
+      try {
+        resp = await fetch(fileUrl);
+      } catch {
+        throw new UserFacingError("Could not read that image. Please choose another image.");
+      }
       if (!resp.ok) {
-        throw new Error("Could not read the selected image file.");
+        throw new UserFacingError("Could not read that image. Please choose another image.");
       }
       blob = await resp.blob();
     } else if (picked.blob) {
       blob = picked.blob;
     } else {
-      throw new Error("Selected image file could not be read.");
+      throw new UserFacingError("Could not read that image. Please choose another image.");
     }
   } else {
     const file = await pickFileInBrowser("image/*");
@@ -320,12 +335,12 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
     sizeBytes: blob.size,
   });
   if (!check.ok) {
-    throw new Error(check.error);
+    throw new UserFacingError(check.error);
   }
 
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (bytes.byteLength > MAX_COVER_BYTES) {
-    throw new Error("Cover image exceeds the 5 MB limit.");
+    throw new UserFacingError("That image is over 5 MB. Please choose a smaller image.");
   }
   const mimeType =
     rawMime && rawMime.startsWith("image/") && rawMime !== "image/svg+xml"

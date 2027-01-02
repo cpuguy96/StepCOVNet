@@ -3,8 +3,8 @@ import { Capacitor } from "@capacitor/core";
 import { base64ToUint8Array } from "@chart/SmPackager";
 import type { PendingJobRecord, UserSongMeta } from "../types/song";
 import {
+  isCloudApiError,
   pollMobileJobUntilDone,
-  type CloudApiError,
   type CloudClientOptions,
   type JobPollResponse,
 } from "./cloudApi";
@@ -13,6 +13,16 @@ import {
   createDefaultPreferencesAdapter,
   type PreferencesAdapter,
 } from "./settingsStore";
+import { UserFacingError } from "./userError";
+
+function safeDecodeBase64(b64?: string | null): Uint8Array | null {
+  if (typeof b64 !== "string" || !b64.trim()) return null;
+  try {
+    return base64ToUint8Array(b64);
+  } catch {
+    return null;
+  }
+}
 
 const PENDING_JOB_KEY = "sc_mobile_pending_job_v1";
 
@@ -27,18 +37,33 @@ export class PendingJobStore {
     const raw = await this.prefs.get(PENDING_JOB_KEY);
     if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw) as Partial<PendingJobRecord>;
-      if (!parsed.jobId || !parsed.localAudioPath || !parsed.audioFilename) {
+      const parsed = JSON.parse(raw) as Partial<PendingJobRecord> | null;
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof parsed.jobId !== "string" ||
+        !parsed.jobId.trim() ||
+        typeof parsed.localAudioPath !== "string" ||
+        !parsed.localAudioPath.trim() ||
+        typeof parsed.audioFilename !== "string" ||
+        !parsed.audioFilename.trim()
+      ) {
         return null;
       }
       const rec: PendingJobRecord = {
-        jobId: parsed.jobId,
-        localAudioPath: parsed.localAudioPath,
-        audioFilename: parsed.audioFilename,
-        audioMimeType: parsed.audioMimeType || "audio/mpeg",
+        jobId: parsed.jobId.trim(),
+        localAudioPath: parsed.localAudioPath.trim(),
+        audioFilename: parsed.audioFilename.trim(),
+        audioMimeType:
+          typeof parsed.audioMimeType === "string" && parsed.audioMimeType.trim()
+            ? parsed.audioMimeType.trim()
+            : "audio/mpeg",
         audioSizeBytes:
           typeof parsed.audioSizeBytes === "number" ? parsed.audioSizeBytes : 0,
-        title: parsed.title || parsed.audioFilename,
+        title:
+          typeof parsed.title === "string" && parsed.title.trim()
+            ? parsed.title.trim()
+            : parsed.audioFilename.trim(),
         createdAt:
           typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
       };
@@ -83,10 +108,12 @@ export async function finalizePendingJob(
   const exists = await store.hasPendingAudio(record.localAudioPath);
   if (!exists) {
     await pending.clear();
-    throw new Error("Local audio copy was removed before the chart finished saving.");
+    throw new UserFacingError(
+      "We could not find your song file on this device. Please select the song again.",
+    );
   }
-  if (!poll.sm_text) {
-    throw new Error("Finished job did not include chart data.");
+  if (typeof poll.sm_text !== "string" || !poll.sm_text.trim()) {
+    throw new UserFacingError("Could not build a chart for this song. Please try again.");
   }
 
   const customJacketBytes = record.customJacketPath
@@ -103,11 +130,9 @@ export async function finalizePendingJob(
     audioFilename: record.audioFilename,
     audioMimeType: record.audioMimeType,
     bpm: poll.bpm,
-    bannerData: poll.banner_b64 ? base64ToUint8Array(poll.banner_b64) : null,
-    backgroundData: poll.background_b64
-      ? base64ToUint8Array(poll.background_b64)
-      : null,
-    jacketData: poll.jacket_b64 ? base64ToUint8Array(poll.jacket_b64) : null,
+    bannerData: safeDecodeBase64(poll.banner_b64),
+    backgroundData: safeDecodeBase64(poll.background_b64),
+    jacketData: safeDecodeBase64(poll.jacket_b64),
     jacketFilename: poll.jacket_filename || undefined,
     customJacketBytes: customJacketBytes ?? undefined,
     customJacketFilename: record.customJacketFilename,
@@ -122,12 +147,11 @@ export async function finalizePendingJob(
 }
 
 export function isTerminalPendingJobError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const apiErr = err as CloudApiError;
+  if (!isCloudApiError(err)) return false;
   return (
-    apiErr.status === 404 ||
-    apiErr.status === 410 ||
-    (apiErr.status === undefined && apiErr.code === "server")
+    err.status === 404 ||
+    err.status === 410 ||
+    (err.status === undefined && err.code === "server")
   );
 }
 

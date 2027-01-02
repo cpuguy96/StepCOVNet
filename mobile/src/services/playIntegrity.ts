@@ -10,12 +10,12 @@ const NativePlayIntegrity =
 export async function requestPlayIntegrityToken(nonce: string): Promise<string> {
   if (!Capacitor.isNativePlatform()) {
     throw new Error(
-      "Play Integrity attestation is only available on Android release builds.",
+      "App verification is only available on Android builds.",
     );
   }
   const result = await NativePlayIntegrity.requestIntegrityToken({ nonce });
-  if (!result?.token) {
-    throw new Error("Play Integrity did not return a verification token.");
+  if (typeof result?.token !== "string" || !result.token.trim()) {
+    throw new Error("Could not verify the app. Please try again.");
   }
-  return result.token;
+  return result.token.trim();
 }

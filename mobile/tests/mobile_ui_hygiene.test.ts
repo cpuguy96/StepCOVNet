@@ -137,8 +137,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         cleaned,
         /<(?:button|a)\b|role=["']button["']/g,
       )) {
-        // Ignore full-screen backdrop buttons (`absolute inset-0`) that cover the whole viewport
-        if (/\binset-0\b/.test(tag)) continue;
+        // Ignore only non-tabbable full-screen modal backdrop scrims (`sc-sheet-backdrop` + `absolute inset-0` + `tabIndex={-1}`)
+        if (
+          /\bsc-sheet-backdrop\b/.test(tag) &&
+          /\babsolute\s+inset-0\b/.test(tag) &&
+          /\btabIndex=\{\s*-1\s*\}/.test(tag)
+        ) {
+          continue;
+        }
         checkedCount += 1;
         expect(
           tag,
@@ -169,6 +175,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       ["concatenated HTTP status code", /["']\(\s*["']\s*\+\s*[^+]*\.status/],
       ["server returned error leak", /["'`][^"'`\n]*\bServer returned\b[^"'`\n]*["'`]/i],
       ["online generation jargon", /["'`][^"'`\n]*\bonline generation\b[^"'`\n]*["'`]/i],
+      ["Play Integrity user-facing leak", /["'`][^"'`\n]*\bPlay Integrity\b[^"'`\n]*["'`]/i],
+      ["Finished job insider jargon", /["'`][^"'`\n]*\bFinished job\b[^"'`\n]*["'`]/i],
       [
         "ambiguous upload privacy wording",
         /\b(?:Your\s+)?(?:audio|files?|songs?|uploads?)\s+(?:is|are|isn['’]t|aren['’]t|gets?|will\s+be)\s+(?:(?:immediately|automatically|never|not)\s+)?(?:removed|kept|saved|stored|deleted|erased|wiped)(?:\s+online)?\b|\bnever\s+stored\s+online\b/i,
@@ -183,6 +191,34 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           `Forbidden player-facing copy "${label}" found in ${relPath}`,
         ).not.toMatch(re);
       }
+
+      // AST check: ban ASCII triple-dot "..." inside every string literal, template literal chunk,
+      // and JSX text node (catches standalone "...", interpolated `${x}...`, digit-preceded, and multi-line strings
+      // without ever matching comments or JS ...spread syntax).
+      const sf = ts.createSourceFile(
+        relPath,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const checkEllipsis = (node: ts.Node) => {
+        if (
+          ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node) ||
+          ts.isJsxText(node)
+        ) {
+          expect(
+            node.text,
+            `ASCII "..." ellipsis found in ${relPath}: ${JSON.stringify(node.text)} (use Unicode "…")`,
+          ).not.toContain("...");
+        }
+        ts.forEachChild(node, checkEllipsis);
+      };
+      checkEllipsis(sf);
     }
   });
 
@@ -704,30 +740,194 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       );
     }
 
-    // Repo-wide 100% Mobile <button> focus-visible ring ratchet + zero ASCII -5 stepper labels
-    let totalMobileButtons = 0;
+    // Repo-wide 100% Mobile TSX AST per-branch focus-visible ring ratchet (<button>, <a>, interactive roles)
+    // + 100% .btn-accent focus-visible:ring-offset-1 parity + zero ASCII -5 stepper labels
+    const combineMobileClasses = (a: string[], b: string[]): string[] => {
+      const out: string[] = [];
+      for (const x of a) for (const y of b) out.push(x && y ? `${x} ${y}` : x || y);
+      return out;
+    };
+    const expandMobileClassExpr = (node: ts.Expression): string[] => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+      if (
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isSatisfiesExpression(node) ||
+        ts.isNonNullExpression(node)
+      ) {
+        return expandMobileClassExpr(node.expression);
+      }
+      if (ts.isConditionalExpression(node)) {
+        return [...expandMobileClassExpr(node.whenTrue), ...expandMobileClassExpr(node.whenFalse)];
+      }
+      if (ts.isTemplateExpression(node)) {
+        let acc = [node.head.text];
+        for (const span of node.templateSpans) {
+          acc = combineMobileClasses(acc, expandMobileClassExpr(span.expression));
+          if (span.literal.text) acc = combineMobileClasses(acc, [span.literal.text]);
+        }
+        return acc;
+      }
+      if (ts.isArrayLiteralExpression(node)) {
+        let acc = [""];
+        for (const el of node.elements) {
+          if (ts.isSpreadElement(el)) continue;
+          acc = combineMobileClasses(acc, expandMobileClassExpr(el));
+        }
+        return acc;
+      }
+      if (ts.isBinaryExpression(node)) {
+        if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          return ["", ...expandMobileClassExpr(node.right)];
+        }
+        if (
+          node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        ) {
+          return [...expandMobileClassExpr(node.left), ...expandMobileClassExpr(node.right)];
+        }
+        if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          return combineMobileClasses(
+            expandMobileClassExpr(node.left),
+            expandMobileClassExpr(node.right),
+          );
+        }
+      }
+      return [""];
+    };
+    const interactiveRoles = new Set([
+      "button",
+      "tab",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "checkbox",
+      "radio",
+      "option",
+      "slider",
+      "switch",
+      "combobox",
+    ]);
+    const mobileRingWidthRe =
+      /(?<![:\w-])focus-visible:ring-(?:[1-9]\d*|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])(?=$|[\s"'`])/;
+    const mobileRingColorRe =
+      /(?<![:\w-])focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
+    const mobileForbiddenRingRe =
+      /(?<![:\w-])focus-visible:ring-(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|black|current|inherit|opacity-0|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5})\]|(?:white|\[#38BDF8\])\/(?:0+|\[0(?:\.0+)?\]))(?=$|[\s"'`])/i;
+
+    // Self-verify ratchet regex edge cases (strict suffix/opacity bounds)
+    for (const badColor of [
+      "focus-visible:ring-white/39",
+      "focus-visible:ring-white/10",
+      "focus-visible:ring-white/[0]",
+      "focus-visible:ring-[#38BDF8]/05",
+      "focus-visible:ring-[#38BDF8]/00",
+      "focus-visible:ring-[#38BDF8]/700",
+      "focus-visible:ring-[#38BDF8]-foo",
+    ]) {
+      expect(badColor).not.toMatch(mobileRingColorRe);
+    }
+    for (const badWidth of [
+      "focus-visible:ring-2-bad",
+      "focus-visible:ring-2/50",
+      "focus-visible:ring-[2px]foo",
+      "sm:focus-visible:ring-2",
+    ]) {
+      expect(badWidth).not.toMatch(mobileRingWidthRe);
+    }
+    for (const forbiddenRing of [
+      "focus-visible:ring-0",
+      "focus-visible:ring-[0.0px]",
+      "focus-visible:ring-[#000]",
+      "focus-visible:ring-[#38BDF8]/00",
+      "focus-visible:ring-white/[0]",
+      "focus-visible:ring-opacity-0",
+    ]) {
+      expect(forbiddenRing).toMatch(mobileForbiddenRingRe);
+    }
+
+    let totalMobileControls = 0;
+    let totalBtnAccentControls = 0;
     for (const { relPath, content } of collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/)) {
       const cleaned = stripComments(content);
       expect(
         cleaned,
         `ASCII -5 stepper label found in ${relPath}; use typographic minus −5`,
       ).not.toMatch(/>\s*(?:-5|\{\s*(?:["'`]-5["'`]|-5)\s*\})\s*</);
-      for (const btn of extractMatchingJsxTags(cleaned, /<button\b/g)) {
-        if (/\bsc-sheet-backdrop\b/.test(btn) && /\babsolute\s+inset-0\b/.test(btn)) continue;
-        totalMobileButtons += 1;
-        expect(
-          btn,
-          `Mobile button missing explicit focus-visible ring width in ${relPath}: ${btn.slice(0, 140)}`,
-        ).toMatch(/\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/);
-        expect(
-          btn,
-          `Mobile button missing visible focus-visible ring color in ${relPath}: ${btn.slice(0, 140)}`,
-        ).toMatch(
-          /\bfocus-visible:ring-(?:\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\]|white\b)(?:\/(?:[1-9]\d|100)\b)?(?!\/)/,
-        );
-      }
+      const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const tag = node.tagName.getText(sf);
+          let hasInteractiveRole = false;
+          let hasNegativeTabIndex = false;
+          let branches = [""];
+          for (const attr of node.attributes.properties) {
+            if (!ts.isJsxAttribute(attr)) continue;
+            const name = attr.name.getText(sf);
+            if (name === "role" && attr.initializer) {
+              const roleVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? expandMobileClassExpr(attr.initializer.expression)
+                  : [];
+              if (roleVals.some((r) => interactiveRoles.has(r.trim()))) {
+                hasInteractiveRole = true;
+              }
+            }
+            if (name === "tabIndex" && attr.initializer) {
+              const rawTab = attr.initializer.getText(sf).replace(/[\s{}'"]/g, "");
+              if (rawTab === "-1") hasNegativeTabIndex = true;
+            }
+            if (name === "className" && attr.initializer) {
+              if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
+              else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+                branches = expandMobileClassExpr(attr.initializer.expression);
+              }
+            }
+          }
+          if (tag === "button" || tag === "a" || hasInteractiveRole) {
+            const isFullViewportScrim =
+              hasNegativeTabIndex &&
+              branches.every(
+                (b) => /\bsc-sheet-backdrop\b/.test(b) && /\babsolute\s+inset-0\b/.test(b),
+              );
+            if (!isFullViewportScrim) {
+              totalMobileControls += 1;
+              for (const branch of branches) {
+                expect(
+                  branch,
+                  `Mobile control suppresses focus ring in ${relPath}: ${branch}`,
+                ).not.toMatch(mobileForbiddenRingRe);
+                expect(
+                  branch,
+                  `Mobile control missing explicit focus-visible ring width in ${relPath}: ${branch}`,
+                ).toMatch(mobileRingWidthRe);
+                expect(
+                  branch,
+                  `Mobile control missing bright focus-visible ring color in ${relPath}: ${branch}`,
+                ).toMatch(mobileRingColorRe);
+                if (/\bbtn-accent\b/.test(branch)) {
+                  totalBtnAccentControls += 1;
+                  expect(
+                    branch,
+                    `.btn-accent CTA missing focus-visible:ring-offset-1 in ${relPath}: ${branch}`,
+                  ).toMatch(/(?<![:\w-])focus-visible:ring-offset-1(?=$|[\s"'`])/);
+                  expect(
+                    branch,
+                    `.btn-accent CTA missing dark focus-visible:ring-offset-[#0...] color in ${relPath}: ${branch}`,
+                  ).toMatch(/(?<![:\w-])focus-visible:ring-offset-\[#0[0-9a-fA-F]{5}\](?=$|[\s"'`])/);
+                }
+              }
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
     }
-    expect(totalMobileButtons).toBeGreaterThanOrEqual(70);
+    expect(totalMobileControls).toBeGreaterThanOrEqual(80);
+    expect(totalBtnAccentControls).toBeGreaterThanOrEqual(13);
 
     // Lock SongPrepSheet typographic −5, monochrome BPM fallback, inset steppers, and z-10 Direction buttons
     expect(prepSrc).toContain("−5");

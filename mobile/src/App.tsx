@@ -37,6 +37,7 @@ import {
 } from "./services/backNavigation";
 import { createMobileJob } from "./services/cloudApi";
 import { exportSongAsSmZip, isShareCanceledError } from "./services/exportSm";
+import { toFriendlyMobileError } from "./services/userError";
 import {
   libraryStore,
   loadStarterLibrarySongs,
@@ -263,7 +264,7 @@ export default function App() {
         const savedMeta = await resumePendingJob(record, {
           onSaving: () => {
             setGenPhase("saving");
-            setGenStatusHint("Saving to your library...");
+            setGenStatusHint("Saving to your library…");
           },
         });
         setPendingJob(null);
@@ -283,8 +284,12 @@ export default function App() {
           setPrepSong(playable);
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Could not resume chart job.";
-        setGenError(msg);
+        setGenError(
+          toFriendlyMobileError(
+            err,
+            "Could not finish making your chart. Please try again.",
+          ),
+        );
         const stillPending = await pendingJobStore.load();
         setPendingJob(stillPending);
       } finally {
@@ -321,7 +326,12 @@ export default function App() {
       }
     } catch (err) {
       if (!isFilePickerCanceledError(err)) {
-        setGenError(err instanceof Error ? err.message : "Could not read audio file.");
+        setGenError(
+          toFriendlyMobileError(
+            err,
+            "Could not read that audio file. Please choose another song.",
+          ),
+        );
       }
     } finally {
       setGenPhase("idle");
@@ -334,7 +344,7 @@ export default function App() {
     const effectiveArtist = customArtist.trim();
     setGenError(null);
     setGenPhase("uploading");
-    setGenStatusHint("Uploading audio...");
+    setGenStatusHint("Uploading your song…");
     const stagingKey = `staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let localAudioPath: string | null = null;
     let customJacketPath: string | null = null;
@@ -387,7 +397,10 @@ export default function App() {
         await libraryStore.deletePendingAudio(customJacketPath).catch(() => undefined);
       }
       setGenError(
-        err instanceof Error ? err.message : "Could not start chart generation.",
+        toFriendlyMobileError(
+          err,
+          "Could not start making your chart. Please try again.",
+        ),
       );
       setGenPhase("idle");
     }
@@ -416,7 +429,12 @@ export default function App() {
         }
       } catch (err) {
         if (!isShareCanceledError(err)) {
-          showToast(err instanceof Error ? err.message : "Export failed.");
+          showToast(
+            toFriendlyMobileError(
+              err,
+              "Could not export this song. Please try again.",
+            ),
+          );
         }
       } finally {
         setExportingSongId(null);
@@ -443,7 +461,7 @@ export default function App() {
         setEditSong(null);
         showToast(`Updated "${updated.title}".`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not save changes.");
+        showToast(toFriendlyMobileError(err, "Could not save changes. Please try again."));
       } finally {
         setSavingEdit(false);
       }

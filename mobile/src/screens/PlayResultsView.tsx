@@ -177,7 +177,7 @@ export function PlayResultsView({
           className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <ShareIcon />
-          <span>{exporting ? "Saving..." : "Export"}</span>
+          <span>{exporting ? "Exporting…" : "Export"}</span>
         </button>
       </header>
 

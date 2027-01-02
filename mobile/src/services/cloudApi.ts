@@ -1,4 +1,5 @@
 import { requestPlayIntegrityToken } from "./playIntegrity";
+import { UserFacingError } from "./userError";
 
 export interface ChallengeResponse {
   nonce: string;
@@ -70,21 +71,42 @@ export function resolveDevSecret(
   return trimmed.length > 0 ? trimmed : null;
 }
 
+const CLOUD_API_ERRORS = new WeakSet<object>();
+const VALID_JOB_STATUSES = new Set<JobPollResponse["status"]>([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+]);
+
+export function isCloudApiError(err: unknown): err is CloudApiError {
+  return typeof err === "object" && err !== null && CLOUD_API_ERRORS.has(err);
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return err instanceof Error && err.name === "AbortError";
+}
+
 function makeApiError(
   message: string,
   status?: number,
   code?: CloudApiError["code"],
 ): CloudApiError {
-  const err = new Error(message) as CloudApiError;
+  const err = new UserFacingError(message) as CloudApiError;
   err.status = status;
   err.code = code;
+  CLOUD_API_ERRORS.add(err);
   return err;
 }
 
 async function readErrorBody(res: Response): Promise<string | undefined> {
   try {
-    const body = (await res.json()) as { error?: string; detail?: string };
-    return body.error || body.detail;
+    const body = (await res.json()) as { error?: unknown; detail?: unknown } | null;
+    if (!body || typeof body !== "object") return undefined;
+    if (typeof body.error === "string" && body.error.trim()) return body.error.trim();
+    if (typeof body.detail === "string" && body.detail.trim()) return body.detail.trim();
+    return undefined;
   } catch {
     return undefined;
   }
@@ -92,6 +114,7 @@ async function readErrorBody(res: Response): Promise<string | undefined> {
 
 export async function fetchMobileChallenge(
   options: CloudClientOptions = {},
+  signal?: AbortSignal,
 ): Promise<ChallengeResponse> {
   const fetchFn = options.fetchImpl ?? fetch;
   const baseUrl = getApiBaseUrl(options.baseUrl);
@@ -102,8 +125,10 @@ export async function fetchMobileChallenge(
       headers: {
         "X-Client-Platform": "android",
       },
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err;
     throw makeApiError(
       "You appear to be offline. Connect to the internet to generate a new chart.",
       undefined,
@@ -118,13 +143,18 @@ export async function fetchMobileChallenge(
       res.status === 429 ? "quota" : "server",
     );
   }
-  const data = (await res.json()) as Partial<ChallengeResponse>;
-  if (!data.nonce) {
+  const data = (await res.json().catch(() => null)) as Partial<ChallengeResponse> | null;
+  if (typeof data?.nonce !== "string" || !data.nonce.trim()) {
     throw makeApiError("Could not verify your device. Please try again.", res.status, "server");
   }
   return {
-    nonce: data.nonce,
-    expires_in_sec: typeof data.expires_in_sec === "number" ? data.expires_in_sec : 120,
+    nonce: data.nonce.trim(),
+    expires_in_sec:
+      typeof data.expires_in_sec === "number" &&
+      Number.isFinite(data.expires_in_sec) &&
+      data.expires_in_sec > 0
+        ? data.expires_in_sec
+        : 120,
   };
 }
 
@@ -155,11 +185,30 @@ export async function createMobileJob(
   if (devSecret) {
     headers["X-Mobile-Dev-Secret"] = devSecret;
   } else {
-    const challenge = await fetchMobileChallenge(options);
+    const challenge = await fetchMobileChallenge(options, input.signal);
     const getToken = options.requestIntegrityToken ?? requestPlayIntegrityToken;
-    const integrityToken = await getToken(challenge.nonce);
+    let integrityToken: string;
+    try {
+      integrityToken = await getToken(challenge.nonce);
+    } catch (err) {
+      if (isAbortError(err, input.signal) || isCloudApiError(err)) {
+        throw err;
+      }
+      throw makeApiError(
+        "Could not verify the app. Update StepCOVNet and try again.",
+        undefined,
+        "auth",
+      );
+    }
+    if (typeof integrityToken !== "string" || !integrityToken.trim()) {
+      throw makeApiError(
+        "Could not verify the app. Update StepCOVNet and try again.",
+        undefined,
+        "auth",
+      );
+    }
     headers["X-Mobile-Nonce"] = challenge.nonce;
-    headers["X-Play-Integrity-Token"] = integrityToken;
+    headers["X-Play-Integrity-Token"] = integrityToken.trim();
   }
 
   let res: Response;
@@ -171,7 +220,7 @@ export async function createMobileJob(
       signal: input.signal,
     });
   } catch (err) {
-    if (input.signal?.aborted) throw err;
+    if (isAbortError(err, input.signal)) throw err;
     throw makeApiError(
       "Could not reach stepcov.net. Check your connection and try again.",
       undefined,
@@ -210,11 +259,11 @@ export async function createMobileJob(
     );
   }
 
-  const body = (await res.json()) as { job_id?: string };
-  if (!body.job_id) {
+  const body = (await res.json().catch(() => null)) as { job_id?: string } | null;
+  if (typeof body?.job_id !== "string" || !body.job_id.trim()) {
     throw makeApiError("Could not start making your chart. Please try again.", res.status, "server");
   }
-  return { job_id: body.job_id };
+  return { job_id: body.job_id.trim() };
 }
 
 export async function getMobileJobStatus(
@@ -235,7 +284,7 @@ export async function getMobileJobStatus(
       },
     );
   } catch (err) {
-    if (signal?.aborted) throw err;
+    if (isAbortError(err, signal)) throw err;
     throw makeApiError(
       "Lost connection while checking your chart. Check your internet and try again.",
       undefined,
@@ -250,7 +299,21 @@ export async function getMobileJobStatus(
       res.status === 429 ? "quota" : "server",
     );
   }
-  return (await res.json()) as JobPollResponse;
+  const parsed = (await res.json().catch(() => null)) as JobPollResponse | null;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    typeof parsed.status !== "string" ||
+    !VALID_JOB_STATUSES.has(parsed.status as JobPollResponse["status"])
+  ) {
+    throw makeApiError(
+      "Could not check chart progress right now. Please try again.",
+      res.status,
+      "server",
+    );
+  }
+  return parsed;
 }
 
 export async function pollMobileJobUntilDone(
@@ -300,14 +363,18 @@ export async function pollMobileJobUntilDone(
     options.onProgress?.({ attempt, status: poll.status, stage: poll.stage });
 
     if (poll.status === "failed") {
+      const pollError =
+        typeof poll.error === "string" && poll.error.trim()
+          ? poll.error.trim()
+          : undefined;
       throw makeApiError(
-        poll.error || "Could not make a chart for this song. Please try again.",
+        pollError || "Could not make a chart for this song. Please try again.",
         undefined,
         "server",
       );
     }
     if (poll.status === "completed") {
-      if (!poll.sm_text) {
+      if (typeof poll.sm_text !== "string" || !poll.sm_text.trim()) {
         throw makeApiError(
           "Could not build a chart for this song. Please try again.",
           undefined,
