@@ -94,7 +94,7 @@ def test_patch_inductor_dynamic_conv_backward_routing() -> None:
             return _dec
 
     with (
-        mock.patch.object(compile_mod, "_CONV_BWD_LOWERING_PATCHED", False),
+        compile_mod.reset_inductor_conv_bwd_patch_state(),
         mock.patch.object(torch.version, "hip", None),
     ):
         assert (
@@ -175,30 +175,30 @@ def test_patch_inductor_dynamic_conv_backward_routing() -> None:
         assert len(orig_calls) == 1
 
     # Cover partial-arg import branches in _patch_inductor_dynamic_conv_backward.
-    prev_patched = compile_mod._CONV_BWD_LOWERING_PATCHED
-    try:
-        compile_mod._CONV_BWD_LOWERING_PATCHED = False
-        with mock.patch.object(
+    with (
+        compile_mod.reset_inductor_conv_bwd_patch_state(),
+        mock.patch.object(
             importlib, "import_module", return_value=_FakeLowering, autospec=True
-        ):
-            assert (
-                compile_mod._patch_inductor_dynamic_conv_backward(
-                    conv_mod=_FakeConvMod, lowering_mod=None
-                )
-                is True
+        ),
+    ):
+        assert (
+            compile_mod._patch_inductor_dynamic_conv_backward(
+                conv_mod=_FakeConvMod, lowering_mod=None
             )
-        compile_mod._CONV_BWD_LOWERING_PATCHED = False
-        with mock.patch.object(
+            is True
+        )
+    with (
+        compile_mod.reset_inductor_conv_bwd_patch_state(),
+        mock.patch.object(
             importlib, "import_module", return_value=_FakeConvMod, autospec=True
-        ):
-            assert (
-                compile_mod._patch_inductor_dynamic_conv_backward(
-                    conv_mod=None, lowering_mod=_FakeLowering
-                )
-                is True
+        ),
+    ):
+        assert (
+            compile_mod._patch_inductor_dynamic_conv_backward(
+                conv_mod=None, lowering_mod=_FakeLowering
             )
-    finally:
-        compile_mod._CONV_BWD_LOWERING_PATCHED = prev_patched
+            is True
+        )
 
 
 def test_get_system_ram_gib_and_inductor_cache_env(
@@ -283,37 +283,33 @@ def test_configure_inductor_for_host_edge_branches(
     monkeypatch.setenv("TORCHINDUCTOR_LAYOUT_OPTIMIZATION", "1")
 
     # Exercise public configure_inductor_for_host() triggering dynamic conv patch import.
-    prev_patched = compile_mod._CONV_BWD_LOWERING_PATCHED
-    try:
-        compile_mod._CONV_BWD_LOWERING_PATCHED = False
-        with (
-            mock.patch.object(
-                importlib,
-                "import_module",
-                side_effect=ImportError("no inductor"),
-                autospec=True,
-            ),
-            mock.patch.object(
-                runtime, "get_system_ram_gib", return_value=128.0, autospec=True
-            ),
-        ):
-            assert compile_mod.configure_inductor_for_host() is None
+    with (
+        compile_mod.reset_inductor_conv_bwd_patch_state(),
+        mock.patch.object(
+            importlib,
+            "import_module",
+            side_effect=ImportError("no inductor"),
+            autospec=True,
+        ),
+        mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=128.0, autospec=True
+        ),
+    ):
+        assert compile_mod.configure_inductor_for_host() is None
 
-        compile_mod._CONV_BWD_LOWERING_PATCHED = False
-        with (
-            mock.patch.object(
-                importlib,
-                "import_module",
-                return_value=SimpleNamespace(),
-                autospec=True,
-            ),
-            mock.patch.object(
-                runtime, "get_system_ram_gib", return_value=128.0, autospec=True
-            ),
-        ):
-            assert compile_mod.configure_inductor_for_host() is None
-    finally:
-        compile_mod._CONV_BWD_LOWERING_PATCHED = prev_patched
+    with (
+        compile_mod.reset_inductor_conv_bwd_patch_state(),
+        mock.patch.object(
+            importlib,
+            "import_module",
+            return_value=SimpleNamespace(),
+            autospec=True,
+        ),
+        mock.patch.object(
+            runtime, "get_system_ram_gib", return_value=128.0, autospec=True
+        ),
+    ):
+        assert compile_mod.configure_inductor_for_host() is None
 
     # Config with triton=None and compile_threads already <= max_threads (4 on 24 GiB).
     cfg_ok = SimpleNamespace(

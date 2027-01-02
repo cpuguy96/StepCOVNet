@@ -7,8 +7,6 @@
     "tests/generator/intro_notes_test.py": {"private_patches": 1, "unspecced_patches": 0, "unspecced_mocks": 0},
     "tests/generator/pipeline_test.py": {"private_patches": 1, "unspecced_patches": 0, "unspecced_mocks": 0},
     "tests/nn/deltanet_test.py": {"private_patches": 6, "unspecced_patches": 0, "unspecced_mocks": 0},
-    "tests/runtime/compile_test.py": {"private_patches": 1, "unspecced_patches": 0, "unspecced_mocks": 0},
-    "tests/runtime/runtime_pytorch_test.py": {"private_patches": 1, "unspecced_patches": 0, "unspecced_mocks": 0},
     "tests/slot48/dataset_cache_test.py": {"private_patches": 6, "unspecced_patches": 0, "unspecced_mocks": 0},
     "tests/slot48/datasets_split_cache_test.py": {"private_patches": 3, "unspecced_patches": 0, "unspecced_mocks": 0},
     "tests/slot48/spectral48_extract_cli_test.py": {"private_patches": 4, "unspecced_patches": 0, "unspecced_mocks": 0},

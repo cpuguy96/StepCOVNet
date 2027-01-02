@@ -7,7 +7,7 @@ import math
 import os
 import pathlib
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, cast
 
 import torch
@@ -100,6 +100,18 @@ def mark_dynamic_dims(
 
 
 _CONV_BWD_LOWERING_PATCHED = False
+
+
+@contextlib.contextmanager
+def reset_inductor_conv_bwd_patch_state() -> Iterator[None]:
+    """Temporarily clear the one-shot Inductor conv-backward patch latch."""
+    global _CONV_BWD_LOWERING_PATCHED
+    prev = _CONV_BWD_LOWERING_PATCHED
+    _CONV_BWD_LOWERING_PATCHED = False
+    try:
+        yield
+    finally:
+        _CONV_BWD_LOWERING_PATCHED = prev
 
 
 def _patch_inductor_dynamic_conv_backward(
@@ -321,6 +333,7 @@ __all__ = [
     "compute_warmup_cosine_lr",
     "configure_inductor_for_host",
     "get_system_ram_gib",
+    "reset_inductor_conv_bwd_patch_state",
     "supports_fused_adam",
     "to_cpu_state",
 ]

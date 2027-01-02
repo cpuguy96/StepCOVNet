@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
+from stepcovnet.runtime import ema as ema_mod
 
 
 class RuntimeTest(unittest.TestCase):
@@ -136,18 +137,18 @@ class RuntimeTest(unittest.TestCase):
                     ref_shadow[n] = p.detach().float().clone()
                 else:
                     ref_shadow[n].lerp_(p.detach().float(), 1.0 - 0.95)
-        prev_lerp = torch._foreach_lerp_
-        try:
-            torch._foreach_lerp_ = None  # type: ignore[assignment]
-            with mock.patch.object(
-                torch,
-                "_foreach_mul_",
-                side_effect=RuntimeError("unsupported"),
-                autospec=True,
-            ):
-                ema.update(model)
-        finally:
-            torch._foreach_lerp_ = prev_lerp
+
+        def _boom_foreach_mul(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("unsupported")
+
+        ema.update(
+            model,
+            foreach_ops=ema_mod.ForeachOps(
+                lerp=None,
+                mul=_boom_foreach_mul,
+                add=getattr(torch, "_foreach_add_", None),
+            ),
+        )
         for n, ref in ref_shadow.items():
             torch.testing.assert_close(ema.shadow[n], ref, atol=0.0, rtol=0.0)
 

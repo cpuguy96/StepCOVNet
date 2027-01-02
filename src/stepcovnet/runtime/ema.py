@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 
@@ -11,6 +12,24 @@ from torch import nn
 
 from stepcovnet.runtime import device as device_mod
 from stepcovnet.runtime import tpu
+
+
+@dataclasses.dataclass(frozen=True)
+class ForeachOps:
+    """Multi-tensor foreach operations used by :meth:`ModelEMA.update`."""
+
+    lerp: Any = None
+    mul: Any = None
+    add: Any = None
+
+    @classmethod
+    def from_torch(cls) -> ForeachOps:
+        """Resolve default multi-tensor foreach hooks from ``torch``."""
+        return cls(
+            lerp=getattr(torch, "_foreach_lerp_", None),
+            mul=getattr(torch, "_foreach_mul_", None),
+            add=getattr(torch, "_foreach_add_", None),
+        )
 
 
 def ema_update_kernel(
@@ -55,6 +74,7 @@ class ModelEMA:
         model: nn.Module,
         *,
         step_finite: torch.Tensor | None = None,
+        foreach_ops: ForeachOps | None = None,
     ) -> None:
         """Update shadow weights from ``model`` parameters.
 
@@ -65,6 +85,8 @@ class ModelEMA:
                 zero-sync ``_foreach_lerp_`` (with list of 0-d scalar tensors)
                 so non-finite CUDA steps become no-ops for finite model weights
                 without a host sync.
+            foreach_ops: Optional multi-tensor foreach hook overrides; defaults
+                to :meth:`ForeachOps.from_torch` when omitted.
         """
         one_minus = 1.0 - self.momentum
         buckets: dict[
@@ -92,9 +114,10 @@ class ModelEMA:
                 pair_lists[0].append(sh)
                 pair_lists[1].append(p_det)
 
-        foreach_lerp = getattr(torch, "_foreach_lerp_", None)
-        foreach_mul = getattr(torch, "_foreach_mul_", None)
-        foreach_add = getattr(torch, "_foreach_add_", None)
+        ops = ForeachOps.from_torch() if foreach_ops is None else foreach_ops
+        foreach_lerp = ops.lerp
+        foreach_mul = ops.mul
+        foreach_add = ops.add
         compile_fn = device_mod.resolve_facade_attr(
             "compile_tpu_callable", tpu.compile_tpu_callable
         )
@@ -260,4 +283,4 @@ class ModelEMA:
             }
 
 
-__all__ = ["ModelEMA", "ema_update_kernel"]
+__all__ = ["ForeachOps", "ModelEMA", "ema_update_kernel"]
