@@ -145,7 +145,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       const cleaned = stripComments(content);
       for (const tag of extractMatchingJsxTags(
         cleaned,
-        /<(button|a)\b|role=["']button["']/g,
+        /<(?:button|a)\b|role=["']button["']/g,
       )) {
         // Ignore full-screen backdrop buttons (`absolute inset-0`) that cover the whole viewport
         if (/\binset-0\b/.test(tag)) continue;

@@ -907,9 +907,6 @@ export function drawMobilePlayCanvas({
   // Receptors, expanding hit rings, and hold/roll sparks
   for (let c = 0; c < 4; c++) {
     const cx = (c + 0.5) * laneW;
-    const pressed = autoplay
-      ? Boolean(autoAnim?.pressed[c] || pressedLanes?.[c])
-      : Boolean(gameState?.pressedLanes[c] || pressedLanes?.[c]);
 
     let activeHoldKind: "hold" | "roll" | null = null;
     if (autoplay && autoAnim) {

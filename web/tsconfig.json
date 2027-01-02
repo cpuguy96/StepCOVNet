@@ -3,6 +3,8 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "jsxImportSource": "react",
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "types": ["node", "@cloudflare/workers-types"]
   },
   "include": [".astro/types.d.ts", "src/**/*", "desktop/**/*", "worker/**/*", "tests/**/*"],
