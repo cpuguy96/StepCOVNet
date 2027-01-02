@@ -105,11 +105,11 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
   return (
     <div ref={containerRef} className="sc-instrument rounded-2xl overflow-hidden">
       {/* Segmented Figure Selector Bar */}
-      <div className="px-4 sm:px-5 py-3.5 border-b border-white/[0.08] bg-[#0A0E16] flex items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0A0E16]">
         <div
           role="tablist"
           aria-label="Paper figures"
-          className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto"
+          className="grid grid-cols-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sc-scroll items-center gap-1.5 shrink-0"
         >
           {figures.map((fig, idx) => {
             const selected = idx === activeIdx;
@@ -129,13 +129,13 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#161E31] border border-[#38BDF8]/55 text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
-                    : "min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
+                    ? "min-h-[44px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                    : "min-h-[44px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
                 }
               >
                 <span
                   className={`sc-mono text-xs ${
-                    selected ? "text-[#38BDF8]" : "text-[#94A3B8]"
+                    selected ? "text-[#7DD3FC]" : "text-[#94A3B8]"
                   }`}
                 >
                   0{idx + 1}
@@ -145,31 +145,6 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             );
           })}
         </div>
-
-        <button
-          type="button"
-          data-lightbox-index={activeIdx}
-          aria-label={`Expand Figure ${activeIdx + 1}: ${activeFig.title}`}
-          className="hidden sm:inline-flex px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-[#38BDF8]/60 transition cursor-pointer shrink-0 items-center gap-1.5"
-        >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <polyline points="15 3 21 3 21 9" />
-            <polyline points="9 21 3 21 3 15" />
-            <line x1="21" y1="3" x2="14" y2="10" />
-            <line x1="3" y1="21" x2="10" y2="14" />
-          </svg>
-          <span>Expand</span>
-        </button>
       </div>
 
       {/* Inline Soft-Framed Figure Stage */}
@@ -221,8 +196,25 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             type="button"
             data-lightbox-index={activeIdx}
             aria-label={`Expand Figure ${activeIdx + 1}: ${activeFig.title}`}
-            className="sm:hidden min-h-[44px] px-3 py-2 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] transition cursor-pointer inline-flex items-center gap-1.5"
+            className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
           >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="shrink-0 opacity-80"
+            >
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
             <span>Expand</span>
           </button>
           <a

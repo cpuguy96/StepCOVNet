@@ -222,19 +222,19 @@ export function QueueView({
                 <div className="sc-display text-base font-semibold text-[#F8FAFC]">
                   Drop tracks
                 </div>
-                <div
-                  className="flex flex-wrap items-center justify-center gap-1.5"
+                <ul
+                  className="flex flex-wrap items-center justify-center gap-1.5 list-none m-0 p-0"
                   aria-label="Supported audio formats"
                 >
                   {AUDIO_FORMAT_PILLS.map((fmt) => (
-                    <span
+                    <li
                       key={fmt}
                       className="px-2 py-0.5 rounded-md border border-white/[0.08] bg-[#06080C]/85 text-xs sc-mono text-[#94A3B8]"
                     >
                       {fmt}
-                    </span>
+                    </li>
                   ))}
-                </div>
+                </ul>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <button

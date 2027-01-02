@@ -403,6 +403,19 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(modelsSrc).not.toContain("#818CF8");
     expect(modelsSrc).toContain("border-[#FF3B5C]/25");
 
+    // Lock semantic <ul aria-label="Supported audio formats"> (no roleless <div aria-label>) across Desktop Studio
+    expect(studioSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
+    expect(queueSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
+    expect(studioSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
+    expect(queueSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
+
+    // Lock EditChartModal unified divide-y Artwork container + WCAG AA contrast & ConsoleLogsDrawer timestamp contrast
+    expect(editModalSrc).toContain("divide-y divide-white/[0.06]");
+    expect(editModalSrc).not.toMatch(/(?:placeholder:)?text-\[#(?:475569|64748B)\]/);
+    expect(logsSrc).not.toMatch(/(?:placeholder:)?text-\[#(?:475569|64748B)\]/);
+    expect(logsSrc).toContain('placeholder="Filter logs"');
+    expect(logsSrc).toContain("copyTextWithFallback");
+
     // Lock Tailwind v4 @source coverage of ../src/lib so LazyChunkBoundary's `contents` & overlay utilities always compile
     const desktopCss = fs.readFileSync(
       path.resolve(DESKTOP_DIR, "desktop.css"),

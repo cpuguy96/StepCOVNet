@@ -367,6 +367,18 @@ describe("Customer-facing website copy hygiene", () => {
     );
     expect(previewerSrc).toMatch(/syncCanvasMetrics\(\);\s+renderFrameRef\.current\(\);/);
     expect(previewerSrc).toMatch(/canvas\.width\s*!==\s*expectedW\s*\|\|\s*canvas\.height\s*!==\s*expectedH/);
+
+    // Lock PaperFigures single-row neutral active tab + unified Expand button & /paper Copy BibTeX emerald feedback
+    const paperFigsSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "PaperFigures.tsx"), "utf-8"),
+    );
+    expect(paperFigsSrc).toContain("bg-[#1E293B]");
+    expect(paperFigsSrc).not.toContain("bg-[#161E31]");
+    expect(paperFigsSrc.match(/>Expand</g)).toHaveLength(1);
+
+    const paperSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "paper.astro"), "utf-8");
+    expect(paperSrc).toContain('btn.classList.toggle("hover:border-white/25", !ok)');
+    expect(paperSrc).toContain('id="copy-bibtex-check"');
   });
 
   it("bans opposing independent absolute left/right corner overlays that collide at narrow widths", () => {

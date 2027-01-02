@@ -404,7 +404,7 @@ export function EditChartModal({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Title"
                   aria-label="Chart title"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </label>
               <label className="space-y-1">
@@ -415,7 +415,7 @@ export function EditChartModal({
                   onChange={(e) => setArtist(e.target.value)}
                   placeholder="Artist"
                   aria-label="Chart artist"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </label>
               <label className="space-y-1">
@@ -426,7 +426,7 @@ export function EditChartModal({
                   onChange={(e) => setSubtitle(e.target.value)}
                   placeholder="Subtitle (optional)"
                   aria-label="Chart subtitle"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </label>
               <label className="space-y-1">
@@ -437,7 +437,7 @@ export function EditChartModal({
                   onChange={(e) => setGenre(e.target.value)}
                   placeholder="Genre (optional)"
                   aria-label="Chart genre"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </label>
             </div>
@@ -525,7 +525,7 @@ export function EditChartModal({
                 </span>
               )}
             </div>
-            <div className="space-y-1.5">
+            <div className="rounded-xl border border-white/[0.08] bg-[#06080C]/85 divide-y divide-white/[0.06] overflow-hidden">
               {artSlots.map((slot) => {
                 const activeUrl = slot.state.cleared
                   ? ""
@@ -551,7 +551,7 @@ export function EditChartModal({
                   <div
                     key={slot.key}
                     data-art-slot={slot.key}
-                    className="flex flex-col min-[460px]:flex-row min-[460px]:items-center gap-2 min-[460px]:gap-3 p-2 rounded-xl bg-[#06080C] border border-white/[0.08] min-w-0"
+                    className="flex flex-col min-[460px]:flex-row min-[460px]:items-center gap-2 min-[460px]:gap-3 px-3 py-2.5 min-w-0"
                   >
                     <div className="flex items-center gap-2.5 min-[460px]:gap-3 min-w-0 flex-1">
                       {activeUrl ? (
@@ -562,7 +562,7 @@ export function EditChartModal({
                         />
                       ) : (
                         <div
-                          className={`${slot.thumbClass} rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#64748B] shrink-0`}
+                          className={`${slot.thumbClass} rounded-md bg-[#131927] border border-white/[0.08] flex items-center justify-center text-[#94A3B8] shrink-0`}
                         >
                           <svg
                             width="15"

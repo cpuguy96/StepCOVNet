@@ -483,9 +483,16 @@ const navSections = [
           <button
             id="copy-bibtex-btn"
             type="button"
-            class="w-28 min-h-[44px] sm:min-h-0 text-center whitespace-nowrap text-xs px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/25 cursor-pointer transition"
+            class="min-w-[116px] min-h-[44px] sm:min-h-0 whitespace-nowrap text-xs px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/25 cursor-pointer transition inline-flex items-center justify-center gap-1.5 shrink-0"
           >
-            Copy BibTeX
+            <svg id="copy-bibtex-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <svg id="copy-bibtex-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden shrink-0">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            <span id="copy-bibtex-label" aria-live="polite">Copy BibTeX</span>
           </button>
         </div>
         <pre id="bibtex-block" class="text-xs sc-mono p-4 sm:p-5 rounded-2xl bg-[#0A0E17] border border-white/[0.08] text-[#CBD5E1] whitespace-pre-wrap break-words leading-relaxed">{bibtex}</pre>
@@ -603,15 +610,30 @@ const navSections = [
     import { copyTextWithFallback } from "../lib/clipboard";
 
     const btn = document.getElementById("copy-bibtex-btn");
+    const copyBibIcon = document.getElementById("copy-bibtex-icon");
+    const copyBibCheck = document.getElementById("copy-bibtex-check");
+    const copyBibLabel = document.getElementById("copy-bibtex-label");
     const pre = document.getElementById("bibtex-block");
     let copyTimer: number | undefined;
     btn?.addEventListener("click", async () => {
       const ok = await copyTextWithFallback(pre?.textContent ?? "");
-      if (btn) {
+      if (btn && copyBibLabel) {
         window.clearTimeout(copyTimer);
-        btn.textContent = ok ? "Copied" : "Copy failed";
+        copyBibLabel.textContent = ok ? "Copied" : "Copy failed";
+        copyBibIcon?.classList.toggle("hidden", ok);
+        copyBibCheck?.classList.toggle("hidden", !ok);
+        btn.classList.toggle("border-[#10B981]/50", ok);
+        btn.classList.toggle("text-[#34D399]", ok);
+        btn.classList.toggle("border-white/[0.1]", !ok);
+        btn.classList.toggle("hover:border-white/25", !ok);
+        btn.classList.toggle("hover:text-[#F8FAFC]", !ok);
+        btn.classList.toggle("text-[#CBD5E1]", !ok);
         copyTimer = window.setTimeout(() => {
-          btn.textContent = "Copy BibTeX";
+          copyBibLabel.textContent = "Copy BibTeX";
+          copyBibIcon?.classList.remove("hidden");
+          copyBibCheck?.classList.add("hidden");
+          btn.classList.remove("border-[#10B981]/50", "text-[#34D399]");
+          btn.classList.add("border-white/[0.1]", "hover:border-white/25", "hover:text-[#F8FAFC]", "text-[#CBD5E1]");
         }, 2000);
       }
     });
@@ -733,7 +755,7 @@ const navSections = [
 
       const scrollBottom = window.scrollY + window.innerHeight;
       const docHeight = document.documentElement.scrollHeight;
-      if (docHeight - scrollBottom <= 8) {
+      if (docHeight - scrollBottom <= 24) {
         applyTocActive(sectionEls[sectionEls.length - 1].id);
         return;
       }

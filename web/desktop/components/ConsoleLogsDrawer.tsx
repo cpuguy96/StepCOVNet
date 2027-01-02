@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { copyTextWithFallback } from "../../src/lib/clipboard";
 import type { ConsoleLogEntry } from "../types";
 import { Tooltip } from "./Tooltip";
 
@@ -45,7 +46,33 @@ export function ConsoleLogsDrawer({
   const [filterMode, setFilterMode] = useState<LogFilterMode>("all");
   const [query, setQuery] = useState("");
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const mountedRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopied(false);
+    }
+  }, [open]);
 
   const visibleEntries = useMemo(
     () => filterConsoleEntries(entries, filterMode, query),
@@ -81,12 +108,20 @@ export function ConsoleLogsDrawer({
       )
       .join("\n");
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      onCopySuccess();
-    } catch {
-      // Ignore clipboard permission errors in restricted contexts
+    const ok = await copyTextWithFallback(text);
+    if (!ok || !mountedRef.current) return;
+    onCopySuccess();
+    if (!openRef.current) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
     }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      if (mountedRef.current && openRef.current) {
+        setCopied(false);
+      }
+    }, 1800);
   };
 
   return (
@@ -149,7 +184,7 @@ export function ConsoleLogsDrawer({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter…"
+            placeholder="Filter logs"
             aria-label="Filter console logs"
             className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
           />
@@ -159,9 +194,13 @@ export function ConsoleLogsDrawer({
               type="button"
               disabled={visibleEntries.length === 0}
               onClick={() => void handleCopy()}
-              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+              className={`h-7 min-w-[58px] px-2.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition inline-flex items-center justify-center ${
+                copied
+                  ? "border-[#10B981]/50 bg-[#10B981]/10 text-[#34D399]"
+                  : "border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-[#E2E8F0]"
+              }`}
             >
-              Copy
+              <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
             </button>
           </Tooltip>
 
@@ -223,7 +262,7 @@ export function ConsoleLogsDrawer({
                     key={entry.seq}
                     className="flex items-start gap-2.5 whitespace-pre-wrap break-words"
                   >
-                    <span className="text-[#475569] tabular-nums shrink-0 select-none">
+                    <span className="text-[#94A3B8] tabular-nums shrink-0 select-none">
                       {formatLogTimestamp(entry.ts)}
                     </span>
                     <span className={`min-w-0 flex-1 ${textColor}`}>
