@@ -66,7 +66,11 @@ export function ChartControlsBar({
   return (
     <div className="flex flex-wrap sm:flex-nowrap items-center sm:justify-start gap-2 text-xs">
       {/* Watch | Play toggle: full-width Row 1 on <640px, compact inline left on >=640px */}
-      <div className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto sm:h-8 items-center gap-0.5 rounded-lg bg-[#090C12] sm:bg-transparent p-0.5 sm:p-0 border border-white/[0.1] sm:border-0 shrink-0">
+      <div
+        role="group"
+        aria-label="Playback mode"
+        className="grid grid-cols-2 w-full sm:inline-flex sm:w-auto sm:h-8 items-center gap-0.5 rounded-lg bg-[#090C12] sm:bg-transparent p-0.5 sm:p-0 border border-white/[0.1] sm:border-0 shrink-0"
+      >
         <button
           type="button"
           aria-pressed={mode === "watch"}
@@ -183,7 +187,9 @@ export function ChartControlsBar({
             </svg>
           </button>
           <span
+            role="status"
             aria-live="polite"
+            aria-atomic="true"
             className="w-11 text-center sc-mono tabular-nums inline-flex items-center justify-center h-full leading-none text-xs text-[#F8FAFC] font-semibold select-none"
           >
             {formatSpeed(speed)}
@@ -217,7 +223,6 @@ export function ChartControlsBar({
         {onToggleScrollDirection && (
           <button
             type="button"
-            aria-pressed={isDownscroll}
             aria-label={
               isDownscroll
                 ? "Scroll direction: Downscroll. Switch to Upscroll"

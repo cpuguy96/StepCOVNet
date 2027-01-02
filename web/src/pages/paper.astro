@@ -492,8 +492,15 @@ const navSections = [
             <svg id="copy-bibtex-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden shrink-0">
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span id="copy-bibtex-label" aria-live="polite">Copy BibTeX</span>
+            <span id="copy-bibtex-label">Copy BibTeX</span>
           </button>
+          <span
+            id="copy-bibtex-status"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          ></span>
         </div>
         <pre id="bibtex-block" class="text-xs sc-mono p-4 sm:p-5 rounded-2xl bg-[#0A0E17] border border-white/[0.08] text-[#CBD5E1] whitespace-pre-wrap break-words leading-relaxed">{bibtex}</pre>
       </section>
@@ -515,7 +522,7 @@ const navSections = [
           <h3 id="lightbox-title" class="sc-display text-sm sm:text-base font-semibold text-[#F8FAFC] truncate">
             Figure Viewer
           </h3>
-          <span id="lightbox-live" class="sr-only" aria-live="polite"></span>
+          <span id="lightbox-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <a
@@ -542,16 +549,17 @@ const navSections = [
         <div
           id="lightbox-loading"
           class="hidden text-xs sc-mono text-[#94A3B8]"
+          role="status"
           aria-live="polite"
+          aria-atomic="true"
         >
           Loading figure…
         </div>
         <div
           id="lightbox-error"
           class="hidden text-center space-y-2 text-sm text-[#94A3B8]"
-          role="alert"
         >
-          <p>Could not load this figure preview.</p>
+          <p role="alert">Could not load this figure preview.</p>
           <a
             id="lightbox-error-link"
             href={figures[0].src}
@@ -613,6 +621,7 @@ const navSections = [
     const copyBibIcon = document.getElementById("copy-bibtex-icon");
     const copyBibCheck = document.getElementById("copy-bibtex-check");
     const copyBibLabel = document.getElementById("copy-bibtex-label");
+    const copyBibStatus = document.getElementById("copy-bibtex-status");
     const pre = document.getElementById("bibtex-block");
     let copyTimer: number | undefined;
     btn?.addEventListener("click", async () => {
@@ -620,6 +629,11 @@ const navSections = [
       if (btn && copyBibLabel) {
         window.clearTimeout(copyTimer);
         copyBibLabel.textContent = ok ? "Copied" : "Copy failed";
+        if (copyBibStatus) {
+          copyBibStatus.textContent = ok
+            ? "Copied BibTeX citation to clipboard"
+            : "Could not copy BibTeX citation";
+        }
         copyBibIcon?.classList.toggle("hidden", ok);
         copyBibCheck?.classList.toggle("hidden", !ok);
         btn.classList.toggle("border-[#10B981]/50", ok);
@@ -630,6 +644,7 @@ const navSections = [
         btn.classList.toggle("text-[#CBD5E1]", !ok);
         copyTimer = window.setTimeout(() => {
           copyBibLabel.textContent = "Copy BibTeX";
+          if (copyBibStatus) copyBibStatus.textContent = "";
           copyBibIcon?.classList.remove("hidden");
           copyBibCheck?.classList.add("hidden");
           btn.classList.remove("border-[#10B981]/50", "text-[#34D399]");
@@ -639,6 +654,7 @@ const navSections = [
     });
 
     // Scroll-spy active state for desktop sticky sidebar & <900px collapsible dropdown
+    const dialog = document.getElementById("figure-lightbox") as HTMLDialogElement | null;
     const desktopSidebarMq = window.matchMedia("(min-width: 900px)");
     const tocMobileNav = document.getElementById("toc-mobile-nav");
     const tocDropdownBtn = document.getElementById(
@@ -674,7 +690,7 @@ const navSections = [
       tocDropdownPanel.hidden = !open;
       tocDropdownChevron?.classList.toggle("rotate-180", open);
       if (!open && returnFocus) {
-        tocDropdownBtn.focus();
+        tocDropdownBtn.focus({ preventScroll: true });
       }
     }
 
@@ -698,7 +714,21 @@ const navSections = [
     });
 
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && tocDropdownPanel && !tocDropdownPanel.hidden) {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        dialog?.open
+      ) {
+        return;
+      }
+      if (
+        (event.key === "Escape" || event.code === "Escape") &&
+        tocDropdownPanel &&
+        !tocDropdownPanel.hidden
+      ) {
         event.preventDefault();
         setTocDropdownOpen(false, true);
       }
@@ -818,7 +848,6 @@ const navSections = [
       theme?: "light" | "dark";
     }
 
-    const dialog = document.getElementById("figure-lightbox") as HTMLDialogElement | null;
     const frameEl = document.getElementById("lightbox-frame");
     const loadingEl = document.getElementById("lightbox-loading");
     const errorEl = document.getElementById("lightbox-error");
@@ -935,11 +964,12 @@ const navSections = [
       if (!dialog || !items.length) return;
       lastTriggerEl =
         trigger && tocDropdownPanel?.contains(trigger) ? tocDropdownBtn : trigger;
+      setTocDropdownOpen(false);
       renderFigure(index);
       if (!dialog.open) {
         dialog.showModal();
       }
-      closeBtn?.focus();
+      closeBtn?.focus({ preventScroll: true });
     }
 
     document.addEventListener("click", (event) => {
@@ -962,7 +992,16 @@ const navSections = [
     });
 
     dialog?.addEventListener("keydown", (event) => {
-      if (!dialog.open) return;
+      if (
+        !dialog.open ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         renderFigure(currentIndex - 1);
@@ -976,7 +1015,13 @@ const navSections = [
       loadSeq += 1;
       clearImageState();
       loadingEl?.classList.add("hidden");
-      lastTriggerEl?.focus();
+      if (
+        lastTriggerEl &&
+        lastTriggerEl.isConnected &&
+        lastTriggerEl.closest("[inert]") === null
+      ) {
+        lastTriggerEl.focus({ preventScroll: true });
+      }
       lastTriggerEl = null;
     });
   </script>

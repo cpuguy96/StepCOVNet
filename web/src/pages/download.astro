@@ -234,8 +234,15 @@ const msStorePageUrl = msStoreId
             <svg id="copy-cli-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden shrink-0">
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span id="copy-cli-label" aria-live="polite">Copy</span>
+            <span id="copy-cli-label">Copy</span>
           </button>
+          <span
+            id="copy-cli-status"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          ></span>
         </div>
         <div
           id="cli-block"
@@ -296,6 +303,7 @@ const msStorePageUrl = msStoreId
     const copyIcon = document.getElementById("copy-cli-icon");
     const copyCheck = document.getElementById("copy-cli-check");
     const copyLabel = document.getElementById("copy-cli-label");
+    const copyStatus = document.getElementById("copy-cli-status");
     const block = document.getElementById("cli-block");
     let copyTimer: number | undefined;
     btn?.addEventListener("click", async () => {
@@ -303,6 +311,11 @@ const msStorePageUrl = msStoreId
       if (btn && copyLabel) {
         window.clearTimeout(copyTimer);
         copyLabel.textContent = ok ? "Copied" : "Failed";
+        if (copyStatus) {
+          copyStatus.textContent = ok
+            ? "Copied commands to clipboard"
+            : "Could not copy commands";
+        }
         copyIcon?.classList.toggle("hidden", ok);
         copyCheck?.classList.toggle("hidden", !ok);
         btn.classList.toggle("border-[#10B981]/50", ok);
@@ -312,6 +325,7 @@ const msStorePageUrl = msStoreId
         btn.classList.toggle("text-[#E2E8F0]", !ok);
         copyTimer = window.setTimeout(() => {
           copyLabel.textContent = "Copy";
+          if (copyStatus) copyStatus.textContent = "";
           copyIcon?.classList.remove("hidden");
           copyCheck?.classList.add("hidden");
           btn.classList.remove("border-[#10B981]/50", "text-[#34D399]");

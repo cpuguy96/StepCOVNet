@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { formatSec } from "./chartConstants";
 
 export interface DesktopInlinePauseCardProps {
@@ -20,17 +21,28 @@ export function DesktopInlinePauseCard({
   onRestart,
   onEnterFullScreen,
 }: DesktopInlinePauseCardProps) {
+  const titleId = useId();
+  const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 0;
+  const safeCurrent =
+    Number.isFinite(currentTime) && currentTime > 0
+      ? safeTotal > 0
+        ? Math.min(currentTime, safeTotal)
+        : currentTime
+      : 0;
+
   return (
     <div
       role="region"
-      aria-label="Paused"
+      aria-labelledby={titleId}
       className="absolute inset-0 z-20 flex items-center justify-center p-4 bg-[#06080C]/65 backdrop-blur-[2px]"
     >
       <div className="w-full max-w-[264px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-4 space-y-3.5 shadow-2xl">
         <div className="text-center space-y-1">
-          <div className="text-base font-bold text-[#F8FAFC]">Paused</div>
+          <h2 id={titleId} className="text-base font-bold text-[#F8FAFC]">
+            Paused
+          </h2>
           <div className="text-xs sc-mono tabular-nums text-[#94A3B8]">
-            {formatSec(currentTime)} / {formatSec(totalSec)}
+            {formatSec(safeCurrent)} / {formatSec(safeTotal)}
           </div>
         </div>
         <div className="space-y-2">

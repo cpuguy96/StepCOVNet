@@ -2301,6 +2301,26 @@ describe("Customer-facing website copy hygiene", () => {
     visitControlsBar(controlsBarSf);
     expect(scrollDirBtnCount).toBe(1);
 
+    // Wave 56A: Copy live-region separation & lightbox alert/keyboard hygiene on /download and /paper
+    const downloadCopyBtn = downloadSrc.match(/<button\b[^>]*id="copy-cli-btn"[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(downloadCopyBtn, "Missing copy-cli-btn in download.astro").toBeTruthy();
+    expect(downloadCopyBtn, "aria-live must sit outside copy-cli-btn").not.toContain("aria-live=");
+    expect(downloadSrc).toMatch(/id="copy-cli-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+
+    const paperBibBtn = paperClean.match(/<button\b[^>]*id="copy-bibtex-btn"[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(paperBibBtn, "Missing copy-bibtex-btn in paper.astro").toBeTruthy();
+    expect(paperBibBtn, "aria-live must sit outside copy-bibtex-btn").not.toContain("aria-live=");
+    expect(paperClean).toMatch(/id="copy-bibtex-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+    const lightboxErrorTag = paperClean.match(/<div\b[^>]*id="lightbox-error"[^>]*>/)?.[0] ?? "";
+    expect(lightboxErrorTag, "lightbox-error wrapping a link must not carry role='alert'").not.toContain('role="alert"');
+    expect(paperClean).toContain('<p role="alert">Could not load this figure preview.</p>');
+    expect(paperClean).toMatch(/id="lightbox-live"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+    expect(paperClean).toMatch(/id="lightbox-loading"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+    expect(paperClean).toContain('lastTriggerEl.closest("[inert]") === null');
+    expect(paperClean).toContain("lastTriggerEl.focus({ preventScroll: true })");
+    expect(paperClean).toContain('event.key === "Escape" || event.code === "Escape"');
+    expect(paperClean).toContain("event.shiftKey");
+
     // Wave 47B: AST-verified active-only aria-controls, safe keyboard listbox open, hidden Escape guard, and focus-safe MobilePlayTopBar
     const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
       if (ts.isParenthesizedExpression(expr)) return flattenOrTerms(expr.expression, sf);

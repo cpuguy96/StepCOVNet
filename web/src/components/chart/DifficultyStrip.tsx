@@ -39,11 +39,17 @@ export function DifficultyStrip({
         const isActive = opt.difficulty === selected;
         const tone = DIFFICULTY_STYLES[opt.difficulty];
         const tonalText = DIFF_TONAL_TEXT[opt.difficulty];
+        const shortLabel = MOBILE_DIFF_LABELS[opt.difficulty];
         return (
           <button
             key={opt.difficulty}
             type="button"
             aria-pressed={isActive}
+            title={
+              shortLabel !== opt.difficulty
+                ? `${opt.difficulty} (Lv ${opt.meter})`
+                : undefined
+            }
             onClick={(e) => {
               if (e.detail > 0) e.currentTarget.blur();
               onSelect(opt.difficulty);
@@ -59,7 +65,7 @@ export function DifficultyStrip({
                 isActive ? tonalText : ""
               }`}
             >
-              {MOBILE_DIFF_LABELS[opt.difficulty]}
+              {shortLabel}
             </span>
             <span
               className={`sc-mono tabular-nums text-xs mt-0.5 whitespace-nowrap ${

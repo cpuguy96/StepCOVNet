@@ -784,6 +784,20 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(inlinePauseHtml).not.toContain(">Shift+R<");
     expect(inlinePauseHtml).toContain('title="Restart song (Shift+R)"');
     expect(inlinePauseHtml).toContain('aria-keyshortcuts="Shift+R"');
+    const inlineRegion = inlinePauseHtml.match(/<div\b[^>]*role="region"[^>]*>/)?.[0] ?? "";
+    const inlineTitleId = inlineRegion.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(inlineTitleId, "DesktopInlinePauseCard missing aria-labelledby").toBeTruthy();
+    expect(inlinePauseHtml).toContain(`<h2 id="${inlineTitleId}"`);
+    const badTimeInlineHtml = renderToStaticMarkup(
+      createElement(DesktopInlinePauseCard, {
+        currentTime: Number.NaN,
+        totalSec: -10,
+        onResume: () => {},
+        onRestart: () => {},
+        onEnterFullScreen: () => {},
+      }),
+    );
+    expect(badTimeInlineHtml).toContain("0:00 / 0:00");
     expect(inlinePauseHtml).not.toContain("justify-between");
     expect(inlinePauseHtml).toContain("Full screen");
     expect(inlinePauseHtml).not.toContain("Scroll Speed");
@@ -823,6 +837,10 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     expect(fullPauseHtml).toContain('role="group" aria-label="Direction"');
     expect(fullPauseHtml).toContain('aria-pressed="false" aria-label="Mute audio" aria-keyshortcuts="Shift+M"');
     expect(fullPauseHtml).toContain('aria-label="Audio volume" aria-valuetext="85%"');
+    // DifficultyStrip keeps visible text as accessible name (WCAG 2.5.3 Label-in-Name)
+    // and exposes full difficulty name via title when abbreviated (e.g. Chal -> Challenge).
+    expect(fullPauseHtml).toContain('title="Challenge (Lv 10)"');
+    expect(fullPauseHtml).not.toContain('aria-label="Challenge, Lv 10"');
     const mutedPauseHtml = renderToStaticMarkup(
       createElement(DesktopFullPauseOverlay, {
         title: "Fight for Better Future",
@@ -1110,6 +1128,11 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     );
     expect(controlsHtml).toContain("Change difficulty: Hard level 8");
     expect(controlsHtml).toContain("Full screen");
+    expect(controlsHtml).toContain('role="group" aria-label="Playback mode"');
+    expect(controlsHtml).toContain('role="status" aria-live="polite" aria-atomic="true"');
+    const dirBtnTag = controlsHtml.match(/<button\b[^>]*Scroll direction:[^>]*>/)?.[0] ?? "";
+    expect(dirBtnTag).toContain("Scroll direction: Downscroll. Switch to Upscroll");
+    expect(dirBtnTag).not.toContain("aria-pressed=");
     // <640px 2-row zero-orphan invariants: >=44px mobile touch height on every button & trigger,
     // fixed-width direction button directly adjacent to flex-1 Difficulty wrapper,
     // zero redundant "Difficulty" prefix span, and right slot collapses via hidden sm:flex when direction toggle is omitted
