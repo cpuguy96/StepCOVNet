@@ -589,11 +589,11 @@ function HeroComparisonGraph() {
           </p>
         </div>
 
-        {/* Segmented Metric View Switcher (shrink-0 + wrap-safe so tabs never clip at any viewport) */}
+        {/* Segmented Metric View Switcher (3-col pill grid on narrow phones so Unseen Packs never orphans onto row 2) */}
         <div
           role="tablist"
           aria-label="Benchmark comparison views"
-          className="inline-flex flex-wrap sm:flex-nowrap shrink-0 items-center p-1 rounded-xl bg-[#0A0E16] border border-white/[0.09] self-start xl:self-auto"
+          className="grid grid-cols-3 sm:inline-flex sm:flex-nowrap w-full sm:w-auto shrink-0 items-stretch sm:items-center p-1 rounded-xl bg-[#0A0E16] border border-white/[0.09] self-stretch sm:self-start xl:self-auto"
         >
           {COMPARISON_VIEWS.map((view, idx) => {
             const selected = view.id === activeView.id;
@@ -613,8 +613,8 @@ function HeroComparisonGraph() {
                 onKeyDown={(e) => handleBenchTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-white/[0.16] shadow-sm transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
-                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                    ? "min-h-[44px] sm:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold leading-tight text-center inline-flex items-center justify-center border border-white/[0.16] shadow-sm transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                    : "min-h-[44px] sm:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium leading-tight text-center inline-flex items-center justify-center border border-transparent transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
                 }
               >
                 {view.tabLabel}
@@ -924,8 +924,8 @@ export default function BenchmarkCharts() {
                   onKeyDown={(e) => handleStageKeyDown(e, idx)}
                   className={
                     selected
-                      ? "text-left px-3.5 py-2.5 rounded-xl bg-[#1E293B] border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                      : "text-left px-3.5 py-2.5 rounded-xl bg-[#080B13] border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.04] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      ? "text-left px-2.5 min-[360px]:px-3.5 py-2.5 rounded-xl bg-[#1E293B] border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      : "text-left px-2.5 min-[360px]:px-3.5 py-2.5 rounded-xl bg-[#080B13] border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.04] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   }
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1073,8 +1073,8 @@ export default function BenchmarkCharts() {
               <div className="text-xs font-medium text-[#CBD5E1]">
                 Multi-pack choreography accuracy (single model)
               </div>
-              <div className="grid grid-cols-2 gap-3 pt-0.5">
-                <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
+              <div className="grid grid-cols-2 gap-2 min-[360px]:gap-3 pt-0.5">
+                <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-2.5 min-[360px]:p-3 min-w-0">
                   <div className="sc-mono text-xs text-[#94A3B8]">
                     Arrow match
                   </div>
@@ -1085,7 +1085,7 @@ export default function BenchmarkCharts() {
                     +9.4 pts vs. no memory
                   </div>
                 </div>
-                <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-3">
+                <div className="rounded-lg bg-[#06080E] border border-white/[0.08] p-2.5 min-[360px]:p-3 min-w-0">
                   <div className="sc-mono text-xs text-[#94A3B8]">
                     Hold accuracy
                   </div>

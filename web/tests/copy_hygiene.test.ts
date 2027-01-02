@@ -1749,6 +1749,206 @@ describe("Customer-facing website copy hygiene", () => {
     expect(notEnabledIdx).toBeGreaterThan(-1);
     expect(comingSoonIdx).toBeGreaterThan(notEnabledIdx);
     expect(lazyBoundaryIdx).toBeGreaterThan(comingSoonIdx);
+
+    // Lock Wave 40A 320px Website craft via TS AST + exact whitespace-delimited class tokens:
+    // PaperFigures hides decorative 01..07 numerals <360px (+29px label room/tab) + sets aria-busy
+    // during swaps, and BenchmarkCharts uses a 3-col segmented switcher below sm + compact <360px cards
+    const hasAllTokens = (cls: string, tokens: readonly string[]): boolean => {
+      const set = new Set(cls.split(/\s+/).filter(Boolean));
+      return tokens.every((tok) => set.has(tok));
+    };
+    const getJsxAttrText = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+      name: string,
+    ): string | null => {
+      for (const prop of attrs.properties) {
+        if (ts.isJsxAttribute(prop) && prop.name.getText(sf) === name && prop.initializer) {
+          return prop.initializer.getText(sf);
+        }
+      }
+      return null;
+    };
+    const extractClassStrings = (
+      expr: ts.Expression,
+      sf: ts.SourceFile,
+    ): string[] => {
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+        return [expr.text];
+      }
+      if (ts.isTemplateExpression(expr)) {
+        return [
+          [expr.head.text, ...expr.templateSpans.map((s) => s.literal.text)].join(" "),
+        ];
+      }
+      if (ts.isConditionalExpression(expr)) {
+        return [
+          ...extractClassStrings(expr.whenTrue, sf),
+          ...extractClassStrings(expr.whenFalse, sf),
+        ];
+      }
+      return [expr.getText(sf)];
+    };
+    const getClassBranches = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+    ): string[] => {
+      for (const prop of attrs.properties) {
+        if (ts.isJsxAttribute(prop) && prop.name.getText(sf) === "className" && prop.initializer) {
+          if (ts.isStringLiteral(prop.initializer)) return [prop.initializer.text];
+          if (ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
+            return extractClassStrings(prop.initializer.expression, sf);
+          }
+        }
+      }
+      return [];
+    };
+
+    const paperFigsSf = ts.createSourceFile(
+      "PaperFigures.tsx",
+      paperFigsSrc,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let foundPaperBar = false;
+    let foundPaperTab = false;
+    let foundPaperNumeral = false;
+    let foundPaperPanel = false;
+    const visitPaperFigs = (node: ts.Node) => {
+      if (ts.isJsxElement(node)) {
+        const open = node.openingElement;
+        const tag = open.tagName.getText(paperFigsSf);
+        const clsList = getClassBranches(open.attributes, paperFigsSf);
+        if (tag === "div" && node.getText(paperFigsSf).includes('aria-label="Paper figures"') && clsList.some((c) => hasAllTokens(c, ["px-2.5", "min-[360px]:px-3.5"]))) {
+          foundPaperBar = true;
+        }
+        if (tag === "button" && getJsxAttrText(open.attributes, paperFigsSf, "role") === '"tab"') {
+          foundPaperTab = true;
+          expect(clsList.length).toBeGreaterThan(0);
+          for (const cls of clsList) {
+            expect(hasAllTokens(cls, ["min-h-[44px]", "sm:min-h-0", "px-2", "min-[360px]:px-2.5", "sm:px-2"])).toBe(true);
+          }
+        }
+        if (tag === "span" && getJsxAttrText(open.attributes, paperFigsSf, "aria-hidden") === '"true"' && node.getText(paperFigsSf).includes("0{idx + 1}")) {
+          foundPaperNumeral = true;
+          expect(clsList.some((c) => hasAllTokens(c, ["hidden", "min-[360px]:inline"]))).toBe(true);
+        }
+        if (tag === "div" && getJsxAttrText(open.attributes, paperFigsSf, "id") === '"paper-fig-panel"') {
+          foundPaperPanel = true;
+          expect(getJsxAttrText(open.attributes, paperFigsSf, "aria-busy")).toBe("{loading || undefined}");
+        }
+      }
+      ts.forEachChild(node, visitPaperFigs);
+    };
+    visitPaperFigs(paperFigsSf);
+    expect(foundPaperBar, "Missing PaperFigures <360px selector bar wrapper").toBe(true);
+    expect(foundPaperTab, "Missing PaperFigures tab button").toBe(true);
+    expect(foundPaperNumeral, "Missing PaperFigures hidden <360px numeral span").toBe(true);
+    expect(foundPaperPanel, "Missing PaperFigures aria-busy panel").toBe(true);
+
+    const benchSf = ts.createSourceFile(
+      "BenchmarkCharts.tsx",
+      benchChartsSrc,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let foundBenchTablist = false;
+    let foundBenchTab = false;
+    let foundStageTab = false;
+    let foundFinding3Grid = false;
+    let finding3CardCount = 0;
+    const visitBench = (node: ts.Node) => {
+      if (ts.isJsxElement(node)) {
+        const open = node.openingElement;
+        const tag = open.tagName.getText(benchSf);
+        const clsList = getClassBranches(open.attributes, benchSf);
+        if (
+          tag === "div" &&
+          getJsxAttrText(open.attributes, benchSf, "role") === '"tablist"' &&
+          getJsxAttrText(open.attributes, benchSf, "aria-label") === '"Benchmark comparison views"'
+        ) {
+          foundBenchTablist = true;
+          expect(clsList).toHaveLength(1);
+          expect(
+            hasAllTokens(clsList[0], [
+              "grid",
+              "grid-cols-3",
+              "sm:inline-flex",
+              "sm:flex-nowrap",
+              "w-full",
+              "sm:w-auto",
+              "items-stretch",
+              "sm:items-center",
+              "self-stretch",
+              "sm:self-start",
+              "xl:self-auto",
+            ]),
+          ).toBe(true);
+        }
+        if (
+          tag === "button" &&
+          getJsxAttrText(open.attributes, benchSf, "role") === '"tab"' &&
+          getJsxAttrText(open.attributes, benchSf, "aria-controls") === '"bench-chart-panel"'
+        ) {
+          foundBenchTab = true;
+          expect(clsList).toHaveLength(2);
+          for (const cls of clsList) {
+            expect(
+              hasAllTokens(cls, [
+                "min-h-[44px]",
+                "sm:min-h-0",
+                "px-1.5",
+                "min-[360px]:px-2.5",
+                "sm:px-3",
+                "leading-tight",
+                "text-center",
+                "inline-flex",
+                "items-center",
+                "justify-center",
+                "sm:whitespace-nowrap",
+              ]),
+            ).toBe(true);
+            expect(cls.split(/\s+/)).not.toContain("whitespace-nowrap");
+          }
+        }
+        if (
+          tag === "button" &&
+          getJsxAttrText(open.attributes, benchSf, "role") === '"tab"' &&
+          getJsxAttrText(open.attributes, benchSf, "aria-controls") === '"pipeline-stage-panel"'
+        ) {
+          foundStageTab = true;
+          expect(clsList).toHaveLength(2);
+          for (const cls of clsList) {
+            expect(hasAllTokens(cls, ["px-2.5", "min-[360px]:px-3.5", "py-2.5"])).toBe(true);
+          }
+        }
+        if (
+          tag === "div" &&
+          clsList.some((c) => hasAllTokens(c, ["grid", "grid-cols-2", "gap-2", "min-[360px]:gap-3"])) &&
+          node.getText(benchSf).includes("Arrow match") &&
+          node.getText(benchSf).includes("Hold accuracy")
+        ) {
+          foundFinding3Grid = true;
+          for (const child of node.children) {
+            if (ts.isJsxElement(child) && child.openingElement.tagName.getText(benchSf) === "div") {
+              const cardCls = getClassBranches(child.openingElement.attributes, benchSf);
+              if (cardCls.some((c) => hasAllTokens(c, ["p-2.5", "min-[360px]:p-3", "min-w-0"]))) {
+                finding3CardCount += 1;
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visitBench);
+    };
+    visitBench(benchSf);
+    expect(foundBenchTablist, "Missing BenchmarkCharts 3-col comparison tablist").toBe(true);
+    expect(foundBenchTab, "Missing BenchmarkCharts comparison tab button").toBe(true);
+    expect(foundStageTab, "Missing BenchmarkCharts pipeline stage tab button").toBe(true);
+    expect(foundFinding3Grid, "Missing BenchmarkCharts Finding 03 stat grid").toBe(true);
+    expect(finding3CardCount).toBe(2);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

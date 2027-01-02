@@ -106,7 +106,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
   return (
     <div ref={containerRef} className="sc-instrument rounded-2xl overflow-hidden">
       {/* Segmented Figure Selector Bar */}
-      <div className="px-3.5 py-2.5 sm:py-3 border-b border-white/[0.08] bg-[#0A0E16]">
+      <div className="px-2.5 min-[360px]:px-3.5 py-2.5 sm:py-3 border-b border-white/[0.08] bg-[#0A0E16]">
         <div
           role="tablist"
           aria-label="Paper figures"
@@ -131,7 +131,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 aria-label={`Figure ${idx + 1}: ${fig.shortLabel}`}
                 onClick={() => selectFigure(idx)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                className={`min-h-[44px] sm:min-h-0 px-2 min-[360px]:px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   spanLastOdd ? "col-span-2 sm:col-span-1" : ""
                 } ${
                   selected
@@ -141,7 +141,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
               >
                 <span
                   aria-hidden="true"
-                  className={`sc-mono text-xs ${
+                  className={`hidden min-[360px]:inline sc-mono text-xs ${
                     selected ? "text-[#CBD5E1]" : "text-[#94A3B8]"
                   }`}
                 >
@@ -159,6 +159,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
         id="paper-fig-panel"
         role="tabpanel"
         aria-labelledby={`paper-fig-tab-${activeIdx}`}
+        aria-busy={loading || undefined}
         className="p-4 sm:p-5 bg-[#06080E] space-y-2"
       >
         <button
