@@ -6,6 +6,7 @@ import zipfile
 from unittest import mock
 
 from stepcovnet.desktop import sm as desktop_sm
+from stepcovnet.desktop import sm_parse as desktop_sm_parse
 
 _SAMPLE_SM = """\
 #TITLE:Test Track;
@@ -717,6 +718,32 @@ class DesktopSmHelpersTest(unittest.TestCase):
         self.assertIsNotNone(desktop_sm.__getattr__("soundfile"))
         with self.assertRaises(AttributeError):
             _ = desktop_sm.__getattr__("does_not_exist")
+
+    def test_sm_parse_submodule_public_api_and_facade_parity(self) -> None:
+        for name in (
+            "filter_sm_difficulties",
+            "parse_sm_bpms",
+            "read_sm_float_tag",
+            "read_sm_tag",
+            "summarize_sm_difficulties",
+            "upsert_sm_tag",
+        ):
+            self.assertIn(name, desktop_sm.__all__)
+            self.assertIn(name, desktop_sm_parse.__all__)
+            self.assertIs(getattr(desktop_sm, name), getattr(desktop_sm_parse, name))
+        self.assertEqual(
+            desktop_sm_parse.read_sm_tag(_SAMPLE_SM, "TITLE"), "Test Track"
+        )
+        self.assertAlmostEqual(
+            desktop_sm_parse.read_sm_float_tag(_SAMPLE_SM, "OFFSET", 0.0), -0.1
+        )
+        self.assertEqual(
+            desktop_sm_parse.parse_sm_bpms("0.000=120.000"), [(0.0, 120.0)]
+        )
+        self.assertEqual(
+            [d["name"] for d in desktop_sm_parse.summarize_sm_difficulties(_SAMPLE_SM)],
+            ["Hard"],
+        )
 
 
 if __name__ == "__main__":
