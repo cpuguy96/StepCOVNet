@@ -4,7 +4,12 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
-import { GenerateScreen } from "../src/screens/GenerateScreen";
+import {
+  GenerateScreen,
+  clampPreviewTime,
+  resolvePreviewAudioErrorMessage,
+  stepPreviewTime,
+} from "../src/screens/GenerateScreen";
 import { LibraryScreen } from "../src/screens/LibraryScreen";
 import {
   PlayAlongScreen,
@@ -786,8 +791,14 @@ describe("mobile screen smoke renders", () => {
         onDiscardPending: () => {},
       }),
     );
+    expect(html).toContain("Audio preview");
     expect(html).toContain("Play audio preview");
     expect(html).toContain("Preview audio position");
+    expect(html).toContain("Rewind preview 10 seconds");
+    expect(html).toContain("Skip preview forward 10 seconds");
+    expect(html).toContain("−10s");
+    expect(html).toContain("+10s");
+    expect(html).toContain("sc-preview-range");
     expect(html).toContain("my-song.mp3");
     expect(html).toContain("Song Title");
     expect(html).toContain("Artist (optional)");
@@ -797,6 +808,59 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("—");
     expect(html).not.toContain("pt-safe-top");
     expect(html).toContain("Generate Chart");
+
+    // Preview seek helpers clamp cleanly & error/session helpers behave deterministically
+    expect(clampPreviewTime(-5, 95)).toBe(0);
+    expect(clampPreviewTime(120, 95)).toBe(95);
+    expect(clampPreviewTime(Number.NaN, 95)).toBe(0);
+    expect(stepPreviewTime(4, -10, 95)).toBe(0);
+    expect(stepPreviewTime(12, 10, 95)).toBe(22);
+    expect(stepPreviewTime(90, 10, 95)).toBe(95);
+
+    expect(resolvePreviewAudioErrorMessage({ name: "AbortError" })).toBeNull();
+    expect(resolvePreviewAudioErrorMessage({ name: "NotSupportedError" })).toContain(
+      "still generate a chart",
+    );
+    expect(resolvePreviewAudioErrorMessage(new Error("decode failed"))).toContain(
+      "Tap Play to try again",
+    );
+
+    // Unknown duration (durationSec=0) announces unknown duration instead of "0:01"
+    const unknownDurHtml = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "idle",
+        selectedAudio: {
+          filename: "stream.ogg",
+          title: "stream",
+          mimeType: "audio/ogg",
+          ext: "ogg",
+          sizeBytes: 1_200_000,
+          durationSec: 0,
+          blob: new Blob(["abc"], { type: "audio/ogg" }),
+        },
+        customTitle: "Stream",
+        customArtist: "",
+        customCover: null,
+        elapsedSec: 0,
+        statusHint: "Ready",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(unknownDurHtml).toContain("of unknown duration");
+    expect(unknownDurHtml).not.toContain("of 0:01");
+    expect(unknownDurHtml).toContain("disabled:cursor-not-allowed");
+    expect(unknownDurHtml).toMatch(/aria-label="Preview audio position"[^>]*disabled=""|disabled=""[^>]*aria-label="Preview audio position"/);
+    expect(unknownDurHtml).toMatch(/aria-label="Rewind preview 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Rewind preview 10 seconds"/);
+    expect(unknownDurHtml).toMatch(/aria-label="Skip preview forward 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Skip preview forward 10 seconds"/);
   });
 
   it("renders GenerateScreen honest 3-step live pipeline with indeterminate bar and player-first copy", () => {

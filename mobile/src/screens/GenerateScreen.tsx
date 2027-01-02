@@ -16,7 +16,22 @@ import {
 } from "../services/audioPick";
 import { toFriendlyMobileError } from "../services/userError";
 import { formatBytes } from "../services/audioValidate";
+import {
+  clampPreviewTime,
+  createPreviewAudioController,
+  resolvePreviewAudioErrorMessage,
+  stepPreviewTime,
+  type PreviewAudioController,
+  type PreviewPlaybackState,
+} from "../services/previewAudio";
 import type { PendingJobRecord } from "../types/song";
+
+export {
+  clampPreviewTime,
+  resolvePreviewAudioErrorMessage,
+  stepPreviewTime,
+  type PreviewPlaybackState,
+};
 
 export type GeneratePhase =
   | "idle"
@@ -53,6 +68,8 @@ const PIPELINE_STAGES = [
   "Saving to Library",
 ] as const;
 
+const PREVIEW_JUMP_SEC = 10;
+
 export function resolvePipelineState(phase: GeneratePhase): {
   activeIndex: number;
   indeterminate: boolean;
@@ -88,18 +105,24 @@ export function GenerateScreen({
   const busy =
     phase === "uploading" || phase === "generating" || phase === "saving";
 
-  // Managed preview Audio element & blob URL (cleanly revoked on clear/unmount)
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
+  // Managed preview Audio controller & blob URL (cleanly revoked on clear/unmount)
+  const previewCtrlRef = useRef<PreviewAudioController | null>(null);
+  const [previewState, setPreviewState] = useState<PreviewPlaybackState>("idle");
   const [previewTime, setPreviewTime] = useState<number>(0);
   const [previewDuration, setPreviewDuration] = useState<number>(0);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [coverError, setCoverError] = useState<string | null>(null);
   const [pickingCover, setPickingCover] = useState<boolean>(false);
 
+  const previewPlaying = previewState === "playing";
+  const previewLoading = previewState === "loading";
+  const previewActive = previewPlaying || previewLoading;
+
   useEffect(() => {
-    setPreviewPlaying(false);
+    setPreviewState("idle");
     setPreviewTime(0);
     setPreviewDuration(selectedAudio?.durationSec ?? 0);
+    setPreviewError(null);
 
     if (
       !selectedAudio ||
@@ -113,65 +136,37 @@ export function GenerateScreen({
     }
 
     const url = URL.createObjectURL(selectedAudio.blob);
-    const audio = new Audio(url);
-    audio.preload = "metadata";
-    audioRef.current = audio;
-
-    const onLoaded = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setPreviewDuration(audio.duration);
-      }
-    };
-    const onTimeUpdate = () => {
-      if (Number.isFinite(audio.currentTime)) {
-        setPreviewTime(audio.currentTime);
-      }
-    };
-    const onEnded = () => {
-      setPreviewPlaying(false);
-      setPreviewTime(0);
-    };
-    const onPause = () => setPreviewPlaying(false);
-    const onPlay = () => setPreviewPlaying(true);
-
-    audio.addEventListener("loadedmetadata", onLoaded);
-    audio.addEventListener("timeupdate", onTimeUpdate);
-    audio.addEventListener("ended", onEnded);
-    audio.addEventListener("pause", onPause);
-    audio.addEventListener("play", onPlay);
+    const audio = new Audio();
+    const controller = createPreviewAudioController(audio, url, {
+      initialDurationSec: selectedAudio.durationSec,
+      onStateChange: setPreviewState,
+      onTimeChange: setPreviewTime,
+      onDurationChange: setPreviewDuration,
+      onError: setPreviewError,
+    });
+    previewCtrlRef.current = controller;
 
     return () => {
-      audio.pause();
-      audio.removeEventListener("loadedmetadata", onLoaded);
-      audio.removeEventListener("timeupdate", onTimeUpdate);
-      audio.removeEventListener("ended", onEnded);
-      audio.removeEventListener("pause", onPause);
-      audio.removeEventListener("play", onPlay);
-      audio.src = "";
-      audioRef.current = null;
+      controller.destroy();
+      previewCtrlRef.current = null;
       URL.revokeObjectURL(url);
     };
   }, [busy, selectedAudio]);
 
+  const stopPreviewNow = () => {
+    previewCtrlRef.current?.stop();
+  };
+
   const handleTogglePreview = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) {
-      void audio.play().catch(() => setPreviewPlaying(false));
-    } else {
-      audio.pause();
-    }
+    previewCtrlRef.current?.toggle();
   };
 
   const handleSeekPreview = (nextSec: number) => {
-    setPreviewTime(nextSec);
-    const audio = audioRef.current;
-    if (!audio) return;
-    try {
-      audio.currentTime = nextSec;
-    } catch {
-      // Ignore seek before metadata is loaded
-    }
+    previewCtrlRef.current?.seek(nextSec);
+  };
+
+  const handleStepPreview = (deltaSec: number) => {
+    previewCtrlRef.current?.step(deltaSec);
   };
 
   const handlePickCover = async () => {
@@ -197,11 +192,16 @@ export function GenerateScreen({
     phase === "generating" && elapsedSec >= 25
       ? "Taking a moment to start up…"
       : statusHint;
-  const safeDuration = Math.max(
-    previewDuration,
-    selectedAudio?.durationSec ?? 0,
-    1,
-  );
+  const knownDuration =
+    previewDuration > 0
+      ? previewDuration
+      : (selectedAudio?.durationSec ?? 0);
+  const safeDuration = Math.max(knownDuration, 1);
+  const clampedPreviewTime = Math.min(previewTime, safeDuration);
+  const progressPct =
+    knownDuration > 0
+      ? Math.max(0, Math.min(100, (clampedPreviewTime / knownDuration) * 100))
+      : 0;
 
   return (
     <div className="min-h-full px-4 pt-3 pb-6 max-w-lg mx-auto flex flex-col justify-between gap-5">
@@ -287,41 +287,133 @@ export function GenerateScreen({
         {selectedAudio && !busy && (
           <div className="space-y-4">
             {/* Inline audio preview player */}
-            <div className="rounded-xl bg-[#070A10] border border-white/[0.08] p-3 space-y-2.5">
+            <div className="rounded-xl bg-[#070A10] border border-white/[0.08] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#CBD5E1] min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      previewPlaying
+                        ? "bg-[#38BDF8] animate-pulse"
+                        : previewLoading
+                          ? "bg-[#38BDF8]/70"
+                          : "bg-[#64748B]"
+                    }`}
+                  />
+                  <span className="truncate">
+                    {previewLoading
+                      ? "Loading preview…"
+                      : previewPlaying
+                        ? "Playing preview"
+                        : "Audio preview"}
+                  </span>
+                </span>
+                <span className="text-[#34D399] font-medium sc-mono tabular-nums shrink-0">
+                  Ready · {formatBytes(selectedAudio.sizeBytes)}
+                </span>
+              </div>
+
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={handleTogglePreview}
-                  aria-label={previewPlaying ? "Pause audio preview" : "Play audio preview"}
-                  className="w-11 h-11 rounded-full bg-[#131927] border border-white/[0.16] active:bg-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  aria-label={
+                    previewActive ? "Pause audio preview" : "Play audio preview"
+                  }
+                  aria-pressed={previewActive}
+                  className={`w-11 h-11 rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+                    previewActive
+                      ? "bg-[#1E293B] border-white/[0.28] text-[#F8FAFC]"
+                      : "bg-[#131927] border-white/[0.16] active:bg-white/[0.1] text-[#F8FAFC]"
+                  }`}
                 >
-                  {previewPlaying ? <PauseIcon /> : <PlayIcon />}
+                  {previewLoading ? (
+                    <span
+                      aria-hidden="true"
+                      className="w-4 h-4 rounded-full border-2 border-white/25 border-t-[#38BDF8] animate-spin"
+                    />
+                  ) : previewPlaying ? (
+                    <PauseIcon />
+                  ) : (
+                    <PlayIcon />
+                  )}
                 </button>
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
                     {selectedAudio.filename}
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={safeDuration}
-                    step={0.1}
-                    value={Math.min(previewTime, safeDuration)}
-                    aria-label="Preview audio position"
-                    onChange={(e) => handleSeekPreview(Number(e.target.value))}
-                    className="w-full"
-                  />
+                  <div className="relative flex items-center min-h-[44px] mt-0.5">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/[0.12] overflow-hidden"
+                    >
+                      <div
+                        className="h-full rounded-full bg-[#38BDF8]"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={safeDuration}
+                      step={0.1}
+                      disabled={knownDuration <= 0}
+                      value={clampedPreviewTime}
+                      aria-label="Preview audio position"
+                      aria-valuetext={
+                        knownDuration > 0
+                          ? `${formatSec(clampedPreviewTime)} of ${formatSec(knownDuration)}`
+                          : `${formatSec(clampedPreviewTime)} of unknown duration`
+                      }
+                      onChange={(e) => handleSeekPreview(Number(e.target.value))}
+                      className="sc-preview-range relative z-10 w-full cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[12px] sc-mono tabular-nums text-[#94A3B8] px-0.5">
-                <span>
-                  {formatSec(previewTime)} / {formatSec(safeDuration)}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={knownDuration <= 0 || clampedPreviewTime <= 0}
+                  onClick={() => handleStepPreview(-PREVIEW_JUMP_SEC)}
+                  aria-label="Rewind preview 10 seconds"
+                  className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#131927] border border-white/[0.1] active:bg-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                >
+                  −10s
+                </button>
+                <span className="text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+                  <span aria-hidden="true">
+                    {formatSec(clampedPreviewTime)} /{" "}
+                    {knownDuration > 0 ? formatSec(knownDuration) : "–:––"}
+                  </span>
+                  <span className="sr-only">
+                    {knownDuration > 0
+                      ? `${formatSec(clampedPreviewTime)} of ${formatSec(knownDuration)}`
+                      : `${formatSec(clampedPreviewTime)} of unknown duration`}
+                  </span>
                 </span>
-                <span className="text-[#34D399] font-sans font-medium">
-                  Ready ({formatBytes(selectedAudio.sizeBytes)})
-                </span>
+                <button
+                  type="button"
+                  disabled={
+                    knownDuration <= 0 || clampedPreviewTime >= knownDuration
+                  }
+                  onClick={() => handleStepPreview(PREVIEW_JUMP_SEC)}
+                  aria-label="Skip preview forward 10 seconds"
+                  className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#131927] border border-white/[0.1] active:bg-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                >
+                  +10s
+                </button>
               </div>
+
+              {previewError && (
+                <p
+                  role="status"
+                  className="rounded-lg border border-white/[0.1] bg-[#0B0F17] px-2.5 py-2 text-[12px] text-[#CBD5E1] leading-relaxed"
+                >
+                  {previewError}
+                </p>
+              )}
             </div>
 
             {/* Song Title & Artist inputs (16px avoids WebView auto-zoom) */}
@@ -426,7 +518,10 @@ export function GenerateScreen({
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={onStartGenerate}
+                onClick={() => {
+                  stopPreviewNow();
+                  onStartGenerate();
+                }}
                 disabled={customTitle.trim().length === 0}
                 className="btn-accent flex-1 min-h-[48px] px-4 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
               >
@@ -434,7 +529,10 @@ export function GenerateScreen({
               </button>
               <button
                 type="button"
-                onClick={onClearSelected}
+                onClick={() => {
+                  stopPreviewNow();
+                  onClearSelected();
+                }}
                 className="min-h-[48px] px-4 rounded-xl border border-white/[0.12] bg-[#131927] text-[14px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Change

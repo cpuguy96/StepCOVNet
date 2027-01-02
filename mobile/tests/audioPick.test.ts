@@ -20,9 +20,13 @@ vi.mock("@capawesome/capacitor-file-picker", () => ({
 
 import {
   MAX_COVER_BYTES,
+  ensureTypedAudioBlob,
+  isConcreteAudioMime,
   isFilePickerCanceledError,
   pickAndValidateAudio,
   pickCoverImage,
+  probeAudioDurationSec,
+  resolveConcreteAudioMime,
 } from "../src/services/audioPick";
 
 const MP3_ID3_HEADER = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
@@ -91,6 +95,155 @@ describe("audioPick", () => {
     expect(picked?.title).toBe("My Track");
     expect(picked?.ext).toBe("mp3");
     expect(picked?.sizeBytes).toBe(MP3_ID3_HEADER.byteLength);
+    expect(picked?.blob.type).toBe("audio/mpeg");
+  });
+
+  it("assigns a real audio MIME type to untyped, octet-stream, binary, whitespace, or non-audio blobs", async () => {
+    // Concrete MIME predicate & resolver edge cases
+    expect(isConcreteAudioMime("")).toBe(false);
+    expect(isConcreteAudioMime("audio/mpeg")).toBe(true);
+    expect(isConcreteAudioMime("AUDIO/MP4; codecs=mp4a")).toBe(true);
+    expect(isConcreteAudioMime("audio/*")).toBe(false);
+    expect(isConcreteAudioMime("application/octet-stream")).toBe(false);
+    expect(isConcreteAudioMime("APPLICATION/OCTET-STREAM")).toBe(false);
+    expect(isConcreteAudioMime("binary/octet-stream")).toBe(false);
+    expect(isConcreteAudioMime("text/plain")).toBe(false);
+    expect(isConcreteAudioMime("   ")).toBe(false);
+    expect(resolveConcreteAudioMime("", "wav")).toBe("audio/wav");
+    expect(resolveConcreteAudioMime("text/plain", "mp3")).toBe("audio/mpeg");
+    expect(resolveConcreteAudioMime("binary/octet-stream", "mp3")).toBe("audio/mpeg");
+    expect(resolveConcreteAudioMime("APPLICATION/OCTET-STREAM", "m4a")).toBe("audio/mp4");
+    expect(resolveConcreteAudioMime("AUDIO/MP4; codecs=mp4a", "m4a")).toBe("audio/mp4");
+    expect(resolveConcreteAudioMime("   ", "ogg")).toBe("audio/ogg");
+    expect(resolveConcreteAudioMime("audio/*", "flac")).toBe("audio/flac");
+    expect(resolveConcreteAudioMime("AUDIO/MPEG", "mp3")).toBe("audio/mpeg");
+
+    // ensureTypedAudioBlob upgrades empty, generic, uppercase, binary, and non-audio blob types
+    const untyped = new Blob([MP3_ID3_HEADER]);
+    const typedFromEmpty = ensureTypedAudioBlob(untyped, "audio/mpeg");
+    expect(typedFromEmpty.type).toBe("audio/mpeg");
+    expect(typedFromEmpty.size).toBe(MP3_ID3_HEADER.byteLength);
+
+    const generic = new Blob([MP3_ID3_HEADER], { type: "application/octet-stream" });
+    expect(ensureTypedAudioBlob(generic, "AUDIO/MP4").type).toBe("audio/mp4");
+
+    const nonAudio = new Blob([MP3_ID3_HEADER], { type: "text/plain" });
+    expect(ensureTypedAudioBlob(nonAudio, "audio/mpeg").type).toBe("audio/mpeg");
+
+    // Never wraps into an invalid target MIME like binary/octet-stream or uppercase octet-stream
+    expect(ensureTypedAudioBlob(untyped, "binary/octet-stream")).toBe(untyped);
+    expect(ensureTypedAudioBlob(untyped, "APPLICATION/OCTET-STREAM")).toBe(untyped);
+    expect(ensureTypedAudioBlob(untyped, "audio/*")).toBe(untyped);
+
+    const alreadyTyped = new Blob([MP3_ID3_HEADER], { type: "audio/flac" });
+    expect(ensureTypedAudioBlob(alreadyTyped, "audio/mpeg")).toBe(alreadyTyped);
+
+    // End-to-end SAF fetch returning binary/octet-stream & whitespace rawMime falls back to ext MIME
+    const fetchSpy = vi.fn(
+      async () =>
+        new Response(MP3_ID3_HEADER, {
+          status: 200,
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+    );
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    for (const rawMime of ["binary/octet-stream", "APPLICATION/OCTET-STREAM", "   ", "text/plain"]) {
+      mockPickFiles.mockResolvedValueOnce({
+        files: [
+          {
+            name: "SAF_Track.mp3",
+            mimeType: rawMime,
+            size: MP3_ID3_HEADER.byteLength,
+            webPath: "https://localhost/webpath/SAF_Track.mp3",
+          },
+        ],
+      });
+
+      const picked = await pickAndValidateAudio();
+      expect(picked?.mimeType).toBe("audio/mpeg");
+      expect(picked?.blob.type).toBe("audio/mpeg");
+    }
+  });
+
+  it("probes audio duration with playsinline metadata and cleans up src/load/objectURL", async () => {
+    const origWindow = globalThis.window;
+    const origAudio = globalThis.Audio;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+
+    const ops: string[] = [];
+    class FakeAudio {
+      preload = "";
+      duration = 142.5;
+      onloadedmetadata: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      setAttribute(name: string, val: string) {
+        ops.push(`attr:${name}=${val}`);
+      }
+      removeAttribute(name: string) {
+        ops.push(`remove:${name}`);
+      }
+      load() {
+        ops.push("load");
+      }
+      set src(val: string) {
+        ops.push(`src:${val}`);
+        queueMicrotask(() => this.onloadedmetadata?.());
+      }
+    }
+
+    try {
+      Object.defineProperty(globalThis, "window", {
+        value: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "Audio", { value: FakeAudio, configurable: true });
+      URL.createObjectURL = vi.fn(() => "blob:probe-1");
+      URL.revokeObjectURL = vi.fn((u: string) => ops.push(`revoke:${u}`));
+
+      const dur = await probeAudioDurationSec(new Blob([MP3_ID3_HEADER], { type: "audio/mpeg" }));
+      expect(dur).toBe(142.5);
+      expect(ops).toEqual([
+        "attr:playsinline=true",
+        "src:blob:probe-1",
+        "remove:src",
+        "load",
+        "revoke:blob:probe-1",
+      ]);
+
+      // Error and non-finite (Infinity) duration both resolve 0 and clean up cleanly
+      ops.length = 0;
+      class ErrorAudio extends FakeAudio {
+        override set src(val: string) {
+          ops.push(`src:${val}`);
+          queueMicrotask(() => this.onerror?.());
+        }
+      }
+      Object.defineProperty(globalThis, "Audio", { value: ErrorAudio, configurable: true });
+      expect(await probeAudioDurationSec(new Blob([MP3_ID3_HEADER], { type: "audio/mpeg" }))).toBe(0);
+      expect(ops).toContain("remove:src");
+      expect(ops).toContain("load");
+      expect(ops).toContain("revoke:blob:probe-1");
+
+      ops.length = 0;
+      class InfiniteDurationAudio extends FakeAudio {
+        override duration = Number.POSITIVE_INFINITY;
+      }
+      Object.defineProperty(globalThis, "Audio", {
+        value: InfiniteDurationAudio,
+        configurable: true,
+      });
+      expect(await probeAudioDurationSec(new Blob([MP3_ID3_HEADER], { type: "audio/mpeg" }))).toBe(0);
+      expect(ops).toContain("remove:src");
+      expect(ops).toContain("load");
+      expect(ops).toContain("revoke:blob:probe-1");
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, "Audio", { value: origAudio, configurable: true });
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
   });
 
   it("falls back to Capacitor.convertFileSrc(path) when webPath is absent", async () => {

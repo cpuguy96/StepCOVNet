@@ -51,6 +51,52 @@ export function isFilePickerCanceledError(err: unknown): boolean {
   return false;
 }
 
+/**
+ * Return true only for concrete `audio/<subtype>` MIME types (rejecting empty,
+ * whitespace, generic `application/octet-stream` / `binary/octet-stream`,
+ * non-audio types like `text/plain`, and wildcard `audio/*`).
+ */
+export function isConcreteAudioMime(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const base = raw.split(";")[0].trim().toLowerCase();
+  if (!base.startsWith("audio/") || base === "audio/*") {
+    return false;
+  }
+  const subtype = base.slice("audio/".length);
+  return subtype.length > 0 && !/\s/.test(subtype);
+}
+
+/**
+ * Resolve a normalized lowercase concrete `audio/*` MIME type from a picker's
+ * reported MIME string, falling back to the validated file extension.
+ */
+export function resolveConcreteAudioMime(
+  rawMime: string | undefined | null,
+  ext: AllowedAudioExt,
+): string {
+  if (isConcreteAudioMime(rawMime)) {
+    return rawMime!.split(";")[0].trim().toLowerCase();
+  }
+  return mimeTypeForAudioExt(ext);
+}
+
+/**
+ * Ensure picked audio blobs carry a concrete `audio/*` MIME type so iOS WKWebView
+ * and Android WebView can decode `blob:` URLs for duration probing and inline
+ * pre-generation audio preview (Android SAF `fetch(webPath).blob()` often
+ * returns empty, `application/octet-stream`, `binary/octet-stream`, or non-audio types).
+ */
+export function ensureTypedAudioBlob(blob: Blob, mimeType: string): Blob {
+  if (isConcreteAudioMime(blob.type)) {
+    return blob;
+  }
+  if (!isConcreteAudioMime(mimeType)) {
+    return blob;
+  }
+  const normalized = mimeType.split(";")[0].trim().toLowerCase();
+  return new Blob([blob], { type: normalized });
+}
+
 export async function probeAudioDurationSec(blob: Blob): Promise<number> {
   if (typeof window === "undefined" || typeof Audio === "undefined") {
     return 0;
@@ -58,6 +104,8 @@ export async function probeAudioDurationSec(blob: Blob): Promise<number> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const audio = new Audio();
+    audio.preload = "metadata";
+    audio.setAttribute("playsinline", "true");
     const timer = window.setTimeout(() => {
       cleanup();
       resolve(0);
@@ -66,6 +114,12 @@ export async function probeAudioDurationSec(blob: Blob): Promise<number> {
       window.clearTimeout(timer);
       audio.onloadedmetadata = null;
       audio.onerror = null;
+      try {
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {
+        // Ignore media reset errors in non-DOM test environments
+      }
       URL.revokeObjectURL(url);
     };
     audio.onloadedmetadata = () => {
@@ -160,10 +214,13 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     );
   }
 
-  const durationSec = await probeAudioDurationSec(blob);
+  const initialMimeType = resolveConcreteAudioMime(rawMime, initialCheck.ext);
+  const typedBlob = ensureTypedAudioBlob(blob, initialMimeType);
+
+  const durationSec = await probeAudioDurationSec(typedBlob);
   const finalCheck = validateAudioCandidate({
     filename,
-    sizeBytes: blob.size,
+    sizeBytes: typedBlob.size,
     headerBytes,
     durationSec: durationSec > 0 ? durationSec : undefined,
   });
@@ -173,19 +230,17 @@ export async function pickAndValidateAudio(): Promise<PickedAudioFile | null> {
     );
   }
 
-  const mimeType =
-    rawMime && rawMime !== "application/octet-stream"
-      ? rawMime
-      : mimeTypeForAudioExt(finalCheck.ext);
+  const mimeType = resolveConcreteAudioMime(rawMime, finalCheck.ext);
+  const finalBlob = ensureTypedAudioBlob(typedBlob, mimeType);
 
   return {
     filename,
     title: titleFromFilename(filename),
     mimeType,
     ext: finalCheck.ext,
-    sizeBytes: blob.size,
+    sizeBytes: finalBlob.size,
     durationSec,
-    blob,
+    blob: finalBlob,
   };
 }
 

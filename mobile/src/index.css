@@ -193,6 +193,29 @@ input[type="range"].sc-seek-range::-webkit-slider-thumb {
   margin-top: 0;
 }
 
+input[type="range"].sc-preview-range {
+  background: transparent;
+  height: 44px;
+  border-radius: 8px;
+  touch-action: none;
+}
+
+input[type="range"].sc-preview-range::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 20px;
+}
+
+input[type="range"].sc-preview-range::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: 0;
+}
+
+input[type="range"].sc-preview-range::-moz-range-track {
+  background: transparent;
+  height: 20px;
+}
+
 .sc-touch-pad {
   touch-action: none;
   -webkit-user-select: none;
