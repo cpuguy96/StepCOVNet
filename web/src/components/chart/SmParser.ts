@@ -140,6 +140,35 @@ export function quantizeBeat(beat: number): Quantization {
   return 48;
 }
 
+function normalizePositiveBpms(
+  bpms: readonly BpmSegment[],
+): readonly BpmSegment[] {
+  if (bpms.length === 0) return [{ beat: 0, bpm: 120 }];
+  let allValidAndSorted = true;
+  let prevBeat = -Infinity;
+  for (let i = 0; i < bpms.length; i++) {
+    const seg = bpms[i];
+    if (
+      !Number.isFinite(seg.beat) ||
+      !Number.isFinite(seg.bpm) ||
+      seg.bpm <= 0 ||
+      seg.beat < prevBeat
+    ) {
+      allValidAndSorted = false;
+      break;
+    }
+    prevBeat = seg.beat;
+  }
+  if (allValidAndSorted) return bpms;
+  const valid = bpms
+    .filter(
+      (seg) =>
+        Number.isFinite(seg.beat) && Number.isFinite(seg.bpm) && seg.bpm > 0,
+    )
+    .sort((a, b) => a.beat - b.beat);
+  return valid.length > 0 ? valid : [{ beat: 0, bpm: 120 }];
+}
+
 /**
  * Convert a musical beat position to audio playback time in seconds,
  * accounting for `#OFFSET`, `#BPMS` changes, and `#STOPS`.
@@ -150,12 +179,14 @@ export function beatToTimeSec(
   bpms: readonly BpmSegment[],
   stops: readonly StopSegment[],
 ): number {
-  const segments = bpms.length > 0 ? bpms : [{ beat: 0, bpm: 120 }];
-  let timeSec = -offset;
+  const safeOffset = Number.isFinite(offset) ? offset : 0;
+  if (!Number.isFinite(beat)) return -safeOffset;
+  const segments = normalizePositiveBpms(bpms);
+  let timeSec = -safeOffset;
   let curBeat = 0;
-  let curBpm = segments[0].bpm > 0 ? segments[0].bpm : 120;
+  let curBpm = segments[0].bpm;
   for (const seg of segments) {
-    if (seg.beat <= 0 && seg.bpm > 0) {
+    if (seg.beat <= 0) {
       curBpm = seg.bpm;
     }
   }
@@ -167,19 +198,25 @@ export function beatToTimeSec(
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     if (seg.beat <= 0) {
-      curBpm = seg.bpm > 0 ? seg.bpm : curBpm;
+      curBpm = seg.bpm;
       continue;
     }
     if (seg.beat >= beat) break;
     timeSec += ((seg.beat - curBeat) * 60) / curBpm;
     curBeat = seg.beat;
-    curBpm = seg.bpm > 0 ? seg.bpm : curBpm;
+    curBpm = seg.bpm;
   }
 
   timeSec += ((beat - curBeat) * 60) / curBpm;
 
   for (const stop of stops) {
-    if (stop.beat < beat - 1e-6) {
+    if (
+      Number.isFinite(stop.beat) &&
+      Number.isFinite(stop.durationSec) &&
+      stop.beat >= 0 &&
+      stop.durationSec > 0 &&
+      stop.beat < beat - 1e-6
+    ) {
       timeSec += stop.durationSec;
     }
   }
@@ -195,13 +232,23 @@ export function timeSecToBeat(
   bpms: readonly BpmSegment[],
   stops: readonly StopSegment[],
 ): number {
-  const segments = bpms.length > 0 ? bpms : [{ beat: 0, bpm: 120 }];
-  const sortedStops = [...stops].sort((a, b) => a.beat - b.beat);
-  let elapsed = -offset;
+  if (!Number.isFinite(timeSec)) return 0;
+  const safeOffset = Number.isFinite(offset) ? offset : 0;
+  const segments = normalizePositiveBpms(bpms);
+  const sortedStops = stops
+    .filter(
+      (st) =>
+        Number.isFinite(st.beat) &&
+        Number.isFinite(st.durationSec) &&
+        st.beat >= 0 &&
+        st.durationSec > 0,
+    )
+    .sort((a, b) => a.beat - b.beat);
+  let elapsed = -safeOffset;
   let curBeat = 0;
-  let curBpm = segments[0].bpm > 0 ? segments[0].bpm : 120;
+  let curBpm = segments[0].bpm;
   for (const seg of segments) {
-    if (seg.beat <= 0 && seg.bpm > 0) {
+    if (seg.beat <= 0) {
       curBpm = seg.bpm;
     }
   }
@@ -216,14 +263,12 @@ export function timeSecToBeat(
     | { beat: number; type: "stop"; value: number }
   > = [];
   for (const seg of segments) {
-    if (seg.beat > 0 && seg.bpm > 0) {
+    if (seg.beat > 0) {
       events.push({ beat: seg.beat, type: "bpm", value: seg.bpm });
     }
   }
   for (const st of sortedStops) {
-    if (st.beat >= 0 && st.durationSec > 0) {
-      events.push({ beat: st.beat, type: "stop", value: st.durationSec });
-    }
+    events.push({ beat: st.beat, type: "stop", value: st.durationSec });
   }
   events.sort((a, b) =>
     a.beat !== b.beat ? a.beat - b.beat : a.type === "stop" ? -1 : 1,
@@ -257,15 +302,17 @@ export function parseSm(smText: string): ParsedSimfile {
   const rawOffset = Number.parseFloat(readTag(clean, "OFFSET"));
   const offset = Number.isFinite(rawOffset) ? rawOffset : 0;
 
-  const bpmPairs = parsePairs(readTag(clean, "BPMS"));
+  const bpmPairs = parsePairs(readTag(clean, "BPMS")).filter(
+    ([, bpm]) => bpm > 0,
+  );
   const bpms: BpmSegment[] =
     bpmPairs.length > 0
       ? bpmPairs.map(([beat, bpm]) => ({ beat, bpm }))
       : [{ beat: 0, bpm: 120 }];
 
-  const stops: StopSegment[] = parsePairs(readTag(clean, "STOPS")).map(
-    ([beat, durationSec]) => ({ beat, durationSec }),
-  );
+  const stops: StopSegment[] = parsePairs(readTag(clean, "STOPS"))
+    .filter(([beat, durationSec]) => beat >= 0 && durationSec > 0)
+    .map(([beat, durationSec]) => ({ beat, durationSec }));
 
   const charts: ParsedChart[] = [];
   const notesRe = /#NOTES:([\s\S]*?);/gi;
@@ -361,6 +408,6 @@ export function parseSm(smText: string): ParsedSimfile {
 }
 
 export function primaryBpm(bpms: readonly BpmSegment[]): number {
-  if (bpms.length === 0) return 120;
-  return bpms[0].bpm;
+  const valid = bpms.find((seg) => Number.isFinite(seg.bpm) && seg.bpm > 0);
+  return valid ? valid.bpm : 120;
 }

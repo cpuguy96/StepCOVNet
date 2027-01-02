@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   beatToTimeSec,
   parseSm,
+  primaryBpm,
   quantizeBeat,
   timeSecToBeat,
 } from "../src/components/chart/SmParser";
@@ -87,6 +88,37 @@ describe("SmParser", () => {
     expect(quantizeBeat(1 / 3)).toBe(12);
     expect(quantizeBeat(0.25)).toBe(16);
     expect(quantizeBeat(1 / 6)).toBe(24);
+  });
+
+  it("ignores invalid stops/BPMs, handles unsorted BPM arrays, and guards non-finite timing inputs", () => {
+    const unsortedBpms = [
+      { beat: 4, bpm: 160 },
+      { beat: 0, bpm: 0 },
+      { beat: 0, bpm: 120 },
+      { beat: 8, bpm: -90 },
+    ];
+    const mixedStops = [
+      { beat: -2, durationSec: 1.5 },
+      { beat: 2, durationSec: -0.5 },
+      { beat: 2, durationSec: 0 },
+      { beat: 4, durationSec: 0.25 },
+    ];
+    for (const beat of [0, 2, 4.5, 9]) {
+      const t = beatToTimeSec(beat, 0, unsortedBpms, mixedStops);
+      const back = timeSecToBeat(t, 0, unsortedBpms, mixedStops);
+      expect(back).toBeCloseTo(beat, 4);
+    }
+    expect(beatToTimeSec(Number.NaN, -0.05, unsortedBpms, mixedStops)).toBe(0.05);
+    expect(beatToTimeSec(2, Number.NaN, unsortedBpms, mixedStops)).toBeCloseTo(1, 5);
+    expect(timeSecToBeat(Number.NaN, -0.05, unsortedBpms, mixedStops)).toBe(0);
+    expect(primaryBpm([{ beat: 0, bpm: 0 }, { beat: 4, bpm: 145 }])).toBe(145);
+    expect(primaryBpm([{ beat: 0, bpm: -120 }, { beat: 4, bpm: Number.NaN }])).toBe(120);
+
+    const parsed = parseSm(
+      "#TITLE:Edge;\n#BPMS:0.000=0,4.000=-100;\n#STOPS:-1.000=0.5,2.000=-0.2,4.000=0.25;\n#NOTES:dance-single::Easy:1:0,0,0,0,0:1000\n0000\n0000\n0000\n;",
+    );
+    expect(parsed.bpms).toEqual([{ beat: 0, bpm: 120 }]);
+    expect(parsed.stops).toEqual([{ beat: 4, durationSec: 0.25 }]);
   });
 
   it("parses all 3 bundled CC0 sample .sm files with all 5 difficulties and real generator artwork", () => {

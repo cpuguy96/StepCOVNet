@@ -124,4 +124,41 @@ describe("smEdit", () => {
     const updated = updateSmMetadata(crlf, { title: "CRLF Song" });
     expect(updated).toContain("#TITLE:CRLF Song;\r\n#NOTES:\r\n");
   });
+
+  it("ignores // commented tags and embedded #TAG: substrings inside other tag values", () => {
+    const tricky = [
+      "// generated with #TITLE:Commented; #OFFSET:9.999;",
+      "#TITLE:Mix #ARTIST:Fake Artist;",
+      "#ARTIST:Real Artist; // #OFFSET:5.000;",
+      "#OFFSET:-0.025;",
+      "#NOTES:",
+      "1000",
+      ";",
+    ].join("\n");
+
+    expect(parseSmTag(tricky, "TITLE")).toBe("Mix #ARTIST:Fake Artist");
+    expect(parseSmTag(tricky, "ARTIST")).toBe("Real Artist");
+    expect(parseSmOffsetSec(tricky)).toBe(-0.025);
+
+    const updated = updateSmMetadata(tricky, {
+      artist: "Updated Artist",
+      offsetSec: 0.1,
+    });
+    expect(updated).toContain("// generated with #TITLE:Commented; #OFFSET:9.999;");
+    expect(updated).toContain("#TITLE:Mix #ARTIST:Fake Artist;");
+    expect(updated).toContain("#ARTIST:Updated Artist; // #OFFSET:5.000;");
+    expect(updated).toContain("#OFFSET:0.100;");
+    expect(parseSmTag(updated, "TITLE")).toBe("Mix #ARTIST:Fake Artist");
+    expect(parseSmTag(updated, "ARTIST")).toBe("Updated Artist");
+    expect(parseSmOffsetSec(updated)).toBe(0.1);
+  });
+
+  it("does not swallow subsequent tags when an earlier tag is unclosed", () => {
+    const unclosed = "#TITLE:Broken\n#ARTIST:Safe Artist;\n#NOTES:\n1000\n;";
+    expect(parseSmTag(unclosed, "TITLE")).toBe("");
+    expect(parseSmTag(unclosed, "ARTIST")).toBe("Safe Artist");
+    const updated = updateSmMetadata(unclosed, { title: "Repaired" });
+    expect(updated).toContain("#ARTIST:Safe Artist;");
+    expect(updated).toContain("#TITLE:Repaired;");
+  });
 });

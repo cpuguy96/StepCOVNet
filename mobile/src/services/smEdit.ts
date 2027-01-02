@@ -38,36 +38,122 @@ function formatOffsetSec(offsetSec: number): string {
   return normalized.toFixed(3);
 }
 
+interface HeaderTagSpan {
+  tagStart: number;
+  valueStart: number;
+  valueEnd: number;
+  semiEnd: number;
+}
+
+function findHeaderTagEnd(header: string, valueStart: number): number {
+  const len = header.length;
+  let pos = valueStart;
+  while (pos < len) {
+    const ch = header[pos];
+    if (ch === ";") {
+      return pos;
+    }
+    if (ch === "\n" || ch === "\r") {
+      let next = pos + 1;
+      while (next < len && (header[next] === " " || header[next] === "\t")) {
+        next += 1;
+      }
+      if (next < len && header[next] === "#") {
+        let j = next + 1;
+        while (
+          j < len &&
+          header[j] !== ":" &&
+          header[j] !== ";" &&
+          header[j] !== "#" &&
+          header[j] !== "\n" &&
+          header[j] !== "\r"
+        ) {
+          j += 1;
+        }
+        if (j < len && header[j] === ":") {
+          // Preceding tag was unclosed and a new line-start `#TAG:` began
+          return -1;
+        }
+      }
+    }
+    pos += 1;
+  }
+  return -1;
+}
+
+function findHeaderTagSpan(
+  header: string,
+  targetUpper: string,
+): HeaderTagSpan | null {
+  const len = header.length;
+  let pos = 0;
+  let atTagBoundary = true;
+
+  while (pos < len) {
+    const ch = header[pos];
+    if (ch === "\n" || ch === "\r" || ch === ";") {
+      atTagBoundary = true;
+      pos += 1;
+      continue;
+    }
+    if (atTagBoundary) {
+      if (ch === " " || ch === "\t") {
+        pos += 1;
+        continue;
+      }
+      if (ch === "/" && pos + 1 < len && header[pos + 1] === "/") {
+        const nl = header.indexOf("\n", pos + 2);
+        if (nl < 0) return null;
+        pos = nl + 1;
+        atTagBoundary = true;
+        continue;
+      }
+      if (ch === "#") {
+        let i = pos + 1;
+        while (
+          i < len &&
+          header[i] !== ":" &&
+          header[i] !== ";" &&
+          header[i] !== "#" &&
+          header[i] !== "\n" &&
+          header[i] !== "\r"
+        ) {
+          i += 1;
+        }
+        if (i < len && header[i] === ":") {
+          const name = header.slice(pos + 1, i).trim().toUpperCase();
+          if (name === targetUpper) {
+            const semiIdx = findHeaderTagEnd(header, i + 1);
+            if (semiIdx < 0) return null;
+            return {
+              tagStart: pos,
+              valueStart: i + 1,
+              valueEnd: semiIdx,
+              semiEnd: semiIdx + 1,
+            };
+          }
+          pos = i + 1;
+          atTagBoundary = false;
+          continue;
+        }
+        atTagBoundary = false;
+        pos = i > pos + 1 ? i : pos + 1;
+        continue;
+      }
+      atTagBoundary = false;
+    }
+    pos += 1;
+  }
+  return null;
+}
+
 /**
  * Reads a header tag value (e.g. "TITLE", "ARTIST") from an .sm file.
  */
 export function parseSmTag(smText: string, tagName: string): string {
   const { header } = splitHeaderAndBody(smText);
-  const target = tagName.toUpperCase();
-  const len = header.length;
-  let pos = 0;
-  let colonIdx = -1;
-
-  while (pos < len) {
-    const hashIdx = header.indexOf("#", pos);
-    if (hashIdx < 0) return "";
-    if (colonIdx <= hashIdx) {
-      colonIdx = header.indexOf(":", hashIdx + 1);
-      if (colonIdx < 0) return "";
-    }
-    const nextHashIdx = header.indexOf("#", hashIdx + 1);
-    if (nextHashIdx >= 0 && nextHashIdx < colonIdx) {
-      pos = nextHashIdx;
-      continue;
-    }
-    if (header.slice(hashIdx + 1, colonIdx).toUpperCase() === target) {
-      const semiIdx = header.indexOf(";", colonIdx + 1);
-      if (semiIdx < 0) return "";
-      return header.slice(colonIdx + 1, semiIdx).trim();
-    }
-    pos = colonIdx + 1;
-  }
-  return "";
+  const span = findHeaderTagSpan(header, tagName.trim().toUpperCase());
+  return span ? header.slice(span.valueStart, span.valueEnd).trim() : "";
 }
 
 /**
@@ -83,27 +169,16 @@ export function parseSmOffsetSec(smText: string): number {
 
 type EditableSmTag = "TITLE" | "ARTIST" | "OFFSET";
 
-function editableTagPattern(tagName: EditableSmTag): RegExp {
-  switch (tagName) {
-    case "TITLE":
-      return /#TITLE:[^;]*;/i;
-    case "ARTIST":
-      return /#ARTIST:[^;]*;/i;
-    case "OFFSET":
-      return /#OFFSET:[^;]*;/i;
-  }
-}
-
 function upsertHeaderTag(
   header: string,
   tagName: EditableSmTag,
   value: string,
   eol: string,
 ): string {
-  const re = editableTagPattern(tagName);
   const replacement = `#${tagName}:${value};`;
-  if (re.test(header)) {
-    return header.replace(re, () => replacement);
+  const span = findHeaderTagSpan(header, tagName);
+  if (span) {
+    return `${header.slice(0, span.tagStart)}${replacement}${header.slice(span.semiEnd)}`;
   }
   if (header.length === 0) {
     return `${replacement}${eol}`;
