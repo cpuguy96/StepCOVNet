@@ -40,6 +40,7 @@ function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
     <div
       role="dialog"
       aria-modal="true"
+      aria-busy="true"
       aria-label="Loading chart editor"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
@@ -50,6 +51,7 @@ function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
         <span
           role="status"
           aria-live="polite"
+          aria-atomic="true"
           className="text-xs font-medium text-[#CBD5E1]"
         >
           Loading chart editor…
@@ -175,8 +177,9 @@ export function QuickPolish({
               <button
                 type="button"
                 disabled={busy}
+                aria-busy={busy || undefined}
                 onClick={onSaveChart}
-                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="13"
@@ -245,7 +248,7 @@ export function QuickPolish({
               onMouseEnter={preloadEditModal}
               onFocus={preloadEditModal}
               onClick={() => setEditModalOpen(true)}
-              className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="12"

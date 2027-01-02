@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { formatHardwareLabel, formatVramUsage } from "../api";
 import type {
   AccelerationEvent,
@@ -49,8 +49,18 @@ export function HardwareMenu({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const cancelGpuBtnRef = useRef<HTMLButtonElement | null>(null);
   const enableGpuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = useId();
   const [confirmGpu, setConfirmGpu] = useState(false);
+  const canInstallCuda = Boolean(models?.hardware?.can_install_cuda);
+  const confirmGpuRef = useRef(false);
+  confirmGpuRef.current = confirmGpu && canInstallCuda;
   const prevConfirmGpuRef = useRef(false);
+
+  useEffect(() => {
+    if (!canInstallCuda && confirmGpu) {
+      setConfirmGpu(false);
+    }
+  }, [canInstallCuda, confirmGpu]);
 
   useEffect(() => {
     const prev = prevConfirmGpuRef.current;
@@ -96,6 +106,10 @@ export function HardwareMenu({
         }
         e.preventDefault();
         e.stopPropagation();
+        if (confirmGpuRef.current) {
+          setConfirmGpu(false);
+          return;
+        }
         onClose();
         triggerRef.current?.focus();
       }
@@ -142,9 +156,17 @@ export function HardwareMenu({
     session?.vram_mb !== null &&
     session?.vram_mb !== undefined;
   const vramPct =
-    showVram && session?.vram_total_mb && session.vram_total_mb > 0
-      ? Math.min(100, Math.max(0, (session.vram_mb! / session.vram_total_mb) * 100))
+    showVram &&
+    Number.isFinite(session?.vram_mb) &&
+    Number.isFinite(session?.vram_total_mb) &&
+    (session?.vram_total_mb ?? 0) > 0
+      ? Math.min(100, Math.max(0, (session!.vram_mb! / session!.vram_total_mb!) * 100))
       : null;
+  const vramPctRounded = vramPct !== null ? Math.round(vramPct) : null;
+  const accelPct =
+    acceleration && Number.isFinite(acceleration.progress)
+      ? Math.max(0, Math.min(100, Math.round(acceleration.progress * 100)))
+      : 0;
   const showForceCpu = Boolean(
     !isOnlineMode &&
       offlineInstalled &&
@@ -211,6 +233,7 @@ export function HardwareMenu({
           aria-label="Hardware and memory controls"
           aria-haspopup="dialog"
           aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
           onClick={onToggle}
           className={`h-8 px-2 sm:px-2.5 rounded-lg border text-xs sc-mono inline-flex items-center gap-1.5 cursor-pointer max-w-full sm:max-w-[260px] overflow-hidden transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
             open
@@ -247,6 +270,7 @@ export function HardwareMenu({
       {open && (
         <div
           ref={panelRef}
+          id={panelId}
           tabIndex={-1}
           role="dialog"
           aria-label="Hardware and memory"
@@ -301,8 +325,16 @@ export function HardwareMenu({
                   {formatVramUsage(session!.vram_mb!, session?.vram_total_mb)}
                 </span>
               </div>
-              {vramPct !== null && (
-                <div className="h-1 rounded-full bg-white/[0.08] overflow-hidden">
+              {vramPct !== null && vramPctRounded !== null && (
+                <div
+                  role="progressbar"
+                  aria-label="GPU memory usage"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={vramPctRounded}
+                  aria-valuetext={`${vramPctRounded}%`}
+                  className="h-1 rounded-full bg-white/[0.08] overflow-hidden"
+                >
                   <div
                     className="h-full rounded-full transition-all duration-200"
                     style={{
@@ -319,11 +351,19 @@ export function HardwareMenu({
           {acceleration && (
             <div className="space-y-1.5">
               {accelRunning && (
-                <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  role="progressbar"
+                  aria-label="GPU acceleration install progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={accelPct}
+                  aria-valuetext={`${accelPct}%`}
+                  className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                >
                   <div
                     className="h-full bg-[#38BDF8] rounded-full transition-all duration-200 animate-pulse"
                     style={{
-                      width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
+                      width: `${Math.max(15, accelPct)}%`,
                     }}
                   />
                 </div>
@@ -355,7 +395,7 @@ export function HardwareMenu({
                   onClose();
                   onOpenModels();
                 }}
-                className="w-full h-8 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] hover:bg-white/[0.06] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="w-full h-8 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] hover:bg-white/[0.06] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Download for Offline Use
               </button>
@@ -379,7 +419,7 @@ export function HardwareMenu({
                       setConfirmGpu(false);
                       onEnableGpu();
                     }}
-                    className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:pointer-events-none inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
+                    className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                   >
                     Install CUDA (~2.5 GB)
                   </button>
@@ -389,8 +429,9 @@ export function HardwareMenu({
                   ref={enableGpuBtnRef}
                   type="button"
                   disabled={busy || accelRunning}
+                  aria-busy={accelRunning || undefined}
                   onClick={() => setConfirmGpu(true)}
-                  className="w-full h-8 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] hover:bg-white/[0.06] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] hover:bg-white/[0.06] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   {accelRunning ? "Installing GPU…" : "Enable GPU"}
                 </button>
@@ -446,7 +487,7 @@ export function HardwareMenu({
                     type="button"
                     disabled={busy}
                     onClick={onUnload}
-                    className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Unload Models
                   </button>

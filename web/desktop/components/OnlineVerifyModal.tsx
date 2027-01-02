@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 export interface OnlineVerifyModalProps {
   open: boolean;
@@ -28,6 +28,7 @@ export function OnlineVerifyModal({
   onError,
   onCancel,
 }: OnlineVerifyModalProps) {
+  const titleId = useId();
   const [interactive, setInteractive] = useState(false);
   const [slowWaiting, setSlowWaiting] = useState(false);
   const settledRef = useRef(false);
@@ -132,12 +133,13 @@ export function OnlineVerifyModal({
     if (!open || typeof window === "undefined") return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape" && ev.code !== "Escape") return;
+      if (ev.defaultPrevented || ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (visible) {
         ev.preventDefault();
         ev.stopPropagation();
         settledRef.current = true;
         onCancelRef.current();
-      } else if (!ev.defaultPrevented) {
+      } else {
         settledRef.current = true;
         onCancelRef.current();
       }
@@ -165,7 +167,9 @@ export function OnlineVerifyModal({
       tabIndex={visible ? -1 : undefined}
       role={visible ? "dialog" : undefined}
       aria-modal={visible ? true : undefined}
-      aria-label={visible ? "Security check" : undefined}
+      aria-labelledby={visible ? titleId : undefined}
+      aria-hidden={!visible || undefined}
+      inert={!visible || undefined}
       className={
         visible
           ? "fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 focus:outline-none"
@@ -174,11 +178,12 @@ export function OnlineVerifyModal({
     >
       <div className="w-full max-w-sm rounded-2xl border border-white/[0.12] bg-[#0C1019] shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-[#F8FAFC]">
+          <h2 id={titleId} className="text-xs font-semibold text-[#F8FAFC]">
             Security check
-          </div>
+          </h2>
           <button
             type="button"
+            tabIndex={visible ? undefined : -1}
             onClick={() => {
               settledRef.current = true;
               onCancel();
@@ -191,6 +196,7 @@ export function OnlineVerifyModal({
         <div className="p-2 bg-[#06080C]">
           <iframe
             ref={iframeRef}
+            tabIndex={visible ? undefined : -1}
             title={IFRAME_TITLE}
             aria-label={IFRAME_TITLE}
             src={iframeSrc || undefined}

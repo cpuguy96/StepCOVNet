@@ -1427,7 +1427,36 @@ describe("Desktop Studio UI copy hygiene", () => {
       }
       return [expr.getText(sf).replace(/\s+/g, " ")];
     };
-    const hasUseIdVar = (sf: ts.SourceFile, varName: string): boolean => {
+    const normalizeStringAttr = (rawVal: string | undefined): string | null => {
+      if (!rawVal) return null;
+      const trimmed = rawVal.trim();
+      const unbraced =
+        trimmed.startsWith("{") && trimmed.endsWith("}")
+          ? trimmed.slice(1, -1).trim()
+          : trimmed;
+      if (
+        (unbraced.startsWith('"') && unbraced.endsWith('"')) ||
+        (unbraced.startsWith("'") && unbraced.endsWith("'")) ||
+        (unbraced.startsWith("`") && unbraced.endsWith("`") && !unbraced.includes("${"))
+      ) {
+        return unbraced.slice(1, -1);
+      }
+      return null;
+    };
+    const findComponentFn = (sf: ts.SourceFile, fnName: string): ts.Node | null => {
+      let found: ts.Node | null = null;
+      const walk = (n: ts.Node): void => {
+        if (found) return;
+        if (ts.isFunctionDeclaration(n) && n.name?.text === fnName) {
+          found = n;
+          return;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      return found;
+    };
+    const hasUseIdVar = (root: ts.Node, sf: ts.SourceFile, varName: string): boolean => {
       let found = false;
       const walk = (n: ts.Node): void => {
         if (
@@ -1442,35 +1471,120 @@ describe("Desktop Studio UI copy hygiene", () => {
         }
         ts.forEachChild(n, walk);
       };
-      walk(sf);
+      walk(root);
       return found;
     };
-    const hasConditionalParent = (node: ts.Node, sf: ts.SourceFile, guardIdent: string): boolean => {
+    const hasDirectOpenGuard = (node: ts.Node, sf: ts.SourceFile, guardIdent: string): boolean => {
+      let prev: ts.Node = node;
       let cur: ts.Node | undefined = node.parent;
+      let sawDirectAnd = false;
       while (cur) {
-        if (
-          ts.isBinaryExpression(cur) &&
-          cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-          cur.left.getText(sf) === guardIdent
-        ) {
-          return true;
+        if (ts.isFunctionLike(cur)) break;
+        if (ts.isBinaryExpression(cur)) {
+          if (cur.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+            return false;
+          }
+          if (
+            cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+            cur.right === prev &&
+            cur.left.getText(sf) === guardIdent
+          ) {
+            sawDirectAnd = true;
+          }
         }
+        prev = cur;
         cur = cur.parent;
       }
-      return false;
+      return sawDirectAnd;
     };
-    const hasIdentifierRef = (root: ts.Node, ident: string): boolean => {
-      let hit = false;
+    const hasNonEmptyTrueBranch = (root: ts.Node, ident: string): boolean => {
+      let ok = false;
       const walk = (n: ts.Node): void => {
-        if (hit) return;
-        if (ts.isIdentifier(n) && n.text === ident) hit = true;
+        if (ok) return;
+        if (
+          ts.isConditionalExpression(n) &&
+          ts.isIdentifier(n.condition) &&
+          n.condition.text === ident &&
+          ts.isStringLiteralLike(n.whenTrue) &&
+          n.whenTrue.text.trim().length > 0
+        ) {
+          ok = true;
+          return;
+        }
         ts.forEachChild(n, walk);
       };
       walk(root);
-      return hit;
+      return ok;
+    };
+    const hasUnconditionalTopLevelReturn = (stmt: ts.Statement): boolean => {
+      if (ts.isReturnStatement(stmt)) return true;
+      if (ts.isBlock(stmt)) {
+        return stmt.statements.some((s) => ts.isReturnStatement(s));
+      }
+      return false;
+    };
+    const getBoundKeydownListener = (
+      root: ts.Node,
+      sf: ts.SourceFile,
+      expectedCaptureText: string,
+    ): ts.ArrowFunction | ts.FunctionDeclaration | null => {
+      let boundCall: ts.CallExpression | null = null;
+      let boundName: string | null = null;
+      const findCall = (n: ts.Node): void => {
+        if (boundCall) return;
+        if (
+          ts.isCallExpression(n) &&
+          n.expression.getText(sf) === "window.addEventListener" &&
+          n.arguments.length >= 3 &&
+          ts.isStringLiteral(n.arguments[0]) &&
+          n.arguments[0].text === "keydown" &&
+          ts.isIdentifier(n.arguments[1]) &&
+          n.arguments[2].getText(sf) === expectedCaptureText
+        ) {
+          boundCall = n;
+          boundName = n.arguments[1].text;
+          return;
+        }
+        ts.forEachChild(n, findCall);
+      };
+      findCall(root);
+      if (!boundCall || !boundName) return null;
+      // Walk strictly upward through enclosing lexical blocks from the addEventListener call.
+      let scope: ts.Node | undefined = (boundCall as ts.Node).parent;
+      while (scope) {
+        if (ts.isBlock(scope)) {
+          for (const stmt of scope.statements) {
+            if (ts.isVariableStatement(stmt)) {
+              for (const decl of stmt.declarationList.declarations) {
+                if (
+                  ts.isIdentifier(decl.name) &&
+                  decl.name.text === boundName &&
+                  decl.initializer &&
+                  ts.isArrowFunction(decl.initializer)
+                ) {
+                  return decl.initializer;
+                }
+              }
+            }
+            if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === boundName) {
+              return stmt;
+            }
+          }
+        }
+        if (scope === root) break;
+        scope = scope.parent;
+      }
+      return null;
+    };
+    const flattenAndTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenAndTerms(expr.expression, sf);
+      if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        return [...flattenAndTerms(expr.left, sf), ...flattenAndTerms(expr.right, sf)];
+      }
+      return [expr.getText(sf).replace(/\s+/g, " ")];
     };
 
-    // 1. ConsoleLogsDrawer: zero aria-live / live roles nested inside <button>; outside-button sr-only atomic live region for copied
+    // 1. ConsoleLogsDrawer: zero aria-live / live roles on or inside <button> or role="button"; outside-button sr-only atomic live region with non-empty copied copy
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8");
       const sf = ts.createSourceFile("ConsoleLogsDrawer.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -1481,19 +1595,24 @@ describe("Desktop Studio UI copy hygiene", () => {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
-          const role = attrs.get("role");
-          const isLiveRole = role === '"status"' || role === '"alert"' || role === '"log"';
+          const role = normalizeStringAttr(attrs.get("role"));
+          const isBtnEl = tag === "button" || role === "button";
+          const isLiveRole = role === "status" || role === "alert" || role === "log";
           if (attrs.has("aria-live") || isLiveRole) {
-            expect(inButton, "ConsoleLogsDrawer live region must not be nested inside <button>").toBe(false);
+            expect(
+              inButton || isBtnEl,
+              "ConsoleLogsDrawer live region must not be on or inside <button>",
+            ).toBe(false);
           }
-          if (tag === "button") nextInBtn = true;
+          if (isBtnEl) nextInBtn = true;
+          const cls = normalizeStringAttr(attrs.get("className")) ?? "";
           if (
             ts.isJsxElement(n) &&
             tag === "span" &&
-            attrs.get("aria-live") === '"polite"' &&
-            attrs.get("aria-atomic") === '"true"' &&
-            (attrs.get("className") ?? "").includes("sr-only") &&
-            hasIdentifierRef(n, "copied")
+            normalizeStringAttr(attrs.get("aria-live")) === "polite" &&
+            normalizeStringAttr(attrs.get("aria-atomic")) === "true" &&
+            cls.split(/\s+/).includes("sr-only") &&
+            hasNonEmptyTrueBranch(n, "copied")
           ) {
             copyLiveCount += 1;
           }
@@ -1504,57 +1623,81 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(copyLiveCount).toBe(1);
     }
 
-    // 2. RecentChartsMenu: useId() panelId, active-only aria-controls paired with unique open-gated dialog, disabled:cursor-not-allowed
+    // 2. RecentChartsMenu: component-scoped useId() panelId, active-only aria-controls paired with unique open-gated dialog, disabled:cursor-not-allowed without pointer-events-none
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8");
       const sf = ts.createSourceFile("RecentChartsMenu.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-      expect(hasUseIdVar(sf, "panelId")).toBe(true);
+      const comp = findComponentFn(sf, "RecentChartsMenu");
+      expect(comp, "Missing RecentChartsMenu function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "panelId")).toBe(true);
       let triggerCount = 0;
       let panelCount = 0;
+      let totalPanelIds = 0;
       const walk = (n: ts.Node): void => {
         if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
-          if (tag === "button" && attrs.get("aria-haspopup") === '"dialog"') {
+          if (attrs.get("id") === "{panelId}") totalPanelIds += 1;
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-haspopup")) === "dialog") {
             triggerCount += 1;
             expect(attrs.get("aria-controls")).toBe("{open ? panelId : undefined}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            const cls = attrs.get("className") ?? "";
+            expect(cls).toContain("disabled:cursor-not-allowed");
+            expect(cls).not.toContain("disabled:pointer-events-none");
           }
-          if (tag === "div" && attrs.get("id") === "{panelId}" && attrs.get("role") === '"dialog"') {
+          if (
+            tag === "div" &&
+            attrs.get("id") === "{panelId}" &&
+            normalizeStringAttr(attrs.get("role")) === "dialog"
+          ) {
             panelCount += 1;
-            expect(hasConditionalParent(n, sf, "open")).toBe(true);
+            expect(hasDirectOpenGuard(n, sf, "open")).toBe(true);
           }
         }
         ts.forEachChild(n, walk);
       };
-      walk(sf);
+      walk(comp!);
       expect(triggerCount).toBe(1);
       expect(panelCount).toBe(1);
+      expect(totalPanelIds).toBe(1);
     }
 
-    // 3. EditChartModal: useId() titleId/descId aria-labelledby/describedby, tooltip-aware Escape AST, mid-save disabled inputs/steppers/Undo, aria-busy submit, zero #ff6b84
+    // 3. EditChartModal: useId() titleId/descId aria-labelledby/describedby, tooltip-aware capture-phase Escape AST, mid-save disabled inputs/steppers/Undo, aria-busy submit, AAA #FF8FA3 Remove, zero disabled:pointer-events-none
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8");
       expect(raw).not.toMatch(/#ff6b84/i);
+      expect(raw).not.toContain("disabled:pointer-events-none");
       const sf = ts.createSourceFile("EditChartModal.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-      expect(hasUseIdVar(sf, "titleId")).toBe(true);
-      expect(hasUseIdVar(sf, "descId")).toBe(true);
+      const comp = findComponentFn(sf, "EditChartModal");
+      expect(comp, "Missing EditChartModal function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "titleId")).toBe(true);
+      expect(hasUseIdVar(comp!, sf, "descId")).toBe(true);
+      const editKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      expect(editKeydownFn, "EditChartModal missing capture-phase keydown listener").not.toBeNull();
       let totalDialogs = 0;
+      let totalTitleIds = 0;
+      let totalDescIds = 0;
       let h2InDialog = 0;
       let pInDialog = 0;
       let inputsChecked = 0;
       let submitChecked = false;
-      let offsetSteppersDisabled = 0;
-      let undoDisabled = false;
-      let escapeTooltipGuardOk = false;
+      let decOffsetCount = 0;
+      let incOffsetCount = 0;
+      let undoCount = 0;
+      let removeArtBtnCount = 0;
+      let closeBtnChecked = 0;
+      let chooseBtnChecked = 0;
+      let cancelBtnChecked = 0;
       const walk = (n: ts.Node, inDialog: boolean): void => {
         let nextInDialog = inDialog;
         if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
-          if (attrs.get("role") === '"dialog"') {
+          if (attrs.get("id") === "{titleId}") totalTitleIds += 1;
+          if (attrs.get("id") === "{descId}") totalDescIds += 1;
+          if (normalizeStringAttr(attrs.get("role")) === "dialog") {
             totalDialogs += 1;
             expect(attrs.get("aria-labelledby")).toBe("{titleId}");
             expect(attrs.get("aria-describedby")).toBe("{descId}");
@@ -1568,67 +1711,469 @@ describe("Desktop Studio UI copy hygiene", () => {
             expect(attrs.get("disabled")).toBe("{busy}");
             expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
           }
-          if (tag === "button" && attrs.get("type") === '"submit"') {
+          if (tag === "button" && normalizeStringAttr(attrs.get("type")) === "submit") {
             submitChecked = true;
             expect(attrs.get("disabled")).toBe("{busy}");
             expect(attrs.get("aria-busy")).toBe("{busy || undefined}");
           }
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Close edit chart info") {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            closeBtnChecked += 1;
+          }
+          if (tag === "button" && attrs.get("disabled") === "{busy || !hasSongDir}") {
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            chooseBtnChecked += 1;
+          }
           if (
+            ts.isJsxElement(n) &&
             tag === "button" &&
-            (attrs.get("aria-label") === '"Decrease offset by 5 ms"' ||
-              attrs.get("aria-label") === '"Increase offset by 5 ms"')
+            n.children.map((c) => c.getText(sf).trim()).join("") === "Cancel"
           ) {
             expect(attrs.get("disabled")).toBe("{busy}");
             expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            offsetSteppersDisabled += 1;
+            cancelBtnChecked += 1;
+          }
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Decrease offset by 5 ms") {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            decOffsetCount += 1;
+          }
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Increase offset by 5 ms") {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            incOffsetCount += 1;
           }
           if (tag === "button" && attrs.get("aria-label") === "{`Revert ${slot.label}`}") {
             expect(attrs.get("disabled")).toBe("{busy}");
             expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            undoDisabled = true;
+            undoCount += 1;
           }
-        }
-        if (
-          ts.isIfStatement(n) &&
-          flattenOrTerms(n.expression, sf).includes('e.key === "Escape"') &&
-          flattenOrTerms(n.expression, sf).includes('e.code === "Escape"') &&
-          ts.isBlock(n.thenStatement)
-        ) {
-          const stmts = n.thenStatement.statements;
-          const modIdx = stmts.findIndex((s) => {
-            if (!ts.isIfStatement(s)) return false;
-            const terms = flattenOrTerms(s.expression, sf);
-            return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey", "busy"].every((t) =>
-              terms.includes(t),
-            );
-          });
-          const tipIdx = stmts.findIndex(
-            (s) =>
-              ts.isIfStatement(s) &&
-              s.expression.getText(sf).includes('[role="tooltip"]') &&
-              s.expression.getText(sf).includes("getClientRects().length > 0"),
-          );
-          const closeIdx = stmts.findIndex(
-            (s) =>
-              ts.isExpressionStatement(s) &&
-              ts.isCallExpression(s.expression) &&
-              s.expression.expression.getText(sf) === "onClose",
-          );
-          if (modIdx >= 0 && tipIdx > modIdx && closeIdx > tipIdx) {
-            escapeTooltipGuardOk = true;
+          if (tag === "button" && attrs.get("aria-label") === "{`Remove ${slot.label}`}") {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("hover:text-[#FF8FA3]");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            removeArtBtnCount += 1;
           }
         }
         ts.forEachChild(n, (c) => walk(c, nextInDialog));
       };
-      walk(sf, false);
+      walk(comp!, false);
+      let escapeTooltipGuardOk = false;
+      if (editKeydownFn?.body && ts.isBlock(editKeydownFn.body)) {
+        for (const topStmt of editKeydownFn.body.statements) {
+          if (
+            ts.isIfStatement(topStmt) &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.key === "Escape"') &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.code === "Escape"') &&
+            ts.isBlock(topStmt.thenStatement)
+          ) {
+            const stmts = topStmt.thenStatement.statements;
+            const modIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const terms = flattenOrTerms(s.expression, sf);
+              return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey", "busy"].every((t) =>
+                terms.includes(t),
+              );
+            });
+            const tipIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const exprText = s.expression.getText(sf);
+              return (
+                exprText.includes("document.querySelectorAll") &&
+                exprText.includes('[role="tooltip"]') &&
+                exprText.includes("getClientRects().length > 0")
+              );
+            });
+            const preventIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.preventDefault",
+            );
+            const stopIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.stopPropagation",
+            );
+            const closeIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "onClose",
+            );
+            if (
+              modIdx >= 0 &&
+              tipIdx > modIdx &&
+              preventIdx > tipIdx &&
+              stopIdx > tipIdx &&
+              closeIdx > preventIdx &&
+              closeIdx > stopIdx
+            ) {
+              escapeTooltipGuardOk = true;
+            }
+          }
+        }
+      }
       expect(totalDialogs).toBe(1);
+      expect(totalTitleIds).toBe(1);
+      expect(totalDescIds).toBe(1);
       expect(h2InDialog).toBe(1);
       expect(pInDialog).toBe(1);
       expect(inputsChecked).toBe(7);
       expect(submitChecked).toBe(true);
-      expect(offsetSteppersDisabled).toBe(2);
-      expect(undoDisabled).toBe(true);
+      expect(closeBtnChecked).toBe(1);
+      expect(chooseBtnChecked).toBe(1);
+      expect(cancelBtnChecked).toBe(1);
+      expect(decOffsetCount).toBe(1);
+      expect(incOffsetCount).toBe(1);
+      expect(undoCount).toBe(1);
+      expect(removeArtBtnCount).toBe(1);
       expect(escapeTooltipGuardOk).toBe(true);
+    }
+
+    // 4. HardwareMenu: useId() panelId, active-only aria-controls, canInstallCuda-gated confirmGpuRef Escape revert, two role="progressbar" meters, aria-busy on Enable GPU, zero disabled:pointer-events-none
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "HardwareMenu.tsx"), "utf-8");
+      expect(raw).not.toContain("disabled:pointer-events-none");
+      const sf = ts.createSourceFile("HardwareMenu.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const comp = findComponentFn(sf, "HardwareMenu");
+      expect(comp, "Missing HardwareMenu function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "panelId")).toBe(true);
+      const hwKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      expect(hwKeydownFn, "HardwareMenu missing capture-phase keydown listener").not.toBeNull();
+      let triggerCount = 0;
+      let panelCount = 0;
+      let totalPanelIds = 0;
+      let progressbarCount = 0;
+      let busyEnableBtnCount = 0;
+      let totalConfirmGpuRefWrites = 0;
+      let topLevelConfirmGpuRefSynced = false;
+      let staleConfirmResetEffectOk = false;
+      if (ts.isFunctionDeclaration(comp!) && comp.body) {
+        for (const stmt of comp.body.statements) {
+          if (
+            ts.isExpressionStatement(stmt) &&
+            ts.isBinaryExpression(stmt.expression) &&
+            stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            stmt.expression.left.getText(sf) === "confirmGpuRef.current"
+          ) {
+            const rhsTerms = flattenAndTerms(stmt.expression.right, sf);
+            if (rhsTerms.includes("confirmGpu") && rhsTerms.includes("canInstallCuda")) {
+              topLevelConfirmGpuRefSynced = true;
+            }
+          }
+          if (
+            ts.isExpressionStatement(stmt) &&
+            ts.isCallExpression(stmt.expression) &&
+            stmt.expression.expression.getText(sf) === "useEffect" &&
+            stmt.expression.arguments.length >= 2 &&
+            ts.isArrowFunction(stmt.expression.arguments[0]) &&
+            ts.isBlock(stmt.expression.arguments[0].body) &&
+            ts.isArrayLiteralExpression(stmt.expression.arguments[1])
+          ) {
+            const deps = stmt.expression.arguments[1].elements.map((e) => e.getText(sf));
+            const resetsStale = stmt.expression.arguments[0].body.statements.some((s) => {
+              if (!ts.isIfStatement(s)) return false;
+              const condTerms = flattenAndTerms(s.expression, sf);
+              if (!condTerms.includes("!canInstallCuda") || !condTerms.includes("confirmGpu")) {
+                return false;
+              }
+              const bodyStmts = ts.isBlock(s.thenStatement)
+                ? s.thenStatement.statements
+                : [s.thenStatement];
+              return bodyStmts.some(
+                (st) =>
+                  ts.isExpressionStatement(st) &&
+                  ts.isCallExpression(st.expression) &&
+                  st.expression.expression.getText(sf) === "setConfirmGpu" &&
+                  st.expression.arguments.length === 1 &&
+                  st.expression.arguments[0].kind === ts.SyntaxKind.FalseKeyword,
+              );
+            });
+            if (resetsStale && deps.includes("canInstallCuda") && deps.includes("confirmGpu")) {
+              staleConfirmResetEffectOk = true;
+            }
+          }
+        }
+      }
+      const walk = (n: ts.Node): void => {
+        if (
+          ts.isBinaryExpression(n) &&
+          n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          n.left.getText(sf) === "confirmGpuRef.current"
+        ) {
+          totalConfirmGpuRefWrites += 1;
+        }
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.get("id") === "{panelId}") totalPanelIds += 1;
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-haspopup")) === "dialog") {
+            triggerCount += 1;
+            expect(attrs.get("aria-controls")).toBe("{open ? panelId : undefined}");
+          }
+          if (
+            tag === "div" &&
+            attrs.get("id") === "{panelId}" &&
+            normalizeStringAttr(attrs.get("role")) === "dialog"
+          ) {
+            panelCount += 1;
+            expect(hasDirectOpenGuard(n, sf, "open")).toBe(true);
+          }
+          if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
+            progressbarCount += 1;
+            expect(attrs.get("aria-valuemin")).toBe("{0}");
+            expect(attrs.get("aria-valuemax")).toBe("{100}");
+            expect(attrs.has("aria-valuenow")).toBe(true);
+            expect(attrs.has("aria-valuetext")).toBe(true);
+            expect(normalizeStringAttr(attrs.get("aria-label"))).toBeTruthy();
+          }
+          if (tag === "button" && attrs.get("ref") === "{enableGpuBtnRef}") {
+            busyEnableBtnCount += 1;
+            expect(attrs.get("aria-busy")).toBe("{accelRunning || undefined}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+          if (tag === "button" && attrs.has("disabled")) {
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(comp!);
+      let escapeConfirmGpuRevertOk = false;
+      if (hwKeydownFn?.body && ts.isBlock(hwKeydownFn.body)) {
+        for (const topStmt of hwKeydownFn.body.statements) {
+          if (
+            ts.isIfStatement(topStmt) &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.key === "Escape"') &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.code === "Escape"') &&
+            ts.isBlock(topStmt.thenStatement)
+          ) {
+            const stmts = topStmt.thenStatement.statements;
+            const modIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const terms = flattenOrTerms(s.expression, sf);
+              return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"].every((t) =>
+                terms.includes(t),
+              );
+            });
+            const tipIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const exprText = s.expression.getText(sf);
+              return (
+                exprText.includes("document.querySelectorAll") &&
+                exprText.includes('[role="tooltip"]') &&
+                exprText.includes("getClientRects().length > 0")
+              );
+            });
+            const preventIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.preventDefault",
+            );
+            const stopIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.stopPropagation",
+            );
+            const revertIdx = stmts.findIndex((s) => {
+              if (
+                !ts.isIfStatement(s) ||
+                s.expression.getText(sf) !== "confirmGpuRef.current" ||
+                !ts.isBlock(s.thenStatement)
+              ) {
+                return false;
+              }
+              const inner = s.thenStatement.statements;
+              const setFalseIdx = inner.findIndex(
+                (st) =>
+                  ts.isExpressionStatement(st) &&
+                  ts.isCallExpression(st.expression) &&
+                  st.expression.expression.getText(sf) === "setConfirmGpu" &&
+                  st.expression.arguments.length === 1 &&
+                  st.expression.arguments[0].kind === ts.SyntaxKind.FalseKeyword,
+              );
+              const retIdx = inner.findIndex((st) => ts.isReturnStatement(st));
+              return setFalseIdx >= 0 && retIdx > setFalseIdx;
+            });
+            const closeIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "onClose",
+            );
+            if (
+              modIdx >= 0 &&
+              tipIdx > modIdx &&
+              preventIdx > tipIdx &&
+              stopIdx > tipIdx &&
+              revertIdx > preventIdx &&
+              revertIdx > stopIdx &&
+              closeIdx > revertIdx
+            ) {
+              escapeConfirmGpuRevertOk = true;
+            }
+          }
+        }
+      }
+      expect(triggerCount).toBe(1);
+      expect(panelCount).toBe(1);
+      expect(totalPanelIds).toBe(1);
+      expect(progressbarCount).toBe(2);
+      expect(busyEnableBtnCount).toBe(1);
+      expect(totalConfirmGpuRefWrites).toBe(1);
+      expect(topLevelConfirmGpuRefSynced).toBe(true);
+      expect(staleConfirmResetEffectOk).toBe(true);
+      expect(escapeConfirmGpuRevertOk).toBe(true);
+    }
+
+    // 5. QuickPolish: dialog-level aria-busy="true" (never on live status span), atomic status span, Save aria-busy, zero disabled:pointer-events-none
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QuickPolish.tsx"), "utf-8");
+      expect(raw).not.toContain("disabled:pointer-events-none");
+      const sf = ts.createSourceFile("QuickPolish.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      let loadingDialogCount = 0;
+      let loadingStatusCount = 0;
+      let saveBusyBtnCount = 0;
+      let disabledBtnsChecked = 0;
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (tag === "div" && normalizeStringAttr(attrs.get("role")) === "dialog") {
+            loadingDialogCount += 1;
+            expect(normalizeStringAttr(attrs.get("aria-modal"))).toBe("true");
+            expect(normalizeStringAttr(attrs.get("aria-busy"))).toBe("true");
+          }
+          if (tag === "span" && normalizeStringAttr(attrs.get("role")) === "status") {
+            loadingStatusCount += 1;
+            expect(normalizeStringAttr(attrs.get("aria-live"))).toBe("polite");
+            expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
+            expect(attrs.has("aria-busy")).toBe(false);
+          }
+          if (tag === "button" && attrs.get("onClick") === "{onSaveChart}") {
+            saveBusyBtnCount += 1;
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("aria-busy")).toBe("{busy || undefined}");
+          }
+          if (tag === "button" && attrs.has("disabled")) {
+            disabledBtnsChecked += 1;
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      expect(loadingDialogCount).toBe(1);
+      expect(loadingStatusCount).toBe(1);
+      expect(saveBusyBtnCount).toBe(1);
+      expect(disabledBtnsChecked).toBe(2);
+    }
+
+    // 6. OnlineVerifyModal: useId() titleId aria-labelledby paired with unique <h2>, aria-hidden + tabIndex=-1 when !visible, defaultPrevented/modifier/repeat-guarded bound Escape listener
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "OnlineVerifyModal.tsx"), "utf-8");
+      const sf = ts.createSourceFile("OnlineVerifyModal.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const comp = findComponentFn(sf, "OnlineVerifyModal");
+      expect(comp, "Missing OnlineVerifyModal function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "titleId")).toBe(true);
+      const verifyKeydownFn = getBoundKeydownListener(comp!, sf, "visible");
+      expect(verifyKeydownFn, "OnlineVerifyModal missing bound keydown listener").not.toBeNull();
+      let dialogCount = 0;
+      let totalTitleIds = 0;
+      let h2TitleCount = 0;
+      let cancelBtnCount = 0;
+      let iframeCount = 0;
+      const walk = (n: ts.Node, inDialog: boolean): void => {
+        let nextInDialog = inDialog;
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.get("id") === "{titleId}") totalTitleIds += 1;
+          if (tag === "div" && attrs.get("role") === '{visible ? "dialog" : undefined}') {
+            dialogCount += 1;
+            expect(attrs.get("aria-labelledby")).toBe("{visible ? titleId : undefined}");
+            expect(attrs.get("aria-hidden")).toBe("{!visible || undefined}");
+            expect(attrs.get("inert")).toBe("{!visible || undefined}");
+            expect(attrs.has("aria-label")).toBe(false);
+            nextInDialog = true;
+          }
+          if (tag === "h2" && attrs.get("id") === "{titleId}" && inDialog) {
+            h2TitleCount += 1;
+          }
+          if (tag === "button" && inDialog) {
+            cancelBtnCount += 1;
+            expect(attrs.get("tabIndex")).toBe("{visible ? undefined : -1}");
+          }
+          if (tag === "iframe" && inDialog) {
+            iframeCount += 1;
+            expect(attrs.get("tabIndex")).toBe("{visible ? undefined : -1}");
+          }
+        }
+        ts.forEachChild(n, (c) => walk(c, nextInDialog));
+      };
+      walk(comp!, false);
+      let escapeModGuardOk = false;
+      if (verifyKeydownFn?.body && ts.isBlock(verifyKeydownFn.body)) {
+        const stmts = verifyKeydownFn.body.statements;
+        const escIdx = stmts.findIndex((s) => {
+          if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+          const terms = flattenAndTerms(s.expression, sf);
+          return terms.includes('ev.key !== "Escape"') && terms.includes('ev.code !== "Escape"');
+        });
+        const modIdx = stmts.findIndex((s) => {
+          if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+          const terms = flattenOrTerms(s.expression, sf);
+          return ["ev.defaultPrevented", "ev.repeat", "ev.metaKey", "ev.ctrlKey", "ev.altKey"].every((t) =>
+            terms.includes(t),
+          );
+        });
+        const visibleIdx = stmts.findIndex((s) => {
+          if (
+            !ts.isIfStatement(s) ||
+            s.expression.getText(sf) !== "visible" ||
+            !ts.isBlock(s.thenStatement)
+          ) {
+            return false;
+          }
+          const inner = s.thenStatement.statements;
+          const hasPrevent = inner.some(
+            (st) =>
+              ts.isExpressionStatement(st) &&
+              ts.isCallExpression(st.expression) &&
+              st.expression.expression.getText(sf) === "ev.preventDefault",
+          );
+          const hasStop = inner.some(
+            (st) =>
+              ts.isExpressionStatement(st) &&
+              ts.isCallExpression(st.expression) &&
+              st.expression.expression.getText(sf) === "ev.stopPropagation",
+          );
+          const hasCancel = inner.some(
+            (st) =>
+              ts.isExpressionStatement(st) &&
+              ts.isCallExpression(st.expression) &&
+              st.expression.expression.getText(sf) === "onCancelRef.current",
+          );
+          return hasPrevent && hasStop && hasCancel;
+        });
+        if (escIdx >= 0 && modIdx > escIdx && visibleIdx > modIdx) {
+          escapeModGuardOk = true;
+        }
+      }
+      expect(dialogCount).toBe(1);
+      expect(totalTitleIds).toBe(1);
+      expect(h2TitleCount).toBe(1);
+      expect(cancelBtnCount).toBe(1);
+      expect(iframeCount).toBe(1);
+      expect(escapeModGuardOk).toBe(true);
     }
   });
 });

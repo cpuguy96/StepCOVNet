@@ -725,9 +725,10 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?>Copy<(?:(?!<\/button>)[\s\S])*?<\/button>/,
     );
     expect(copyBtnMatch, "Missing Copy button in ConsoleLogsDrawer").not.toBeNull();
-    expect(copyBtnMatch![0]).not.toContain("aria-live=");
+    expect(copyBtnMatch![0]).not.toMatch(/\baria-live=/);
+    expect(copyBtnMatch![0]).not.toMatch(/\brole="(?:status|alert|log)"/);
     expect(drawerHtml).toMatch(
-      /<span\b[^>]*class="sr-only"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*><\/span>/,
+      /<span\b(?=[^>]*\bclass="(?:[^"]*\s)?sr-only(?:\s[^"]*)?")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*><\/span>/,
     );
   });
 
@@ -776,6 +777,31 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(html).toContain("Save playable song folder");
     expect(html).toContain("Export a shareable .zip archive");
     expect(html).toContain("Generate a fresh chart for this track.");
+    expect(html).not.toContain("aria-busy=");
+    expect(html).not.toContain("disabled:pointer-events-none");
+
+    const busyQuickHtml = renderToStaticMarkup(
+      createElement(QuickPolish, {
+        chart: chartFixture,
+        busy: true,
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerate: () => {},
+      }),
+    );
+    const saveQuickBtn = busyQuickHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?>Save…<(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    )?.[0] ?? "";
+    expect(saveQuickBtn).toContain('disabled=""');
+    expect(saveQuickBtn).toContain('aria-busy="true"');
+    expect(saveQuickBtn).toContain("disabled:cursor-not-allowed");
+    const editInfoQuickBtn = busyQuickHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?>Edit Info<(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    )?.[0] ?? "";
+    expect(editInfoQuickBtn).toContain('disabled=""');
+    expect(editInfoQuickBtn).toContain("disabled:cursor-not-allowed");
 
     const modalHtml = renderToStaticMarkup(
       createElement(EditChartModal, {
@@ -792,6 +818,7 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     const editDescId = editDialogTag.match(/aria-describedby="([^"]+)"/)?.[1];
     expect(editTitleId, "EditChartModal dialog missing aria-labelledby").toBeTruthy();
     expect(editDescId, "EditChartModal dialog missing aria-describedby").toBeTruthy();
+    expect(editTitleId).not.toBe(editDescId);
     expect(editDialogTag).not.toContain("aria-label=");
     const escTitleId = editTitleId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const escDescId = editDescId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -800,13 +827,58 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modalHtml).toMatch(new RegExp(`<h2\\b[^>]*id="${escTitleId}"[^>]*>Edit Chart Info</h2>`));
     expect(modalHtml).toMatch(new RegExp(`<p\\b[^>]*id="${escDescId}"[^>]*>`));
     expect(modalHtml).not.toMatch(/#ff6b84/i);
+    expect(modalHtml).not.toContain("disabled:pointer-events-none");
+    for (const artLabel of ["Remove Cover / Jacket", "Remove Banner", "Remove Background"]) {
+      const removeArtBtn = modalHtml.match(
+        new RegExp(`<button\\b[^>]*aria-label="${artLabel}"[^>]*>`),
+      )?.[0] ?? "";
+      expect(removeArtBtn, `Missing ${artLabel} button`).toContain("hover:text-[#FF8FA3]");
+      expect(removeArtBtn, `${artLabel} missing disabled:cursor-not-allowed`).toContain(
+        "disabled:cursor-not-allowed",
+      );
+    }
     expect(modalHtml).not.toContain("aria-busy=");
     expect(modalHtml).toMatch(/<form\b[^>]*\bnoValidate(?:="")?/i);
     expect(modalHtml).toContain('type="submit"');
     expect(modalHtml).not.toContain("#OFFSET");
     expect(modalHtml).toContain('aria-label="Chart genre"');
 
-    // Busy saving state exposes aria-busy="true" on Save Changes and disables inputs & steppers
+    // Dual-instance useId() uniqueness for EditChartModal
+    const dualModalHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(EditChartModal, {
+          open: true,
+          chart: chartFixture,
+          busy: false,
+          onClose: () => {},
+          onSave: async () => {},
+        }),
+        createElement(EditChartModal, {
+          open: true,
+          chart: chartFixture,
+          busy: false,
+          onClose: () => {},
+          onSave: async () => {},
+        }),
+      ),
+    );
+    const dualEditTitleIds = Array.from(
+      dualModalHtml.matchAll(/aria-labelledby="([^"]+)"/g),
+      (m) => m[1],
+    );
+    const dualEditDescIds = Array.from(
+      dualModalHtml.matchAll(/aria-describedby="([^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(dualEditTitleIds).toHaveLength(2);
+    expect(new Set(dualEditTitleIds).size).toBe(2);
+    expect(dualEditDescIds).toHaveLength(2);
+    expect(new Set(dualEditDescIds).size).toBe(2);
+    expect(new Set([...dualEditTitleIds, ...dualEditDescIds]).size).toBe(4);
+
+    // Busy saving state exposes aria-busy="true" on Save Changes and disables all inputs & controls
     const busyModalHtml = renderToStaticMarkup(
       createElement(EditChartModal, {
         open: true,
@@ -822,12 +894,45 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(busySubmitBtn, "Missing busy Save Changes button").not.toBeNull();
     expect(busySubmitBtn![0]).toContain('disabled=""');
     expect(busySubmitBtn![0]).toContain('aria-busy="true"');
-    const busyDecOffsetBtn = busyModalHtml.match(
-      /<button\b[^>]*aria-label="Decrease offset by 5 ms"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    const busyCloseBtn =
+      busyModalHtml.match(/<button\b[^>]*aria-label="Close edit chart info"[^>]*>/)?.[0] ?? "";
+    expect(busyCloseBtn).toContain('disabled=""');
+    const busyCancelBtn =
+      busyModalHtml.match(/<button\b[^>]*>\s*Cancel\s*<\/button>/)?.[0] ?? "";
+    expect(busyCancelBtn).toContain('disabled=""');
+    const busyChangeBtns = Array.from(
+      busyModalHtml.matchAll(/<button\b[^>]*>\s*(?:Change|Choose)\s*<\/button>/g),
+      (m) => m[0],
     );
-    expect(busyDecOffsetBtn?.[0]).toContain('disabled=""');
-    const busyTitleInput = busyModalHtml.match(/<input\b[^>]*aria-label="Chart title"[^>]*>/)?.[0] ?? "";
-    expect(busyTitleInput).toContain('disabled=""');
+    expect(busyChangeBtns).toHaveLength(3);
+    for (const btn of busyChangeBtns) {
+      expect(btn).toContain('disabled=""');
+    }
+    for (const artLabel of ["Remove Cover / Jacket", "Remove Banner", "Remove Background"]) {
+      const btn =
+        busyModalHtml.match(new RegExp(`<button\\b[^>]*aria-label="${artLabel}"[^>]*>`))?.[0] ?? "";
+      expect(btn, `Busy ${artLabel} missing disabled`).toContain('disabled=""');
+    }
+    for (const stepperLabel of ["Decrease offset by 5 ms", "Increase offset by 5 ms"]) {
+      const btn = busyModalHtml.match(
+        new RegExp(`<button\\b[^>]*aria-label="${stepperLabel}"[^>]*>`),
+      )?.[0] ?? "";
+      expect(btn, `Busy ${stepperLabel} missing disabled`).toContain('disabled=""');
+    }
+    for (const inputLabel of [
+      "Chart title",
+      "Chart artist",
+      "Chart subtitle",
+      "Chart genre",
+      "Timing offset in milliseconds",
+      "Song preview start seconds",
+      "Song preview length seconds",
+    ]) {
+      const inp = busyModalHtml.match(
+        new RegExp(`<input\\b[^>]*aria-label="${inputLabel}"[^>]*>`),
+      )?.[0] ?? "";
+      expect(inp, `Busy ${inputLabel} missing disabled`).toContain('disabled=""');
+    }
 
     // WaveformPlayer: empty audioUrl disables Play & omits <audio>; duration=0 uses (unknown duration); no contradictory aria-pressed
     const emptyWaveHtml = renderToStaticMarkup(
@@ -1111,6 +1216,238 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(hwPopoverIdleHtml).toContain("Force CPU");
     expect(hwPopoverIdleHtml).toContain("No models loaded in memory");
     expect(hwPopoverIdleHtml).not.toContain(">Unload Models<");
+    expect(hwPopoverIdleHtml).not.toContain("disabled:pointer-events-none");
+    const hwTriggerTag =
+      hwPopoverIdleHtml.match(/<button\b[^>]*aria-haspopup="dialog"[^>]*>/)?.[0] ?? "";
+    const hwPanelId = hwTriggerTag.match(/aria-controls="([^"]+)"/)?.[1];
+    expect(hwPanelId, "Open HardwareMenu trigger missing aria-controls").toBeTruthy();
+    const escHwPanelId = hwPanelId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(hwPopoverIdleHtml.match(new RegExp(`\\sid="${escHwPanelId}"`, "g"))).toHaveLength(1);
+    expect(hwPopoverIdleHtml).toMatch(
+      new RegExp(`<div\\b(?=[^>]*\\bid="${escHwPanelId}")(?=[^>]*\\brole="dialog")[^>]*>`),
+    );
+    const vramBarTag =
+      hwPopoverIdleHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(vramBarTag).toContain('aria-label="GPU memory usage"');
+    expect(vramBarTag).toContain('aria-valuemin="0"');
+    expect(vramBarTag).toContain('aria-valuemax="100"');
+    expect(vramBarTag).toContain('aria-valuenow="3"');
+    expect(vramBarTag).toContain('aria-valuetext="3%"');
+
+    // Closed HardwareMenu omits aria-controls; dual open instances produce unique panel IDs
+    const hwClosedHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: false,
+        models: modelsFixture,
+        settings: DEFAULT_SETTINGS,
+        acceleration: null,
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwClosedHtml).not.toContain("aria-controls=");
+    const hwDualHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(HardwareMenu, {
+          open: true,
+          models: modelsFixture,
+          settings: DEFAULT_SETTINGS,
+          acceleration: null,
+          busy: false,
+          onToggle: () => {},
+          onClose: () => {},
+          onUnload: () => {},
+          onToggleForceCpu: () => {},
+          onEnableGpu: () => {},
+        }),
+        createElement(HardwareMenu, {
+          open: true,
+          models: modelsFixture,
+          settings: DEFAULT_SETTINGS,
+          acceleration: null,
+          busy: false,
+          onToggle: () => {},
+          onClose: () => {},
+          onUnload: () => {},
+          onToggleForceCpu: () => {},
+          onEnableGpu: () => {},
+        }),
+      ),
+    );
+    const dualHwIds = Array.from(
+      hwDualHtml.matchAll(/aria-controls="([^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(dualHwIds).toHaveLength(2);
+    expect(new Set(dualHwIds).size).toBe(2);
+
+    // Acceleration install progressbar clamps non-finite/out-of-range progress and exposes aria-busy on Installing GPU…
+    const hwAccelHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          ...modelsFixture,
+          hardware: {
+            ...modelsFixture.hardware,
+            device_type: "cpu",
+            cuda_available: false,
+            can_install_cuda: true,
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        acceleration: {
+          op_id: "op-1",
+          backend: "cuda",
+          status: "running",
+          progress: 1.4,
+          message: "Installing CUDA packages…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    const accelBarTag =
+      hwAccelHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(accelBarTag).toContain('aria-label="GPU acceleration install progress"');
+    expect(accelBarTag).toContain('aria-valuenow="100"');
+    expect(accelBarTag).toContain('aria-valuetext="100%"');
+    const installingGpuBtn = hwAccelHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Installing GPU…(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    )?.[0] ?? "";
+    expect(installingGpuBtn).toContain('disabled=""');
+    expect(installingGpuBtn).toContain('aria-busy="true"');
+    expect(installingGpuBtn).toContain("disabled:cursor-not-allowed");
+
+    const hwAccelNanHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          ...modelsFixture,
+          session: {
+            ...modelsFixture.session,
+            vram_mb: Number.NaN,
+            vram_total_mb: 8192,
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        acceleration: {
+          op_id: "op-2",
+          backend: "cuda",
+          status: "running",
+          progress: Number.NaN,
+          message: "Starting install…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwAccelNanHtml).not.toContain('aria-label="GPU memory usage"');
+    const accelNanBarTag =
+      hwAccelNanHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(accelNanBarTag).toContain('aria-label="GPU acceleration install progress"');
+    expect(accelNanBarTag).toContain('aria-valuemin="0"');
+    expect(accelNanBarTag).toContain('aria-valuemax="100"');
+    expect(accelNanBarTag).toContain('aria-valuenow="0"');
+    expect(accelNanBarTag).toContain('aria-valuetext="0%"');
+
+    // Out-of-range negative/overflow VRAM & install progress clamp cleanly into [0, 100]
+    const hwClampedBoundsHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          ...modelsFixture,
+          session: {
+            ...modelsFixture.session,
+            vram_mb: 16384,
+            vram_total_mb: 8192,
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        acceleration: {
+          op_id: "op-3",
+          backend: "cuda",
+          status: "running",
+          progress: -0.5,
+          message: "Preparing…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    const boundedBars = Array.from(
+      hwClampedBoundsHtml.matchAll(/<div\b[^>]*role="progressbar"[^>]*>/g),
+      (m) => m[0],
+    );
+    expect(boundedBars).toHaveLength(2);
+    expect(boundedBars[0]).toContain('aria-label="GPU memory usage"');
+    expect(boundedBars[0]).toContain('aria-valuenow="100"');
+    expect(boundedBars[0]).toContain('aria-valuetext="100%"');
+    expect(boundedBars[1]).toContain('aria-label="GPU acceleration install progress"');
+    expect(boundedBars[1]).toContain('aria-valuenow="0"');
+    expect(boundedBars[1]).toContain('aria-valuetext="0%"');
+
+    const hwInfinityHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: {
+          ...modelsFixture,
+          session: {
+            ...modelsFixture.session,
+            vram_mb: Number.POSITIVE_INFINITY,
+            vram_total_mb: 8192,
+          },
+        },
+        settings: DEFAULT_SETTINGS,
+        acceleration: {
+          op_id: "op-4",
+          backend: "cuda",
+          status: "running",
+          progress: Number.POSITIVE_INFINITY,
+          message: "Preparing…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwInfinityHtml).not.toContain('aria-label="GPU memory usage"');
+    const infBarTag =
+      hwInfinityHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(infBarTag).toContain('aria-valuenow="0"');
+    expect(infBarTag).toContain('aria-valuetext="0%"');
 
     const hwPopoverWarmHtml = renderToStaticMarkup(
       createElement(HardwareMenu, {
@@ -2114,13 +2451,46 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(recentControlsId, "Open RecentChartsMenu trigger missing aria-controls").toBeTruthy();
     const escRecentId = recentControlsId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     expect(menuHtml.match(new RegExp(`\\sid="${escRecentId}"`, "g"))).toHaveLength(1);
-    expect(menuHtml).toMatch(new RegExp(`<div\\b[^>]*id="${escRecentId}"[^>]*role="dialog"`));
+    expect(menuHtml).toMatch(
+      new RegExp(`<div\\b(?=[^>]*\\bid="${escRecentId}")(?=[^>]*\\brole="dialog")[^>]*>`),
+    );
     expect(menuHtml).toContain("Recent Charts (2)");
     expect(menuHtml).toContain("Alpha Track");
     expect(menuHtml).toContain("Beta Track");
     expect((menuHtml.match(/>Unsaved</g) ?? []).length).toBe(1);
     expect(menuHtml).toContain('aria-label="Remove Alpha Track from recent"');
     expect(menuHtml).toContain("Clear");
+
+    const dualRecentHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(RecentChartsMenu, {
+          open: true,
+          recent: recentFixtures,
+          activeChartId: "r1",
+          disabled: false,
+          onToggle: () => {},
+          onClose: () => {},
+          onSelect: () => {},
+        }),
+        createElement(RecentChartsMenu, {
+          open: true,
+          recent: recentFixtures,
+          activeChartId: "r1",
+          disabled: false,
+          onToggle: () => {},
+          onClose: () => {},
+          onSelect: () => {},
+        }),
+      ),
+    );
+    const dualRecentIds = Array.from(
+      dualRecentHtml.matchAll(/aria-controls="([^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(dualRecentIds).toHaveLength(2);
+    expect(new Set(dualRecentIds).size).toBe(2);
 
     const closedMenuHtml = renderToStaticMarkup(
       createElement(RecentChartsMenu, {
@@ -2134,7 +2504,11 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(closedMenuHtml).not.toContain("aria-controls=");
-    expect(closedMenuHtml).toContain("disabled:cursor-not-allowed");
+    const closedRecentTriggerTag =
+      closedMenuHtml.match(/<button\b[^>]*aria-haspopup="dialog"[^>]*>/)?.[0] ?? "";
+    expect(closedRecentTriggerTag).toContain('disabled=""');
+    expect(closedRecentTriggerTag).toContain("disabled:cursor-not-allowed");
+    expect(closedRecentTriggerTag).not.toContain("disabled:pointer-events-none");
 
     // Empty Studio stage shows inline Recent cards with per-card remove + Clear (no duplicate left-rail toggle).
     const emptyStudioHtml = renderToStaticMarkup(
@@ -2829,9 +3203,44 @@ describe("Waveform peaks and USB dance pad mapping", () => {
         onCancel: () => {},
       }),
     );
-    expect(verifyHtml).toContain("Security check");
+    expect(verifyHtml).toMatch(/<h2\b[^>]*id="[^"]+"[^>]*>Security check<\/h2>/);
+    expect(verifyHtml).toContain('aria-hidden="true"');
+    expect(verifyHtml).toMatch(/\binert(?:="")?(?=[\s>])/);
+    expect(verifyHtml).toMatch(/<button\b[^>]*tabIndex="-1"[^>]*>Cancel<\/button>/i);
+    expect(verifyHtml).toMatch(/<iframe\b[^>]*tabIndex="-1"[^>]*>/i);
+    expect(verifyHtml).not.toContain('role="dialog"');
+    expect(verifyHtml).not.toContain("aria-labelledby=");
     expect(verifyHtml).not.toMatch(/online generation/i);
     expect(verifyHtml).not.toContain("Online Verification");
+
+    const dualVerifyHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(OnlineVerifyModal, {
+          open: true,
+          cloudApiUrl: "https://stepcov.net",
+          requestId: "req-1",
+          onToken: () => {},
+          onError: () => {},
+          onCancel: () => {},
+        }),
+        createElement(OnlineVerifyModal, {
+          open: true,
+          cloudApiUrl: "https://stepcov.net",
+          requestId: "req-2",
+          onToken: () => {},
+          onError: () => {},
+          onCancel: () => {},
+        }),
+      ),
+    );
+    const dualVerifyIds = Array.from(
+      dualVerifyHtml.matchAll(/<h2\b[^>]*id="([^"]+)"[^>]*>Security check<\/h2>/g),
+      (m) => m[1],
+    );
+    expect(dualVerifyIds).toHaveLength(2);
+    expect(new Set(dualVerifyIds).size).toBe(2);
   });
 
   it("renders QueueView action bar states, ModelsView clamped storage bar, and StudioView Idle/Recent craft accurately", () => {

@@ -407,7 +407,7 @@ export function EditChartModal({
             disabled={busy}
             aria-label="Close edit chart info"
             onClick={onClose}
-            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="13"
@@ -650,7 +650,7 @@ export function EditChartModal({
                         onClick={() =>
                           void pickArtSlot(slot.key, slot.dialogTitle, slot.setter)
                         }
-                        className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         {hasExistingOrStaged ? "Change" : "Choose"}
                       </button>
@@ -681,7 +681,7 @@ export function EditChartModal({
                                 cleared: true,
                               })
                             }
-                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             <svg
                               width="13"
