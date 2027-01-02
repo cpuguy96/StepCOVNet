@@ -7,7 +7,7 @@ const PIPELINE_STAGES = [
     shortTitle: "Raw Audio",
     title: "Raw Audio Input",
     summary:
-      "Start with any MP3, WAV, OGG, or FLAC file. No manual BPM tapping, timing offsets, or hand-built beat grids needed.",
+      "Start with any MP3, WAV, OGG, FLAC, or M4A file. No manual BPM tapping, timing offsets, or hand-built beat grids needed.",
     detail:
       "StepCOVNet reads full-bandwidth stereo audio directly and handles shifting tempos and song intros automatically.",
   },
@@ -553,6 +553,7 @@ function HeroComparisonGraph() {
     e: React.KeyboardEvent<HTMLButtonElement>,
     idx: number,
   ) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     let target: number | null = null;
     if (e.key === "ArrowRight") target = (idx + 1) % COMPARISON_VIEWS.length;
     else if (e.key === "ArrowLeft")
@@ -612,8 +613,8 @@ function HeroComparisonGraph() {
                 onKeyDown={(e) => handleBenchTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-[#38BDF8]/50 shadow-sm transition cursor-pointer whitespace-nowrap"
-                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap"
+                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold border border-white/[0.16] shadow-sm transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium border border-transparent transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
                 }
               >
                 {view.tabLabel}
@@ -843,6 +844,7 @@ export default function BenchmarkCharts() {
     e: React.KeyboardEvent<HTMLButtonElement>,
     idx: number,
   ) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     let target: number | null = null;
     if (e.key === "ArrowRight") target = (idx + 1) % PIPELINE_STAGES.length;
     else if (e.key === "ArrowLeft")
@@ -875,7 +877,7 @@ export default function BenchmarkCharts() {
           <button
             type="button"
             data-lightbox-index="7"
-            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer inline-flex items-center gap-1.5"
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="14"
@@ -922,14 +924,14 @@ export default function BenchmarkCharts() {
                   onKeyDown={(e) => handleStageKeyDown(e, idx)}
                   className={
                     selected
-                      ? "text-left px-3.5 py-2.5 rounded-xl bg-[#151D30] border border-[#38BDF8]/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition cursor-pointer"
-                      : "text-left px-3.5 py-2.5 rounded-xl bg-[#080B13] border border-white/[0.07] hover:border-white/[0.18] hover:bg-[#0E1422] transition cursor-pointer"
+                      ? "text-left px-3.5 py-2.5 rounded-xl bg-[#1E293B] border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      : "text-left px-3.5 py-2.5 rounded-xl bg-[#080B13] border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.04] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   }
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className={`sc-mono text-xs font-semibold ${
-                        selected ? "text-[#38BDF8]" : "text-[#94A3B8]"
+                        selected ? "text-[#CBD5E1]" : "text-[#94A3B8]"
                       }`}
                     >
                       {stage.num}

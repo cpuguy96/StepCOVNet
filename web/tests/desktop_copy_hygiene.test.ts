@@ -770,7 +770,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     };
     const ringWidthRe = /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/;
     const ringColorRe = /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/;
-    const forbiddenRingRe = /\bfocus-visible:ring-(?:0|transparent|\[#0[0-9a-fA-F]{5}\])\b/i;
+    const forbiddenRingRe =
+      /\bfocus-visible:ring-(?:0|transparent|black|\[#0[0-9a-fA-F]{5}\])(?=$|[\s/"'`])/i;
 
     let totalDesktopControls = 0;
     for (const { relPath, content } of collectDesktopFiles()) {

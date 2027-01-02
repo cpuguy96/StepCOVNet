@@ -1046,11 +1046,12 @@ describe("Customer-facing website copy hygiene", () => {
       }
     }
 
-    // TypeScript AST per-branch focus-visible ratchet for every interactive control in LiveGenerator.tsx
+    // TypeScript AST per-branch focus-visible ratchet for Website shell/page TSX components
+    // (LiveGenerator, StudioWidget, BenchmarkCharts, PaperFigures, retryableLazy) + Astro pages & layouts
     const combineWebClasses = (a: string[], b: string[]): string[] => {
       const out: string[] = [];
       for (const x of a) for (const y of b) out.push(x && y ? `${x} ${y}` : x || y);
-      return out.slice(0, 64);
+      return out;
     };
     const expandWebClassExpr = (node: ts.Expression): string[] => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
@@ -1066,6 +1067,14 @@ describe("Customer-facing website copy hygiene", () => {
         }
         return acc;
       }
+      if (ts.isArrayLiteralExpression(node)) {
+        let acc = [""];
+        for (const el of node.elements) {
+          if (ts.isSpreadElement(el)) continue;
+          acc = combineWebClasses(acc, expandWebClassExpr(el));
+        }
+        return acc;
+      }
       if (ts.isBinaryExpression(node)) {
         if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
           return ["", ...expandWebClassExpr(node.right)];
@@ -1076,59 +1085,261 @@ describe("Customer-facing website copy hygiene", () => {
         ) {
           return [...expandWebClassExpr(node.left), ...expandWebClassExpr(node.right)];
         }
+        if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          return combineWebClasses(expandWebClassExpr(node.left), expandWebClassExpr(node.right));
+        }
       }
       return [""];
     };
-    const liveGenSf = ts.createSourceFile(
-      "LiveGenerator.tsx",
-      liveGenRaw,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
-    let liveGenControlCount = 0;
-    const visitLiveGen = (node: ts.Node) => {
-      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const tag = node.tagName.getText(liveGenSf);
-        let isRoleButton = false;
-        let branches = [""];
-        for (const attr of node.attributes.properties) {
-          if (!ts.isJsxAttribute(attr)) continue;
-          const name = attr.name.getText(liveGenSf);
-          if (name === "role" && attr.initializer && ts.isStringLiteral(attr.initializer) && attr.initializer.text === "button") {
-            isRoleButton = true;
+    const parseAstroAttrs = (tag: string): Map<string, { kind: "string" | "expr"; value: string }> => {
+      const attrs = new Map<string, { kind: "string" | "expr"; value: string }>();
+      let i = tag.search(/\s/);
+      if (i === -1) return attrs;
+      const limit = tag.endsWith("/>") ? tag.length - 2 : tag.length - 1;
+      while (i < limit) {
+        while (i < limit && /\s/.test(tag[i])) i += 1;
+        if (i >= limit) break;
+        const nameStart = i;
+        while (i < limit && /[\w:-]/.test(tag[i])) i += 1;
+        const name = tag.slice(nameStart, i);
+        if (!name) {
+          i += 1;
+          continue;
+        }
+        while (i < limit && /\s/.test(tag[i])) i += 1;
+        if (tag[i] !== "=") {
+          attrs.set(name, { kind: "string", value: "" });
+          continue;
+        }
+        i += 1;
+        while (i < limit && /\s/.test(tag[i])) i += 1;
+        const ch = tag[i];
+        if (ch === '"' || ch === "'") {
+          const valStart = i + 1;
+          i += 1;
+          while (i < limit && tag[i] !== ch) {
+            if (tag[i] === "\\" && i + 1 < limit) i += 2;
+            else i += 1;
           }
-          if (name === "className" && attr.initializer) {
-            if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
-            else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
-              branches = expandWebClassExpr(attr.initializer.expression);
+          attrs.set(name, { kind: "string", value: tag.slice(valStart, i) });
+          i += 1;
+        } else if (ch === "{") {
+          const valStart = i + 1;
+          let depth = 1;
+          let quote: string | null = null;
+          i += 1;
+          while (i < limit && depth > 0) {
+            const c = tag[i];
+            if (quote) {
+              if (c === "\\" && i + 1 < limit) i += 2;
+              else {
+                if (c === quote) quote = null;
+                i += 1;
+              }
+            } else if (c === '"' || c === "'" || c === "`") {
+              quote = c;
+              i += 1;
+            } else if (c === "{") {
+              depth += 1;
+              i += 1;
+            } else if (c === "}") {
+              depth -= 1;
+              if (depth > 0) i += 1;
+            } else {
+              i += 1;
+            }
+          }
+          attrs.set(name, { kind: "expr", value: tag.slice(valStart, i) });
+          i += 1;
+        }
+      }
+      return attrs;
+    };
+    const expandTsExprText = (exprText: string): string[] => {
+      const exprSf = ts.createSourceFile(
+        "expr.ts",
+        `const _c = (${exprText});`,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS,
+      );
+      const stmt = exprSf.statements[0];
+      if (ts.isVariableStatement(stmt)) {
+        const init = stmt.declarationList.declarations[0]?.initializer;
+        if (init) return expandWebClassExpr(init);
+      }
+      return [""];
+    };
+    const webRingWidthRe =
+      /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/;
+    const webRingColorRe =
+      /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/;
+    const webForbiddenRingRe =
+      /\bfocus-visible:ring-(?:0|transparent|black|\[#0[0-9a-fA-F]{5}\])(?=$|[\s/"'`])/i;
+
+    const webTsxFiles = [
+      path.join("components", "LiveGenerator.tsx"),
+      path.join("components", "StudioWidget.tsx"),
+      path.join("components", "BenchmarkCharts.tsx"),
+      path.join("components", "PaperFigures.tsx"),
+      path.join("lib", "retryableLazy.tsx"),
+    ];
+    let webTsxControlCount = 0;
+    for (const rel of webTsxFiles) {
+      const raw = fs.readFileSync(path.join(WEB_SRC, rel), "utf-8");
+      const sf = ts.createSourceFile(rel, raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const tag = node.tagName.getText(sf);
+          let isRoleButton = false;
+          let branches = [""];
+          for (const attr of node.attributes.properties) {
+            if (!ts.isJsxAttribute(attr)) continue;
+            const name = attr.name.getText(sf);
+            if (name === "role" && attr.initializer) {
+              const roleVal = ts.isStringLiteral(attr.initializer)
+                ? attr.initializer.text
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? attr.initializer.expression.getText(sf).replace(/^['"`]|['"`]$/g, "")
+                  : "";
+              if (roleVal === "button") isRoleButton = true;
+            }
+            if (name === "className" && attr.initializer) {
+              if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
+              else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+                branches = expandWebClassExpr(attr.initializer.expression);
+              }
+            }
+          }
+          if (tag === "button" || tag === "a" || isRoleButton) {
+            webTsxControlCount += 1;
+            for (const branch of branches) {
+              expect(branch, `${rel} control suppresses focus ring: ${branch}`).not.toMatch(
+                webForbiddenRingRe,
+              );
+              expect(branch, `${rel} control missing explicit focus-visible ring width: ${branch}`).toMatch(
+                webRingWidthRe,
+              );
+              expect(branch, `${rel} control missing bright focus-visible ring color: ${branch}`).toMatch(
+                webRingColorRe,
+              );
             }
           }
         }
-        if (tag === "button" || tag === "a" || isRoleButton) {
-          liveGenControlCount += 1;
-          for (const branch of branches) {
-            expect(branch, `LiveGenerator control suppresses focus ring: ${branch}`).not.toMatch(
-              /\bfocus-visible:ring-(?:0|transparent|\[#0[0-9a-fA-F]{5}\])\b/i,
-            );
-            expect(branch, `LiveGenerator control missing explicit focus-visible ring width: ${branch}`).toMatch(
-              /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/,
-            );
-            expect(branch, `LiveGenerator control missing bright focus-visible ring color: ${branch}`).toMatch(
-              /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/,
-            );
-          }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+    expect(webTsxControlCount).toBeGreaterThanOrEqual(24);
+
+    // Every button/anchor/role="button" across Astro layouts & pages must carry explicit focus-visible ring width + bright color
+    const webAstroFiles = [
+      path.join("layouts", "BaseLayout.astro"),
+      path.join("pages", "index.astro"),
+      path.join("pages", "paper.astro"),
+      path.join("pages", "download.astro"),
+      path.join("pages", "privacy.astro"),
+      path.join("pages", "404.astro"),
+    ];
+    let webAstroControlCount = 0;
+    for (const rel of webAstroFiles) {
+      const cleaned = stripCodeComments(
+        fs.readFileSync(path.join(WEB_SRC, rel), "utf-8"),
+      );
+      const controls = [
+        ...extractJsxTags(cleaned, "button"),
+        ...extractJsxTags(cleaned, "a"),
+        ...extractJsxTags(cleaned, "div").filter((t) => {
+          const role = parseAstroAttrs(t).get("role");
+          return role !== undefined && role.value.replace(/^['"`]|['"`]$/g, "") === "button";
+        }),
+      ];
+      for (const ctrl of controls) {
+        webAstroControlCount += 1;
+        const attrs = parseAstroAttrs(ctrl);
+        const classAttr = attrs.get("class") ?? attrs.get("class:list");
+        const branches = !classAttr
+          ? [""]
+          : classAttr.kind === "string"
+            ? [classAttr.value]
+            : expandTsExprText(classAttr.value);
+        for (const branch of branches) {
+          expect(branch, `${rel} control suppresses focus ring: ${branch}`).not.toMatch(
+            webForbiddenRingRe,
+          );
+          expect(branch, `${rel} control missing explicit focus-visible ring width: ${branch}`).toMatch(
+            webRingWidthRe,
+          );
+          expect(branch, `${rel} control missing bright focus-visible ring color: ${branch}`).toMatch(
+            webRingColorRe,
+          );
         }
       }
-      ts.forEachChild(node, visitLiveGen);
-    };
-    visitLiveGen(liveGenSf);
-    expect(liveGenControlCount).toBeGreaterThanOrEqual(8);
+    }
+    expect(webAstroControlCount).toBeGreaterThanOrEqual(50);
 
-    // Ban landing-page marketing feature strips & fake 01-03 slogans across interactive upload tools
+    // Lock Wave 23A M4A format completeness, calm obsidian toast, calm BenchmarkCharts tabs, and dynamic scroll-spy TOC focus rings
+    const indexClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "index.astro"), "utf-8"),
+    );
+    expect(indexClean).toContain("MP3, WAV, OGG, FLAC, and M4A");
+    expect(indexClean).not.toContain("hover:text-[#38BDF8]");
+
     const studioWidgetClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "StudioWidget.tsx"), "utf-8"),
     );
+    expect(studioWidgetClean).not.toContain("bg-[#161D2E]");
+    expect(studioWidgetClean).not.toContain("border-[#3B82F6]");
+
+    const benchClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "BenchmarkCharts.tsx"), "utf-8"),
+    );
+    expect(benchClean).toContain("MP3, WAV, OGG, FLAC, or M4A");
+    expect(benchClean).not.toContain("bg-[#151D30]");
+    expect(benchClean).not.toContain("border-[#38BDF8]/50");
+    expect(benchClean).not.toContain("border-[#38BDF8]/55");
+    expect(benchClean.match(/e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey \|\| e\.shiftKey/g)).toHaveLength(2);
+
+    // Parse paper.astro applyTocActive via TS AST and validate every link.className branch independently
+    const paperClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "paper.astro"), "utf-8"),
+    );
+    const applyTocIdx = paperClean.indexOf("function applyTocActive");
+    const applyTocEnd = paperClean.indexOf("function updateActiveFromScroll", applyTocIdx);
+    expect(applyTocIdx).toBeGreaterThan(-1);
+    expect(applyTocEnd).toBeGreaterThan(applyTocIdx);
+    const tocSf = ts.createSourceFile(
+      "applyTocActive.ts",
+      paperClean.slice(applyTocIdx, applyTocEnd),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const tocBranches: string[] = [];
+    const visitToc = (node: ts.Node) => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        node.left.getText(tocSf) === "link.className"
+      ) {
+        tocBranches.push(...expandWebClassExpr(node.right));
+      }
+      ts.forEachChild(node, visitToc);
+    };
+    visitToc(tocSf);
+    expect(tocBranches).toHaveLength(4);
+    for (const branch of tocBranches) {
+      expect(branch, `applyTocActive TOC branch suppresses focus ring: ${branch}`).not.toMatch(
+        webForbiddenRingRe,
+      );
+      expect(branch, `applyTocActive TOC branch missing ring-inset: ${branch}`).toContain(
+        "focus-visible:ring-inset",
+      );
+      expect(branch, `applyTocActive TOC branch missing ring width: ${branch}`).toMatch(webRingWidthRe);
+      expect(branch, `applyTocActive TOC branch missing bright ring color: ${branch}`).toMatch(webRingColorRe);
+    }
+
+    // Ban landing-page marketing feature strips & fake 01-03 slogans across interactive upload tools
     for (const toolSrc of [liveGenClean, studioWidgetClean]) {
       expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
       expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);

@@ -189,7 +189,7 @@ export default function StudioWidget({
                 }}
                 aria-label={UPLOAD_ENABLED ? undefined : "Upload song (coming soon)"}
                 title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
-                className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="13"
@@ -235,7 +235,7 @@ export default function StudioWidget({
                 aria-expanded={mobileOptionsOpen}
                 aria-controls={mobileOptionsMenuId}
                 title="Options & export"
-                className={`sm:hidden w-11 h-11 min-h-[44px] rounded-lg border inline-flex items-center justify-center shrink-0 transition cursor-pointer ${
+                className={`sm:hidden w-11 h-11 min-h-[44px] rounded-lg border inline-flex items-center justify-center shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                   mobileOptionsOpen
                     ? "bg-[#1E293B] border-white/[0.22] text-[#F8FAFC]"
                     : "bg-white/[0.04] border-white/[0.12] text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.08]"
@@ -262,7 +262,7 @@ export default function StudioWidget({
                   downloadZipRef.current?.();
                 }}
                 title="Export this song & chart folder (.zip) for StepMania"
-                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="13"
@@ -291,7 +291,7 @@ export default function StudioWidget({
                 if (e.detail > 0) e.currentTarget.blur();
                 setTab("studio");
               }}
-              className="h-11 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+              className="h-11 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="13"
@@ -333,7 +333,7 @@ export default function StudioWidget({
               <span
                 className={
                   activeUploaded
-                    ? "text-[#10B981] font-medium truncate"
+                    ? "text-[#34D399] font-medium truncate"
                     : "text-[#94A3B8] font-medium truncate"
                 }
               >
@@ -343,12 +343,12 @@ export default function StudioWidget({
                   {Math.round(uploadedTrack.bpm)} BPM
                 </span>
               </span>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                 {!activeUploaded && (
                   <button
                     type="button"
                     onClick={() => setViewingUploaded(true)}
-                    className="text-[#38BDF8] hover:text-[#7DD3FC] font-semibold cursor-pointer"
+                    className="min-h-[44px] sm:min-h-0 inline-flex items-center rounded px-1.5 sm:px-1 text-[#7DD3FC] hover:text-[#F8FAFC] font-semibold cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Play
                   </button>
@@ -356,7 +356,7 @@ export default function StudioWidget({
                 <button
                   type="button"
                   onClick={openUploadTab}
-                  className="text-[#E2E8F0] hover:text-[#38BDF8] font-medium cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center rounded px-1.5 sm:px-1 text-[#E2E8F0] hover:text-[#F8FAFC] font-medium cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   New song
                 </button>
@@ -364,7 +364,7 @@ export default function StudioWidget({
                   <button
                     type="button"
                     onClick={() => setViewingUploaded(false)}
-                    className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    className="min-h-[44px] sm:min-h-0 inline-flex items-center rounded px-1.5 sm:px-1 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Samples
                   </button>
@@ -373,7 +373,7 @@ export default function StudioWidget({
                     type="button"
                     onClick={() => replaceUploadedTrack(null)}
                     title="Remove saved song from this session"
-                    className="text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    className="min-h-[44px] sm:min-h-0 inline-flex items-center rounded px-1.5 sm:px-1 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Clear
                   </button>
@@ -464,7 +464,7 @@ export default function StudioWidget({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 bg-[#161D2E] border border-[#3B82F6] text-[#F8FAFC] px-4 py-2.5 rounded-xl text-xs shadow-2xl"
+          className="fixed bottom-4 right-4 z-50 bg-[#0C1019]/95 border border-white/[0.14] backdrop-blur-md text-[#F8FAFC] px-4 py-2.5 rounded-xl text-xs shadow-2xl"
         >
           {toast}
         </div>

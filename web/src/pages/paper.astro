@@ -132,7 +132,7 @@ const navSections = [
         type="button"
         aria-expanded="false"
         aria-controls="toc-dropdown-panel"
-        class="w-full min-h-[44px] py-2 flex items-center justify-between gap-3 text-left text-xs sm:text-sm cursor-pointer group"
+        class="w-[calc(100%+0.5rem)] min-h-[44px] rounded-lg px-1 -mx-1 py-2 flex items-center justify-between gap-3 text-left text-xs sm:text-sm cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
       >
         <span class="flex items-center gap-2 min-w-0">
           <span class="text-[#94A3B8] font-medium shrink-0">On this page</span>
@@ -189,8 +189,8 @@ const navSections = [
                 data-toc-variant="dropdown"
                 aria-current={idx === 0 ? "location" : undefined}
                 class={idx === 0
-                  ? "min-h-[44px] flex items-center -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition"
-                  : "min-h-[44px] flex items-center -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition"}
+                  ? "min-h-[44px] flex items-center rounded-r-lg -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  : "min-h-[44px] flex items-center rounded-r-lg -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"}
               >
                 {section.label}
               </a>
@@ -205,7 +205,7 @@ const navSections = [
               target="_blank"
               rel="noopener noreferrer"
               data-toc-close
-              class="min-h-[44px] inline-flex items-center py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition"
+              class="min-h-[44px] inline-flex items-center rounded-md px-1 -mx-1 py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Full paper (PDF)
             </a>
@@ -215,7 +215,7 @@ const navSections = [
               target="_blank"
               rel="noopener noreferrer"
               data-toc-close
-              class="min-h-[44px] inline-flex items-center py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition"
+              class="min-h-[44px] inline-flex items-center rounded-md px-1 -mx-1 py-1 text-[#CBD5E1] hover:text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Paper source
             </a>
@@ -224,7 +224,7 @@ const navSections = [
             type="button"
             data-lightbox-index={figures.length}
             data-toc-close
-            class="min-h-[44px] inline-flex items-center py-1 text-[#94A3B8] hover:text-[#F8FAFC] font-medium transition cursor-pointer"
+            class="min-h-[44px] inline-flex items-center rounded-md px-1 -mx-1 py-1 text-[#94A3B8] hover:text-[#F8FAFC] font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Full architecture diagram
           </button>
@@ -250,8 +250,8 @@ const navSections = [
                 data-toc-variant="desktop"
                 aria-current={idx === 0 ? "location" : undefined}
                 class={idx === 0
-                  ? "block -ml-px border-l-2 border-[#38BDF8] pl-3 py-1.5 text-[#F8FAFC] font-medium transition"
-                  : "block -ml-px border-l-2 border-transparent pl-3 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition"}
+                  ? "block rounded-r-lg -ml-px border-l-2 border-[#38BDF8] pl-3 py-1.5 text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  : "block rounded-r-lg -ml-px border-l-2 border-transparent pl-3 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"}
               >
                 {section.label}
               </a>
@@ -269,7 +269,7 @@ const navSections = [
               href="/paper.pdf"
               target="_blank"
               rel="noopener noreferrer"
-              class="text-[#CBD5E1] hover:text-[#F8FAFC] transition"
+              class="rounded px-1 -mx-1 text-[#CBD5E1] hover:text-[#F8FAFC] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Full paper (PDF)
             </a>
@@ -278,7 +278,7 @@ const navSections = [
               href="https://github.com/cpuguy96/StepCOVNet/tree/master/paper"
               target="_blank"
               rel="noopener noreferrer"
-              class="text-[#CBD5E1] hover:text-[#F8FAFC] transition"
+              class="rounded px-1 -mx-1 text-[#CBD5E1] hover:text-[#F8FAFC] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Paper source
             </a>
@@ -286,7 +286,7 @@ const navSections = [
           <button
             type="button"
             data-lightbox-index={figures.length}
-            class="text-[#94A3B8] hover:text-[#F8FAFC] transition cursor-pointer text-left"
+            class="rounded px-1 -mx-1 text-[#94A3B8] hover:text-[#F8FAFC] transition cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Full architecture diagram
           </button>
@@ -317,7 +317,7 @@ const navSections = [
               href="/paper.pdf"
               target="_blank"
               rel="noopener noreferrer"
-              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl font-semibold"
+              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
               Read Full Paper (PDF)
             </a>
@@ -326,14 +326,14 @@ const navSections = [
               href="https://github.com/cpuguy96/StepCOVNet/tree/master/paper"
               target="_blank"
               rel="noopener noreferrer"
-              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl font-semibold"
+              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
               View Paper Source
             </a>
           )}
           <a
             href="/"
-            class="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium transition"
+            class="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Try Live Studio
           </a>
@@ -428,13 +428,13 @@ const navSections = [
           <div class="flex flex-wrap items-center gap-2.5 text-sm">
             <a
               href="/"
-              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-3.5 py-2.5 rounded-xl font-semibold whitespace-nowrap"
+              class="btn-accent min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-3.5 py-2.5 rounded-xl font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0A0E16]"
             >
               Open Live Studio
             </a>
             <a
               href="/download"
-              class="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium whitespace-nowrap transition"
+              class="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Get Desktop App
             </a>
@@ -462,7 +462,7 @@ const navSections = [
               href="/paper.pdf"
               target="_blank"
               rel="noopener noreferrer"
-              class="min-[900px]:hidden text-sm font-medium text-[#E2E8F0] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/70 transition shrink-0"
+              class="min-[900px]:hidden rounded px-1 -mx-1 text-sm font-medium text-[#E2E8F0] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/70 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Full paper PDF
             </a>
@@ -483,7 +483,7 @@ const navSections = [
           <button
             id="copy-bibtex-btn"
             type="button"
-            class="min-w-[116px] min-h-[44px] sm:min-h-0 whitespace-nowrap text-xs px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/25 cursor-pointer transition inline-flex items-center justify-center gap-1.5 shrink-0"
+            class="min-w-[116px] min-h-[44px] sm:min-h-0 whitespace-nowrap text-xs px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/25 cursor-pointer transition inline-flex items-center justify-center gap-1.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg id="copy-bibtex-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
@@ -523,7 +523,7 @@ const navSections = [
             href={figures[0].src}
             target="_blank"
             rel="noopener noreferrer"
-            class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition whitespace-nowrap inline-flex items-center"
+            class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition whitespace-nowrap inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Open full image
           </a>
@@ -531,7 +531,7 @@ const navSections = [
             id="lightbox-close-btn"
             type="button"
             aria-label="Close figure viewer"
-            class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.06] border border-white/[0.12] text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12] transition cursor-pointer"
+            class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.06] border border-white/[0.12] text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Close
           </button>
@@ -557,7 +557,7 @@ const navSections = [
             href={figures[0].src}
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-block text-xs font-medium text-[#38BDF8] underline underline-offset-4"
+            class="inline-block rounded px-1 text-xs font-medium text-[#7DD3FC] hover:text-[#F8FAFC] underline underline-offset-4 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Open figure directly
           </a>
@@ -580,14 +580,14 @@ const navSections = [
           <button
             id="lightbox-prev-btn"
             type="button"
-            class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer"
+            class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Previous
           </button>
           <button
             id="lightbox-next-btn"
             type="button"
-            class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer"
+            class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Next
           </button>
@@ -739,12 +739,12 @@ const navSections = [
 
         if (variant === "desktop") {
           link.className = isActive
-            ? "block -ml-px border-l-2 border-[#38BDF8] pl-3 py-1.5 text-[#F8FAFC] font-medium transition"
-            : "block -ml-px border-l-2 border-transparent pl-3 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition";
+            ? "block rounded-r-lg -ml-px border-l-2 border-[#38BDF8] pl-3 py-1.5 text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+            : "block rounded-r-lg -ml-px border-l-2 border-transparent pl-3 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70";
         } else if (variant === "dropdown") {
           link.className = isActive
-            ? "min-h-[44px] flex items-center -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition"
-            : "min-h-[44px] flex items-center -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition";
+            ? "min-h-[44px] flex items-center rounded-r-lg -ml-px border-l-2 border-[#38BDF8] pl-3.5 py-2 text-[#F8FAFC] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+            : "min-h-[44px] flex items-center rounded-r-lg -ml-px border-l-2 border-transparent pl-3.5 py-2 text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70";
         }
       }
     }
