@@ -114,6 +114,8 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
         >
           {figures.map((fig, idx) => {
             const selected = idx === activeIdx;
+            const spanLastOdd =
+              figures.length % 2 === 1 && idx === figures.length - 1;
             return (
               <button
                 key={fig.src}
@@ -126,15 +128,19 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
                 aria-controls="paper-fig-panel"
+                aria-label={`Figure ${idx + 1}: ${fig.shortLabel}`}
                 onClick={() => selectFigure(idx)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                  spanLastOdd ? "col-span-2 sm:col-span-1" : ""
+                } ${
                   selected
                     ? "bg-[#1E293B] border-white/[0.18] text-[#F8FAFC]"
                     : "bg-[#080B13] border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16]"
                 }`}
               >
                 <span
+                  aria-hidden="true"
                   className={`sc-mono text-xs ${
                     selected ? "text-[#CBD5E1]" : "text-[#94A3B8]"
                   }`}

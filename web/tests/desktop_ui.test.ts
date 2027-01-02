@@ -388,6 +388,111 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(computePopoverPlacement(topSpot, narrowVp).side).toBe("bottom");
 
     expect(computePopoverPlacement(null, vp).side).toBe("center");
+
+    // Minimum desktop window (940×640) Step 4 stage spotlight: narrow side placement avoids
+    // overlapping the spotlighted playfield / D F J K preview instead of falling back to center.
+    const minWinVp = { width: 940, height: 640 };
+    const stageSpot940 = clampSpotlightRect(
+      { top: 141.5, left: 312, width: 597, height: 405 },
+      minWinVp,
+    );
+    const step4Place = computePopoverPlacement(stageSpot940, minWinVp, {
+      width: 316,
+      height: 204,
+    });
+    expect(step4Place.side).toBe("left");
+    expect(step4Place.width).toBeGreaterThanOrEqual(248);
+    expect(step4Place.width).toBeLessThanOrEqual(274);
+    expect(step4Place.left).toBeGreaterThanOrEqual(14);
+    expect(step4Place.left + step4Place.width).toBeLessThanOrEqual(
+      stageSpot940.left - 16,
+    );
+
+    // Symmetric right-side compact placement when space is 248..315px on the right
+    const leftWideSpot = clampSpotlightRect(
+      { top: 141.5, left: 31, width: 597, height: 405 },
+      minWinVp,
+    );
+    const compactRight = computePopoverPlacement(leftWideSpot, minWinVp, {
+      width: 316,
+      height: 204,
+    });
+    expect(compactRight.side).toBe("right");
+    expect(compactRight.width).toBeGreaterThanOrEqual(248);
+    expect(compactRight.width).toBeLessThanOrEqual(274);
+    expect(compactRight.left).toBeGreaterThanOrEqual(leftWideSpot.right + 16);
+    expect(compactRight.left + compactRight.width).toBeLessThanOrEqual(
+      minWinVp.width - 14,
+    );
+    expect(compactRight.top).toBeGreaterThanOrEqual(14);
+    expect(compactRight.top + 204).toBeLessThanOrEqual(minWinVp.height - 14);
+    expect(compactRight.arrowOffset).toBeGreaterThanOrEqual(22);
+    expect(compactRight.arrowOffset).toBeLessThanOrEqual(204 - 22);
+
+    // Compact-side-to-center fallback when neither left nor right clears 248 + 16 = 264px
+    const crampedSpot = clampSpotlightRect(
+      { top: 80, left: 260, width: 420, height: 480 },
+      minWinVp,
+    );
+    expect(
+      computePopoverPlacement(crampedSpot, minWinVp, {
+        width: 316,
+        height: 204,
+      }).side,
+    ).toBe("center");
+
+    // Extreme narrow viewports (< 248px and < 148px): width tracks viewport-28 cleanly
+    // (matching CSS max-w-[calc(100vw-28px)]) and arrow stays inside card even when span < 44px.
+    const tinyVp = { width: 200, height: 640 };
+    const tinySpot = clampSpotlightRect(
+      { top: 440, left: 170, width: 24, height: 80 },
+      tinyVp,
+    );
+    const tinyPlace = computePopoverPlacement(tinySpot, tinyVp, {
+      width: 316,
+      height: 168,
+    });
+    expect(tinyPlace.side).toBe("top");
+    expect(tinyPlace.width).toBe(172);
+    expect(tinyPlace.arrowOffset).toBeGreaterThanOrEqual(22);
+    expect(tinyPlace.arrowOffset).toBeLessThanOrEqual(tinyPlace.width - 22);
+
+    const ultraNarrowVp = { width: 100, height: 640 };
+    const ultraSpot = clampSpotlightRect(
+      { top: 440, left: 72, width: 20, height: 80 },
+      ultraNarrowVp,
+    );
+    const ultraPlace = computePopoverPlacement(ultraSpot, ultraNarrowVp, {
+      width: 316,
+      height: 36,
+    });
+    expect(ultraPlace.side).toBe("top");
+    expect(ultraPlace.width).toBe(72);
+    expect(ultraPlace.arrowOffset).toBeGreaterThanOrEqual(22);
+    expect(ultraPlace.arrowOffset).toBeLessThanOrEqual(72 - 22);
+
+    const shortSidePlace = computePopoverPlacement(leftRailSpot, vp, {
+      width: 316,
+      height: 36,
+    });
+    expect(shortSidePlace.side).toBe("right");
+    expect(shortSidePlace.arrowOffset).toBe(18);
+
+    // Walkthrough copy stays player-first across every copy field
+    for (const s of WALKTHROUGH_STEPS) {
+      for (const field of [
+        s.title,
+        s.hint,
+        s.emptyTrackHint,
+        s.readyTitle,
+        s.readyHint,
+        s.loadedStageHint,
+      ]) {
+        if (field) {
+          expect(field).not.toMatch(/multi-model ensemble|smaller download/i);
+        }
+      }
+    }
   });
 
   it("auto-advances only on initial track selection, supports replay reset, and steps back cleanly", () => {

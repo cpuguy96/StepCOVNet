@@ -424,9 +424,17 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(modelsSrc).not.toContain("#818CF8");
     expect(modelsSrc).toContain("border-[#FF3B5C]/25");
 
-    // Lock semantic <ul aria-label="Supported audio formats"> (no roleless <div aria-label>) and zero marketing pitch strips across Desktop Studio
-    expect(studioSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
-    expect(queueSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
+    // Lock semantic <ul aria-label="Supported audio formats"> (bounded to exact <ul> tag) and zero marketing pitch strips across Desktop Studio
+    expect(
+      extractJsxTags(studioSrc, "ul").some((t) =>
+        t.includes('aria-label="Supported audio formats"'),
+      ),
+    ).toBe(true);
+    expect(
+      extractJsxTags(queueSrc, "ul").some((t) =>
+        t.includes('aria-label="Supported audio formats"'),
+      ),
+    ).toBe(true);
     expect(studioSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
     expect(queueSrc).not.toMatch(/<div[^>]*aria-label="Supported audio formats"/);
     for (const toolSrc of [studioSrc, queueSrc, modelsSrc]) {
@@ -680,7 +688,14 @@ describe("Desktop Studio UI copy hygiene", () => {
     // (never <main role="tabpanel"> which overrides the landmark role), AAA destructive contrast,
     // bottom preset Remove tooltip (never occluding SHA-256), monochrome idle Drop icon,
     // and 100% focus-visible rings on every button
-    expect(queueSrc).toMatch(/<div[\s\S]*?role="tabpanel"[\s\S]*?id="workspace-panel-queue"[\s\S]*?aria-labelledby="workspace-tab-queue"/);
+    expect(
+      extractJsxTags(queueSrc, "div").some(
+        (t) =>
+          t.includes('role="tabpanel"') &&
+          t.includes('id="workspace-panel-queue"') &&
+          t.includes('aria-labelledby="workspace-tab-queue"'),
+      ),
+    ).toBe(true);
     expect(queueSrc).toContain("<main");
     expect(queueSrc).not.toMatch(/<main[^>]*role=/);
     expect(queueSrc).not.toContain("hover:border-[#38BDF8]");
@@ -698,7 +713,14 @@ describe("Desktop Studio UI copy hygiene", () => {
       ).toContain("focus-visible:ring-");
     }
 
-    expect(modelsSrc).toMatch(/<div[\s\S]*?role="tabpanel"[\s\S]*?id="workspace-panel-models"[\s\S]*?aria-labelledby="workspace-tab-models"/);
+    expect(
+      extractJsxTags(modelsSrc, "div").some(
+        (t) =>
+          t.includes('role="tabpanel"') &&
+          t.includes('id="workspace-panel-models"') &&
+          t.includes('aria-labelledby="workspace-tab-models"'),
+      ),
+    ).toBe(true);
     expect(modelsSrc).toContain("<main");
     expect(modelsSrc).not.toMatch(/<main[^>]*role=/);
     expect(modelsSrc).not.toContain("hover:border-[#38BDF8]");
@@ -984,6 +1006,7 @@ describe("Desktop Studio UI copy hygiene", () => {
     const beforeReduced = desktopCssSrc.slice(0, reducedMotionIdx);
     expect(beforeReduced).toContain(".sc-toast {");
     expect(beforeReduced).toContain(".sc-tooltip {");
+    expect(beforeReduced).toContain("width 220ms cubic-bezier(0.22, 1, 0.36, 1)");
     const reducedMotionTail = desktopCssSrc.slice(reducedMotionIdx);
     const reducedBlockMatch = reducedMotionTail.match(
       /^@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/,
@@ -1005,5 +1028,17 @@ describe("Desktop Studio UI copy hygiene", () => {
 
     expect(totalDesktopControls).toBeGreaterThanOrEqual(95);
     expect(totalDesktopBtnAccents).toBeGreaterThanOrEqual(8);
+
+    // ConsoleLogsDrawer filter input keeps explicit focus-visible ring parity (bounded to exact <input> tag)
+    const logsDrawerSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8"),
+    );
+    const logsInputs = extractJsxTags(logsDrawerSrc, "input");
+    const filterInput = logsInputs.find((tag) =>
+      tag.includes('aria-label="Filter console logs"'),
+    );
+    expect(filterInput, "Missing ConsoleLogsDrawer filter <input>").toBeDefined();
+    expect(filterInput).toContain("focus-visible:ring-2");
+    expect(filterInput).toContain("focus-visible:ring-[#38BDF8]/70");
   });
 });

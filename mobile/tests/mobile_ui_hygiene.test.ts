@@ -530,7 +530,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"), "utf-8"),
     );
     expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
-    expect(genSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
+    expect(
+      extractMatchingJsxTags(genSrc, /<ul\b/g).some((t) =>
+        t.includes('aria-label="Supported audio formats"'),
+      ),
+    ).toBe(true);
     expect(genSrc).not.toContain("<dl");
     // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens
     for (const { relPath, content } of screenFiles) {
@@ -978,5 +982,16 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
 
     expect(resultsSrc).toContain("text-[#FF8FA3]");
     expect(resultsSrc).not.toMatch(/<span[^>]*text-\[#FF6B84\][^>]*>\s*\{summary\.holdNgCount\}/);
+    // Lock PlayResultsView landscape height compaction across header, scroll container, and both Autoplay + Play stacks
+    expect(resultsSrc).toContain(
+      "[@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.25rem)] [@media(max-height:500px)]:pb-1.5",
+    );
+    expect(resultsSrc).toContain(
+      "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)]",
+    );
+    const resultsCompactStacks = resultsSrc.match(
+      /\[@media\(max-height:500px\)\]:py-1\.5 \[@media\(max-height:500px\)\]:space-y-3/g,
+    );
+    expect(resultsCompactStacks).toHaveLength(2);
   });
 });

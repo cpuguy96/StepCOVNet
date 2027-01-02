@@ -154,7 +154,7 @@ export function PlayResultsView({
       className="absolute inset-0 z-30 bg-[#06080C] flex flex-col overflow-hidden focus:outline-none"
     >
       {/* Safe top bar */}
-      <header className="px-4 pt-safe-top pb-2 bg-[#06080C]/90 backdrop-blur-md border-b border-white/[0.06] shrink-0 flex items-center justify-between gap-3">
+      <header className="px-4 pt-safe-top pb-2 [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.25rem)] [@media(max-height:500px)]:pb-1.5 bg-[#06080C]/90 backdrop-blur-md border-b border-white/[0.06] shrink-0 flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onExitLibrary}
@@ -182,10 +182,10 @@ export function PlayResultsView({
       </header>
 
       {/* Frameless vertical stack */}
-      <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-safe-nav flex flex-col">
+      <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-safe-nav [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
         {autoplay ? (
           /* Honest Autoplay completion view (never shows a fake S / 100% player win screen) */
-          <div className="my-auto w-full max-w-md mx-auto py-2 space-y-6">
+          <div className="my-auto w-full max-w-md mx-auto py-2 space-y-6 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-3">
             <section className="space-y-2 text-center">
               <div className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[12px] font-semibold text-[#7DD3FC]">
                 Autoplay
@@ -247,7 +247,7 @@ export function PlayResultsView({
             </div>
           </div>
         ) : (
-        <div className="my-auto w-full max-w-md mx-auto py-2 space-y-5">
+        <div className="my-auto w-full max-w-md mx-auto py-2 space-y-5 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-3">
           {/* Song Title + separated Difficulty / Lv N + Grade Ring */}
           <section className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1 space-y-1.5">

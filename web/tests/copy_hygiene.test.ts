@@ -1218,7 +1218,7 @@ describe("Customer-facing website copy hygiene", () => {
     const webTsxFiles = webAllFiles
       .filter((f) => f.relPath.endsWith(".tsx"))
       .map((f) => path.relative("src", f.relPath));
-    expect(webTsxFiles.length).toBeGreaterThanOrEqual(18);
+    expect(webTsxFiles.length).toBeGreaterThanOrEqual(17);
     let webTsxControlCount = 0;
     let webBtnAccentCount = 0;
     for (const { relPath, content } of webAllFiles) {
@@ -1504,6 +1504,45 @@ describe("Customer-facing website copy hygiene", () => {
       ),
     );
     expect(verifyModalSrc).toContain('window.addEventListener("keydown", onKeyDown, visible)');
+
+    // Dead ChartTouchPads.tsx stays deleted (superseded by direct-tap playfield)
+    expect(fs.existsSync(path.join(WEB_SRC, "components", "chart", "ChartTouchPads.tsx"))).toBe(false);
+
+    // PaperFigures spans odd final tab on 2-col mobile grid & exposes accessible Figure N: label
+    const paperFigsSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "PaperFigures.tsx"), "utf-8"),
+    );
+    expect(paperFigsSrc).toContain("figures.length % 2 === 1 && idx === figures.length - 1");
+    expect(paperFigsSrc).toContain("col-span-2 sm:col-span-1");
+    expect(paperFigsSrc).toContain("aria-label={`Figure ${idx + 1}: ${fig.shortLabel}`}");
+    expect(paperFigsSrc).toMatch(/<span\b[^>]*aria-hidden="true"[^>]*>\s*0\{idx \+ 1\}\s*<\/span>/);
+    expect(paperFigsSrc).not.toContain('<span className="sr-only"> </span>');
+
+    // /paper mobile CTAs span card width cleanly (both links) & Full paper PDF link hits 44px mobile floor
+    const hearIdx = paperClean.indexOf("Hear and play real outputs");
+    const figuresIdx = paperClean.indexOf('id="figures"');
+    const paperFigsTagIdx = paperClean.indexOf("<PaperFigures", figuresIdx);
+    expect(hearIdx).toBeGreaterThan(-1);
+    expect(figuresIdx).toBeGreaterThan(hearIdx);
+    expect(paperFigsTagIdx).toBeGreaterThan(figuresIdx);
+    const hearSlice = paperClean.slice(hearIdx, figuresIdx);
+    expect(hearSlice).toContain("flex flex-col sm:flex-row");
+    const hearLinks = hearSlice.match(/<a\b[^>]*>[\s\S]*?<\/a>/g) ?? [];
+    const openStudioLink = hearLinks.find((l) => l.includes("Open Live Studio"));
+    const getDesktopLink = hearLinks.find((l) => l.includes("Get Desktop App"));
+    expect(openStudioLink, "Missing Open Live Studio link on /paper").toBeDefined();
+    expect(getDesktopLink, "Missing Get Desktop App link on /paper").toBeDefined();
+    for (const link of [openStudioLink!, getDesktopLink!]) {
+      expect(link).toContain("w-full sm:w-auto");
+      expect(link).toContain("min-h-[44px]");
+    }
+    const figuresSlice = paperClean.slice(figuresIdx, paperFigsTagIdx);
+    const pdfLinks = figuresSlice.match(/<a\b[^>]*>[\s\S]*?<\/a>/g) ?? [];
+    const mobilePdfLink = pdfLinks.find((l) => l.includes("Full paper PDF"));
+    expect(mobilePdfLink, "Missing Full paper PDF link in /paper #figures").toBeDefined();
+    expect(mobilePdfLink).toContain("min-[900px]:hidden");
+    expect(mobilePdfLink).toContain("min-h-[44px]");
+    expect(mobilePdfLink).toContain("inline-flex items-center");
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

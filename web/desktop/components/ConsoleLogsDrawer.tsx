@@ -214,7 +214,7 @@ export function ConsoleLogsDrawer({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter logs"
             aria-label="Filter console logs"
-            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           />
 
           <Tooltip side="top" content="Copy visible log lines to clipboard.">

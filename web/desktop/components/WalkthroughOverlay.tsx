@@ -29,7 +29,7 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 1,
     target: "options",
     title: "Choose difficulties & quality",
-    hint: "Toggle difficulties and pick Fast (quicker, smaller download) or Best (multi-model ensemble for highest polish).",
+    hint: "Toggle difficulties and pick Fast for quicker charts or Best for highest quality.",
   },
   {
     id: 2,
@@ -94,11 +94,13 @@ export interface PopoverPlacement {
   side: PopoverSide;
   top: number;
   left: number;
+  width: number;
   arrowOffset: number;
 }
 
 const SPOTLIGHT_PAD_PX = 8;
 const POPOVER_WIDTH_PX = 316;
+const COMPACT_SIDE_MIN_WIDTH_PX = 248;
 const POPOVER_HEIGHT_EST_PX = 168;
 const POPOVER_GAP_PX = 16;
 const VIEWPORT_MARGIN_PX = 14;
@@ -151,20 +153,27 @@ export function computePopoverPlacement(
     height: POPOVER_HEIGHT_EST_PX,
   },
 ): PopoverPlacement {
-  const popW = Math.min(popover.width, Math.max(220, viewport.width - VIEWPORT_MARGIN_PX * 2));
+  const maxViewportW = Math.max(0, viewport.width - VIEWPORT_MARGIN_PX * 2);
+  const popW =
+    maxViewportW > 0
+      ? Math.min(popover.width, maxViewportW)
+      : Math.min(popover.width, Math.max(0, viewport.width));
   const popH = popover.height;
   const clampX = (x: number) =>
     Math.max(VIEWPORT_MARGIN_PX, Math.min(x, viewport.width - popW - VIEWPORT_MARGIN_PX));
   const clampY = (y: number) =>
     Math.max(VIEWPORT_MARGIN_PX, Math.min(y, viewport.height - popH - VIEWPORT_MARGIN_PX));
-  const clampArrow = (offset: number, span: number) =>
-    Math.max(22, Math.min(offset, span - 22));
+  const clampArrow = (offset: number, span: number) => {
+    const pad = Math.min(22, Math.floor(span / 2));
+    return Math.max(pad, Math.min(offset, span - pad));
+  };
 
   if (!spot) {
     return {
       side: "center",
       top: clampY((viewport.height - popH) / 2),
       left: clampX((viewport.width - popW) / 2),
+      width: popW,
       arrowOffset: 0,
     };
   }
@@ -183,6 +192,7 @@ export function computePopoverPlacement(
       side: "right",
       top,
       left,
+      width: popW,
       arrowOffset: clampArrow(spotCenterY - top, popH),
     };
   }
@@ -194,6 +204,7 @@ export function computePopoverPlacement(
       side: "left",
       top,
       left,
+      width: popW,
       arrowOffset: clampArrow(spotCenterY - top, popH),
     };
   }
@@ -205,6 +216,7 @@ export function computePopoverPlacement(
       side: "top",
       top,
       left,
+      width: popW,
       arrowOffset: clampArrow(spotCenterX - left, popW),
     };
   }
@@ -216,7 +228,36 @@ export function computePopoverPlacement(
       side: "bottom",
       top,
       left,
+      width: popW,
       arrowOffset: clampArrow(spotCenterX - left, popW),
+    };
+  }
+
+  // Prefer a narrower side card over overlapping the spotlighted stage at minimum desktop widths (e.g. 940×640).
+  const compactSideMin = Math.min(popW, COMPACT_SIDE_MIN_WIDTH_PX);
+  if (spaceRight >= compactSideMin + POPOVER_GAP_PX) {
+    const width = Math.min(popW, Math.floor(spaceRight - POPOVER_GAP_PX));
+    const left = spot.right + POPOVER_GAP_PX;
+    const top = clampY(spotCenterY - popH / 2);
+    return {
+      side: "right",
+      top,
+      left,
+      width,
+      arrowOffset: clampArrow(spotCenterY - top, popH),
+    };
+  }
+
+  if (spaceLeft >= compactSideMin + POPOVER_GAP_PX) {
+    const width = Math.min(popW, Math.floor(spaceLeft - POPOVER_GAP_PX));
+    const left = spot.left - POPOVER_GAP_PX - width;
+    const top = clampY(spotCenterY - popH / 2);
+    return {
+      side: "left",
+      top,
+      left,
+      width,
+      arrowOffset: clampArrow(spotCenterY - top, popH),
     };
   }
 
@@ -224,6 +265,7 @@ export function computePopoverPlacement(
     side: "center",
     top: clampY(viewport.height - popH - 28),
     left: clampX((viewport.width - popW) / 2),
+    width: popW,
     arrowOffset: 0,
   };
 }
@@ -296,10 +338,9 @@ export function WalkthroughOverlay({
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
   });
-  const [popoverSize, setPopoverSize] = useState<{ width: number; height: number }>({
-    width: POPOVER_WIDTH_PX,
-    height: POPOVER_HEIGHT_EST_PX,
-  });
+  const [popoverHeight, setPopoverHeight] = useState<number>(
+    POPOVER_HEIGHT_EST_PX,
+  );
 
   const safeStep = Math.max(
     0,
@@ -323,7 +364,9 @@ export function WalkthroughOverlay({
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    setViewport({ width: vw, height: vh });
+    setViewport((prev) =>
+      prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh },
+    );
 
     const el = document.querySelector<HTMLElement>(
       `[data-walkthrough-target="${active.target}"]`,
@@ -385,18 +428,36 @@ export function WalkthroughOverlay({
     };
   }, [open, active.target, hasTrack, hasChart, isGenerating, measureTarget]);
 
-  // Measure actual rendered popover height so vertical clamping & arrow alignment are exact.
+  const placement = computePopoverPlacement(spot, viewport, {
+    width: POPOVER_WIDTH_PX,
+    height: popoverHeight,
+  });
+
+  // Measure actual rendered popover height (and observe width-transition reflows via ResizeObserver)
+  // so vertical clamping & arrow alignment stay exact when compact side placement narrows the card.
   useLayoutEffect(() => {
-    if (!open || !popoverRef.current) return;
-    const rect = popoverRef.current.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      setPopoverSize((prev) =>
-        Math.abs(prev.width - rect.width) > 1 || Math.abs(prev.height - rect.height) > 1
-          ? { width: rect.width, height: rect.height }
-          : prev,
-      );
-    }
-  }, [open, safeStep, hasTrack, hasChart, viewport]);
+    const el = popoverRef.current;
+    if (!open || !el) return;
+    const syncHeight = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) {
+        setPopoverHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    open,
+    safeStep,
+    hasTrack,
+    hasChart,
+    viewport.width,
+    viewport.height,
+    placement.width,
+  ]);
 
   // Keyboard shortcuts (capture phase): Esc closes, Left/Right arrows navigate steps
   // without leaking into Play Along lane listeners behind the spotlight.
@@ -439,7 +500,6 @@ export function WalkthroughOverlay({
 
   if (!open) return null;
 
-  const placement = computePopoverPlacement(spot, viewport, popoverSize);
   const copy = resolveWalkthroughStepCopy(active, { hasTrack, hasChart });
 
   const arrowStyle = (): React.CSSProperties | null => {
@@ -532,8 +592,12 @@ export function WalkthroughOverlay({
         aria-modal="false"
         aria-label="Get started walkthrough"
         tabIndex={-1}
-        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-white/[0.14] shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
-        style={{ top: placement.top, left: placement.left }}
+        className="fixed z-50 max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-white/[0.14] shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
+        style={{
+          top: placement.top,
+          left: placement.left,
+          width: placement.width,
+        }}
       >
         {computedArrowStyle && (
           <span
