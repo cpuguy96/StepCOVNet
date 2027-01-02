@@ -425,11 +425,14 @@ export function MobilePauseOptionsOverlay({
                 disabled={speed <= MIN_SPEED}
                 onClick={() => onStepSpeed(-SPEED_STEP)}
                 aria-label="Decrease scroll speed"
-                className="w-11 shrink-0 h-11 rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                className="w-11 shrink-0 h-11 rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
               >
                 −
               </button>
-              <span className="flex-1 text-center font-semibold text-[#F8FAFC]">
+              <span
+                aria-live="polite"
+                className="flex-1 text-center font-semibold text-[#F8FAFC]"
+              >
                 {formatSpeed(speed)}
               </span>
               <button
@@ -437,7 +440,7 @@ export function MobilePauseOptionsOverlay({
                 disabled={speed >= MAX_SPEED}
                 onClick={() => onStepSpeed(SPEED_STEP)}
                 aria-label="Increase scroll speed"
-                className="w-11 shrink-0 h-11 rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                className="w-11 shrink-0 h-11 rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
               >
                 +
               </button>
@@ -565,7 +568,10 @@ export function MobilePauseOptionsOverlay({
                             <polyline points="15 18 9 12 15 6" />
                           </svg>
                         </button>
-                        <span className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]">
+                        <span
+                          aria-live="polite"
+                          className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]"
+                        >
                           {stagedTrack.title}
                         </span>
                         <button
@@ -650,7 +656,10 @@ export function MobilePauseOptionsOverlay({
                         <polyline points="15 18 9 12 15 6" />
                       </svg>
                     </button>
-                    <span className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]">
+                    <span
+                      aria-live="polite"
+                      className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]"
+                    >
                       {stagedTrack.title}
                     </span>
                     <button
@@ -1207,11 +1216,14 @@ export function DesktopFullPauseOverlay({
                       onStepSpeed(-SPEED_STEP);
                     }}
                     aria-label="Decrease scroll speed"
-                    className="w-8 h-full rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="w-8 h-full rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     −
                   </button>
-                  <span className="flex-1 text-center font-semibold text-[#F8FAFC]">
+                  <span
+                    aria-live="polite"
+                    className="flex-1 text-center font-semibold text-[#F8FAFC]"
+                  >
                     {formatSpeed(speed)}
                   </span>
                   <button
@@ -1222,7 +1234,7 @@ export function DesktopFullPauseOverlay({
                       onStepSpeed(SPEED_STEP);
                     }}
                     aria-label="Increase scroll speed"
-                    className="w-8 h-full rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="w-8 h-full rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +
                   </button>

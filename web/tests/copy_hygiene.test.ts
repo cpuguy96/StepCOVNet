@@ -1949,6 +1949,176 @@ describe("Customer-facing website copy hygiene", () => {
     expect(foundStageTab, "Missing BenchmarkCharts pipeline stage tab button").toBe(true);
     expect(foundFinding3Grid, "Missing BenchmarkCharts Finding 03 stat grid").toBe(true);
     expect(finding3CardCount).toBe(2);
+
+    // Lock Wave 44B cross-platform stepper live-region & disabled-cursor parity (AST):
+    // DifficultyStepper announces both compact & full readouts; ChartPauseOverlay announces
+    // all 4 speed/song readouts and sets disabled:cursor-not-allowed on all 4 speed steppers;
+    // desktop-verify.astro uses <h1> + role="status" aria-live="polite" on #verify-status.
+    const hasJsxExprText = (root: ts.Node, sf: ts.SourceFile, expected: string): boolean => {
+      let hit = false;
+      const walk = (n: ts.Node): void => {
+        if (hit) return;
+        if (ts.isJsxExpression(n) && n.expression?.getText(sf).trim() === expected) {
+          hit = true;
+          return;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return hit;
+    };
+    const hasDescendantTag = (root: ts.Node, sf: ts.SourceFile, tagName: string): boolean => {
+      let hit = false;
+      const walk = (n: ts.Node): void => {
+        if (hit) return;
+        if (
+          (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) &&
+          n.tagName.getText(sf) === tagName
+        ) {
+          hit = true;
+          return;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return hit;
+    };
+
+    const diffStepperRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "DifficultyStepper.tsx"),
+      "utf-8",
+    );
+    const diffStepperSf = ts.createSourceFile(
+      "DifficultyStepper.tsx",
+      diffStepperRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const countDiffLiveReadouts = (root: ts.Node): number => {
+      let count = 0;
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n) && n.openingElement.tagName.getText(diffStepperSf) === "div") {
+          const open = n.openingElement;
+          if (
+            getJsxAttrText(open.attributes, diffStepperSf, "role") === null &&
+            getJsxAttrText(open.attributes, diffStepperSf, "aria-live") === '"polite"' &&
+            getJsxAttrText(open.attributes, diffStepperSf, "aria-atomic") === '"true"' &&
+            !hasDescendantTag(n, diffStepperSf, "button") &&
+            hasJsxExprText(n, diffStepperSf, "active.difficulty") &&
+            hasJsxExprText(n, diffStepperSf, "active.meter")
+          ) {
+            count += 1;
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return count;
+    };
+    let diffCompactBranch: ts.IfStatement | null = null;
+    let diffFnBody: ts.Block | null = null;
+    const findDiffStepperFn = (n: ts.Node): void => {
+      if (ts.isFunctionDeclaration(n) && n.name?.text === "DifficultyStepper" && n.body) {
+        diffFnBody = n.body;
+        for (const stmt of n.body.statements) {
+          if (ts.isIfStatement(stmt) && stmt.expression.getText(diffStepperSf).trim() === "compact") {
+            diffCompactBranch = stmt;
+          }
+        }
+      }
+      ts.forEachChild(n, findDiffStepperFn);
+    };
+    findDiffStepperFn(diffStepperSf);
+    expect(diffCompactBranch, "Missing compact branch in DifficultyStepper").not.toBeNull();
+    expect(diffFnBody, "Missing DifficultyStepper body").not.toBeNull();
+    expect(countDiffLiveReadouts(diffCompactBranch!)).toBe(1);
+    const fullDiffReturns = diffFnBody!.statements.filter(ts.isReturnStatement);
+    expect(fullDiffReturns.reduce((acc, r) => acc + countDiffLiveReadouts(r), 0)).toBe(1);
+
+    const pauseOverlayRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
+      "utf-8",
+    );
+    const pauseOverlaySf = ts.createSourceFile(
+      "ChartPauseOverlay.tsx",
+      pauseOverlayRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const auditPauseOverlayFn = (fnName: string) => {
+      let fnNode: ts.FunctionDeclaration | null = null;
+      const findFn = (n: ts.Node): void => {
+        if (ts.isFunctionDeclaration(n) && n.name?.text === fnName) fnNode = n;
+        ts.forEachChild(n, findFn);
+      };
+      findFn(pauseOverlaySf);
+      expect(fnNode, `Missing ${fnName} in ChartPauseOverlay.tsx`).not.toBeNull();
+      let speedLive = 0;
+      let songLive = 0;
+      let decBtns = 0;
+      let incBtns = 0;
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n)) {
+          const open = n.openingElement;
+          const tag = open.tagName.getText(pauseOverlaySf);
+          if (tag === "span" && getJsxAttrText(open.attributes, pauseOverlaySf, "aria-live") === '"polite"') {
+            if (hasJsxExprText(n, pauseOverlaySf, "formatSpeed(speed)")) speedLive += 1;
+            if (hasJsxExprText(n, pauseOverlaySf, "stagedTrack.title")) songLive += 1;
+          }
+          if (tag === "button") {
+            const ariaLabel = getJsxAttrText(open.attributes, pauseOverlaySf, "aria-label");
+            if (ariaLabel === '"Decrease scroll speed"' || ariaLabel === '"Increase scroll speed"') {
+              if (ariaLabel === '"Decrease scroll speed"') decBtns += 1;
+              else incBtns += 1;
+              const clsList = getClassBranches(open.attributes, pauseOverlaySf);
+              expect(clsList.length).toBeGreaterThan(0);
+              for (const cls of clsList) {
+                expect(hasAllTokens(cls, ["disabled:opacity-30", "disabled:cursor-not-allowed"])).toBe(true);
+              }
+            }
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(fnNode!);
+      return { speedLive, songLive, decBtns, incBtns };
+    };
+    const mobilePauseStats = auditPauseOverlayFn("MobilePauseOptionsOverlay");
+    expect(mobilePauseStats).toEqual({ speedLive: 1, songLive: 2, decBtns: 1, incBtns: 1 });
+    const desktopPauseStats = auditPauseOverlayFn("DesktopFullPauseOverlay");
+    expect(desktopPauseStats).toEqual({ speedLive: 1, songLive: 0, decBtns: 1, incBtns: 1 });
+
+    const desktopVerifyMarkup = desktopVerifyClean
+      .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+      .replace(/<style\b[\s\S]*?<\/style>/gi, "");
+    const desktopVerifyStyle = desktopVerifyClean.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i)?.[1] ?? "";
+    const parseHtmlAttrs = (openTag: string): Map<string, string> => {
+      const attrs = new Map<string, string>();
+      for (const m of openTag.matchAll(/(?:^|\s)([a-zA-Z_:][-a-zA-Z0-9_:.]*)="([^"]*)"/g)) {
+        attrs.set(m[1], m[2]);
+      }
+      return attrs;
+    };
+    const verifyHeadingMatch = desktopVerifyMarkup.match(/<h1(\b[^>]*)>Quick security check<\/h1>/);
+    expect(verifyHeadingMatch, "Missing <h1>Quick security check</h1> in desktop-verify.astro").not.toBeNull();
+    expect(parseHtmlAttrs(verifyHeadingMatch![1]).get("class")).toBe("title");
+    expect(desktopVerifyStyle).toMatch(
+      /\.title\s*\{[^}]*font-size:\s*13px;[^}]*font-weight:\s*600;[^}]*margin:\s*0 0 6px;/,
+    );
+    const verifyStatusTags = [...desktopVerifyMarkup.matchAll(/<p(\b[^>]*)>/g)].map((m) =>
+      parseHtmlAttrs(m[1]),
+    );
+    expect(
+      verifyStatusTags.some(
+        (a) =>
+          a.get("id") === "verify-status" &&
+          a.get("role") === "status" &&
+          a.get("aria-live") === "polite",
+      ),
+      "Missing order-independent <p id='verify-status' role='status' aria-live='polite'> in desktop-verify.astro",
+    ).toBe(true);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

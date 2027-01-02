@@ -82,12 +82,16 @@ export function DifficultyStepper({
           </svg>
         </button>
 
-        <div className="flex-1 min-w-0 flex flex-col items-center justify-center leading-tight px-1">
+        <div
+          aria-live="polite"
+          aria-atomic="true"
+          className="flex-1 min-w-0 flex flex-col items-center justify-center leading-tight px-1"
+        >
           <span
             className={`text-xs font-semibold truncate max-w-full ${tonalText}`}
           >
             {active.difficulty}
-          </span>
+          </span>{" "}
           <span className="sc-mono tabular-nums text-xs text-[#E2E8F0]">
             Lv {active.meter}
           </span>
@@ -145,14 +149,18 @@ export function DifficultyStepper({
           </svg>
         </button>
 
-        <div className="flex-1 min-w-0 flex items-center justify-center gap-2 px-2">
+        <div
+          aria-live="polite"
+          aria-atomic="true"
+          className="flex-1 min-w-0 flex items-center justify-center gap-2 px-2"
+        >
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${DIFF_DOT_COLORS[active.difficulty]}`}
             aria-hidden="true"
           />
           <span className={`text-sm font-bold truncate ${tonalText}`}>
             {active.difficulty}
-          </span>
+          </span>{" "}
           <span className="px-1.5 py-0.5 rounded bg-black/35 text-xs sc-mono tabular-nums font-semibold text-[#F8FAFC] leading-none shrink-0">
             Lv {active.meter}
           </span>
