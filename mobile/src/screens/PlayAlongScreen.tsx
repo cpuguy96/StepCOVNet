@@ -1282,7 +1282,10 @@ export function PlayAlongScreen({
                     >
                       −
                     </button>
-                    <span className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    <span
+                      aria-live="polite"
+                      className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                    >
                       {formatSpeed(scrollSpeed)}
                     </span>
                     <button
@@ -1344,7 +1347,10 @@ export function PlayAlongScreen({
                     >
                       −5
                     </button>
-                    <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    <span
+                      aria-live="polite"
+                      className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                    >
                       {formatSignedOffsetMs(audioOffsetMs)}
                     </span>
                     <button

@@ -149,7 +149,42 @@ describe("audioSyncCalibrator", () => {
       /useBackHandler\(\s*BACK_PRIORITY\.MODAL,[\s\S]{0,120}?handleClose\(\)/,
     );
     expect(cleanedModalSrc).toContain("if (e.detail === 0) recordTap()");
-    expect(modalSrc).toMatch(/>\s*Retry\s*<\/button>/);
-    expect(modalSrc).toContain("audio.load();");
+    // iOS mute-switch playback session must run inside startMetronomeInGesture before audio.play()
+    const startGestureIdx = cleanedModalSrc.indexOf("const startMetronomeInGesture");
+    const sessionIdx = cleanedModalSrc.indexOf("configurePlaybackAudioSession()", startGestureIdx);
+    const playCallIdx = cleanedModalSrc.indexOf(".play()", startGestureIdx);
+    expect(startGestureIdx).toBeGreaterThan(-1);
+    expect(sessionIdx).toBeGreaterThan(startGestureIdx);
+    expect(playCallIdx).toBeGreaterThan(sessionIdx);
+
+    // First-click freshness guard precedes ensureAudio() and avoids spurious synchronous audio.load()
+    const isFreshIdx = cleanedModalSrc.indexOf("const isFresh = !audioRef.current;", startGestureIdx);
+    const ensureCallIdx = cleanedModalSrc.indexOf("const audio = ensureAudio();", startGestureIdx);
+    expect(isFreshIdx).toBeGreaterThan(startGestureIdx);
+    expect(ensureCallIdx).toBeGreaterThan(isFreshIdx);
+    expect(cleanedModalSrc).toMatch(/if\s*\(\s*!isFresh\s*&&[\s\S]{0,220}?audio\.load\(\);/);
+
+    // All three listeners must attach before audio.src = url, and detach before removeAttribute("src") + load()
+    const assignSrcIdx = cleanedModalSrc.indexOf("audio.src = url;");
+    expect(assignSrcIdx).toBeGreaterThan(-1);
+    for (const evName of ['"playing"', '"pause"', '"error"']) {
+      const addIdx = cleanedModalSrc.indexOf(`audio.addEventListener(${evName}`);
+      const removeIdx = cleanedModalSrc.indexOf(`audio.removeEventListener(${evName}`);
+      expect(addIdx, `Missing addEventListener(${evName}) before src`).toBeGreaterThan(-1);
+      expect(addIdx, `addEventListener(${evName}) must precede audio.src = url`).toBeLessThan(assignSrcIdx);
+      expect(removeIdx, `Missing removeEventListener(${evName})`).toBeGreaterThan(assignSrcIdx);
+    }
+    const cleanupCallIdx = cleanedModalSrc.indexOf("audioCleanupRef.current();");
+    const removeSrcIdx = cleanedModalSrc.indexOf('audioRef.current.removeAttribute("src");');
+    const unmountLoadIdx = cleanedModalSrc.indexOf("audioRef.current.load();");
+    expect(cleanupCallIdx).toBeGreaterThan(-1);
+    expect(removeSrcIdx).toBeGreaterThan(cleanupCallIdx);
+    expect(unmountLoadIdx).toBeGreaterThan(removeSrcIdx);
+    expect(cleanedModalSrc).not.toContain('audioRef.current.src = ""');
+
+    // Retry is gated on !audioUnavailable, replays preview when in preview, and resets taps via handleStartTapping() otherwise
+    expect(cleanedModalSrc).toMatch(
+      /\{!audioUnavailable\s*&&\s*\(\s*<button[\s\S]{0,420}?if\s*\(\s*phase\s*===\s*"preview"\s*\)\s*\{\s*startMetronomeInGesture\(\s*"preview"\s*\);\s*\}\s*else\s*\{\s*handleStartTapping\(\);\s*\}[\s\S]{0,500}?>\s*Retry\s*<\/button>/,
+    );
   });
 });

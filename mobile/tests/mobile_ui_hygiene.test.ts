@@ -1097,5 +1097,38 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(libSrc).toContain(
       "px-3 min-[360px]:px-4 pt-2.5 min-[360px]:pt-3 pb-6 max-w-lg mx-auto space-y-3 min-[360px]:space-y-4",
     );
+
+    // Lock Wave 34B <360px zero-crowd layout guards & aria-live parity on SongPrepSheet, PlayAlongScreen, SongEditSheet & AudioSyncModal
+    const prepNarrowSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongPrepSheet.tsx"), "utf-8"),
+    );
+    expect(prepNarrowSrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
+    expect(prepNarrowSrc).toContain("p-3.5 min-[360px]:p-4");
+    expect(prepNarrowSrc).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(prepNarrowSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSpeed\(scrollSpeed\)\}/);
+    expect(prepNarrowSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSignedOffsetMs\(audioOffsetMs\)\}/);
+    // Options summary button must not override its visible summary text with aria-label="Options"
+    const prepOptionsBtn = extractMatchingJsxTags(prepNarrowSrc, /<button\b/g).find((t) =>
+      t.includes("setOptionsOpen(true)"),
+    );
+    expect(prepOptionsBtn, "Missing SongPrepSheet Options trigger button").toBeDefined();
+    expect(prepOptionsBtn).not.toContain('aria-label="Options"');
+
+    // Sibling PlayAlongScreen Options steppers also announce live value changes
+    expect(playScreenSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSpeed\(scrollSpeed\)\}/);
+    expect(playScreenSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSignedOffsetMs\(audioOffsetMs\)\}/);
+
+    const editNarrowSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
+    );
+    expect(editNarrowSrc.match(/min-w-\[140px\] flex-1/g)).toHaveLength(2);
+    expect(editNarrowSrc.match(/flex items-center gap-2 shrink-0 ml-auto/g)).toHaveLength(2);
+
+    const syncNarrowSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "components", "AudioSyncModal.tsx"), "utf-8"),
+    );
+    expect(syncNarrowSrc).toContain("p-3.5 min-[360px]:p-4");
+    expect(syncNarrowSrc).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(syncNarrowSrc).toContain("w-[164px] min-[360px]:w-[180px]");
   });
 });

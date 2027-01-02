@@ -86,19 +86,23 @@ export function WaveformPlayer({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const scrubbingPointerIdRef = useRef<number | null>(null);
+  const playAttemptRef = useRef<number>(0);
   const authedUrl = useMemo(() => withTokenQuery(audioUrl), [audioUrl]);
   const cachedInit = authedUrl ? PEAK_CACHE.get(authedUrl) : undefined;
   const [peaks, setPeaks] = useState<number[]>(() =>
     cachedInit ? cachedInit.peaks : buildSyntheticPeaks(titleSeed),
   );
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playError, setPlayError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(
     cachedInit && cachedInit.duration > 0 ? cachedInit.duration : durationHintSec,
   );
 
   useEffect(() => {
+    playAttemptRef.current += 1;
     setIsPlaying(false);
+    setPlayError(null);
     setCurrentTime(0);
     scrubbingPointerIdRef.current = null;
 
@@ -155,6 +159,7 @@ export function WaveformPlayer({
 
     void run();
     return () => {
+      playAttemptRef.current += 1;
       cancelled = true;
       ac.abort();
       if (ctx && ctx.state !== "closed") {
@@ -162,6 +167,22 @@ export function WaveformPlayer({
       }
     };
   }, [authedUrl, titleSeed, durationHintSec]);
+
+  const isSweep = sweepProgress !== null;
+
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (isSweep) {
+      playAttemptRef.current += 1;
+      scrubbingPointerIdRef.current = null;
+      setIsPlaying(false);
+      setPlayError(null);
+      setCurrentTime(0);
+    }
+    return () => {
+      audioEl?.pause();
+    };
+  }, [isSweep, authedUrl]);
 
   const effectiveProgress =
     sweepProgress !== null
@@ -223,40 +244,62 @@ export function WaveformPlayer({
 
   const togglePlay = () => {
     const audio = audioRef.current;
-    if (!audio || sweepProgress !== null) return;
+    if (!audio || !authedUrl || sweepProgress !== null) return;
     if (audio.paused) {
-      void audio.play().catch(() => {});
+      const attempt = ++playAttemptRef.current;
+      setPlayError(null);
+      void audio.play().catch((err: unknown) => {
+        if (playAttemptRef.current !== attempt) return;
+        const name = (err as { name?: unknown } | null)?.name;
+        if (name === "AbortError") return;
+        setIsPlaying(false);
+        setPlayError(
+          "Preview unavailable for this audio format. You can still generate a chart.",
+        );
+      });
     } else {
+      playAttemptRef.current += 1;
       audio.pause();
     }
   };
 
-  const isSweep = sweepProgress !== null;
   const progressPct = Math.round(effectiveProgress * 100);
   const playheadIdx = Math.round(effectiveProgress * Math.max(0, peaks.length - 1));
 
   return (
     <div className={`rounded-xl bg-[#090D16] border border-white/[0.08] ${compact ? "p-3" : "p-4"}`}>
-      <audio
-        ref={audioRef}
-        src={authedUrl || undefined}
-        preload="metadata"
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-        }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
-        onEnded={() => setIsPlaying(false)}
-      />
+      {!isSweep && authedUrl && (
+        <audio
+          ref={audioRef}
+          src={authedUrl}
+          preload="metadata"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDuration(d);
+          }}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onPlay={() => {
+            setPlayError(null);
+            setIsPlaying(true);
+          }}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onError={() => {
+            setIsPlaying(false);
+            setPlayError(
+              "Preview unavailable for this audio format. You can still generate a chart.",
+            );
+          }}
+        />
+      )}
       <div className="flex items-center gap-3">
         {!isSweep && (
           <button
             type="button"
+            disabled={!authedUrl}
             onClick={togglePlay}
             aria-label={isPlaying ? "Pause preview" : "Play preview"}
-            className="w-9 h-9 rounded-lg border border-white/[0.14] bg-[#1E293B] hover:border-white/[0.24] hover:bg-[#273449] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="w-9 h-9 rounded-lg border border-white/[0.14] bg-[#1E293B] hover:border-white/[0.24] hover:bg-[#273449] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {isPlaying ? (
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -290,7 +333,9 @@ export function WaveformPlayer({
               ? progressLabel
                 ? `${progressPct}% · ${progressLabel}`
                 : `${progressPct}%`
-              : `${formatDurationSec(currentTime)} of ${formatDurationSec(duration)}`
+              : duration > 0
+                ? `${formatDurationSec(currentTime)} of ${formatDurationSec(duration)}`
+                : `${formatDurationSec(currentTime)} (unknown duration)`
           }
           tabIndex={isSweep ? undefined : 0}
           onPointerDown={handlePointerDown}
@@ -364,6 +409,11 @@ export function WaveformPlayer({
           </div>
         )}
       </div>
+      {!isSweep && playError && (
+        <p role="alert" className="mt-2 text-xs text-[#FF8FA3]">
+          {playError}
+        </p>
+      )}
     </div>
   );
 }

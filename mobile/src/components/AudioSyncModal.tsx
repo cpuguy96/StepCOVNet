@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatSignedOffsetMs } from "@chart/chartConstants";
+import {
+  configurePlaybackAudioSession,
+  formatSignedOffsetMs,
+} from "@chart/chartConstants";
 import {
   advanceSmoothAudioClock,
   createSmoothAudioClock,
@@ -63,8 +66,10 @@ export function AudioSyncModal({
   const [pulseLevel, setPulseLevel] = useState<number>(0);
   const [audioPlaying, setAudioPlaying] = useState<boolean>(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioUnavailable, setAudioUnavailable] = useState<boolean>(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCleanupRef = useRef<(() => void) | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const clockRef = useRef(createSmoothAudioClock());
   const tapTimesRef = useRef<number[]>([]);
@@ -102,27 +107,36 @@ export function AudioSyncModal({
       const blob = createMetronomeWavBlob();
       const url = URL.createObjectURL(blob);
       blobUrlRef.current = url;
-      const audio = new Audio(url);
+      const audio = new Audio();
       audio.loop = true;
       audio.preload = "auto";
       audio.setAttribute("playsinline", "true");
-      audio.addEventListener("playing", () => {
+      const onPlaying = () => {
         if (mountedRef.current) {
           setAudioPlaying(true);
           setAudioError(null);
         }
-      });
-      audio.addEventListener("pause", () => {
+      };
+      const onPause = () => {
         if (mountedRef.current) {
           setAudioPlaying(false);
         }
-      });
-      audio.addEventListener("error", () => {
+      };
+      const onError = () => {
         if (mountedRef.current) {
           setAudioPlaying(false);
           setAudioError("Could not start audio playback. Check device volume.");
         }
-      });
+      };
+      audio.addEventListener("playing", onPlaying);
+      audio.addEventListener("pause", onPause);
+      audio.addEventListener("error", onError);
+      audio.src = url;
+      audioCleanupRef.current = () => {
+        audio.removeEventListener("playing", onPlaying);
+        audio.removeEventListener("pause", onPause);
+        audio.removeEventListener("error", onError);
+      };
       audioRef.current = audio;
     }
     return audioRef.current;
@@ -135,9 +149,14 @@ export function AudioSyncModal({
       if (tapFlashTimerRef.current !== null) {
         window.clearTimeout(tapFlashTimerRef.current);
       }
+      if (audioCleanupRef.current) {
+        audioCleanupRef.current();
+        audioCleanupRef.current = null;
+      }
       if (audioRef.current) {
         audioRef.current.pause();
-        audioRef.current.src = "";
+        audioRef.current.removeAttribute("src");
+        audioRef.current.load();
         audioRef.current = null;
       }
       if (blobUrlRef.current && typeof URL !== "undefined" && URL.revokeObjectURL) {
@@ -152,19 +171,24 @@ export function AudioSyncModal({
       const attempt = ++playAttemptRef.current;
       setAudioError(null);
       setAudioPlaying(false);
+      configurePlaybackAudioSession();
+      const isFresh = !audioRef.current;
       const audio = ensureAudio();
       if (!audio) {
+        setAudioUnavailable(true);
         setAudioError("Audio playback is not available on this device.");
         if (nextPhase === "preview") {
           setPhase("preview");
         }
         return;
       }
+      setAudioUnavailable(false);
       if (
-        audio.error ||
-        (typeof HTMLMediaElement !== "undefined" &&
-          audio.readyState === 0 &&
-          audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)
+        !isFresh &&
+        (audio.error ||
+          (typeof HTMLMediaElement !== "undefined" &&
+            audio.readyState === 0 &&
+            audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE))
       ) {
         audio.load();
       }
@@ -326,9 +350,9 @@ export function AudioSyncModal({
       aria-label="Audio Sync"
       className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
     >
-      <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-5 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
+      <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-3.5 min-[360px]:p-4 space-y-5 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
         {/* Top bar */}
-        <div className="grid grid-cols-[88px_1fr_88px] items-center">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <button
             type="button"
             onClick={handleClose}
@@ -338,7 +362,7 @@ export function AudioSyncModal({
             <BackIcon />
             <span>Back</span>
           </button>
-          <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC]">
+          <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">
             Audio Sync
           </h2>
           <span aria-hidden="true" />
@@ -467,17 +491,17 @@ export function AudioSyncModal({
                 type="button"
                 disabled={draftOffsetMs === DEFAULT_AUDIO_OFFSET_MS}
                 onClick={() => setDraftOffsetMs(DEFAULT_AUDIO_OFFSET_MS)}
-                className="min-h-[44px] px-3 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[13px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="min-h-[44px] px-3 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[13px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Reset
               </button>
-              <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+              <div className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
                 <button
                   type="button"
                   aria-label="Decrease audio sync"
                   disabled={draftOffsetMs <= MIN_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(-CALIBRATION_STEP_MS)}
-                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   −5
                 </button>
@@ -489,7 +513,7 @@ export function AudioSyncModal({
                   aria-label="Increase audio sync"
                   disabled={draftOffsetMs >= MAX_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(CALIBRATION_STEP_MS)}
-                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   +5
                 </button>
@@ -522,15 +546,21 @@ export function AudioSyncModal({
             className="rounded-xl border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 px-3 py-2.5 text-[13px] text-[#FECDD3] flex items-center justify-between gap-3"
           >
             <span>{audioError}</span>
-            <button
-              type="button"
-              onClick={() =>
-                startMetronomeInGesture(phase === "preview" ? "preview" : "tapping")
-              }
-              className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#0B0F18] border border-white/[0.14] text-[13px] font-semibold text-[#F8FAFC] cursor-pointer active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-            >
-              Retry
-            </button>
+            {!audioUnavailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (phase === "preview") {
+                    startMetronomeInGesture("preview");
+                  } else {
+                    handleStartTapping();
+                  }
+                }}
+                className="shrink-0 min-h-[44px] px-3 rounded-lg bg-[#0B0F18] border border-white/[0.14] text-[13px] font-semibold text-[#F8FAFC] cursor-pointer active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
       </div>

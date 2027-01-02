@@ -1170,5 +1170,46 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(advancedTag).toContain("[@media(max-height:700px)]:pt-2");
     expect(advancedTag).toContain("[@media(max-height:700px)]:space-y-2");
     expect(advancedTag).toContain("scroll-mb-3");
+
+    // Lock Wave 34B EditChartModal native <form noValidate> submit + player-first copy (zero #OFFSET jargon)
+    // and WaveformPlayer dynamic Play/Pause label (no contradictory aria-pressed), cross-realm AbortError,
+    // attempt-guarded error fallback, and unknown-duration readout
+    const editFormTag = extractJsxTags(editModalClean, "form")[0];
+    expect(editFormTag, "Missing EditChartModal <form>").toBeDefined();
+    expect(editFormTag).toContain("noValidate");
+    expect(editFormTag).toContain("e.preventDefault()");
+    expect(editFormTag).toContain("if (!busy)");
+    const editButtons = extractJsxTags(editModalClean, "button");
+    const submitButtons = editButtons.filter((tag) => tag.includes('type="submit"'));
+    expect(submitButtons, "EditChartModal must have exactly one submit button (Save Changes)").toHaveLength(1);
+    expect(submitButtons[0]).toContain("btn-accent");
+    for (const btn of editButtons) {
+      if (btn !== submitButtons[0]) {
+        expect(btn, `Non-submit button inside EditChartModal must set type="button": ${btn}`).toContain(
+          'type="button"',
+        );
+      }
+    }
+    expect(editModalClean).not.toContain("#OFFSET");
+    expect(editModalClean).toContain("Chart timing offset in milliseconds");
+
+    const waveformBtns = extractJsxTags(waveformSrc, "button");
+    const previewToggleBtn = waveformBtns.find((tag) =>
+      tag.includes("onClick={togglePlay}"),
+    );
+    expect(previewToggleBtn, "Missing WaveformPlayer preview toggle button").toBeDefined();
+    expect(previewToggleBtn).toContain('aria-label={isPlaying ? "Pause preview" : "Play preview"}');
+    expect(previewToggleBtn).not.toContain("aria-pressed");
+    expect(previewToggleBtn).toContain("disabled={!authedUrl}");
+    expect(waveformSrc).toContain("playAttemptRef.current !== attempt");
+    expect(waveformSrc).not.toContain("instanceof DOMException");
+    expect(waveformSrc).toContain('name === "AbortError"');
+    expect(waveformSrc).toContain("{!isSweep && authedUrl && (");
+    expect(waveformSrc).toContain("audioEl?.pause()");
+    expect(waveformSrc).toContain("setCurrentTime(0)");
+    expect(waveformSrc).toContain('role="alert"');
+    expect(waveformSrc).toContain("Preview unavailable for this audio format");
+    expect(waveformSrc).toContain("duration > 0");
+    expect(waveformSrc).toContain("(unknown duration)");
   });
 });

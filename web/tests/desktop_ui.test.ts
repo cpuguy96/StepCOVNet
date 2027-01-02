@@ -80,6 +80,7 @@ import {
 } from "../desktop/components/Tooltip";
 import {
   WAVEFORM_BAR_COUNT,
+  WaveformPlayer,
   buildSyntheticPeaks,
   downsampleAudioPeaks,
 } from "../desktop/components/WaveformPlayer";
@@ -722,7 +723,35 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     );
     expect(modalHtml).toContain('role="dialog"');
     expect(modalHtml).toContain('aria-label="Edit chart info"');
+    expect(modalHtml).toMatch(/<form\b[^>]*\bnoValidate(?:="")?/i);
+    expect(modalHtml).toContain('type="submit"');
+    expect(modalHtml).not.toContain("#OFFSET");
     expect(modalHtml).toContain('aria-label="Chart genre"');
+
+    // WaveformPlayer: empty audioUrl disables Play & omits <audio>; duration=0 uses (unknown duration); no contradictory aria-pressed
+    const emptyWaveHtml = renderToStaticMarkup(
+      createElement(WaveformPlayer, {
+        audioUrl: "",
+        titleSeed: "Demo Track",
+        durationHintSec: 0,
+      }),
+    );
+    expect(emptyWaveHtml).not.toContain("<audio");
+    expect(emptyWaveHtml).toContain('aria-label="Play preview"');
+    expect(emptyWaveHtml).not.toContain("aria-pressed");
+    expect(emptyWaveHtml).toContain("disabled");
+    expect(emptyWaveHtml).toContain("0:00 (unknown duration)");
+
+    const sweepWaveHtml = renderToStaticMarkup(
+      createElement(WaveformPlayer, {
+        audioUrl: "/api/media/song.mp3",
+        titleSeed: "Demo Track",
+        sweepProgress: 0.4,
+        progressLabel: "Analyzing audio",
+      }),
+    );
+    expect(sweepWaveHtml).not.toContain("<audio");
+    expect(sweepWaveHtml).toContain('role="progressbar"');
     expect(modalHtml).not.toContain("Chart Credit");
     expect(modalHtml).not.toContain('aria-label="Chart credit"');
     expect(modalHtml).toContain('aria-label="Timing offset in milliseconds"');

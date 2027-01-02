@@ -337,14 +337,13 @@ export function SongPrepSheet({
             <button
               type="button"
               onClick={() => setOptionsOpen(true)}
-              aria-label="Options"
               className="w-full min-h-[44px] px-4 rounded-xl border border-white/[0.1] bg-[#0B0F17] hover:bg-[#131927] flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
-              <span className="text-[14px] font-medium text-[#E2E8F0]">
+              <span className="text-[14px] font-medium text-[#E2E8F0] shrink-0">
                 Options
               </span>
-              <span className="inline-flex items-center gap-2 text-[12px] sc-mono tabular-nums text-[#94A3B8]">
-                <span>
+              <span className="min-w-0 inline-flex items-center gap-2 text-[12px] sc-mono tabular-nums text-[#94A3B8]">
+                <span className="truncate">
                   {formatSpeed(scrollSpeed)} ·{" "}
                   <span aria-hidden="true">
                     {scrollDirection === "down" ? "↓" : "↑"}
@@ -367,6 +366,7 @@ export function SongPrepSheet({
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
+                  className="shrink-0"
                 >
                   <polyline points="9 18 15 12 9 6" />
                 </svg>
@@ -388,8 +388,8 @@ export function SongPrepSheet({
           aria-label="Options"
           className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
-          <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
-            <div className="grid grid-cols-[88px_1fr_88px] items-center">
+          <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-3.5 min-[360px]:p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
               <button
                 type="button"
                 onClick={() => setOptionsOpen(false)}
@@ -398,19 +398,19 @@ export function SongPrepSheet({
                 <BackIcon />
                 <span>Back</span>
               </button>
-              <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC]">
+              <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">
                 Options
               </h2>
               <span aria-hidden="true" />
             </div>
 
             <div className="space-y-3">
-              {/* Scroll Speed (180px zero-shift rail) */}
+              {/* Scroll Speed (zero-shift rail: 156px at <360px, 180px at >=360px) */}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[14px] font-medium text-[#E2E8F0]">
                   Scroll Speed
                 </span>
-                <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
                   <button
                     type="button"
                     aria-label="Decrease scroll speed"
@@ -438,7 +438,7 @@ export function SongPrepSheet({
                 </div>
               </div>
 
-              {/* Direction (180px zero-shift rail, neutral #1E293B active pill) */}
+              {/* Direction (zero-shift rail, neutral #1E293B active pill) */}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[14px] font-medium text-[#E2E8F0]">
                   Direction
@@ -446,7 +446,7 @@ export function SongPrepSheet({
                 <div
                   role="group"
                   aria-label="Scroll direction"
-                  className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
+                  className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
                 >
                   {(["up", "down"] as const).map((dir) => {
                     const active = scrollDirection === dir;
@@ -472,13 +472,13 @@ export function SongPrepSheet({
                 </div>
               </div>
 
-              {/* Audio Sync (180px zero-shift rail) */}
+              {/* Audio Sync (zero-shift rail) */}
               {onChangeAudioOffset && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] font-medium text-[#E2E8F0]">
                     Audio Sync
                   </span>
-                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                  <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
                     <button
                       type="button"
                       aria-label="Decrease audio sync"
@@ -488,7 +488,10 @@ export function SongPrepSheet({
                     >
                       −5
                     </button>
-                    <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                    <span
+                      aria-live="polite"
+                      className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                    >
                       {formatSignedOffsetMs(audioOffsetMs)}
                     </span>
                     <button

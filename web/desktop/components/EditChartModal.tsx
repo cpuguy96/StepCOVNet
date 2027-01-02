@@ -403,7 +403,15 @@ export function EditChartModal({
           </button>
         </div>
 
-        {/* Scrollable Body */}
+        {/* Scrollable Form Body + Footer */}
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) void handleSubmit();
+          }}
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
         <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-3 space-y-3.5 [@media(max-height:700px)]:py-2 [@media(max-height:700px)]:space-y-2.5">
           {/* 1. Track Info */}
           <section className="space-y-2">
@@ -464,7 +472,7 @@ export function EditChartModal({
                 <Tooltip
                   side="top"
                   className="inline-flex"
-                  content="StepMania #OFFSET in milliseconds. Increase (+) for earlier arrows, decrease (−) for later arrows."
+                  content="Chart timing offset in milliseconds. Increase (+) for earlier arrows, decrease (−) for later arrows."
                 >
                   <label htmlFor="edit-chart-offset" className="text-xs text-[#94A3B8]">
                     Offset (ms)
@@ -673,19 +681,19 @@ export function EditChartModal({
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="h-8 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="h-8 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Cancel
           </button>
           <button
-            type="button"
+            type="submit"
             disabled={busy}
-            onClick={() => void handleSubmit()}
-            className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#090D16]"
+            className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#090D16]"
           >
             {busy ? "Saving…" : "Save Changes"}
           </button>
         </div>
+        </form>
       </div>
     </div>
   );

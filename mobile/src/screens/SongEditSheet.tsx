@@ -470,27 +470,29 @@ export function SongEditSheet({
 
             {hasScores &&
               (confirmReset ? (
-                <div className="px-4 py-2 flex items-center gap-2">
-                  <span className="flex-1 text-[13px] text-[#CBD5E1]">
+                <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-[140px] flex-1 text-[13px] text-[#CBD5E1]">
                     Reset best scores for this song?
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(false)}
-                    className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmReset(false);
-                      void onResetScores(song);
-                    }}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[13px] font-semibold text-[#FCD34D] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                  >
-                    Reset
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmReset(false);
+                        void onResetScores(song);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[13px] font-semibold text-[#FCD34D] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    >
+                      Reset
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button
@@ -511,27 +513,29 @@ export function SongEditSheet({
             {!song.isStarter &&
               onDeleteSong &&
               (confirmDelete ? (
-                <div className="px-4 py-2 flex items-center gap-2">
-                  <span className="flex-1 text-[13px] text-[#FF6B84] font-medium">
+                <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-[140px] flex-1 text-[13px] text-[#FF6B84] font-medium">
                     Delete saved song?
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmDelete(false);
-                      void onDeleteSong(song);
-                    }}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#FF3B5C]/15 border border-[#FF3B5C]/45 text-[13px] font-semibold text-[#FF8FA3] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                  >
-                    Delete
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        void onDeleteSong(song);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#FF3B5C]/15 border border-[#FF3B5C]/45 text-[13px] font-semibold text-[#FF8FA3] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button
