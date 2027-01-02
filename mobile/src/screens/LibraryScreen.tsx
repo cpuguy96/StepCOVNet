@@ -335,7 +335,7 @@ export function LibraryScreen({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search songs or artists"
             aria-label="Search songs"
-            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none transition"
+            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
           />
           {query && (
             <button

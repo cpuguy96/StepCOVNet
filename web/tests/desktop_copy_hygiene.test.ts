@@ -846,21 +846,36 @@ describe("Desktop Studio UI copy hygiene", () => {
       /(?<![:\w-])peer-focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
     const peerForbiddenRingRe =
       /(?<![:\w-])peer-focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const rangeOutlineSuppressRe =
+      /(?<![\w-])(?:[a-z0-9[\]\-/_]+:)*outline-(?:none|hidden|0|\[0(?:\.0+)?(?:px|rem)?\]|transparent)!?(?=$|[\s"'`])/i;
+    const isEffectivelyHiddenClass = (branch: string): boolean => {
+      const tokens = branch.trim().split(/\s+/).filter(Boolean);
+      const hasHidden = tokens.includes("hidden");
+      const hasSrOnly = tokens.includes("sr-only");
+      const hasUnhideDisplay = tokens.some((t) =>
+        /(?:^|:)(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-cell|table-row|flow-root|contents|list-item)!?$/.test(
+          t,
+        ),
+      );
+      const hasNotSrOnly = tokens.some((t) => /(?:^|:)not-sr-only!?$/.test(t));
+      return (hasHidden && !hasUnhideDisplay) || (hasSrOnly && !hasNotSrOnly);
+    };
     const desktopBtnAccentRe = /(?<![:\w-])btn-accent(?=$|[\s"'`])/;
 
     const extractClassBranches = (
       attrs: ts.JsxAttributes,
       sf: ts.SourceFile,
     ): string[] => {
+      let result = [""];
       for (const attr of attrs.properties) {
         if (!ts.isJsxAttribute(attr) || attr.name.getText(sf) !== "className") continue;
-        if (!attr.initializer) return [""];
-        if (ts.isStringLiteral(attr.initializer)) return [attr.initializer.text];
-        if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
-          return expandClassExpr(attr.initializer.expression);
+        if (!attr.initializer) result = [""];
+        else if (ts.isStringLiteral(attr.initializer)) result = [attr.initializer.text];
+        else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+          result = expandClassExpr(attr.initializer.expression);
         }
       }
-      return [""];
+      return result;
     };
 
     let totalDesktopControls = 0;
@@ -899,9 +914,16 @@ describe("Desktop Studio UI copy hygiene", () => {
         if (isTsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
           const tagName = node.tagName.getText(sfAll);
           let hasInteractiveRole = false;
+          let hasSpread = false;
+          let inputTypes: string[] = [];
           for (const attr of node.attributes.properties) {
+            if (ts.isJsxSpreadAttribute(attr)) {
+              hasSpread = true;
+              continue;
+            }
             if (!ts.isJsxAttribute(attr)) continue;
-            if (attr.name.getText(sfAll) === "role" && attr.initializer) {
+            const attrName = attr.name.getText(sfAll);
+            if (attrName === "role" && attr.initializer) {
               const roleVals = ts.isStringLiteral(attr.initializer)
                 ? [attr.initializer.text]
                 : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
@@ -911,15 +933,68 @@ describe("Desktop Studio UI copy hygiene", () => {
                 hasInteractiveRole = true;
               }
             }
+            if (attrName === "type" && attr.initializer) {
+              const typeVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? expandClassExpr(attr.initializer.expression)
+                  : [];
+              inputTypes = typeVals.map((t) => t.trim().toLowerCase());
+            }
           }
           const classBranches = extractClassBranches(node.attributes, sfAll);
-          if (tagName === "button" || tagName === "a" || hasInteractiveRole) {
+          const isHiddenInput =
+            tagName === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "hidden");
+          const isHiddenFileInput =
+            tagName === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "file") &&
+            classBranches.every((b) => isEffectivelyHiddenClass(b));
+          const isRangeInput =
+            tagName === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "range");
+          if (isRangeInput) {
+            for (const branch of classBranches) {
+              expect(
+                branch,
+                `Desktop Studio range input suppresses focus ring in ${relPath}: ${branch.slice(0, 140)}`,
+              ).not.toMatch(forbiddenRingRe);
+              if (rangeOutlineSuppressRe.test(branch)) {
+                expect(
+                  branch,
+                  `Desktop Studio range input disables outline without explicit ring width in ${relPath}: ${branch.slice(0, 140)}`,
+                ).toMatch(ringWidthRe);
+                expect(
+                  branch,
+                  `Desktop Studio range input disables outline without explicit ring color in ${relPath}: ${branch.slice(0, 140)}`,
+                ).toMatch(ringColorRe);
+              }
+            }
+          }
+          const isVisibleFormField =
+            tagName === "textarea" ||
+            tagName === "select" ||
+            (tagName === "input" && !isHiddenInput && !isHiddenFileInput && !isRangeInput);
+          if (tagName === "button" || tagName === "a" || hasInteractiveRole || isVisibleFormField) {
             totalDesktopControls += 1;
             const isPeerSrOnlyInput =
               tagName === "input" &&
+              !hasSpread &&
+              inputTypes.length > 0 &&
+              inputTypes.every((t) => t === "checkbox" || t === "radio") &&
               classBranches.every((b) => {
-                const tokens = b.trim().split(/\s+/);
-                return tokens.includes("peer") && tokens.includes("sr-only");
+                const tokens = b.trim().split(/\s+/).filter(Boolean);
+                return (
+                  tokens.includes("peer") &&
+                  tokens.includes("sr-only") &&
+                  !tokens.some((t) => /(?:^|:)not-sr-only!?$/.test(t))
+                );
               });
             if (isPeerSrOnlyInput) {
               // Verify the immediately following sibling JSX element renders the peer-focus-visible ring
@@ -1026,8 +1101,20 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(reducedBlockMatch![0]).toContain(sel);
     }
 
-    expect(totalDesktopControls).toBeGreaterThanOrEqual(95);
+    expect(totalDesktopControls).toBeGreaterThanOrEqual(107);
     expect(totalDesktopBtnAccents).toBeGreaterThanOrEqual(8);
+
+    // EditChartModal uses typographic minus (−) in Offset tooltip and inset ring on stepper input
+    const editModalClean = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8"),
+    );
+    expect(editModalClean).toContain("decrease (−)");
+    expect(editModalClean).not.toContain("(-)");
+    const editOffsetInput = extractJsxTags(editModalClean, "input").find((tag) =>
+      tag.includes('id="edit-chart-offset"'),
+    );
+    expect(editOffsetInput, "Missing #edit-chart-offset <input>").toBeDefined();
+    expect(editOffsetInput).toContain("focus-visible:ring-inset");
 
     // ConsoleLogsDrawer filter input keeps explicit focus-visible ring parity (bounded to exact <input> tag)
     const logsDrawerSrc = stripComments(

@@ -605,7 +605,7 @@ describe("Customer-facing website copy hygiene", () => {
     // TrackSwitcherMenu hugs its title tightly inside a subtle bordered pill (never bg-transparent justify-between),
     // keeps 44px mobile touch height, plain-English mid-run footer, and StudioWidget keeps honest upload label + single mobile options trigger
     expect(trackMenuSrc).toContain("h-11 sm:h-8");
-    expect(trackMenuSrc).toContain("inline-flex items-center gap-1.5 min-w-0 max-w-full");
+    expect(trackMenuSrc).toContain("inline-flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full");
     expect(trackMenuSrc).toContain("border-white/[0.12]");
     expect(trackMenuSrc).not.toContain("bg-transparent hover:bg-white/[0.06]");
     expect(trackMenuSrc).toContain("Starts from the beginning");
@@ -1196,6 +1196,20 @@ describe("Customer-facing website copy hygiene", () => {
       /(?<![:\w-])focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
     const webForbiddenRingRe =
       /(?<![:\w-])focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const webRangeOutlineSuppressRe =
+      /(?<![\w-])(?:[a-z0-9[\]\-/_]+:)*outline-(?:none|hidden|0|\[0(?:\.0+)?(?:px|rem)?\]|transparent)!?(?=$|[\s"'`])/i;
+    const isEffectivelyHiddenWebClass = (branch: string): boolean => {
+      const tokens = branch.trim().split(/\s+/).filter(Boolean);
+      const hasHidden = tokens.includes("hidden");
+      const hasSrOnly = tokens.includes("sr-only");
+      const hasUnhideDisplay = tokens.some((t) =>
+        /(?:^|:)(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-cell|table-row|flow-root|contents|list-item)!?$/.test(
+          t,
+        ),
+      );
+      const hasNotSrOnly = tokens.some((t) => /(?:^|:)not-sr-only!?$/.test(t));
+      return (hasHidden && !hasUnhideDisplay) || (hasSrOnly && !hasNotSrOnly);
+    };
     const webBtnAccentRe = /(?<![:\w-])btn-accent(?=$|[\s"'`])/;
     const webInteractiveRoles = new Set([
       "button",
@@ -1248,8 +1262,14 @@ describe("Customer-facing website copy hygiene", () => {
         if (isTsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
           const tag = node.tagName.getText(sf);
           let hasInteractiveRole = false;
+          let hasSpread = false;
+          let inputTypes: string[] = [];
           let branches = [""];
           for (const attr of node.attributes.properties) {
+            if (ts.isJsxSpreadAttribute(attr)) {
+              hasSpread = true;
+              continue;
+            }
             if (!ts.isJsxAttribute(attr)) continue;
             const name = attr.name.getText(sf);
             if (name === "role" && attr.initializer) {
@@ -1262,6 +1282,14 @@ describe("Customer-facing website copy hygiene", () => {
                 hasInteractiveRole = true;
               }
             }
+            if (name === "type" && attr.initializer) {
+              const typeVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? expandWebClassExpr(attr.initializer.expression)
+                  : [];
+              inputTypes = typeVals.map((t) => t.trim().toLowerCase());
+            }
             if (name === "className" && attr.initializer) {
               if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
               else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
@@ -1269,7 +1297,44 @@ describe("Customer-facing website copy hygiene", () => {
               }
             }
           }
-          if (tag === "button" || tag === "a" || hasInteractiveRole) {
+          const isHiddenInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "hidden");
+          const isHiddenFileInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "file") &&
+            branches.every((b) => isEffectivelyHiddenWebClass(b));
+          const isRangeInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "range");
+          if (isRangeInput) {
+            for (const branch of branches) {
+              expect(branch, `${relPath} range input suppresses focus ring: ${branch}`).not.toMatch(
+                webForbiddenRingRe,
+              );
+              if (webRangeOutlineSuppressRe.test(branch)) {
+                expect(
+                  branch,
+                  `${relPath} range input disables outline without explicit ring width: ${branch}`,
+                ).toMatch(webRingWidthRe);
+                expect(
+                  branch,
+                  `${relPath} range input disables outline without explicit ring color: ${branch}`,
+                ).toMatch(webRingColorRe);
+              }
+            }
+          }
+          const isVisibleFormField =
+            tag === "textarea" ||
+            tag === "select" ||
+            (tag === "input" && !isHiddenInput && !isHiddenFileInput && !isRangeInput);
+          if (tag === "button" || tag === "a" || hasInteractiveRole || isVisibleFormField) {
             webTsxControlCount += 1;
             for (const branch of branches) {
               expect(branch, `${relPath} control suppresses focus ring: ${branch}`).not.toMatch(
@@ -1368,9 +1433,6 @@ describe("Customer-facing website copy hygiene", () => {
             ? [roleAttr.value]
             : expandTsExprText(roleAttr.value);
         const hasInteractiveRole = roleVals.some((r) => webInteractiveRoles.has(r.trim()));
-        if (tagName !== "button" && tagName !== "a" && !hasInteractiveRole) continue;
-
-        webAstroControlCount += 1;
         const staticClassAttr = attrs.get("class");
         const listClassAttr = attrs.get("class:list");
         const staticBranches = !staticClassAttr
@@ -1384,6 +1446,57 @@ describe("Customer-facing website copy hygiene", () => {
             ? [listClassAttr.value]
             : expandTsExprText(listClassAttr.value);
         const branches = combineWebClasses(staticBranches, listBranches);
+        const hasSpread = /\{\s*\.\.\./.test(ctrl);
+        const typeAttr = attrs.get("type");
+        const inputTypes = (
+          !typeAttr
+            ? []
+            : typeAttr.kind === "string"
+              ? [typeAttr.value]
+              : expandTsExprText(typeAttr.value)
+        ).map((t) => t.trim().toLowerCase());
+        const isHiddenInput =
+          tagName === "input" &&
+          !hasSpread &&
+          inputTypes.length > 0 &&
+          inputTypes.every((t) => t === "hidden");
+        const isHiddenFileInput =
+          tagName === "input" &&
+          !hasSpread &&
+          inputTypes.length > 0 &&
+          inputTypes.every((t) => t === "file") &&
+          branches.every((b) => isEffectivelyHiddenWebClass(b));
+        const isRangeInput =
+          tagName === "input" &&
+          !hasSpread &&
+          inputTypes.length > 0 &&
+          inputTypes.every((t) => t === "range");
+        if (isRangeInput) {
+          for (const branch of branches) {
+            expect(branch, `${rel} range input suppresses focus ring: ${branch}`).not.toMatch(
+              webForbiddenRingRe,
+            );
+            if (webRangeOutlineSuppressRe.test(branch)) {
+              expect(
+                branch,
+                `${rel} range input disables outline without explicit ring width: ${branch}`,
+              ).toMatch(webRingWidthRe);
+              expect(
+                branch,
+                `${rel} range input disables outline without explicit ring color: ${branch}`,
+              ).toMatch(webRingColorRe);
+            }
+          }
+        }
+        const isVisibleFormField =
+          tagName === "textarea" ||
+          tagName === "select" ||
+          (tagName === "input" && !isHiddenInput && !isHiddenFileInput && !isRangeInput);
+        if (tagName !== "button" && tagName !== "a" && !hasInteractiveRole && !isVisibleFormField) {
+          continue;
+        }
+
+        webAstroControlCount += 1;
         for (const branch of branches) {
           expect(branch, `${rel} control suppresses focus ring: ${branch}`).not.toMatch(
             webForbiddenRingRe,
@@ -1543,6 +1656,58 @@ describe("Customer-facing website copy hygiene", () => {
     expect(mobilePdfLink).toContain("min-[900px]:hidden");
     expect(mobilePdfLink).toContain("min-h-[44px]");
     expect(mobilePdfLink).toContain("inline-flex items-center");
+
+    // TrackSwitcherMenu frees horizontal title room below 400px & BenchmarkCharts balances wrapped titles
+    const trackSwitcherSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "TrackSwitcherMenu.tsx"), "utf-8"),
+    );
+    const trackSf = ts.createSourceFile(
+      "TrackSwitcherMenu.tsx",
+      trackSwitcherSrc,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let foundTrackTrigger = false;
+    let foundTrackNoteIcon = false;
+    const visitTrackSwitcher = (node: ts.Node) => {
+      if (
+        ts.isJsxElement(node) &&
+        node.openingElement.tagName.getText(trackSf) === "button" &&
+        node.openingElement.getText(trackSf).includes('aria-label="Switch song"')
+      ) {
+        foundTrackTrigger = true;
+        const openText = node.openingElement.getText(trackSf);
+        expect(openText).toContain("text-[13px] sm:text-sm");
+        expect(openText).toContain("px-2 sm:px-2.5");
+        const triggerSvgs: string[] = [];
+        const collectSvgs = (child: ts.Node) => {
+          if (ts.isJsxOpeningElement(child) && child.tagName.getText(trackSf) === "svg") {
+            triggerSvgs.push(child.getText(trackSf));
+          }
+          ts.forEachChild(child, collectSvgs);
+        };
+        collectSvgs(node);
+        expect(triggerSvgs.length).toBe(2);
+        expect(triggerSvgs[0]).toContain('aria-hidden="true"');
+        expect(triggerSvgs[0]).toContain("hidden min-[400px]:block");
+        foundTrackNoteIcon = true;
+      }
+      ts.forEachChild(node, visitTrackSwitcher);
+    };
+    visitTrackSwitcher(trackSf);
+    expect(foundTrackTrigger, "Missing TrackSwitcherMenu trigger <button>").toBe(true);
+    expect(foundTrackNoteIcon, "Missing TrackSwitcherMenu decorative music-note <svg>").toBe(true);
+    const benchChartsSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "BenchmarkCharts.tsx"), "utf-8"),
+    );
+    expect(benchChartsSrc).toMatch(
+      /<h3\b[^>]*className="[^"]*(?<![:\w-])text-balance(?![:\w-])[^"]*"[^>]*>\s*\{activeView\.title\}\s*<\/h3>/,
+    );
+    const globalCssSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "styles", "global.css"), "utf-8"),
+    );
+    expect(globalCssSrc).toContain(":where(a, button, input, select, textarea, summary):focus-visible");
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

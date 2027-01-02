@@ -417,7 +417,7 @@ export function EditChartModal({
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Title"
                   aria-label="Chart title"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
@@ -428,7 +428,7 @@ export function EditChartModal({
                   onChange={(e) => setArtist(e.target.value)}
                   placeholder="Artist"
                   aria-label="Chart artist"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
@@ -439,7 +439,7 @@ export function EditChartModal({
                   onChange={(e) => setSubtitle(e.target.value)}
                   placeholder="Subtitle (optional)"
                   aria-label="Chart subtitle"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
@@ -450,7 +450,7 @@ export function EditChartModal({
                   onChange={(e) => setGenre(e.target.value)}
                   placeholder="Genre (optional)"
                   aria-label="Chart genre"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
             </div>
@@ -464,7 +464,7 @@ export function EditChartModal({
                 <Tooltip
                   side="top"
                   className="inline-flex"
-                  content="StepMania #OFFSET in milliseconds. Increase (+) for earlier arrows, decrease (-) for later arrows."
+                  content="StepMania #OFFSET in milliseconds. Increase (+) for earlier arrows, decrease (−) for later arrows."
                 >
                   <label htmlFor="edit-chart-offset" className="text-xs text-[#94A3B8]">
                     Offset (ms)
@@ -487,7 +487,7 @@ export function EditChartModal({
                     placeholder="0"
                     onChange={(e) => setOffsetMs(e.target.value)}
                     aria-label="Timing offset in milliseconds"
-                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums focus:outline-none"
+                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   />
                   <button
                     type="button"
@@ -509,7 +509,7 @@ export function EditChartModal({
                   value={sampleStart}
                   onChange={(e) => setSampleStart(e.target.value)}
                   aria-label="Song preview start seconds"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
 
@@ -522,7 +522,7 @@ export function EditChartModal({
                   value={sampleLength}
                   onChange={(e) => setSampleLength(e.target.value)}
                   aria-label="Song preview length seconds"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
             </div>

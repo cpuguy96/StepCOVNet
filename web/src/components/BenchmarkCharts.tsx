@@ -634,7 +634,7 @@ function HeroComparisonGraph() {
         {/* Chart Header */}
         <div className="px-5 py-4 border-b border-white/[0.08] bg-[#0A0E16] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-0.5 min-w-0">
-            <h3 className="sc-display text-base font-semibold tracking-[-0.01em] text-[#F8FAFC]">
+            <h3 className="sc-display text-base font-semibold tracking-[-0.01em] text-[#F8FAFC] text-balance">
               {activeView.title}
             </h3>
             <p className="text-xs sm:text-sm text-[#94A3B8]">

@@ -257,7 +257,7 @@ body {
 }
 
 @layer base {
-  :where(a, button, input, select, summary):focus-visible {
+  :where(a, button, input, select, textarea, summary):focus-visible {
     outline: 2px solid #38bdf8;
     outline-offset: 2px;
   }

@@ -1018,7 +1018,7 @@ export function StudioView({
                     type="checkbox"
                     checked={offlineInstallGpu}
                     onChange={(e) => setOfflineInstallGpu(e.target.checked)}
-                    className="w-3.5 h-3.5 shrink-0 accent-[#2563EB]"
+                    className="w-3.5 h-3.5 shrink-0 rounded accent-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
                   />
                 </label>
               )}
@@ -1197,7 +1197,7 @@ export function StudioView({
                     placeholder="Off (save manually)"
                     aria-label="Auto-save output folder"
                     title={outputDir || undefined}
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   />
                   {!outputMissing && (
                     <button
@@ -1285,7 +1285,7 @@ export function StudioView({
                       const parsed = Number.parseInt(digits, 10);
                       onBpmOverrideChange(parsed > 0 ? parsed : null);
                     }}
-                    className="w-20 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-right text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+                    className="w-20 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-right text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   />
                   {bpmOverride !== null && (
                     <button

@@ -212,7 +212,7 @@ export function TrackSwitcherMenu({
         aria-expanded={open}
         aria-controls={listId}
         title="Switch song"
-        className={`inline-flex items-center gap-1.5 min-w-0 max-w-full h-11 sm:h-8 [@media(max-height:460px)]:h-8 px-2.5 rounded-lg border text-sm font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+        className={`inline-flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full h-11 sm:h-8 [@media(max-height:460px)]:h-8 px-2 sm:px-2.5 rounded-lg border text-[13px] sm:text-sm font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open
             ? "bg-[#1E293B] border-white/[0.22] text-[#F8FAFC]"
             : "bg-white/[0.04] border-white/[0.12] hover:bg-white/[0.08] hover:border-white/[0.22] text-[#F8FAFC]"
@@ -228,7 +228,7 @@ export function TrackSwitcherMenu({
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
-          className="shrink-0 text-[#94A3B8]"
+          className="hidden min-[400px]:block shrink-0 text-[#94A3B8]"
         >
           <path d="M9 18V5l12-2v13" />
           <circle cx="6" cy="18" r="3" />

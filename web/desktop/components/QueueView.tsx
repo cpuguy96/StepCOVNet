@@ -132,7 +132,7 @@ export function QueueView({
             value={packName}
             onChange={(e) => onPackNameChange(e.target.value)}
             placeholder="My Pack"
-            className="w-full min-w-0 h-8 px-3 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
+            className="w-full min-w-0 h-8 px-3 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           />
         </label>
 
@@ -151,7 +151,7 @@ export function QueueView({
               placeholder="Choose destination folder…"
               aria-label="Batch output folder"
               title={outputDir || undefined}
-              className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs sc-mono bg-[#06080C] text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none ${
+              className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs sc-mono bg-[#06080C] text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 outputRequiredNow ? "border-[#F59E0B]/45" : "border-white/[0.12]"
               }`}
             />

@@ -824,7 +824,21 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const mobileRingColorRe =
       /(?<![:\w-])focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
     const mobileForbiddenRingRe =
-      /(?<![:\w-])focus-visible:ring-(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|black|current|inherit|opacity-0|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5})\]|(?:white|\[#38BDF8\])\/(?:0+|\[0(?:\.0+)?\]))(?=$|[\s"'`])/i;
+      /(?<![:\w-])focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const mobileRangeOutlineSuppressRe =
+      /(?<![\w-])(?:[a-z0-9[\]\-/_]+:)*outline-(?:none|hidden|0|\[0(?:\.0+)?(?:px|rem)?\]|transparent)!?(?=$|[\s"'`])/i;
+    const isEffectivelyHiddenMobileClass = (branch: string): boolean => {
+      const tokens = branch.trim().split(/\s+/).filter(Boolean);
+      const hasHidden = tokens.includes("hidden");
+      const hasSrOnly = tokens.includes("sr-only");
+      const hasUnhideDisplay = tokens.some((t) =>
+        /(?:^|:)(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-cell|table-row|flow-root|contents|list-item)!?$/.test(
+          t,
+        ),
+      );
+      const hasNotSrOnly = tokens.some((t) => /(?:^|:)not-sr-only!?$/.test(t));
+      return (hasHidden && !hasUnhideDisplay) || (hasSrOnly && !hasNotSrOnly);
+    };
 
     // Self-verify ratchet regex edge cases (strict suffix/opacity bounds)
     for (const badColor of [
@@ -871,8 +885,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           const tag = node.tagName.getText(sf);
           let hasInteractiveRole = false;
           let hasNegativeTabIndex = false;
+          let hasSpread = false;
+          let inputTypes: string[] = [];
           let branches = [""];
           for (const attr of node.attributes.properties) {
+            if (ts.isJsxSpreadAttribute(attr)) {
+              hasSpread = true;
+              continue;
+            }
             if (!ts.isJsxAttribute(attr)) continue;
             const name = attr.name.getText(sf);
             if (name === "role" && attr.initializer) {
@@ -885,6 +905,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
                 hasInteractiveRole = true;
               }
             }
+            if (name === "type" && attr.initializer) {
+              const typeVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? expandMobileClassExpr(attr.initializer.expression)
+                  : [];
+              inputTypes = typeVals.map((t) => t.trim().toLowerCase());
+            }
             if (name === "tabIndex" && attr.initializer) {
               const rawTab = attr.initializer.getText(sf).replace(/[\s{}'"]/g, "");
               if (rawTab === "-1") hasNegativeTabIndex = true;
@@ -896,7 +924,45 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
               }
             }
           }
-          if (tag === "button" || tag === "a" || hasInteractiveRole) {
+          const isHiddenInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "hidden");
+          const isHiddenFileInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "file") &&
+            branches.every((b) => isEffectivelyHiddenMobileClass(b));
+          const isRangeInput =
+            tag === "input" &&
+            !hasSpread &&
+            inputTypes.length > 0 &&
+            inputTypes.every((t) => t === "range");
+          if (isRangeInput) {
+            for (const branch of branches) {
+              expect(
+                branch,
+                `Mobile range input suppresses focus ring in ${relPath}: ${branch}`,
+              ).not.toMatch(mobileForbiddenRingRe);
+              if (mobileRangeOutlineSuppressRe.test(branch)) {
+                expect(
+                  branch,
+                  `Mobile range input disables outline without explicit ring width in ${relPath}: ${branch}`,
+                ).toMatch(mobileRingWidthRe);
+                expect(
+                  branch,
+                  `Mobile range input disables outline without explicit ring color in ${relPath}: ${branch}`,
+                ).toMatch(mobileRingColorRe);
+              }
+            }
+          }
+          const isVisibleFormField =
+            tag === "textarea" ||
+            tag === "select" ||
+            (tag === "input" && !isHiddenInput && !isHiddenFileInput && !isRangeInput);
+          if (tag === "button" || tag === "a" || hasInteractiveRole || isVisibleFormField) {
             const isFullViewportScrim =
               hasNegativeTabIndex &&
               branches.every(
@@ -936,7 +1002,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       };
       visit(sf);
     }
-    expect(totalMobileControls).toBeGreaterThanOrEqual(80);
+    expect(totalMobileControls).toBeGreaterThanOrEqual(85);
     expect(totalBtnAccentControls).toBeGreaterThanOrEqual(13);
 
     // Lock SongPrepSheet typographic −5, monochrome BPM fallback, inset steppers, and z-10 Direction buttons
