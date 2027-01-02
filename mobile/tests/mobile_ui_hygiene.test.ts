@@ -2152,12 +2152,20 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
 
     const playRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8");
     const playSf = ts.createSourceFile("PlayAlongScreen.tsx", playRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const playInputRaw = fs.readFileSync(path.join(MOBILE_SRC, "hooks", "usePlayAlongInput.ts"), "utf-8");
+    const playInputSf = ts.createSourceFile("usePlayAlongInput.ts", playInputRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const playEffectsRaw = fs.readFileSync(path.join(MOBILE_SRC, "hooks", "usePlayAlongEffects.ts"), "utf-8");
+    expect(playRaw).not.toContain('audio.src = ""');
+    expect(playEffectsRaw).not.toContain('audio.src = ""');
+    expect(playEffectsRaw).toContain('audio.removeAttribute("src")');
+    expect(playEffectsRaw).toContain("audio.load()");
+    expect(playEffectsRaw).toContain("let cancelled = false");
     let playfieldRegionFound = false;
     let keyDownModifierGuardFound = false;
-    const walkPlay = (node: ts.Node): void => {
+    const walkPlay = (node: ts.Node, sf: ts.SourceFile): void => {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const open = ts.isJsxElement(node) ? node.openingElement : node;
-        const attrs = getAttrMap(open.attributes, playSf);
+        const attrs = getAttrMap(open.attributes, sf);
         if (attrs.get("aria-label") === '"Playfield touch lanes"') {
           expect(attrs.get("role")).toBe('"region"');
           playfieldRegionFound = true;
@@ -2178,19 +2186,20 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
             (ts.isReturnStatement(s.thenStatement) ||
               (ts.isBlock(s.thenStatement) && s.thenStatement.statements.some(ts.isReturnStatement))),
         );
-        const keyToLaneIdx = stmts.findIndex((s) => s.getText(playSf).includes("keyToLane("));
+        const keyToLaneIdx = stmts.findIndex((s) => s.getText(sf).includes("keyToLane("));
         if (guardIdx >= 0 && keyToLaneIdx > guardIdx) {
           const guardIf = stmts[guardIdx] as ts.IfStatement;
-          const terms = flattenOrTerms(guardIf.expression, playSf);
-          for (const g of ["e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"]) {
+          const terms = flattenOrTerms(guardIf.expression, sf);
+          for (const g of ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"]) {
             expect(terms, `PlayAlongScreen onKeyDown missing ${g} guard`).toContain(g);
           }
           keyDownModifierGuardFound = true;
         }
       }
-      ts.forEachChild(node, walkPlay);
+      ts.forEachChild(node, (child) => walkPlay(child, sf));
     };
-    walkPlay(playSf);
+    walkPlay(playSf, playSf);
+    walkPlay(playInputSf, playInputSf);
     expect(playfieldRegionFound, "PlayAlongScreen playfield div must carry role='region'").toBe(true);
     expect(keyDownModifierGuardFound, "PlayAlongScreen onKeyDown must guard modifiers before keyToLane()").toBe(true);
   });

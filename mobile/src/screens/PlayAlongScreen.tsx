@@ -1,47 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Capacitor } from "@capacitor/core";
-import { ScreenOrientation } from "@capacitor/screen-orientation";
-import { KeepAwake } from "@capacitor-community/keep-awake";
 import {
-  applyAudioOffsetSec,
   computeLeadInSec,
   configurePlaybackAudioSession,
   createFinishResultReporter,
   type FinishResultMeta,
 } from "@chart/chartConstants";
 import {
-  advanceGameTime,
-  clearVisualLaneGlow,
-  computeAccuracyPct,
   createGameState,
   finalizeGame,
-  keyToLane,
-  pressLane,
-  releaseLane,
   summarizeGame,
   type GameState,
   type GameSummary,
-  type LaneIndex,
 } from "@chart/GameEngine";
 import {
-  advanceSmoothAudioClock,
   createSmoothAudioClock,
   resetSmoothAudioClock,
 } from "@chart/PlaybackClock";
-import { parseSm, primaryBpm, timeSecToBeat, type DifficultyName } from "@chart/SmParser";
-import {
-  drawMobilePlayCanvas,
-  resolveTouchCol,
-} from "../components/MobilePlayCanvas";
+import { parseSm, primaryBpm, type DifficultyName } from "@chart/SmParser";
+import { usePlayAlongEffects } from "../hooks/usePlayAlongEffects";
+import { usePlayAlongInput } from "../hooks/usePlayAlongInput";
+import { usePlayAlongRenderLoop } from "../hooks/usePlayAlongRenderLoop";
 import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { exportSongAsSmZip, isShareCanceledError } from "../services/exportSm";
-import { toFriendlyMobileError } from "../services/userError";
-import { triggerHoldCompleteHaptic, triggerTapHaptic } from "../services/haptics";
 import { shouldReplacePersonalBest } from "../services/libraryStore";
 import {
   clampAudioOffsetMs,
   clampScrollSpeed,
 } from "../services/settingsStore";
+import { toFriendlyMobileError } from "../services/userError";
 import type {
   LibrarySong,
   PersonalBest,
@@ -142,7 +128,8 @@ export function PlayAlongScreen({
     return Math.max(1, maxEnd);
   }, [chart?.durationSec, notes, song.durationSec]);
 
-  const [audioOffsetMs, setAudioOffsetMs] = useState<number>(initialAudioOffsetMs);
+  const [audioOffsetMs, setAudioOffsetMs] =
+    useState<number>(initialAudioOffsetMs);
   const [scrollSpeed, setScrollSpeed] = useState<number>(() =>
     clampScrollSpeed(initialScrollSpeed),
   );
@@ -153,7 +140,9 @@ export function PlayAlongScreen({
   const [stagedDifficulty, setStagedDifficulty] =
     useState<DifficultyName>(activeDifficulty);
   const [countdownNum, setCountdownNum] = useState<number>(3);
-  const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(null);
+  const [resultsSummary, setResultsSummary] = useState<GameSummary | null>(
+    null,
+  );
   const [isNewBest, setIsNewBest] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [hudAccuracy, setHudAccuracy] = useState<number | null>(null);
@@ -188,20 +177,9 @@ export function PlayAlongScreen({
   const audioUnlockGenRef = useRef<number>(0);
   const lastHudPaintMsRef = useRef<number>(0);
   const finishedRef = useRef<boolean>(false);
-
-  // Multi-source input tracking (multi-touch identifiers + pointerId map + keyboard)
-  const touchLanesRef = useRef<Map<number, LaneIndex>>(new Map());
-  const pointerLanesRef = useRef<Map<number, LaneIndex>>(new Map());
-  const keyLanesRef = useRef<Map<string, LaneIndex>>(new Map());
-  const pressedVisualRef = useRef<[boolean, boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-    false,
+  const lastHoldFeedbackAtMsRef = useRef<[number, number, number, number]>([
+    0, 0, 0, 0,
   ]);
-  const pressedPressMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
-  const pressedReleaseMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
-  const lastHoldFeedbackAtMsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
 
   useEffect(() => {
     setAudioOffsetMs(initialAudioOffsetMs);
@@ -230,105 +208,42 @@ export function PlayAlongScreen({
     phaseRef.current = phase;
   }, [phase]);
 
-  // Preload optional dimmed song artwork image for Canvas2D backdrop
-  useEffect(() => {
-    const artUrl = song.jacketUrl ?? song.backgroundUrl;
-    if (!artUrl || typeof Image === "undefined") {
-      bgImageRef.current = null;
+  const handleResume = useCallback(() => {
+    if (phaseRef.current !== "paused") return;
+    configurePlaybackAudioSession();
+    updatePauseView("pause");
+    const nowMs = performance.now();
+    countdownStartPerfRef.current = nowMs;
+    setCountdownNum(3);
+    if (pausedInStartCountdownRef.current) {
+      pausedInStartCountdownRef.current = false;
+      songTimeRef.current = chartLeadInSec > 0.02 ? -chartLeadInSec : 0;
+      phaseRef.current = "start-countdown";
+      setPhase("start-countdown");
       return;
     }
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.src = artUrl;
-    img.onload = () => {
-      bgImageRef.current = img;
-    };
-    img.onerror = () => {
-      bgImageRef.current = null;
-    };
-    return () => {
-      bgImageRef.current = null;
-    };
-  }, [song.backgroundUrl, song.jacketUrl]);
+    phaseRef.current = "countdown";
+    setPhase("countdown");
+  }, [chartLeadInSec, updatePauseView]);
 
-  // Lock orientation to portrait & keep screen awake during play
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    void ScreenOrientation.lock({ orientation: "portrait" }).catch(() => undefined);
-    void KeepAwake.keepAwake().catch(() => undefined);
-    return () => {
-      void KeepAwake.allowSleep().catch(() => undefined);
-      void ScreenOrientation.unlock().catch(() => undefined);
-    };
-  }, []);
-
-  const isLaneHeldByAnyInput = useCallback((col: LaneIndex): boolean => {
-    for (const lane of touchLanesRef.current.values()) {
-      if (lane === col) return true;
-    }
-    for (const lane of pointerLanesRef.current.values()) {
-      if (lane === col) return true;
-    }
-    for (const lane of keyLanesRef.current.values()) {
-      if (lane === col) return true;
-    }
-    return false;
-  }, []);
-
-  const releaseAllInputs = useCallback((clearVisualGlow = false) => {
-    touchLanesRef.current.clear();
-    pointerLanesRef.current.clear();
-    keyLanesRef.current.clear();
-    const nowMs = performance.now();
-    for (let c = 0; c < 4; c++) {
-      const wasPressed = pressedVisualRef.current[c];
-      pressedVisualRef.current[c] = false;
-      if (clearVisualGlow) {
-        pressedPressMsRef.current[c] = 0;
-        pressedReleaseMsRef.current[c] = 0;
-      } else if (wasPressed) {
-        pressedReleaseMsRef.current[c] = nowMs;
-      }
-      releaseLane(gameStateRef.current, c as LaneIndex, nowMs);
-    }
-    if (clearVisualGlow) {
-      clearVisualLaneGlow(gameStateRef.current);
-    }
-  }, []);
-
-  const triggerLaneDown = useCallback((col: LaneIndex) => {
-    const nowMs = performance.now();
-    pressedVisualRef.current[col] = true;
-    pressedPressMsRef.current[col] = nowMs;
-    void triggerTapHaptic(hapticsRef.current);
-    if (
-      autoplay ||
-      (phaseRef.current !== "playing" && phaseRef.current !== "leadin")
-    ) {
-      return;
-    }
-    const effectiveTime = applyAudioOffsetSec(
-      songTimeRef.current,
-      audioOffsetRef.current,
-    );
-    pressLane(gameStateRef.current, col, effectiveTime, nowMs);
-  }, [autoplay]);
-
-  const triggerLaneUp = useCallback(
-    (col: LaneIndex) => {
-      if (isLaneHeldByAnyInput(col)) return;
-      const nowMs = performance.now();
-      const wasPressed = pressedVisualRef.current[col];
-      pressedVisualRef.current[col] = false;
-      if (wasPressed) {
-        pressedReleaseMsRef.current[col] = nowMs;
-      }
-      if (!autoplay) {
-        releaseLane(gameStateRef.current, col, nowMs);
-      }
-    },
-    [autoplay, isLaneHeldByAnyInput],
-  );
+  const {
+    pressedVisualRef,
+    pressedPressMsRef,
+    pressedReleaseMsRef,
+    releaseAllInputs,
+    handlePointerDown,
+    handlePointerUp,
+  } = usePlayAlongInput({
+    autoplay,
+    playfieldRef,
+    gameStateRef,
+    phaseRef,
+    pauseViewRef,
+    songTimeRef,
+    audioOffsetRef,
+    hapticsRef,
+    onResume: handleResume,
+  });
 
   const finishRun = useCallback(() => {
     if (finishedRef.current) return;
@@ -457,90 +372,24 @@ export function PlayAlongScreen({
     setPhase("paused");
   }, [activeDifficulty, releaseAllInputs, updatePauseView]);
 
-  const handleResume = useCallback(() => {
-    if (phaseRef.current !== "paused") return;
-    configurePlaybackAudioSession();
-    updatePauseView("pause");
-    const nowMs = performance.now();
-    countdownStartPerfRef.current = nowMs;
-    setCountdownNum(3);
-    if (pausedInStartCountdownRef.current) {
-      pausedInStartCountdownRef.current = false;
-      songTimeRef.current = chartLeadInSec > 0.02 ? -chartLeadInSec : 0;
-      phaseRef.current = "start-countdown";
-      setPhase("start-countdown");
-      return;
-    }
-    phaseRef.current = "countdown";
-    setPhase("countdown");
-  }, [chartLeadInSec, updatePauseView]);
-
-  // Initialize audio element (reusing pre-unlocked element when provided) and launch run
-  useEffect(() => {
-    const audio = preUnlockedAudio ?? new Audio();
-    const ownedUnlockSeq = audio.dataset.scUnlockSeq;
-    ownsAudioRef.current = !preUnlockedAudio;
-    audioRef.current = audio;
-    audio.setAttribute("playsinline", "true");
-    audio.preload = "auto";
-    if (audio.dataset.scSrc !== song.audioUrl) {
-      delete audio.dataset.scUnlockState;
-      audio.muted = false;
-      audio.src = song.audioUrl;
-      audio.dataset.scSrc = song.audioUrl;
-    }
-
-    const onEnded = () => {
-      if (phaseRef.current === "playing") {
-        finishRun();
-      }
-    };
-    audio.addEventListener("ended", onEnded);
-
-    startPlaybackRun(true);
-
-    return () => {
-      audioUnlockGenRef.current += 1;
-      releaseAllInputs();
-      audio.removeEventListener("ended", onEnded);
-      // Preserve a newer sibling launch's synchronous gesture priming on the shared audio element
-      if (
-        shouldReleaseAudioOnUnmount(
-          ownsAudioRef.current,
-          audio.dataset.scUnlockSeq,
-          ownedUnlockSeq,
-        )
-      ) {
-        delete audio.dataset.scUnlockState;
-        audio.muted = false;
-        audio.pause();
-      }
-      if (ownsAudioRef.current) {
-        audio.src = "";
-      }
-      audioRef.current = null;
-    };
-    // Intentionally tied to song & difficulty launch identity
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [song.id, song.audioUrl, activeDifficulty, autoplay]);
-
-  // Pause automatically if app/tab goes into background; release held inputs on window focus loss
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.hidden) {
-        handlePause();
-      }
-    };
-    const onWindowBlur = () => {
-      releaseAllInputs();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("blur", onWindowBlur);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("blur", onWindowBlur);
-    };
-  }, [handlePause, releaseAllInputs]);
+  usePlayAlongEffects({
+    songId: song.id,
+    audioUrl: song.audioUrl,
+    jacketUrl: song.jacketUrl,
+    backgroundUrl: song.backgroundUrl,
+    activeDifficulty,
+    autoplay,
+    preUnlockedAudio,
+    audioRef,
+    ownsAudioRef,
+    bgImageRef,
+    phaseRef,
+    audioUnlockGenRef,
+    onStartPlaybackRun: startPlaybackRun,
+    onFinishRun: finishRun,
+    onPause: handlePause,
+    onReleaseAllInputs: releaseAllInputs,
+  });
 
   // Android back swipe & Escape: Pause while playing/counting down, close Pause->Options, resume Pause, or exit Results
   useBackHandler(BACK_PRIORITY.PLAY_STAGE, () => {
@@ -561,345 +410,42 @@ export function PlayAlongScreen({
     return true;
   });
 
-  // Keyboard support for desktop testing (Arrow keys / DFJK + Space resume)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.code === "Space") {
-        // Space resumes cleanly from Pause (hands stay on D F J K), and is strictly ignored mid-play
-        if (phaseRef.current === "paused" && pauseViewRef.current === "pause") {
-          const target = e.target as HTMLElement | null;
-          if (!target?.closest?.("button, a, [role='button'], input, select")) {
-            e.preventDefault();
-            handleResume();
-          }
-        }
-        return;
-      }
-      const col = keyToLane(e.code);
-      if (col === null) return;
-      if (phaseRef.current === "results" || phaseRef.current === "paused") return;
-      e.preventDefault();
-      keyLanesRef.current.set(e.code, col);
-      triggerLaneDown(col);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      const col = keyLanesRef.current.get(e.code);
-      if (col === undefined) return;
-      keyLanesRef.current.delete(e.code);
-      triggerLaneUp(col);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-    };
-  }, [handleResume, triggerLaneDown, triggerLaneUp]);
-
-  // Full-column gapless multi-touch listeners (non-passive for zero scroll lag)
-  useEffect(() => {
-    const surface = playfieldRef.current;
-    if (!surface) return;
-
-    const handleTouchStart = (e: TouchEvent) => {
-      if (phaseRef.current === "paused" || phaseRef.current === "results") return;
-      e.preventDefault();
-      const rect = surface.getBoundingClientRect();
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        const t = e.changedTouches[i];
-        const col = resolveTouchCol(t.clientX, rect.left, rect.width);
-        touchLanesRef.current.set(t.identifier, col);
-        triggerLaneDown(col);
-      }
-    };
-
-    // Lock each touch identifier to its initial lane on touchstart so slight thumb wobble
-    // never drops active holds or fires accidental ghost-tap misses on neighboring lanes.
-    const handleTouchMove = (e: TouchEvent) => {
-      if (phaseRef.current === "paused" || phaseRef.current === "results") return;
-      e.preventDefault();
-    };
-
-    const handleTouchEnd = (e: TouchEvent) => {
-      if (
-        (phaseRef.current === "paused" || phaseRef.current === "results") &&
-        touchLanesRef.current.size === 0
-      ) {
-        return;
-      }
-      e.preventDefault();
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        const t = e.changedTouches[i];
-        const col = touchLanesRef.current.get(t.identifier);
-        if (col === undefined) continue;
-        touchLanesRef.current.delete(t.identifier);
-        triggerLaneUp(col);
-      }
-    };
-
-    surface.addEventListener("touchstart", handleTouchStart, { passive: false });
-    surface.addEventListener("touchmove", handleTouchMove, { passive: false });
-    surface.addEventListener("touchend", handleTouchEnd, { passive: false });
-    surface.addEventListener("touchcancel", handleTouchEnd, { passive: false });
-    return () => {
-      surface.removeEventListener("touchstart", handleTouchStart);
-      surface.removeEventListener("touchmove", handleTouchMove);
-      surface.removeEventListener("touchend", handleTouchEnd);
-      surface.removeEventListener("touchcancel", handleTouchEnd);
-    };
-  }, [triggerLaneDown, triggerLaneUp]);
-
-  // High-DPI 60/120fps render & clock loop
-  useEffect(() => {
-    let rafId = 0;
-    let lastW = 0;
-    let lastH = 0;
-    let lastDpr = 0;
-
-    const frame = () => {
-      const canvas = canvasRef.current;
-      const surface = playfieldRef.current;
-      const nowMs = performance.now();
-      const curPhase = phaseRef.current;
-      const audio = audioRef.current;
-
-      if (curPhase === "start-countdown") {
-        const elapsedSec = Math.max(
-          0,
-          (nowMs - countdownStartPerfRef.current) / 1000,
-        );
-        const state = resolveStartCountdownFrame(
-          elapsedSec,
-          chartLeadInSec,
-          START_COUNTDOWN_SEC,
-        );
-        songTimeRef.current = state.songTimeSec;
-        if (state.phase === "start-countdown" && state.countdownStep !== null) {
-          setCountdownNum((prev) =>
-            prev === state.countdownStep ? prev : state.countdownStep!,
-          );
-        } else if (state.phase === "leadin") {
-          leadInOffsetSecRef.current = state.songTimeSec;
-          leadInStartPerfRef.current = nowMs;
-          phaseRef.current = "leadin";
-          setPhase("leadin");
-        } else {
-          songTimeRef.current = 0;
-          phaseRef.current = "playing";
-          setPhase("playing");
-          resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
-          if (audio) {
-            delete audio.dataset.scUnlockState;
-            audio.muted = false;
-            try {
-              audio.currentTime = 0;
-            } catch {
-              // ignore
-            }
-            void audio.play().catch(() => undefined);
-          }
-        }
-      } else if (curPhase === "leadin") {
-        const elapsedSec = Math.max(0, (nowMs - leadInStartPerfRef.current) / 1000);
-        const t = leadInOffsetSecRef.current + elapsedSec;
-        songTimeRef.current = t;
-        if (!autoplay) {
-          advanceGameTime(
-            gameStateRef.current,
-            applyAudioOffsetSec(t, audioOffsetRef.current),
-            nowMs,
-          );
-        }
-        if (t >= 0) {
-          songTimeRef.current = 0;
-          phaseRef.current = "playing";
-          setPhase("playing");
-          resetSmoothAudioClock(smoothClockRef.current, 0, nowMs, true);
-          if (audio) {
-            delete audio.dataset.scUnlockState;
-            audio.muted = false;
-            try {
-              audio.currentTime = 0;
-            } catch {
-              // ignore
-            }
-            void audio.play().catch(() => undefined);
-          }
-        }
-      } else if (curPhase === "countdown") {
-        const elapsedSec = Math.max(0, (nowMs - countdownStartPerfRef.current) / 1000);
-        const remaining = RESUME_COUNTDOWN_SEC - elapsedSec;
-        const step = computeCountdownStep(remaining, RESUME_COUNTDOWN_SEC);
-        setCountdownNum((prev) => (prev === step ? prev : step));
-        if (remaining <= 0) {
-          if (pausedSongTimeRef.current < 0) {
-            leadInOffsetSecRef.current = pausedSongTimeRef.current;
-            leadInStartPerfRef.current = nowMs;
-            songTimeRef.current = pausedSongTimeRef.current;
-            phaseRef.current = "leadin";
-            setPhase("leadin");
-          } else {
-            const resumeAt = Math.max(0, pausedSongTimeRef.current);
-            songTimeRef.current = resumeAt;
-            phaseRef.current = "playing";
-            setPhase("playing");
-            resetSmoothAudioClock(smoothClockRef.current, resumeAt, nowMs, true);
-            if (audio) {
-              try {
-                if (Math.abs(audio.currentTime - resumeAt) > 0.12) {
-                  audio.currentTime = resumeAt;
-                }
-              } catch {
-                // ignore
-              }
-              void audio.play().catch(() => undefined);
-            }
-          }
-        }
-      } else if (curPhase === "playing") {
-        const rawSec = audio ? audio.currentTime : songTimeRef.current;
-        const pausedOrEnded = audio ? audio.paused || audio.ended : false;
-        const canExtrapolate = Boolean(audio && !audio.paused && !audio.ended && audio.readyState >= 2);
-        const smoothed = advanceSmoothAudioClock(
-          smoothClockRef.current,
-          rawSec,
-          nowMs,
-          audio?.playbackRate || 1,
-          pausedOrEnded,
-          canExtrapolate,
-        );
-        songTimeRef.current = smoothed;
-
-        const effectiveTime = applyAudioOffsetSec(smoothed, audioOffsetRef.current);
-        if (!autoplay) {
-          advanceGameTime(gameStateRef.current, effectiveTime, nowMs);
-          for (let col = 0; col < 4; col++) {
-            const fb = gameStateRef.current.holdFeedback[col];
-            if (fb && fb.atMs > lastHoldFeedbackAtMsRef.current[col]) {
-              lastHoldFeedbackAtMsRef.current[col] = fb.atMs;
-              if (fb.result === "ok") {
-                void triggerHoldCompleteHaptic(hapticsRef.current);
-              }
-            }
-          }
-        }
-
-        const totalDur = Math.max(
-          chartEndSec,
-          audio && Number.isFinite(audio.duration) && audio.duration > 0
-            ? audio.duration
-            : chartEndSec,
-        );
-        if (audio?.ended || smoothed >= totalDur + 0.85) {
-          finishRun();
-        }
-      }
-
-      if (canvas && surface) {
-        const rect = surface.getBoundingClientRect();
-        const W = Math.max(1, Math.round(rect.width));
-        const H = Math.max(1, Math.round(rect.height));
-        const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-
-        if (W !== lastW || H !== lastH || dpr !== lastDpr) {
-          canvas.width = Math.round(W * dpr);
-          canvas.height = Math.round(H * dpr);
-          canvas.style.width = `${W}px`;
-          canvas.style.height = `${H}px`;
-          lastW = W;
-          lastH = H;
-          lastDpr = dpr;
-        }
-
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const effectiveTime = applyAudioOffsetSec(
-            songTimeRef.current,
-            audioOffsetRef.current,
-          );
-          const beatPos = timeSecToBeat(
-            effectiveTime,
-            parsed.offset,
-            parsed.bpms,
-            parsed.stops,
-          );
-
-          drawMobilePlayCanvas({
-            ctx,
-            width: W,
-            height: H,
-            timeSec: effectiveTime,
-            beatPos,
-            bpm,
-            speed: scrollSpeedRef.current,
-            scrollDirection: liveScrollDirection,
-            notes,
-            gameState: autoplay ? null : gameStateRef.current,
-            autoplay,
-            pressedLanes: pressedVisualRef.current,
-            pressedPressMs: pressedPressMsRef.current,
-            pressedReleaseMs: pressedReleaseMsRef.current,
-            nowMs,
-            dpr,
-            bgImage: bgImageRef.current,
-          });
-        }
-      }
-
-      // Throttle React top HUD updates (~15Hz) so canvas stays locked at 60/120fps
-      if (nowMs - lastHudPaintMsRef.current >= 66) {
-        lastHudPaintMsRef.current = nowMs;
-        if (!autoplay) {
-          setHudAccuracy(
-            gameStateRef.current.judgedCount > 0
-              ? computeAccuracyPct(gameStateRef.current)
-              : null,
-          );
-        }
-        const pct = Math.max(
-          0,
-          Math.min(100, (Math.max(0, songTimeRef.current) / chartEndSec) * 100),
-        );
-        setProgressPct(pct);
-      }
-
-      rafId = window.requestAnimationFrame(frame);
-    };
-
-    rafId = window.requestAnimationFrame(frame);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [autoplay, bpm, chartEndSec, chartLeadInSec, finishRun, liveScrollDirection, notes, parsed.bpms, parsed.offset, parsed.stops]);
-
-  // Pointer fallback for mouse/stylus desktop testing (ignore touch & non-primary mouse buttons)
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (phaseRef.current === "paused" || phaseRef.current === "results") return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const col = resolveTouchCol(e.clientX, rect.left, rect.width);
-    const prevCol = pointerLanesRef.current.get(e.pointerId);
-    if (prevCol !== undefined && prevCol !== col) {
-      pointerLanesRef.current.delete(e.pointerId);
-      triggerLaneUp(prevCol);
-    }
-    pointerLanesRef.current.set(e.pointerId, col);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    triggerLaneDown(col);
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
-    const col = pointerLanesRef.current.get(e.pointerId);
-    if (col === undefined) return;
-    pointerLanesRef.current.delete(e.pointerId);
-    triggerLaneUp(col);
-  };
+  usePlayAlongRenderLoop({
+    autoplay,
+    bpm,
+    chartEndSec,
+    chartLeadInSec,
+    liveScrollDirection,
+    notes,
+    parsedOffset: parsed.offset,
+    parsedBpms: parsed.bpms,
+    parsedStops: parsed.stops,
+    playfieldRef,
+    canvasRef,
+    audioRef,
+    bgImageRef,
+    gameStateRef,
+    smoothClockRef,
+    phaseRef,
+    songTimeRef,
+    leadInStartPerfRef,
+    leadInOffsetSecRef,
+    countdownStartPerfRef,
+    pausedSongTimeRef,
+    audioOffsetRef,
+    scrollSpeedRef,
+    hapticsRef,
+    lastHudPaintMsRef,
+    lastHoldFeedbackAtMsRef,
+    pressedVisualRef,
+    pressedPressMsRef,
+    pressedReleaseMsRef,
+    onFinishRun: finishRun,
+    setCountdownNum,
+    setPhase,
+    setHudAccuracy,
+    setProgressPct,
+  });
 
   const handleOffsetStep = (delta: number) => {
     const next = clampAudioOffsetMs(audioOffsetMs + delta);
@@ -958,37 +504,40 @@ export function PlayAlongScreen({
         inert={hasOverlayModal}
         className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
-      <PlayAlongHud
-        songTitle={song.title}
-        activeDifficulty={activeDifficulty}
-        activeMeter={activeMeter}
-        autoplay={autoplay}
-        hudAccuracy={hudAccuracy}
-        progressPct={progressPct}
-        onPause={handlePause}
-      />
+        <PlayAlongHud
+          songTitle={song.title}
+          activeDifficulty={activeDifficulty}
+          activeMeter={activeMeter}
+          autoplay={autoplay}
+          hudAccuracy={hudAccuracy}
+          progressPct={progressPct}
+          onPause={handlePause}
+        />
 
-      {/* Full-column gapless multi-touch playfield */}
-      <div
-        ref={playfieldRef}
-        role="region"
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onLostPointerCapture={handlePointerUp}
-        className="flex-1 relative min-h-0 sc-touch-pad bg-[#06080C] overflow-hidden"
-        aria-label="Playfield touch lanes"
-      >
-        <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />
-
-        {/* Translucent 3-2-1 start / resume preparation countdown (playfield parked) */}
-        {(phase === "start-countdown" || phase === "countdown") && (
-          <PlayAlongCountdownOverlay
-            mode={phase}
-            countdownNum={countdownNum}
+        {/* Full-column gapless multi-touch playfield */}
+        <div
+          ref={playfieldRef}
+          role="region"
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onLostPointerCapture={handlePointerUp}
+          className="flex-1 relative min-h-0 sc-touch-pad bg-[#06080C] overflow-hidden"
+          aria-label="Playfield touch lanes"
+        >
+          <canvas
+            ref={canvasRef}
+            className="block w-full h-full pointer-events-none"
           />
-        )}
-      </div>
+
+          {/* Translucent 3-2-1 start / resume preparation countdown (playfield parked) */}
+          {(phase === "start-countdown" || phase === "countdown") && (
+            <PlayAlongCountdownOverlay
+              mode={phase}
+              countdownNum={countdownNum}
+            />
+          )}
+        </div>
       </div>
 
       {/* Full-Viewport Scrim (z-30 covers Zen Top HUD cleanly): 3-Row Pause & Pause -> Options */}

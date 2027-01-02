@@ -347,98 +347,111 @@ describe("MobilePlayCanvas geometry", () => {
   });
 
   it("locks each touch to its initial lane on touchmove and fires hold completion haptics in PlayAlongScreen", () => {
-    const src = fs.readFileSync(
+    const screenSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src", "screens", "PlayAlongScreen.tsx"),
       "utf-8",
     );
-    expect(src).toContain("triggerHoldCompleteHaptic");
-    const touchMoveStart = src.indexOf("const handleTouchMove =");
-    const touchMoveEnd = src.indexOf("const handleTouchEnd =", touchMoveStart);
+    const inputSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "hooks", "usePlayAlongInput.ts"),
+      "utf-8",
+    );
+    const loopSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "hooks", "usePlayAlongRenderLoop.ts"),
+      "utf-8",
+    );
+    const effectsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "hooks", "usePlayAlongEffects.ts"),
+      "utf-8",
+    );
+    const combinedSrc = `${screenSrc}\n${inputSrc}\n${loopSrc}\n${effectsSrc}`;
+    expect(loopSrc).toContain("triggerHoldCompleteHaptic");
+    const touchMoveStart = inputSrc.indexOf("const handleTouchMove =");
+    const touchMoveEnd = inputSrc.indexOf("const handleTouchEnd =", touchMoveStart);
     expect(touchMoveStart).toBeGreaterThan(-1);
     expect(touchMoveEnd).toBeGreaterThan(touchMoveStart);
-    const touchMoveBody = src.slice(touchMoveStart, touchMoveEnd);
+    const touchMoveBody = inputSrc.slice(touchMoveStart, touchMoveEnd);
     expect(touchMoveBody).toContain("e.preventDefault()");
     expect(touchMoveBody).not.toContain("triggerLaneDown(");
     expect(touchMoveBody).not.toContain("triggerLaneUp(");
     expect(touchMoveBody).not.toContain("resolveTouchCol(");
 
     // Pointer fallback locks per pointerId without slide-to-switch onPointerMove and ignores non-primary mouse buttons
-    expect(src).not.toContain("handlePointerMove");
-    expect(src).not.toContain("onPointerMove");
-    expect(src).toContain("pointerLanesRef");
-    expect(src).toContain('e.pointerType === "mouse" && e.button !== 0');
-    expect(src).toContain("onLostPointerCapture={handlePointerUp}");
+    expect(combinedSrc).not.toContain("handlePointerMove");
+    expect(combinedSrc).not.toContain("onPointerMove");
+    expect(inputSrc).toContain("pointerLanesRef");
+    expect(inputSrc).toContain('e.pointerType === "mouse" && e.button !== 0');
+    expect(screenSrc).toContain("onLostPointerCapture={handlePointerUp}");
 
     // Lead-in hits are judged identically to Web (unclamped signed songTimeRef.current + advanceGameTime in leadin)
-    const laneDownStart = src.indexOf("const triggerLaneDown =");
-    const laneDownEnd = src.indexOf("const triggerLaneUp =", laneDownStart);
+    const laneDownStart = inputSrc.indexOf("const triggerLaneDown =");
+    const laneDownEnd = inputSrc.indexOf("const triggerLaneUp =", laneDownStart);
     expect(laneDownStart).toBeGreaterThan(-1);
     expect(laneDownEnd).toBeGreaterThan(laneDownStart);
-    const laneDownBody = src.slice(laneDownStart, laneDownEnd);
+    const laneDownBody = inputSrc.slice(laneDownStart, laneDownEnd);
     expect(laneDownBody).toContain('phaseRef.current !== "playing" && phaseRef.current !== "leadin"');
     expect(laneDownBody).toMatch(
       /applyAudioOffsetSec\(\s*songTimeRef\.current\s*,\s*audioOffsetRef\.current\s*,?\s*\)/,
     );
     expect(laneDownBody).not.toContain("Math.max(0");
 
-    const leadInStart = src.indexOf('else if (curPhase === "leadin")');
-    const leadInEnd = src.indexOf('else if (curPhase === "countdown")', leadInStart);
+    const leadInStart = loopSrc.indexOf('else if (curPhase === "leadin")');
+    const leadInEnd = loopSrc.indexOf('else if (curPhase === "countdown")', leadInStart);
     expect(leadInStart).toBeGreaterThan(-1);
     expect(leadInEnd).toBeGreaterThan(leadInStart);
-    expect(src.slice(leadInStart, leadInEnd)).toContain("advanceGameTime(");
+    expect(loopSrc.slice(leadInStart, leadInEnd)).toContain("advanceGameTime(");
 
     // releaseAllInputs never flashes unpressed lanes and supports clearing visual glow on pause/restart/finish
-    const releaseAllStart = src.indexOf("const releaseAllInputs =");
-    const laneDownDecl = src.indexOf("const triggerLaneDown =", releaseAllStart);
+    const releaseAllStart = inputSrc.indexOf("const releaseAllInputs =");
+    const laneDownDecl = inputSrc.indexOf("const triggerLaneDown =", releaseAllStart);
     expect(releaseAllStart).toBeGreaterThan(-1);
     expect(laneDownDecl).toBeGreaterThan(releaseAllStart);
-    const releaseAllBody = src.slice(releaseAllStart, laneDownDecl);
+    const releaseAllBody = inputSrc.slice(releaseAllStart, laneDownDecl);
     expect(releaseAllBody).toMatch(
       /const wasPressed = pressedVisualRef\.current\[c\];[\s\S]*?else if \(wasPressed\)\s*\{\s*pressedReleaseMsRef\.current\[c\] = nowMs;/,
     );
     expect(releaseAllBody).toContain("clearVisualLaneGlow(gameStateRef.current)");
 
     // triggerLaneUp also gates pressedReleaseMsRef on wasPressed
-    const laneUpStart = src.indexOf("const triggerLaneUp =");
-    const finishStart = src.indexOf("const finishRun =", laneUpStart);
+    const laneUpStart = inputSrc.indexOf("const triggerLaneUp =");
+    const keydownEffectStart = inputSrc.indexOf("const onKeyDown =", laneUpStart);
     expect(laneUpStart).toBeGreaterThan(-1);
-    expect(src.slice(laneUpStart, finishStart)).toMatch(
+    expect(keydownEffectStart).toBeGreaterThan(laneUpStart);
+    expect(inputSrc.slice(laneUpStart, keydownEffectStart)).toMatch(
       /const wasPressed = pressedVisualRef\.current\[col\];[\s\S]*?if \(wasPressed\)\s*\{\s*pressedReleaseMsRef\.current\[col\] = nowMs;/,
     );
 
     // finishRun calls finalizeGame BEFORE releaseAllInputs(true) (strictly bounded within finishRun)
-    const finishEnd = src.indexOf("const startPlaybackRun =", finishStart);
+    const finishStart = screenSrc.indexOf("const finishRun =");
+    const finishEnd = screenSrc.indexOf("const startPlaybackRun =", finishStart);
     expect(finishStart).toBeGreaterThan(-1);
     expect(finishEnd).toBeGreaterThan(finishStart);
-    const finishBody = src.slice(finishStart, finishEnd);
+    const finishBody = screenSrc.slice(finishStart, finishEnd);
     const finalizeIdx = finishBody.indexOf("finalizeGame(");
     const releaseIdx = finishBody.indexOf("releaseAllInputs(true)");
     expect(finalizeIdx).toBeGreaterThan(-1);
     expect(releaseIdx).toBeGreaterThan(finalizeIdx);
 
     // startPlaybackRun & handlePause clear visual glow via releaseAllInputs(true), and window.blur releases held inputs
-    const pauseStart = src.indexOf("const handlePause =", finishEnd);
-    const resumeStart = src.indexOf("const handleResume =", pauseStart);
+    const pauseStart = screenSrc.indexOf("const handlePause =", finishEnd);
+    const effectsCallStart = screenSrc.indexOf("usePlayAlongEffects(", pauseStart);
     expect(pauseStart).toBeGreaterThan(finishEnd);
-    expect(resumeStart).toBeGreaterThan(pauseStart);
-    expect(src.slice(finishEnd, pauseStart)).toContain("releaseAllInputs(true)");
-    expect(src.slice(pauseStart, resumeStart)).toContain("releaseAllInputs(true)");
+    expect(effectsCallStart).toBeGreaterThan(pauseStart);
+    expect(screenSrc.slice(finishEnd, pauseStart)).toContain("releaseAllInputs(true)");
+    expect(screenSrc.slice(pauseStart, effectsCallStart)).toContain("releaseAllInputs(true)");
 
-    const blurEffectStart = src.indexOf("const onVisibility = () => {");
-    const backHandlerStart = src.indexOf("useBackHandler(BACK_PRIORITY.PLAY_STAGE", blurEffectStart);
+    const blurEffectStart = effectsSrc.indexOf("const onVisibility = () => {");
     expect(blurEffectStart).toBeGreaterThan(-1);
-    expect(backHandlerStart).toBeGreaterThan(blurEffectStart);
-    const blurEffectBody = src.slice(blurEffectStart, backHandlerStart);
-    expect(blurEffectBody).toMatch(/const onWindowBlur = \(\) => \{\s*releaseAllInputs\(\);/);
+    const blurEffectBody = effectsSrc.slice(blurEffectStart);
+    expect(blurEffectBody).toMatch(/const onWindowBlur = \(\) => \{\s*onReleaseAllInputs\(\);/);
     expect(blurEffectBody).toContain('window.addEventListener("blur", onWindowBlur)');
     expect(blurEffectBody).toContain('window.removeEventListener("blur", onWindowBlur)');
 
     // handleTouchEnd does not suppress clicks when paused/results with zero tracked touches
-    const touchEndStart = src.indexOf("const handleTouchEnd =");
-    const touchAddStart = src.indexOf('surface.addEventListener("touchstart"', touchEndStart);
+    const touchEndStart = inputSrc.indexOf("const handleTouchEnd =");
+    const touchAddStart = inputSrc.indexOf('surface.addEventListener("touchstart"', touchEndStart);
     expect(touchEndStart).toBeGreaterThan(-1);
     expect(touchAddStart).toBeGreaterThan(touchEndStart);
-    const touchEndBody = src.slice(touchEndStart, touchAddStart);
+    const touchEndBody = inputSrc.slice(touchEndStart, touchAddStart);
     expect(touchEndBody.indexOf("touchLanesRef.current.size === 0")).toBeGreaterThan(-1);
     expect(touchEndBody.indexOf("e.preventDefault()")).toBeGreaterThan(
       touchEndBody.indexOf("touchLanesRef.current.size === 0"),
