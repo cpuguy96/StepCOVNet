@@ -23,6 +23,12 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
   const loadSeqRef = useRef(0);
   const prefetchedRef = useRef(false);
 
+  useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   // Warm browser cache only once #figures approaches the viewport (avoids ~1.6 MB eager fetch on initial load)
   useEffect(() => {
     const el = containerRef.current;
@@ -87,7 +93,9 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
     e: React.KeyboardEvent<HTMLButtonElement>,
     idx: number,
   ) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+      return;
+    }
     let target: number | null = null;
     if (e.key === "ArrowRight") target = (idx + 1) % figures.length;
     else if (e.key === "ArrowLeft")
@@ -97,7 +105,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
     if (target === null) return;
     e.preventDefault();
     selectFigure(target);
-    tabRefs.current[target]?.focus();
+    tabRefs.current[target]?.focus({ preventScroll: true });
   };
 
   const activeFig = figures[activeIdx] ?? figures[0];

@@ -130,10 +130,13 @@ describe("Customer-facing website copy hygiene", () => {
       ).not.toMatch(/Cookie-less Analytics/i);
     }
 
-    const benchmarkSrc = fs.readFileSync(
-      path.join(WEB_SRC, "components", "BenchmarkCharts.tsx"),
-      "utf-8",
-    );
+    const benchmarkSrc = [
+      "BenchmarkCharts.tsx",
+      "benchmarkData.ts",
+      "PipelineStageVisual.tsx",
+    ]
+      .map((f) => fs.readFileSync(path.join(WEB_SRC, "components", f), "utf-8"))
+      .join("\n");
     expect(
       benchmarkSrc,
       "BenchmarkCharts stat column should contain real numbers, not non-numeric labels like 'Auto'",
@@ -1581,13 +1584,16 @@ describe("Customer-facing website copy hygiene", () => {
     expect(studioWidgetClean).not.toContain("border-[#3B82F6]");
 
     const benchClean = stripCodeComments(
-      fs.readFileSync(path.join(WEB_SRC, "components", "BenchmarkCharts.tsx"), "utf-8"),
+      ["BenchmarkCharts.tsx", "benchmarkData.ts", "PipelineStageVisual.tsx"]
+        .map((f) => fs.readFileSync(path.join(WEB_SRC, "components", f), "utf-8"))
+        .join("\n"),
     );
     expect(benchClean).toContain("MP3, WAV, OGG, FLAC, or M4A");
     expect(benchClean).not.toContain("bg-[#151D30]");
     expect(benchClean).not.toContain("border-[#38BDF8]/50");
     expect(benchClean).not.toContain("border-[#38BDF8]/55");
-    expect(benchClean.match(/e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey \|\| e\.shiftKey/g)).toHaveLength(2);
+    expect(benchClean.match(/e\.defaultPrevented \|\| e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey \|\| e\.shiftKey/g)).toHaveLength(2);
+    expect(benchClean.match(/\.focus\(\{ preventScroll: true \}\)/g)).toHaveLength(2);
 
     // Parse paper.astro applyTocActive via TS AST and validate every link.className branch independently
     const paperClean = stripCodeComments(
@@ -1881,6 +1887,15 @@ describe("Customer-facing website copy hygiene", () => {
       ts.forEachChild(node, visitPaperFigs);
     };
     visitPaperFigs(paperFigsSf);
+    expect(paperFigsSrc, "PaperFigures missing e.defaultPrevented guard").toContain(
+      "e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey",
+    );
+    expect(paperFigsSrc, "PaperFigures missing unmount loadSeqRef invalidation").toContain(
+      "loadSeqRef.current += 1;",
+    );
+    expect(paperFigsSrc, "PaperFigures tab focus must pass preventScroll").toContain(
+      "tabRefs.current[target]?.focus({ preventScroll: true })",
+    );
     expect(foundPaperBar, "Missing PaperFigures <360px selector bar wrapper").toBe(true);
     expect(foundPaperTab, "Missing PaperFigures tab button").toBe(true);
     expect(foundPaperNumeral, "Missing PaperFigures hidden <360px numeral span").toBe(true);
@@ -1960,7 +1975,7 @@ describe("Customer-facing website copy hygiene", () => {
           foundStageTab = true;
           expect(clsList).toHaveLength(2);
           for (const cls of clsList) {
-            expect(hasAllTokens(cls, ["px-2.5", "min-[360px]:px-3.5", "py-2.5"])).toBe(true);
+            expect(hasAllTokens(cls, ["min-h-[44px]", "px-2.5", "min-[360px]:px-3.5", "py-2.5"])).toBe(true);
           }
         }
         if (
