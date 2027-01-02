@@ -14,6 +14,12 @@ from unittest import mock
 import torch
 
 from stepcovnet.desktop import models as desktop_models
+from stepcovnet.desktop import (
+    models_download,
+    models_manage,
+    models_overview,
+    models_storage,
+)
 from stepcovnet.generator import presets
 
 
@@ -1769,6 +1775,57 @@ class ModelsOverviewAndImportTest(unittest.TestCase):
             )
             self.assertEqual(sha_map[lv_sha], "models/release/musicality/bt.pt")
             self.assertEqual(name_map["bt.pt"], ["models/release/musicality/bt.pt"])
+
+    def test_submodule_direct_api_and_facade_parity(self) -> None:
+        self.assertIs(desktop_models.resolve_app_root, models_storage.resolve_app_root)
+        self.assertIs(
+            desktop_models.directory_size_bytes, models_storage.directory_size_bytes
+        )
+        self.assertIs(
+            desktop_models.import_local_models_folder,
+            models_manage.import_local_models_folder,
+        )
+        self.assertIs(
+            desktop_models.clear_desktop_cache, models_manage.clear_desktop_cache
+        )
+        self.assertIs(
+            desktop_models.ModelDownloadManager, models_download.ModelDownloadManager
+        )
+        self.assertIs(
+            desktop_models.preset_mirror_downloadable,
+            models_download.preset_mirror_downloadable,
+        )
+        self.assertIs(
+            desktop_models.get_models_overview, models_overview.get_models_overview
+        )
+        self.assertEqual(
+            desktop_models.HARDWARE_PROBE_CACHE_FILENAME,
+            models_overview.HARDWARE_PROBE_CACHE_FILENAME,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cache_dir = root / "cache"
+            enc_file = cache_dir / "hf_cache" / "enc.bin"
+            enc_file.parent.mkdir(parents=True, exist_ok=True)
+            enc_file.write_bytes(b"12345")
+            with mock.patch.object(
+                desktop_models.pretrained,
+                "get_default_cache_dir",
+                return_value=cache_dir,
+                autospec=True,
+            ):
+                removed, freed = models_manage.remove_installed_model_files(
+                    "encoders", app_root=root, before_delete=None
+                )
+            self.assertEqual((removed, freed), (1, 5))
+            self.assertFalse(enc_file.exists())
+            warm = desktop_models.ModelSessionCache()
+            warm.put("fast|o|a", "cpu", "onset", "arrow")
+            with self.assertRaises(ValueError):
+                desktop_models.remove_installed_models(
+                    "invalid", session_cache=warm, app_root=root
+                )
+            self.assertEqual(warm.warm_preset, "fast|o|a")
 
 
 if __name__ == "__main__":
