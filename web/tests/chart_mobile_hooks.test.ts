@@ -885,7 +885,15 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
 
     const diffMenuHtml = renderToStaticMarkup(
       createElement(DifficultySwitcherMenu, {
-        charts,
+        charts: charts.map((c) => ({
+          stepType: "dance-single",
+          description: "",
+          difficulty: c.difficulty,
+          meter: c.meter,
+          notes: [],
+          stepRows: 0,
+          durationSec: 112,
+        })),
         activeDifficulty: "Hard",
         isPlaying: false,
         onSelectDifficulty: () => {},
