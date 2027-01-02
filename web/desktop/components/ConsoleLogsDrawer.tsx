@@ -151,7 +151,7 @@ export function ConsoleLogsDrawer({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter…"
             aria-label="Filter console logs"
-            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
           />
 
           <Tooltip side="top" content="Copy visible log lines to clipboard.">
@@ -202,7 +202,7 @@ export function ConsoleLogsDrawer({
           className="h-full overflow-y-auto sc-scroll px-3 sm:px-4 py-2 sc-mono text-xs leading-relaxed select-text"
         >
           {visibleEntries.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-[#64748B]">
+            <div className="h-full flex items-center justify-center text-[#94A3B8]">
               {entries.length === 0
                 ? "No console output yet."
                 : "No lines match the current filter."}

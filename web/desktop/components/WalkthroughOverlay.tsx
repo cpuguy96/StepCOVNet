@@ -20,7 +20,7 @@ export const WALKTHROUGH_STEPS: ReadonlyArray<WalkthroughStepDef> = [
     id: 0,
     target: "track",
     title: "Pick a song",
-    hint: "Drop an audio file anywhere or click Choose File to load a track.",
+    hint: "Drop an audio file onto the stage or click Browse to load a track.",
     readyTitle: "Current song",
     readyHint:
       "Your open chart appears here. Switch to the Generate tab anytime to load a new song or adjust settings.",

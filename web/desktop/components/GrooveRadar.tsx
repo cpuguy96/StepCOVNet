@@ -244,11 +244,29 @@ export function GrooveRadar({
               : "px-2 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF6B84] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
           }
         >
-          {sidebar
-            ? errorCount === 0
-              ? "0 errors"
-              : `${errorCount} ${errorCount === 1 ? "error" : "errors"}`
-            : `${errorCount} ${errorCount === 1 ? "playability error" : "playability errors"}`}
+          {errorCount === 0 && (
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className="shrink-0"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          )}
+          <span>
+            {sidebar
+              ? errorCount === 0
+                ? "0 errors"
+                : `${errorCount} ${errorCount === 1 ? "error" : "errors"}`
+              : `${errorCount} ${errorCount === 1 ? "playability error" : "playability errors"}`}
+          </span>
         </span>
       </Tooltip>
     ) : null;
@@ -265,15 +283,15 @@ export function GrooveRadar({
 
         <div className="flex justify-center py-0.5">{radarSvg}</div>
 
-        <div className="grid grid-cols-2 gap-2">
-          {stats.map((item) => (
+        <div className="rounded-xl border border-white/[0.08] bg-[#06080C]/85 overflow-hidden grid grid-cols-2">
+          {stats.map((item, idx) => (
             <Tooltip
               key={item.label}
               side="top"
               content={item.tooltip}
-              className="block min-w-0"
+              className={`block min-w-0 ${idx % 2 === 0 ? "border-r border-white/[0.06]" : ""} ${idx < 2 ? "border-b border-white/[0.06]" : ""}`}
             >
-              <div className="rounded-xl bg-[#06080C]/85 border border-white/[0.08] px-3 py-2 min-w-0">
+              <div className="px-3 py-2.5 min-w-0">
                 <div className="text-xs text-[#94A3B8] leading-snug whitespace-nowrap">
                   {item.label}
                 </div>

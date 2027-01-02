@@ -42,6 +42,8 @@ const lazyChartPreviewer = createRetryableLazy(
 );
 const ChartPreviewer = lazyChartPreviewer.Component;
 
+const AUDIO_FORMAT_PILLS = ["MP3", "WAV", "OGG", "FLAC", "M4A"] as const;
+
 const STAGE_ORDER: ReadonlyArray<{ id: JobStageId; label: string }> = [
   { id: "audio", label: "Audio" },
   { id: "beats", label: "Beats" },
@@ -661,18 +663,34 @@ export function StudioView({
               );
             })()
           ) : (
-            <button
-              type="button"
-              onClick={onPickTrack}
-              className="w-full h-10 px-3 rounded-xl border border-dashed border-white/[0.18] bg-[#06080C]/70 hover:border-[#38BDF8]/60 hover:bg-[#131927]/50 text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center gap-2 cursor-pointer transition"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
-              </svg>
-              <span>Choose File</span>
-            </button>
+            <div className="rounded-xl border border-white/[0.08] bg-[#06080C]/75 px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  aria-hidden="true"
+                  className="text-[#94A3B8] shrink-0"
+                >
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                </svg>
+                <span className="text-xs text-[#94A3B8] truncate">
+                  No track selected
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onPickTrack}
+                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+              >
+                Browse
+              </button>
+            </div>
           )}
         </section>
 
@@ -1105,7 +1123,7 @@ export function StudioView({
                     placeholder="Off (save manually)"
                     aria-label="Auto-save output folder"
                     title={outputDir || undefined}
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                   />
                   {!outputMissing && (
                     <button
@@ -1169,7 +1187,7 @@ export function StudioView({
                       const parsed = Number.parseInt(digits, 10);
                       onBpmOverrideChange(parsed > 0 ? parsed : null);
                     }}
-                    className="w-20 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-right text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#38BDF8] focus:outline-none"
+                    className="w-20 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-right text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                   />
                   {bpmOverride !== null && (
                     <button
@@ -1219,7 +1237,7 @@ export function StudioView({
         ) : (
           <>
         {stageState === "empty" && (
-          <div className="my-auto w-full max-w-3xl mx-auto flex flex-col gap-5">
+          <div className="my-auto w-full max-w-3xl mx-auto flex flex-col gap-6">
             <div
               data-walkthrough-target="stage"
               onClick={onPickTrack}
@@ -1231,21 +1249,48 @@ export function StudioView({
                   onPickTrack();
                 }
               }}
-              className="rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/70 px-6 py-10 lg:py-14 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
+              className="group rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/75 hover:bg-[#0E1422] px-6 py-10 lg:py-14 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
             >
-              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#38BDF8]">
+              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.12] group-hover:border-[#38BDF8]/50 flex items-center justify-center text-[#38BDF8] transition">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                   <path d="M9 18V5l12-2v13" />
                   <circle cx="6" cy="18" r="3" />
                   <circle cx="18" cy="16" r="3" />
                 </svg>
               </div>
-              <div className="text-lg font-semibold text-[#F8FAFC]">Drop audio</div>
-              <div className="text-xs sc-mono text-[#94A3B8]">
-                MP3 · WAV · OGG · FLAC · M4A
+              <div className="space-y-2">
+                <div className="sc-display text-xl font-semibold tracking-[-0.02em] text-[#F8FAFC]">
+                  Drop audio
+                </div>
+                <div
+                  className="flex flex-wrap items-center justify-center gap-1.5"
+                  aria-label="Supported audio formats"
+                >
+                  {AUDIO_FORMAT_PILLS.map((fmt) => (
+                    <span
+                      key={fmt}
+                      className="px-2 py-0.5 rounded-md border border-white/[0.08] bg-[#06080C]/85 text-xs sc-mono text-[#94A3B8]"
+                    >
+                      {fmt}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <span className="mt-1 px-4 py-2 rounded-xl btn-accent text-xs font-semibold">
-                Choose File
+              <span className="mt-1 h-9 px-4 rounded-xl btn-accent text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <span>Choose File</span>
               </span>
             </div>
 
@@ -1282,61 +1327,80 @@ export function StudioView({
                     )}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                  {(showAllRecent ? recent : recent.slice(0, 6)).map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 flex items-center min-w-0 transition"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenRecent(item)}
-                        className="flex-1 min-w-0 p-2.5 flex items-center gap-2.5 text-left cursor-pointer"
+                <div
+                  className={
+                    recent.length === 1
+                      ? "grid grid-cols-1 max-w-md gap-2.5"
+                      : "grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                  }
+                >
+                  {(showAllRecent ? recent : recent.slice(0, 6)).map((item) => {
+                    const levelCount = item.difficulties?.length ?? 0;
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 hover:bg-[#101624] flex items-center min-w-0 transition"
                       >
-                        {item.cover_url ? (
-                          <img
-                            src={withTokenQuery(item.cover_url)}
-                            alt=""
-                            className="w-10 h-10 rounded-lg object-cover border border-white/[0.08] shrink-0"
-                          />
-                        ) : (
-                          <div className="w-10 h-10 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8]">
-                            {Math.round(item.bpm)}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[#F8FAFC] truncate">
-                            {item.title}
-                          </div>
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs sc-mono text-[#94A3B8] truncate">
-                              {Math.round(item.bpm)} BPM
-                            </span>
-                            {item.saved === false && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-xs sc-mono text-[#FBBF24] leading-none shrink-0">
-                                Unsaved
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                      {onRemoveRecent && (
-                        <Tooltip
-                          side="top"
-                          content="Remove from Recent (keeps files on disk)."
+                        <button
+                          type="button"
+                          onClick={() => onOpenRecent(item)}
+                          className="flex-1 min-w-0 p-2.5 flex items-center gap-3 text-left cursor-pointer"
                         >
-                          <button
-                            type="button"
-                            aria-label={`Remove ${item.title} from recent`}
-                            onClick={() => onRemoveRecent(item.id)}
-                            className="mr-2 w-7 h-7 rounded-lg text-xs text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                          {item.cover_url ? (
+                            <img
+                              src={withTokenQuery(item.cover_url)}
+                              alt=""
+                              className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8] tabular-nums">
+                              {Math.round(item.bpm)}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="text-xs font-semibold text-[#F8FAFC] truncate">
+                              {item.title}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0">
+                              <span className="text-xs sc-mono text-[#CBD5E1] tabular-nums shrink-0">
+                                {Math.round(item.bpm)} BPM
+                              </span>
+                              {levelCount > 0 && (
+                                <>
+                                  <span className="text-xs text-[#94A3B8]" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span className="text-xs text-[#94A3B8] shrink-0">
+                                    {levelCount} {levelCount === 1 ? "level" : "levels"}
+                                  </span>
+                                </>
+                              )}
+                              {item.saved === false && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-xs sc-mono text-[#FBBF24] leading-none shrink-0">
+                                  Unsaved
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                        {onRemoveRecent && (
+                          <Tooltip
+                            side="top"
+                            content="Remove from Recent (keeps files on disk)."
                           >
-                            ×
-                          </button>
-                        </Tooltip>
-                      )}
-                    </div>
-                  ))}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${item.title} from recent`}
+                              onClick={() => onRemoveRecent(item.id)}
+                              className="mr-2 w-7 h-7 rounded-lg text-xs text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                            >
+                              ×
+                            </button>
+                          </Tooltip>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}

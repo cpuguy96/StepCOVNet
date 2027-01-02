@@ -185,7 +185,7 @@ export function ModelsView({
                       <div className="text-sm font-semibold text-[#F8FAFC] truncate">
                         {preset.label}
                       </div>
-                      <div className="text-xs sc-mono text-[#64748B] tabular-nums">
+                      <div className="text-xs sc-mono text-[#94A3B8] tabular-nums">
                         {preset.ready
                           ? `${formatBytes(preset.total_bytes)} · ${preset.file_count} files`
                           : preset.ready_file_count && preset.ready_file_count > 0
@@ -211,8 +211,27 @@ export function ModelsView({
                   )}
 
                   {preset.ready && (
-                    <div className="text-xs sc-mono text-[#64748B]">
-                      SHA-256: {preset.sha_verified ? "Verified" : "Unchecked"}
+                    <div className="inline-flex items-center gap-1.5 text-xs sc-mono text-[#94A3B8]">
+                      {preset.sha_verified && (
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="#10B981"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          className="shrink-0"
+                        >
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                          <polyline points="9 12 11 14 15 10" />
+                        </svg>
+                      )}
+                      <span>
+                        SHA-256: {preset.sha_verified ? "Verified" : "Unchecked"}
+                      </span>
                     </div>
                   )}
 
@@ -317,7 +336,7 @@ export function ModelsView({
                                 setConfirmClear(false);
                                 setConfirmRemovePreset(removablePreset);
                               }}
-                              className="w-full h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                              className="w-full h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                             >
                               Remove
                             </button>
@@ -378,7 +397,7 @@ export function ModelsView({
                                   setConfirmClear(false);
                                   setConfirmRemovePreset(removablePreset);
                                 }}
-                                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
                               >
                                 Remove
                               </button>
@@ -461,17 +480,21 @@ export function ModelsView({
 
         {/* Storage Footprint */}
         {(() => {
-          const encodersBytes = disk?.encoders_bytes ?? 0;
+          const clampBytes = (v: number | undefined): number =>
+            typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+          const encodersBytes = clampBytes(disk?.encoders_bytes);
+          const modelsBytes = clampBytes(disk?.models_bytes);
           const presetsBytes =
             disk?.presets_bytes !== undefined
-              ? disk.presets_bytes
-              : Math.max(0, (disk?.models_bytes ?? 0) - encodersBytes);
-          const externalPresetsBytes = disk?.external_presets_bytes ?? 0;
-          const hasLocalModels = (disk?.models_bytes ?? 0) > 0;
+              ? clampBytes(disk.presets_bytes)
+              : Math.max(0, modelsBytes - encodersBytes);
+          const externalPresetsBytes = clampBytes(disk?.external_presets_bytes);
+          const cacheBytes = clampBytes(disk?.cache_bytes);
+          const hasLocalModels = modelsBytes > 0;
           const hasLocalPresets = presetsBytes > 0;
           const hasExternalPresets = externalPresetsBytes > 0;
           const hasLocalEncoders = encodersBytes > 0;
-          const hasLocalCache = (disk?.cache_bytes ?? 0) > 0;
+          const hasLocalCache = cacheBytes > 0;
           const hasExternalReady =
             hasExternalPresets ||
             presets.some(
@@ -498,12 +521,26 @@ export function ModelsView({
               ? "Delete downloaded audio encoders (beat tracker, stems) from this app folder without touching external presets."
               : "Delete downloaded audio encoders (beat tracker, stems) from this app folder to free disk space."
             : "Delete all downloaded models from this app folder to free disk space.";
+          const totalTrackedBytes = presetsBytes + encodersBytes + cacheBytes;
+          const presetsPct =
+            totalTrackedBytes > 0 ? (presetsBytes / totalTrackedBytes) * 100 : 0;
+          const encodersPct =
+            totalTrackedBytes > 0 ? (encodersBytes / totalTrackedBytes) * 100 : 0;
+          const cachePct =
+            totalTrackedBytes > 0 ? (cacheBytes / totalTrackedBytes) * 100 : 0;
           return (
-            <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-6 text-xs sc-mono tabular-nums">
+            <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-5 text-xs sc-mono tabular-nums">
                 <Tooltip side="top" content={presetsTooltip}>
-                  <div>
-                    <span className="text-[#94A3B8] mr-2">Presets</span>
+                  <div className="inline-flex items-center gap-2">
+                    {hasLocalPresets && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-[#38BDF8] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="text-[#94A3B8]">Presets</span>
                     <span className="text-[#F8FAFC] font-semibold">
                       {presetsDisplay}
                     </span>
@@ -514,8 +551,12 @@ export function ModelsView({
                     side="top"
                     content="Shared beat tracker, stem separator, and audio encoder models downloaded into this app folder (preserved when clearing cache)."
                   >
-                    <div>
-                      <span className="text-[#94A3B8] mr-2">Audio Encoders</span>
+                    <div className="inline-flex items-center gap-2">
+                      <span
+                        className="w-2 h-2 rounded-full bg-[#10B981] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="text-[#94A3B8]">Audio Encoders</span>
                       <span className="text-[#F8FAFC] font-semibold">
                         {formatBytes(encodersBytes)}
                       </span>
@@ -526,10 +567,16 @@ export function ModelsView({
                   side="top"
                   content="Temporary song feature caches, previews, covers, and installer wheel cache (capped at 1 GB; safe to clear without deleting models)."
                 >
-                  <div>
-                    <span className="text-[#94A3B8] mr-2">Cache</span>
+                  <div className="inline-flex items-center gap-2">
+                    {totalTrackedBytes > 0 && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-[#94A3B8] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="text-[#94A3B8]">Cache</span>
                     <span className="text-[#F8FAFC] font-semibold">
-                      {formatBytes(disk?.cache_bytes ?? 0)}
+                      {formatBytes(cacheBytes)}
                     </span>
                   </div>
                 </Tooltip>
@@ -578,7 +625,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmRemoveAll(true);
                             }}
-                            className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                           >
                             {onlyLocalEncoders ? "Remove Encoders" : "Remove Models"}
                           </button>
@@ -620,7 +667,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmClear(true);
                             }}
-                            className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
                           >
                             Clear Cache
                           </button>
@@ -629,6 +676,41 @@ export function ModelsView({
                   </>
                 )}
               </div>
+              </div>
+
+              {totalTrackedBytes > 0 && (
+                <div className="space-y-1.5">
+                  {hasExternalReady && (
+                    <div className="text-xs text-[#94A3B8]">
+                      Local app folder
+                    </div>
+                  )}
+                  <div
+                    data-storage-bar="true"
+                    className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden flex"
+                    aria-hidden="true"
+                  >
+                    {presetsBytes > 0 && (
+                      <div
+                        className="h-full bg-[#38BDF8] transition-all duration-200"
+                        style={{ width: `${presetsPct}%` }}
+                      />
+                    )}
+                    {encodersBytes > 0 && (
+                      <div
+                        className="h-full bg-[#10B981] transition-all duration-200"
+                        style={{ width: `${encodersPct}%` }}
+                      />
+                    )}
+                    {cacheBytes > 0 && (
+                      <div
+                        className="h-full bg-[#94A3B8]/70 transition-all duration-200"
+                        style={{ width: `${cachePct}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
             </section>
           );
         })()}

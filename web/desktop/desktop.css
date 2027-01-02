@@ -2,6 +2,7 @@
 
 @source ".";
 @source "../src/components";
+@source "../src/lib";
 
 html,
 body,

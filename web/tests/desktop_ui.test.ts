@@ -2503,4 +2503,276 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(hwOnlineHtml).toContain("Cloud GPU");
     expect(hwOnlineHtml).toContain("Download for Offline Use");
   });
+
+  it("renders QueueView action bar states, ModelsView clamped storage bar, and StudioView Idle/Recent craft accurately", () => {
+    const queueHandlers = {
+      onEnableOfflineMode: () => {},
+      onPackNameChange: () => {},
+      onPickOutputDir: () => {},
+      onOutputDirChange: () => {},
+      onAddFiles: () => {},
+      onAddFolder: () => {},
+      onStart: () => {},
+      onPause: () => {},
+      onResume: () => {},
+      onCancel: () => {},
+      onRetryItem: () => {},
+      onRemoveItem: () => {},
+      onClear: () => {},
+      onOpenChart: () => {},
+      onDropPaths: () => {},
+    };
+    const queuedItem = {
+      id: "q1",
+      audio_path: "/tmp/a.mp3",
+      filename: "a.mp3",
+      title: "Track A",
+      status: "queued" as const,
+      progress: 0,
+      stage: null,
+      message: "",
+      error: null,
+      chart_id: null,
+      chart: null,
+    };
+
+    // 1. Empty Queue hides header Add buttons (zero duplication with empty drop well)
+    const emptyQueueHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "",
+          items: [],
+        },
+        packName: "Pack",
+        outputDir: "",
+        ...queueHandlers,
+      }),
+    );
+    expect(emptyQueueHtml.match(/\+ Add Files/g)).toHaveLength(1);
+    expect(emptyQueueHtml.match(/\+ Add Folder/g)).toHaveLength(1);
+    expect(emptyQueueHtml).toContain("Add audio files or a folder to build a pack");
+    expect(emptyQueueHtml).not.toContain("<footer");
+    expect(emptyQueueHtml).toContain('role="region" aria-label="Batch actions"');
+    expect(emptyQueueHtml).toContain('role="status" aria-live="polite"');
+
+    // 2. Queued + offlineBlocked (Online mode) NEVER shows contradictory green "ready"
+    const queuedOnlineHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [queuedItem],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        runMode: "online",
+        offlineEngineInstalled: true,
+        ...queueHandlers,
+      }),
+    );
+    expect(queuedOnlineHtml).toContain("Switch to Offline mode to start");
+    expect(queuedOnlineHtml).not.toContain("1 track ready");
+    expect(queuedOnlineHtml).toMatch(/disabled=""[^>]*>Start Batch</);
+
+    // 3. Queued + missing outputDir prompts output folder; with outputDir shows "1 track ready"
+    const queuedNoDirHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "",
+          items: [queuedItem],
+        },
+        packName: "Pack",
+        outputDir: "",
+        ...queueHandlers,
+      }),
+    );
+    expect(queuedNoDirHtml).toContain("Choose an output folder to start");
+
+    const queuedReadyHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [queuedItem],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        ...queueHandlers,
+      }),
+    );
+    expect(queuedReadyHtml).toContain("1 track ready");
+
+    // 4. Paused & finished (done + error + cancelled) states report exact counts
+    const pausedHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "paused",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [
+            { ...queuedItem, id: "q-done", status: "done", progress: 1 },
+            queuedItem,
+          ],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        ...queueHandlers,
+      }),
+    );
+    expect(pausedHtml).toContain("Paused (1 of 2 done)");
+
+    const finishedHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [
+            { ...queuedItem, id: "q1", status: "done", progress: 1 },
+            { ...queuedItem, id: "q2", status: "error", error: "Decode failed" },
+            { ...queuedItem, id: "q3", status: "cancelled" },
+          ],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        ...queueHandlers,
+      }),
+    );
+    expect(finishedHtml).toContain("1 of 3 completed, 1 failed, 1 cancelled");
+
+    // 5. ModelsView storage proportion bar handles 0 bytes, external-only, malformed negative/NaN, and mixed local+external
+    const modelsHandlers = {
+      settings: DEFAULT_SETTINGS,
+      download: null,
+      busy: false,
+      onImportFolder: () => {},
+      onDownloadPreset: () => {},
+      onRemovePreset: () => {},
+      onPickCustomOnset: () => {},
+      onClearCustomOnset: () => {},
+      onPickCustomArrow: () => {},
+      onClearCustomArrow: () => {},
+      onClearCache: () => {},
+    };
+    const baseOverview = {
+      hardware: {
+        device_type: "cpu" as const,
+        device_name: "CPU",
+        cuda_available: false,
+        mps_available: false,
+        torch_version: "2.10.0",
+        force_cpu: false,
+        nvidia_gpu_name: null,
+        offline_engine_installed: true,
+        can_install_offline_engine: false,
+      },
+      session: {
+        warm_preset: null,
+        vram_mb: null,
+        vram_total_mb: null,
+        loaded: false,
+      },
+      mirror_url: null,
+      presets: [],
+    };
+    const emptyModelsHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        models: {
+          ...baseOverview,
+          disk: { app_root: "/app", models_bytes: -50, cache_bytes: Number.NaN },
+        },
+      }),
+    );
+    expect(emptyModelsHtml).not.toContain('data-storage-bar="true"');
+    expect(emptyModelsHtml).not.toContain("NaN%");
+
+    const externalPlusEncodersHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        models: {
+          ...baseOverview,
+          disk: {
+            app_root: "/app",
+            models_bytes: 500_000_000,
+            presets_bytes: 0,
+            external_presets_bytes: 900_000_000,
+            encoders_bytes: 500_000_000,
+            cache_bytes: 500_000_000,
+          },
+        },
+      }),
+    );
+    expect(externalPlusEncodersHtml).toContain('data-storage-bar="true"');
+    expect(externalPlusEncodersHtml).toContain("Local app folder");
+    expect(externalPlusEncodersHtml).not.toContain("bg-[#38BDF8]");
+    expect(externalPlusEncodersHtml).toContain("bg-[#10B981]");
+
+    // 6. StudioView Idle shows single Choose File (no sidebar duplicate) + adaptive Recent grid with levelCount
+    const recentChart = {
+      id: "r1",
+      title: "Synth Track",
+      artist: "Artist",
+      subtitle: "",
+      bpm: 128,
+      offset_sec: 0,
+      audio_path: "/tmp/synth.mp3",
+      sm_path: "/tmp/synth.sm",
+      output_dir: "/tmp",
+      song_dir: "/tmp/synth",
+      preset: "fast",
+      saved: false,
+      created_at: "2027-01-01T00:00:00Z",
+      sm_text: "",
+      audio_url: "/api/media/a",
+      cover_url: null,
+      banner_url: null,
+      bg_url: null,
+      playability_errors: 0,
+      difficulties: [
+        { name: "Beginner" as const, meter: 2, steps: 100, taps: 98, jumps: 0, holds: 2, rolls: 0, peak_nps: 2, radar: { stream: 0.2, voltage: 0.2, air: 0, freeze: 0.1, chaos: 0 }, validity_errors: 0 },
+        { name: "Hard" as const, meter: 8, steps: 320, taps: 301, jumps: 10, holds: 8, rolls: 1, peak_nps: 6, radar: { stream: 0.6, voltage: 0.5, air: 0.2, freeze: 0.2, chaos: 0.1 }, validity_errors: 0 },
+      ],
+    };
+    const idleStudioHtml = renderToStaticMarkup(
+      createElement(StudioView, {
+        prefs: DEFAULT_PREFS,
+        models: null,
+        track: null,
+        outputDir: "",
+        bpmOverride: null,
+        recent: [recentChart],
+        activeChart: null,
+        activeJob: null,
+        polishBusy: false,
+        onPickTrack: () => {},
+        onDropTrackFile: () => {},
+        onPickOutputDir: () => {},
+        onOutputDirChange: () => {},
+        onBpmOverrideChange: () => {},
+        onUpdatePrefs: () => {},
+        onUpdateSettings: () => {},
+        onStartGenerate: () => {},
+        onCancelJob: () => {},
+        onOpenRecent: () => {},
+        onPolish: async () => {},
+        onSaveChart: () => {},
+        onOpenFolder: () => {},
+        onExportZip: () => {},
+        onRegenerateChart: () => {},
+        onNavigate: () => {},
+        onToast: () => {},
+      }),
+    );
+    expect(idleStudioHtml.match(/Choose File/g)).toHaveLength(1);
+    expect(idleStudioHtml).toContain("No track selected");
+    expect(idleStudioHtml).toContain("2 levels");
+    expect(idleStudioHtml).toContain("max-w-md");
+  });
 });

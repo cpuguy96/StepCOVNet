@@ -373,5 +373,41 @@ describe("Desktop Studio UI copy hygiene", () => {
     );
     expect(previewerSrc).toContain("flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2");
     expect(previewerSrc).toContain("flex-1 min-h-[220px] xl:min-h-[320px]");
+
+    // Ban forbidden middle-dot chains (3+ dot-separated segments) across Desktop Studio
+    for (const { relPath, content } of collectDesktopFiles()) {
+      expect(
+        stripComments(content),
+        `Forbidden middle-dot chain found in ${relPath}; render discrete mono pills instead`,
+      ).not.toMatch(/\b[A-Za-z0-9]+\s*·\s*[A-Za-z0-9]+\s*·\s*[A-Za-z0-9]+\b/);
+    }
+
+    // Lock unified 2x2 hairline telemetry grid in GrooveRadar sidebar (no 4-box card wall)
+    const radarSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "GrooveRadar.tsx"), "utf-8"),
+    );
+    expect(radarSrc).toMatch(/overflow-hidden\s+grid\s+grid-cols-2/);
+
+    // Lock QueueView 3-part workflow (scoped region instead of page-level footer, no unsafe h-full center)
+    const queueSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QueueView.tsx"), "utf-8"),
+    );
+    expect(queueSrc).toContain('role="region"');
+    expect(queueSrc).toContain('role="status"');
+    expect(queueSrc).not.toMatch(/<footer\b/);
+    expect(queueSrc).not.toMatch(/h-full[^"]*justify-center/);
+    expect(queueSrc).not.toMatch(/(?:placeholder:)?text-\[#64748B\]/);
+
+    // Lock ModelsView WCAG AA contrast, canonical palette (no reserved architecture #818CF8), and distinct destructive borders
+    expect(modelsSrc).not.toMatch(/(?:placeholder:)?text-\[#64748B\]/);
+    expect(modelsSrc).not.toContain("#818CF8");
+    expect(modelsSrc).toContain("border-[#FF3B5C]/25");
+
+    // Lock Tailwind v4 @source coverage of ../src/lib so LazyChunkBoundary's `contents` & overlay utilities always compile
+    const desktopCss = fs.readFileSync(
+      path.resolve(DESKTOP_DIR, "desktop.css"),
+      "utf-8",
+    );
+    expect(desktopCss).toContain('@source "../src/lib";');
   });
 });
