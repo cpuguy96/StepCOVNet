@@ -396,9 +396,18 @@ describe("Desktop Studio UI copy hygiene", () => {
     );
     expect(logsSrc).toContain("h-[min(18rem,36vh)] min-h-[168px]");
 
-    const editModalSrc = stripComments(
-      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8"),
-    );
+    const editModalModuleFiles = [
+      "EditChartModal.tsx",
+      "EditChartMetadataSection.tsx",
+      "EditChartArtworkSection.tsx",
+    ] as const;
+    const editModalSrc = editModalModuleFiles
+      .map((file) =>
+        stripComments(
+          fs.readFileSync(path.resolve(DESKTOP_DIR, "components", file), "utf-8"),
+        ),
+      )
+      .join("\n");
     expect(editModalSrc).toContain('e.key === "Tab"');
     expect(editModalSrc).toContain("active === dialogRef.current");
     expect(editModalSrc).toContain('child.setAttribute("inert", "")');
@@ -1178,9 +1187,7 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(totalDesktopBtnAccents).toBeGreaterThanOrEqual(8);
 
     // EditChartModal uses typographic minus (−) in Offset tooltip and inset ring on stepper input
-    const editModalClean = stripComments(
-      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8"),
-    );
+    const editModalClean = editModalSrc;
     expect(editModalClean).toContain("decrease (−)");
     expect(editModalClean).not.toContain("(-)");
     const editOffsetInput = extractJsxTags(editModalClean, "input").find((tag) =>
@@ -1674,23 +1681,38 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(totalPanelIds).toBe(1);
     }
 
-    // 3. EditChartModal: useId() titleId/descId aria-labelledby/describedby, tooltip-aware capture-phase Escape AST, mid-save disabled inputs/steppers/Undo, aria-busy submit, AAA #FF8FA3 Remove, zero disabled:pointer-events-none
+    // 3. EditChartModal (+ EditChartMetadataSection + EditChartArtworkSection): useId() titleId/descId & section headings,
+    // tooltip-aware capture-phase Escape AST, non-stealing focus restore, mid-save disabled inputs/steppers/Undo,
+    // WCAG 2.5.3 Undo & Change/Choose aria-labels, aria-busy submit, AAA #FF8FA3 Remove, zero disabled:pointer-events-none
     {
-      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8");
-      expect(raw).not.toMatch(/#ff6b84/i);
-      expect(raw).not.toContain("disabled:pointer-events-none");
-      const sf = ts.createSourceFile("EditChartModal.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-      const comp = findComponentFn(sf, "EditChartModal");
-      expect(comp, "Missing EditChartModal function").not.toBeNull();
-      expect(hasUseIdVar(comp!, sf, "titleId")).toBe(true);
-      expect(hasUseIdVar(comp!, sf, "descId")).toBe(true);
-      const editKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      const editFiles: readonly [string, string][] = [
+        ["EditChartModal.tsx", "EditChartModal"],
+        ["EditChartMetadataSection.tsx", "EditChartMetadataSection"],
+        ["EditChartArtworkSection.tsx", "EditChartArtworkSection"],
+      ];
+      const rootRaw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8");
+      const rootSf = ts.createSourceFile("EditChartModal.tsx", rootRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const rootComp = findComponentFn(rootSf, "EditChartModal");
+      expect(rootComp, "Missing EditChartModal function").not.toBeNull();
+      expect(hasUseIdVar(rootComp!, rootSf, "titleId")).toBe(true);
+      expect(hasUseIdVar(rootComp!, rootSf, "descId")).toBe(true);
+      const rootClean = stripComments(rootRaw);
+      expect(rootClean).toContain('prev.closest("[inert]")');
+      expect(rootClean).toContain('prev.hasAttribute("disabled")');
+      expect(rootClean).toContain('prev.matches?.(":disabled")');
+      expect(rootClean).toContain('prev.getAttribute("aria-disabled") === "true"');
+      expect(rootClean).toContain("const cur = document.activeElement");
+      expect(rootClean).toContain("cur === document.body");
+      expect(rootClean).toContain("cur === document.documentElement");
+      expect(rootClean).toContain("Boolean(modalEl?.contains(cur))");
+      const editKeydownFn = getBoundKeydownListener(rootComp!, rootSf, "true");
       expect(editKeydownFn, "EditChartModal missing capture-phase keydown listener").not.toBeNull();
       let totalDialogs = 0;
       let totalTitleIds = 0;
       let totalDescIds = 0;
       let h2InDialog = 0;
       let pInDialog = 0;
+      let namedSectionsCount = 0;
       let inputsChecked = 0;
       let submitChecked = false;
       let decOffsetCount = 0;
@@ -1700,96 +1722,132 @@ describe("Desktop Studio UI copy hygiene", () => {
       let closeBtnChecked = 0;
       let chooseBtnChecked = 0;
       let cancelBtnChecked = 0;
-      const walk = (n: ts.Node, inDialog: boolean): void => {
-        let nextInDialog = inDialog;
-        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
-          const open = ts.isJsxElement(n) ? n.openingElement : n;
-          const tag = open.tagName.getText(sf);
-          const attrs = getAttrMap(open.attributes, sf);
-          if (attrs.get("id") === "{titleId}") totalTitleIds += 1;
-          if (attrs.get("id") === "{descId}") totalDescIds += 1;
-          if (normalizeStringAttr(attrs.get("role")) === "dialog") {
-            totalDialogs += 1;
-            expect(attrs.get("aria-labelledby")).toBe("{titleId}");
-            expect(attrs.get("aria-describedby")).toBe("{descId}");
-            expect(attrs.has("aria-label")).toBe(false);
-            nextInDialog = true;
-          }
-          if (tag === "h2" && attrs.get("id") === "{titleId}" && inDialog) h2InDialog += 1;
-          if (tag === "p" && attrs.get("id") === "{descId}" && inDialog) pInDialog += 1;
-          if (tag === "input") {
-            inputsChecked += 1;
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-          }
-          if (tag === "button" && normalizeStringAttr(attrs.get("type")) === "submit") {
-            submitChecked = true;
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("aria-busy")).toBe("{busy || undefined}");
-          }
-          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Close edit chart info") {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            closeBtnChecked += 1;
-          }
-          if (tag === "button" && attrs.get("disabled") === "{busy || !hasSongDir}") {
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            chooseBtnChecked += 1;
-          }
-          if (
-            ts.isJsxElement(n) &&
-            tag === "button" &&
-            n.children.map((c) => c.getText(sf).trim()).join("") === "Cancel"
-          ) {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            cancelBtnChecked += 1;
-          }
-          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Decrease offset by 5 ms") {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            decOffsetCount += 1;
-          }
-          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Increase offset by 5 ms") {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            incOffsetCount += 1;
-          }
-          if (tag === "button" && attrs.get("aria-label") === "{`Revert ${slot.label}`}") {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            undoCount += 1;
-          }
-          if (tag === "button" && attrs.get("aria-label") === "{`Remove ${slot.label}`}") {
-            expect(attrs.get("disabled")).toBe("{busy}");
-            expect(attrs.get("className") ?? "").toContain("hover:text-[#FF8FA3]");
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-            removeArtBtnCount += 1;
-          }
+      for (const [fileName, compName] of editFiles) {
+        const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", fileName), "utf-8");
+        expect(raw, `${fileName} must not use #ff6b84`).not.toMatch(/#ff6b84/i);
+        expect(raw, `${fileName} must not use disabled:pointer-events-none`).not.toContain(
+          "disabled:pointer-events-none",
+        );
+        const sf = ts.createSourceFile(fileName, raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+        const comp = findComponentFn(sf, compName);
+        expect(comp, `Missing ${compName} function in ${fileName}`).not.toBeNull();
+        if (fileName === "EditChartMetadataSection.tsx") {
+          expect(hasUseIdVar(comp!, sf, "metadataHeadingId")).toBe(true);
+          expect(hasUseIdVar(comp!, sf, "timingHeadingId")).toBe(true);
         }
-        ts.forEachChild(n, (c) => walk(c, nextInDialog));
-      };
-      walk(comp!, false);
+        if (fileName === "EditChartArtworkSection.tsx") {
+          expect(hasUseIdVar(comp!, sf, "artworkHeadingId")).toBe(true);
+        }
+        const sectionLabelledBy = new Set<string>();
+        const h3Ids = new Set<string>();
+        const walk = (n: ts.Node, inDialog: boolean): void => {
+          let nextInDialog = inDialog;
+          if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+            const open = ts.isJsxElement(n) ? n.openingElement : n;
+            const tag = open.tagName.getText(sf);
+            const attrs = getAttrMap(open.attributes, sf);
+            if (attrs.get("id") === "{titleId}") totalTitleIds += 1;
+            if (attrs.get("id") === "{descId}") totalDescIds += 1;
+            if (tag === "section") {
+              const labelledBy = attrs.get("aria-labelledby");
+              expect(labelledBy, `<section> in ${fileName} missing aria-labelledby`).toBeTruthy();
+              if (labelledBy) sectionLabelledBy.add(labelledBy);
+              namedSectionsCount += 1;
+            }
+            if (tag === "h3") {
+              const idVal = attrs.get("id");
+              if (idVal) h3Ids.add(idVal);
+            }
+            if (normalizeStringAttr(attrs.get("role")) === "dialog") {
+              totalDialogs += 1;
+              expect(attrs.get("aria-labelledby")).toBe("{titleId}");
+              expect(attrs.get("aria-describedby")).toBe("{descId}");
+              expect(attrs.has("aria-label")).toBe(false);
+              nextInDialog = true;
+            }
+            if (tag === "h2" && attrs.get("id") === "{titleId}" && inDialog) h2InDialog += 1;
+            if (tag === "p" && attrs.get("id") === "{descId}" && inDialog) pInDialog += 1;
+            if (tag === "input") {
+              inputsChecked += 1;
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            }
+            if (tag === "button" && normalizeStringAttr(attrs.get("type")) === "submit") {
+              submitChecked = true;
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("aria-busy")).toBe("{busy || undefined}");
+            }
+            if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Close edit chart info") {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              closeBtnChecked += 1;
+            }
+            if (tag === "button" && attrs.get("disabled") === "{busy || !hasSongDir}") {
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              expect(attrs.get("aria-label")).toBe("{`${pickAction} ${slot.label}`}");
+              chooseBtnChecked += 1;
+            }
+            if (
+              ts.isJsxElement(n) &&
+              tag === "button" &&
+              n.children.map((c) => c.getText(sf).trim()).join("") === "Cancel"
+            ) {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              cancelBtnChecked += 1;
+            }
+            if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Decrease offset by 5 ms") {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              decOffsetCount += 1;
+            }
+            if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Increase offset by 5 ms") {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              incOffsetCount += 1;
+            }
+            if (tag === "button" && attrs.get("aria-label") === "{`Undo ${slot.label} change`}") {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              undoCount += 1;
+            }
+            if (tag === "button" && attrs.get("aria-label") === "{`Remove ${slot.label}`}") {
+              expect(attrs.get("disabled")).toBe("{busy}");
+              expect(attrs.get("className") ?? "").toContain("hover:text-[#FF8FA3]");
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+              removeArtBtnCount += 1;
+            }
+          }
+          ts.forEachChild(n, (c) => walk(c, nextInDialog));
+        };
+        walk(comp!, false);
+        for (const idRef of sectionLabelledBy) {
+          expect(
+            h3Ids.has(idRef),
+            `<section aria-labelledby=${idRef}> in ${fileName} missing matching <h3 id=${idRef}>`,
+          ).toBe(true);
+        }
+      }
       let escapeTooltipGuardOk = false;
       if (editKeydownFn?.body && ts.isBlock(editKeydownFn.body)) {
         for (const topStmt of editKeydownFn.body.statements) {
           if (
             ts.isIfStatement(topStmt) &&
-            flattenOrTerms(topStmt.expression, sf).includes('e.key === "Escape"') &&
-            flattenOrTerms(topStmt.expression, sf).includes('e.code === "Escape"') &&
+            flattenOrTerms(topStmt.expression, rootSf).includes('e.key === "Escape"') &&
+            flattenOrTerms(topStmt.expression, rootSf).includes('e.code === "Escape"') &&
             ts.isBlock(topStmt.thenStatement)
           ) {
             const stmts = topStmt.thenStatement.statements;
             const modIdx = stmts.findIndex((s) => {
               if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
-              const terms = flattenOrTerms(s.expression, sf);
+              const terms = flattenOrTerms(s.expression, rootSf);
               return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey", "busy"].every((t) =>
                 terms.includes(t),
               );
             });
             const tipIdx = stmts.findIndex((s) => {
               if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
-              const exprText = s.expression.getText(sf);
+              const exprText = s.expression.getText(rootSf);
               return (
                 exprText.includes("document.querySelectorAll") &&
                 exprText.includes('[role="tooltip"]') &&
@@ -1800,19 +1858,19 @@ describe("Desktop Studio UI copy hygiene", () => {
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isCallExpression(s.expression) &&
-                s.expression.expression.getText(sf) === "e.preventDefault",
+                s.expression.expression.getText(rootSf) === "e.preventDefault",
             );
             const stopIdx = stmts.findIndex(
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isCallExpression(s.expression) &&
-                s.expression.expression.getText(sf) === "e.stopPropagation",
+                s.expression.expression.getText(rootSf) === "e.stopPropagation",
             );
             const closeIdx = stmts.findIndex(
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isCallExpression(s.expression) &&
-                s.expression.expression.getText(sf) === "onClose",
+                s.expression.expression.getText(rootSf) === "onClose",
             );
             if (
               modIdx >= 0 &&
@@ -1832,6 +1890,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(totalDescIds).toBe(1);
       expect(h2InDialog).toBe(1);
       expect(pInDialog).toBe(1);
+      expect(namedSectionsCount).toBe(3);
       expect(inputsChecked).toBe(7);
       expect(submitChecked).toBe(true);
       expect(closeBtnChecked).toBe(1);

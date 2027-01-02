@@ -43,6 +43,10 @@ import {
   filterConsoleEntries,
   formatLogTimestamp,
 } from "../desktop/components/ConsoleLogsDrawer";
+import {
+  EditChartArtworkSection,
+  EMPTY_ART,
+} from "../desktop/components/EditChartArtworkSection";
 import { EditChartModal, resolveInitialOffsetMs } from "../desktop/components/EditChartModal";
 import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { HardwareMenu } from "../desktop/components/HardwareMenu";
@@ -842,8 +846,52 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modalHtml).toContain('type="submit"');
     expect(modalHtml).not.toContain("#OFFSET");
     expect(modalHtml).toContain('aria-label="Chart genre"');
+    for (const sectionHeading of ["Song Metadata", "Timing &amp; Song Preview", "Artwork"]) {
+      const m = modalHtml.match(
+        new RegExp(`<h3\\b[^>]*id="([^"]+)"[^>]*>${sectionHeading}</h3>`),
+      );
+      expect(m, `Missing <h3 id="..."> for ${sectionHeading}`).not.toBeNull();
+      expect(modalHtml).toContain(`aria-labelledby="${m![1]}"`);
+    }
+    for (const slotLabel of ["Cover / Jacket", "Banner", "Background"]) {
+      expect(modalHtml).toContain(`aria-label="Change ${slotLabel}"`);
+    }
 
-    // Dual-instance useId() uniqueness for EditChartModal
+    // Direct EditChartArtworkSection SSR check for Choose + WCAG 2.5.3 Undo labels
+    const artSectionHtml = renderToStaticMarkup(
+      createElement(EditChartArtworkSection, {
+        hasSongDir: true,
+        busy: false,
+        onPickSlot: () => {},
+        onResetSlot: () => {},
+        artSlots: [
+          {
+            key: "cover",
+            label: "Cover / Jacket",
+            hint: "Square song-list jacket",
+            dialogTitle: "Select Cover Image",
+            currentUrl: null,
+            state: EMPTY_ART,
+            thumbClass: "w-11 h-11",
+          },
+          {
+            key: "banner",
+            label: "Banner",
+            hint: "Wide song-wheel & header banner",
+            dialogTitle: "Select Banner Image",
+            currentUrl: "/api/media/b.png",
+            state: { stagedPath: "/tmp/new-banner.png", previewUrl: null, cleared: false },
+            thumbClass: "w-16 h-9",
+          },
+        ],
+      }),
+    );
+    expect(artSectionHtml).toContain('aria-label="Choose Cover / Jacket"');
+    expect(artSectionHtml).toContain('aria-label="Change Banner"');
+    expect(artSectionHtml).toContain('aria-label="Undo Banner change"');
+    expect(artSectionHtml).not.toContain('aria-label="Revert Banner"');
+
+    // Dual-instance useId() uniqueness for EditChartModal (dialogs + 3 section headings each)
     const dualModalHtml = renderToStaticMarkup(
       createElement(
         Fragment,
@@ -865,18 +913,24 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       ),
     );
     const dualEditTitleIds = Array.from(
-      dualModalHtml.matchAll(/aria-labelledby="([^"]+)"/g),
+      dualModalHtml.matchAll(/<div\b[^>]*role="dialog"[^>]*aria-labelledby="([^"]+)"/g),
       (m) => m[1],
     );
     const dualEditDescIds = Array.from(
-      dualModalHtml.matchAll(/aria-describedby="([^"]+)"/g),
+      dualModalHtml.matchAll(/<div\b[^>]*role="dialog"[^>]*aria-describedby="([^"]+)"/g),
+      (m) => m[1],
+    );
+    const dualSectionIds = Array.from(
+      dualModalHtml.matchAll(/<section\b[^>]*aria-labelledby="([^"]+)"/g),
       (m) => m[1],
     );
     expect(dualEditTitleIds).toHaveLength(2);
     expect(new Set(dualEditTitleIds).size).toBe(2);
     expect(dualEditDescIds).toHaveLength(2);
     expect(new Set(dualEditDescIds).size).toBe(2);
-    expect(new Set([...dualEditTitleIds, ...dualEditDescIds]).size).toBe(4);
+    expect(dualSectionIds).toHaveLength(6);
+    expect(new Set(dualSectionIds).size).toBe(6);
+    expect(new Set([...dualEditTitleIds, ...dualEditDescIds, ...dualSectionIds]).size).toBe(10);
 
     // Busy saving state exposes aria-busy="true" on Save Changes and disables all inputs & controls
     const busyModalHtml = renderToStaticMarkup(
