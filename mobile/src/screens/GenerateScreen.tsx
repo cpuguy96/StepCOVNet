@@ -192,12 +192,18 @@ export function GenerateScreen({
     phase === "generating" && elapsedSec >= 25
       ? "Taking a moment to start up…"
       : statusHint;
-  const knownDuration =
-    previewDuration > 0
+  const rawDuration =
+    Number.isFinite(previewDuration) && previewDuration > 0
       ? previewDuration
-      : (selectedAudio?.durationSec ?? 0);
+      : Number.isFinite(selectedAudio?.durationSec) &&
+          (selectedAudio?.durationSec ?? 0) > 0
+        ? selectedAudio!.durationSec
+        : 0;
+  const knownDuration = rawDuration;
   const safeDuration = Math.max(knownDuration, 1);
-  const clampedPreviewTime = Math.min(previewTime, safeDuration);
+  const finitePreviewTime =
+    Number.isFinite(previewTime) && previewTime > 0 ? previewTime : 0;
+  const clampedPreviewTime = Math.min(finitePreviewTime, safeDuration);
   const progressPct =
     knownDuration > 0
       ? Math.max(0, Math.min(100, (clampedPreviewTime / knownDuration) * 100))
@@ -215,11 +221,10 @@ export function GenerateScreen({
       {/* Pending-job auto-resume banner */}
       {pendingJob && !busy && (
         <section
-          role="status"
-          aria-live="polite"
+          aria-label="Pending chart"
           className="rounded-2xl border border-[#38BDF8]/40 bg-[#0B1426] p-4 space-y-3 shrink-0"
         >
-          <div>
+          <div role="status" aria-live="polite" aria-atomic="true">
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
               Chart ready to resume
             </h2>
@@ -327,6 +332,7 @@ export function GenerateScreen({
                 <button
                   type="button"
                   onClick={handleTogglePreview}
+                  aria-busy={previewLoading || undefined}
                   aria-label={
                     previewActive ? "Pause audio preview" : "Play audio preview"
                   }
@@ -441,6 +447,8 @@ export function GenerateScreen({
                 <input
                   id="sc-gen-title"
                   type="text"
+                  required
+                  aria-required="true"
                   value={customTitle}
                   maxLength={80}
                   onChange={(e) => onChangeTitle(e.target.value)}
@@ -473,6 +481,7 @@ export function GenerateScreen({
               <button
                 type="button"
                 disabled={pickingCover}
+                aria-busy={pickingCover || undefined}
                 onClick={() => void handlePickCover()}
                 aria-label={customCover ? "Change custom cover image" : "Choose custom cover image"}
                 className="min-w-0 flex-1 rounded-lg flex items-center gap-3 text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
@@ -501,6 +510,7 @@ export function GenerateScreen({
                 <button
                   type="button"
                   disabled={pickingCover}
+                  aria-busy={pickingCover || undefined}
                   onClick={() => void handlePickCover()}
                   className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
@@ -509,9 +519,10 @@ export function GenerateScreen({
                 {customCover && (
                   <button
                     type="button"
+                    disabled={pickingCover}
                     onClick={() => onChangeCover(null)}
                     aria-label="Remove custom cover"
-                    className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     <CloseIcon />
                   </button>
@@ -552,65 +563,76 @@ export function GenerateScreen({
 
         {/* Honest 3-step live pipeline (no fake timer checkmarks or stalled percentages) */}
         {busy && (
-          <div className="space-y-4 pt-1" role="status" aria-live="polite">
-            <div className="flex items-center justify-between gap-2 text-[14px]">
-              <span className="font-semibold text-[#F8FAFC] truncate">
-                {customTitle.trim() || selectedAudio?.title || pendingJob?.title || "Generating chart"}
-              </span>
-              <span className="shrink-0 sc-mono tabular-nums text-[#7DD3FC] text-[13px]">
-                {formatSec(elapsedSec)}
-              </span>
-            </div>
+          <div className="space-y-4 pt-1">
+            <div className="space-y-4" aria-busy="true">
+              <div className="flex items-center justify-between gap-2 text-[14px]">
+                <span className="font-semibold text-[#F8FAFC] truncate">
+                  {customTitle.trim() || selectedAudio?.title || pendingJob?.title || "Generating chart"}
+                </span>
+                <span className="shrink-0 sc-mono tabular-nums text-[#7DD3FC] text-[13px]">
+                  {formatSec(elapsedSec)}
+                </span>
+              </div>
 
-            <div
-              role="progressbar"
-              aria-label="Chart generation in progress"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              {...(pipeline.indeterminate ? {} : { "aria-valuenow": 100 })}
-              className="relative h-1.5 w-full rounded-full bg-white/[0.1] overflow-hidden"
-            >
-              {pipeline.indeterminate ? (
-                <div className="sc-progress-indeterminate absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-[#2563EB] via-[#38BDF8] to-[#7DD3FC]" />
-              ) : (
-                <div className="h-full w-full rounded-full bg-[#34D399] transition-[width] duration-300 ease-out" />
-              )}
-            </div>
+              <div
+                role="progressbar"
+                aria-label="Chart generation in progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuetext={
+                  pipeline.indeterminate
+                    ? PIPELINE_STAGES[pipeline.activeIndex]
+                    : `100%, ${PIPELINE_STAGES[pipeline.activeIndex]}`
+                }
+                {...(pipeline.indeterminate ? {} : { "aria-valuenow": 100 })}
+                className="relative h-1.5 w-full rounded-full bg-white/[0.1] overflow-hidden"
+              >
+                {pipeline.indeterminate ? (
+                  <div className="sc-progress-indeterminate absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-[#2563EB] via-[#38BDF8] to-[#7DD3FC]" />
+                ) : (
+                  <div className="h-full w-full rounded-full bg-[#34D399] transition-[width] duration-300 ease-out" />
+                )}
+              </div>
 
-            <ol className="space-y-2.5 pt-1">
-              {PIPELINE_STAGES.map((label, idx) => {
-                const done = idx < pipeline.activeIndex;
-                const active = idx === pipeline.activeIndex;
-                return (
-                  <li
-                    key={label}
-                    className={`flex items-center gap-3 text-[13px] ${
-                      done
-                        ? "text-[#34D399]"
-                        : active
-                          ? "text-[#F8FAFC] font-medium"
-                          : "text-[#94A3B8]"
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 text-[12px] sc-mono tabular-nums ${
+              <ol className="space-y-2.5 pt-1">
+                {PIPELINE_STAGES.map((label, idx) => {
+                  const done = idx < pipeline.activeIndex;
+                  const active = idx === pipeline.activeIndex;
+                  return (
+                    <li
+                      key={label}
+                      aria-current={active ? "step" : undefined}
+                      className={`flex items-center gap-3 text-[13px] ${
                         done
-                          ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#34D399]"
+                          ? "text-[#34D399]"
                           : active
-                            ? "bg-[#38BDF8]/15 border-[#38BDF8]/60 text-[#7DD3FC]"
-                            : "bg-white/[0.03] border-white/[0.1] text-[#94A3B8]"
+                            ? "text-[#F8FAFC] font-medium"
+                            : "text-[#94A3B8]"
                       }`}
                     >
-                      {done ? <CheckIcon /> : idx + 1}
-                    </span>
-                    <span>{label}</span>
-                  </li>
-                );
-              })}
-            </ol>
+                      <span
+                        className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 text-[12px] sc-mono tabular-nums ${
+                          done
+                            ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#34D399]"
+                            : active
+                              ? "bg-[#38BDF8]/15 border-[#38BDF8]/60 text-[#7DD3FC]"
+                              : "bg-white/[0.03] border-white/[0.1] text-[#94A3B8]"
+                        }`}
+                      >
+                        {done ? <CheckIcon /> : idx + 1}
+                      </span>
+                      <span>{label}</span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
 
             <p className="text-[12px] text-[#94A3B8] leading-relaxed">
-              {effectiveHint} Safe to switch apps while this runs.
+              <span role="status" aria-live="polite" aria-atomic="true">
+                {effectiveHint}
+              </span>{" "}
+              Safe to switch apps while this runs.
             </p>
           </div>
         )}

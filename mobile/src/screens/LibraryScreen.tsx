@@ -360,7 +360,7 @@ export function LibraryScreen({
         <div
           role="status"
           aria-live="polite"
-          aria-busy="true"
+          aria-atomic="true"
           className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center text-[14px] text-[#94A3B8]"
         >
           Loading…
@@ -418,6 +418,7 @@ export function LibraryScreen({
               <p
                 role="status"
                 aria-live="polite"
+                aria-atomic="true"
                 className="text-[14px] text-[#94A3B8]"
               >
                 No songs match &ldquo;{query.trim()}&rdquo;.

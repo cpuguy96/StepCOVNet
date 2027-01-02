@@ -228,7 +228,8 @@ describe("mobile screen smoke renders", () => {
     expect(loadingDiv, "Missing LibraryScreen Loading… status container").toBeTruthy();
     expect(loadingDiv).toContain('role="status"');
     expect(loadingDiv).toContain('aria-live="polite"');
-    expect(loadingDiv).toContain('aria-busy="true"');
+    expect(loadingDiv).toContain('aria-atomic="true"');
+    expect(loadingDiv).not.toContain("aria-busy=");
   });
 
   it("renders add-your-own-song prompt when there are zero saved user songs", () => {
@@ -1202,9 +1203,82 @@ describe("mobile screen smoke renders", () => {
     expect(unknownDurHtml).toMatch(/aria-label="Preview audio position"[^>]*disabled=""|disabled=""[^>]*aria-label="Preview audio position"/);
     expect(unknownDurHtml).toMatch(/aria-label="Rewind preview 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Rewind preview 10 seconds"/);
     expect(unknownDurHtml).toMatch(/aria-label="Skip preview forward 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Skip preview forward 10 seconds"/);
+    const titleInputTag = unknownDurHtml.match(/<input\b[^>]*id="sc-gen-title"[^>]*>/)?.[0] ?? "";
+    expect(titleInputTag).toMatch(/\brequired(?:="")?(?=[\s>])/);
+    expect(titleInputTag).toContain('aria-required="true"');
+
+    // Non-finite and negative durationSec values never leak NaN/Infinity into range or progress bar
+    for (const badDur of [Number.NaN, -5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const badDurHtml = renderToStaticMarkup(
+        createElement(GenerateScreen, {
+          phase: "idle",
+          selectedAudio: {
+            filename: "broken.mp3",
+            title: "Broken",
+            ext: "mp3",
+            mimeType: "audio/mpeg",
+            sizeBytes: 1234,
+            durationSec: badDur,
+            blob: new Blob([new Uint8Array(4)], { type: "audio/mpeg" }),
+          },
+          customTitle: "Broken",
+          customArtist: "",
+          customCover: null,
+          elapsedSec: 0,
+          statusHint: "Ready",
+          errorMsg: null,
+          pendingJob: null,
+          onChangeTitle: () => {},
+          onChangeArtist: () => {},
+          onChangeCover: () => {},
+          onPickAudio: () => {},
+          onStartGenerate: () => {},
+          onClearSelected: () => {},
+          onResumePending: () => {},
+          onDiscardPending: () => {},
+        }),
+      );
+      expect(badDurHtml).not.toContain("NaN");
+      expect(badDurHtml).not.toContain("Infinity");
+      expect(badDurHtml).toContain("of unknown duration");
+      const badRange = badDurHtml.match(/<input\b[^>]*type="range"[^>]*>/)?.[0] ?? "";
+      expect(badRange).toContain('max="1"');
+      expect(badRange).toContain('value="0"');
+      expect(badDurHtml).toContain("width:0%");
+    }
   });
 
   it("renders GenerateScreen honest 3-step live pipeline with indeterminate bar and player-first copy", () => {
+    const uploadingHtml = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "uploading",
+        selectedAudio: null,
+        customTitle: "Midnight Run",
+        customArtist: "",
+        customCover: null,
+        elapsedSec: 3,
+        statusHint: "Uploading your song…",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    const upProgressTag = uploadingHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(upProgressTag).toContain('aria-valuetext="Uploading audio"');
+    expect(uploadingHtml).toMatch(/<li\b[^>]*aria-current="step"[^>]*>[\s\S]*?Uploading audio<\/span><\/li>/);
+    const upStatusSpan = uploadingHtml.match(/<span\b[^>]*role="status"[^>]*>[\s\S]*?<\/span>/)?.[0] ?? "";
+    expect(upStatusSpan).toContain('aria-live="polite"');
+    expect(upStatusSpan).toContain('aria-atomic="true"');
+    expect(upStatusSpan).toContain("Uploading your song…");
+    expect(upStatusSpan).not.toContain("Safe to switch apps");
+
     // Even at 56s elapsed while chart creation is still running, never falsely complete step 2 or show backend jargon.
     const html = renderToStaticMarkup(
       createElement(GenerateScreen, {
@@ -1235,6 +1309,16 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Taking a moment to start up");
     expect(html).not.toMatch(/cloud GPU|cold start/i);
     expect(html.match(/role="progressbar"/g)?.length).toBe(1);
+    const genProgressTag = html.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(genProgressTag).toContain('aria-valuetext="Creating charts"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toMatch(/<li\b[^>]*aria-current="step"[^>]*>[\s\S]*?Creating charts<\/span><\/li>/);
+    const genStatusSpan = html.match(/<span\b[^>]*role="status"[^>]*>[\s\S]*?<\/span>/)?.[0] ?? "";
+    expect(genStatusSpan).toContain('aria-live="polite"');
+    expect(genStatusSpan).toContain('aria-atomic="true"');
+    expect(genStatusSpan).not.toContain("aria-busy=");
+    expect(genStatusSpan).not.toContain("0:56");
+    expect(genStatusSpan).not.toContain("Safe to switch apps");
 
     // Only once real saving begins should the bar fill deterministically to 100%
     const savingHtml = renderToStaticMarkup(
@@ -1260,6 +1344,13 @@ describe("mobile screen smoke renders", () => {
     );
     expect(savingHtml).not.toContain("sc-progress-indeterminate");
     expect(savingHtml).toContain('aria-valuenow="100"');
+    expect(savingHtml).toContain('aria-valuetext="100%, Saving to Library"');
+    expect(savingHtml).toMatch(/<li\b[^>]*aria-current="step"[^>]*>[\s\S]*?Saving to Library<\/span><\/li>/);
+    const savingStatusSpan = savingHtml.match(/<span\b[^>]*role="status"[^>]*>[\s\S]*?<\/span>/)?.[0] ?? "";
+    expect(savingStatusSpan).toContain('aria-live="polite"');
+    expect(savingStatusSpan).toContain('aria-atomic="true"');
+    expect(savingStatusSpan).toContain("Saving to your library…");
+    expect(savingStatusSpan).not.toContain("aria-busy=");
   });
 
   it("renders GenerateScreen with pending-job resume banner and minimal privacy line", () => {
@@ -1294,6 +1385,16 @@ describe("mobile screen smoke renders", () => {
     );
     expect(html).toContain("Chart ready to resume");
     expect(html).toContain("Pending Track");
+    const pendingSectionTag =
+      html.match(/<section\b[^>]*aria-label="Pending chart"[^>]*>/)?.[0] ?? "";
+    expect(pendingSectionTag, "Pending chart section missing aria-label").toBeTruthy();
+    expect(pendingSectionTag).not.toContain('role="status"');
+    const pendingStatusDiv =
+      html.match(/<div\b[^>]*role="status"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(pendingStatusDiv).toContain('aria-live="polite"');
+    expect(pendingStatusDiv).toContain('aria-atomic="true"');
+    expect(pendingStatusDiv).toContain("Chart ready to resume");
+    expect(pendingStatusDiv).not.toContain("<button");
     expect(html).toContain("Select Audio File");
     expect(html).toContain("We never save your audio.");
     expect(html).not.toMatch(/(?:Your )?audio is (?:removed|not kept|deleted|never stored online)/i);
@@ -1370,7 +1471,38 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("https://stepcov.net/privacy");
     expect(html).not.toContain("pt-safe-top");
     expect(html).not.toContain('type="range"');
+    expect(html).not.toContain("aria-busy=");
+    expect(html).toMatch(
+      /<span\b(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>1\.5x<\/span>/,
+    );
+    expect(html).toMatch(
+      /<p\b(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>\+35 ms<\/p>/,
+    );
     expect(html).not.toMatch(/0\.25x steps|receptors|Daily Free Quota|Positive values|temporary export/i);
+
+    const clearingHtml = renderToStaticMarkup(
+      createElement(SettingsScreen, {
+        settings: {
+          audioOffsetMs: 35,
+          hapticsEnabled: true,
+          scrollDirection: "down",
+          scrollSpeed: 1.5,
+        },
+        storageBytes: 4 * 1024 * 1024,
+        userSongCount: 2,
+        clearingCache: true,
+        onChangeOffset: () => {},
+        onToggleHaptics: () => {},
+        onChangeScrollDirection: () => {},
+        onChangeScrollSpeed: () => {},
+        onClearCache: () => {},
+      }),
+    );
+    const clearingBtn =
+      clearingHtml.match(/<button\b[^>]*>Clearing…<\/button>/)?.[0] ?? "";
+    expect(clearingBtn).toContain('disabled=""');
+    expect(clearingBtn).toContain('aria-busy="true"');
+    expect(clearingBtn).toContain("disabled:cursor-not-allowed");
   });
 
   it("enforces minimalist mobile copy hygiene and tactile back/exit affordance across all mobile screens", () => {

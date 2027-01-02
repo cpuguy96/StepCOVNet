@@ -1248,7 +1248,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       /<div[^>]*title=\{selectedAudio\.filename\}[^>]*truncate[^>]*>\s*\{selectedAudio\.filename\}\s*<\/div>/,
     );
     expect(genSrc).toMatch(
-      /<section[^>]*role="status"[^>]*aria-live="polite"[^>]*>(?:(?!<\/section>)[\s\S])*?Chart ready to resume/,
+      /<div[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>(?:(?!<\/div>)[\s\S])*?Chart ready to resume/,
     );
     expect(genFormBlock).toMatch(
       /<p[^>]*role="status"[^>]*aria-live="polite"[^>]*>\s*\{previewError\}\s*<\/p>/,
@@ -2199,21 +2199,29 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           tag === "div" &&
           attrs.get("role") === '"status"' &&
           attrs.get("aria-live") === '"polite"' &&
-          attrs.get("aria-busy") === '"true"'
+          attrs.get("aria-atomic") === '"true"' &&
+          !attrs.has("aria-busy")
         ) {
           libLoadingStatus += 1;
         }
         if (
           tag === "p" &&
           attrs.get("role") === '"status"' &&
-          attrs.get("aria-live") === '"polite"'
+          attrs.get("aria-live") === '"polite"' &&
+          attrs.get("aria-atomic") === '"true"' &&
+          !attrs.has("aria-busy")
         ) {
           expect(insideButton, "LibraryScreen empty-search status <p> must not be inside <button>").toBe(false);
-          // Parent empty-search wrapper <div> around the <p> and Clear search <button> must not itself carry role="status" or aria-live
-          if (node.parent && ts.isJsxElement(node.parent)) {
-            const parentAttrs = getAttrMap(node.parent.openingElement.attributes, libSf);
-            expect(parentAttrs.has("role")).toBe(false);
-            expect(parentAttrs.has("aria-live")).toBe(false);
+          // Ancestors around empty-search <p> and Clear search <button> must not carry role="status", aria-live, or aria-busy
+          let anc: ts.Node | undefined = node.parent;
+          while (anc) {
+            if (ts.isJsxElement(anc)) {
+              const parentAttrs = getAttrMap(anc.openingElement.attributes, libSf);
+              expect(parentAttrs.has("role")).toBe(false);
+              expect(parentAttrs.has("aria-live")).toBe(false);
+              expect(parentAttrs.has("aria-busy")).toBe(false);
+            }
+            anc = anc.parent;
           }
           libEmptySearchStatus += 1;
         }
@@ -2406,5 +2414,204 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(syncPreviewLiveCount).toBe(1);
     expect(syncResetLabeled).toBe(true);
     expect(syncHiddenStepperReadout).toBe(true);
+
+    // 3. SettingsScreen: atomic live readouts (outside button & aria-busy), Clear Cache aria-busy, and standalone Calibrate focus restore
+    const setRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "SettingsScreen.tsx"), "utf-8");
+    const setSf = ts.createSourceFile("SettingsScreen.tsx", setRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let setLiveAtomicCount = 0;
+    let setClearBusyBtn = 0;
+    let setCalibrateRefBtn = 0;
+    let setCalibrateFocusRestoreOk = false;
+    const walkSet = (node: ts.Node, inButton: boolean, inBusy: boolean): void => {
+      let nextInBtn = inButton;
+      let nextInBusy = inBusy;
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(setSf);
+        const attrs = getAttrMap(open.attributes, setSf);
+        const isBusyAttr = attrs.get("aria-busy") === '"true"';
+        if (attrs.has("aria-live")) {
+          expect(inButton || tag === "button", "SettingsScreen live readout must not be inside <button>").toBe(false);
+          expect(inBusy || attrs.has("aria-busy"), "SettingsScreen live readout must not be inside aria-busy").toBe(
+            false,
+          );
+          expect(attrs.get("aria-atomic"), "SettingsScreen live readout missing aria-atomic='true'").toBe('"true"');
+          setLiveAtomicCount += 1;
+        }
+        if (tag === "button") nextInBtn = true;
+        if (isBusyAttr) nextInBusy = true;
+        if (tag === "button" && attrs.get("onClick") === "{onClearCache}") {
+          expect(attrs.get("disabled")).toBe("{clearingCache}");
+          expect(attrs.get("aria-busy")).toBe("{clearingCache || undefined}");
+          setClearBusyBtn += 1;
+        }
+        if (
+          tag === "button" &&
+          attrs.get("ref") === "{calibrateBtnRef}" &&
+          (attrs.get("onClick") ?? "").includes("setCalibratorOpen(true)")
+        ) {
+          setCalibrateRefBtn += 1;
+        }
+      }
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(setSf) === "useEffect" &&
+        node.arguments.length >= 2 &&
+        ts.isArrowFunction(node.arguments[0]) &&
+        ts.isBlock(node.arguments[0].body) &&
+        ts.isArrayLiteralExpression(node.arguments[1])
+      ) {
+        const deps = node.arguments[1].elements.map((e) => e.getText(setSf));
+        const stmts = node.arguments[0].body.statements;
+        if (deps.length === 1 && deps[0] === "standaloneModalOpen") {
+          const updatesPrevRef = stmts.some(
+            (s) =>
+              ts.isExpressionStatement(s) &&
+              ts.isBinaryExpression(s.expression) &&
+              s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+              s.expression.left.getText(setSf) === "prevStandaloneOpenRef.current" &&
+              s.expression.right.getText(setSf) === "standaloneModalOpen",
+          );
+          const hasFocusCall = (root: ts.Node): boolean => {
+            let found = false;
+            const walkBody = (bn: ts.Node): void => {
+              if (found) return;
+              if (
+                ts.isCallExpression(bn) &&
+                ts.isPropertyAccessExpression(bn.expression) &&
+                bn.expression.name.text === "focus" &&
+                bn.arguments.some((a) => a.getText(setSf).includes("preventScroll: true"))
+              ) {
+                found = true;
+                return;
+              }
+              ts.forEachChild(bn, walkBody);
+            };
+            walkBody(root);
+            return found;
+          };
+          const hasInertGuard = (root: ts.Node): boolean => {
+            let found = false;
+            const walkBody = (bn: ts.Node): void => {
+              if (found) return;
+              if (
+                ts.isCallExpression(bn) &&
+                ts.isPropertyAccessExpression(bn.expression) &&
+                bn.expression.name.text === "closest" &&
+                bn.arguments.length === 1 &&
+                ts.isStringLiteral(bn.arguments[0]) &&
+                bn.arguments[0].text === "[inert]"
+              ) {
+                found = true;
+                return;
+              }
+              ts.forEachChild(bn, walkBody);
+            };
+            walkBody(root);
+            return found;
+          };
+          const restoresOnClose = stmts.some(
+            (s) =>
+              ts.isIfStatement(s) &&
+              s.expression.getText(setSf) === "wasOpen && !standaloneModalOpen" &&
+              hasInertGuard(s.thenStatement) &&
+              hasFocusCall(s.thenStatement),
+          );
+          if (updatesPrevRef && restoresOnClose) {
+            setCalibrateFocusRestoreOk = true;
+          }
+        }
+      }
+      ts.forEachChild(node, (c) => walkSet(c, nextInBtn, nextInBusy));
+    };
+    walkSet(setSf, false, false);
+    expect(setLiveAtomicCount).toBe(2);
+    expect(setClearBusyBtn).toBe(1);
+    expect(setCalibrateRefBtn).toBe(1);
+    expect(setCalibrateFocusRestoreOk).toBe(true);
+
+    // 4. GenerateScreen: zero live regions inside aria-busy="true", wrapping <button>, or referencing elapsedSec;
+    // busy pipeline aria-busy container + progressbar aria-valuetext + active step aria-current="step",
+    // required #sc-gen-title, previewLoading & BOTH handlePickCover buttons aria-busy, and pickingCover-disabled Remove cover
+    const genRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"), "utf-8");
+    const genSf = ts.createSourceFile("GenerateScreen.tsx", genRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let genBusyPipelineContainer = 0;
+    let genProgressbarChecked = 0;
+    let genStepLiChecked = 0;
+    let genTitleRequiredChecked = 0;
+    let genPreviewBusyBtn = 0;
+    let genCoverBusyBtn = 0;
+    let genRemoveCoverDisabledBtn = 0;
+    let genStatusCount = 0;
+    const walkGen = (node: ts.Node, inLive: boolean, inBusy: boolean): void => {
+      let nextInLive = inLive;
+      let nextInBusy = inBusy;
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(genSf);
+        const attrs = getAttrMap(open.attributes, genSf);
+        const role = attrs.get("role");
+        const isLiveRole = role === '"status"' || role === '"alert"' || role === '"log"';
+        const isLiveRegion = attrs.has("aria-live") || isLiveRole;
+        const isBusyAttr = attrs.get("aria-busy") === '"true"';
+        if (isLiveRegion) {
+          expect(attrs.has("aria-busy"), "GenerateScreen live region must not carry aria-busy").toBe(false);
+          expect(inBusy, "GenerateScreen live region must not be inside aria-busy='true'").toBe(false);
+          nextInLive = true;
+          if (role === '"status"') genStatusCount += 1;
+        }
+        if (isBusyAttr) nextInBusy = true;
+        if (tag === "button") {
+          expect(inLive, "GenerateScreen <button> must not be nested inside a live region").toBe(false);
+        }
+        if (tag === "div" && isBusyAttr && !attrs.has("role") && !attrs.has("aria-live")) {
+          genBusyPipelineContainer += 1;
+        }
+        if (role === '"progressbar"') {
+          expect(attrs.has("aria-valuetext")).toBe(true);
+          expect(attrs.get("aria-valuemin")).toBe("{0}");
+          expect(attrs.get("aria-valuemax")).toBe("{100}");
+          genProgressbarChecked += 1;
+        }
+        if (tag === "li" && attrs.get("aria-current") === '{active ? "step" : undefined}') {
+          genStepLiChecked += 1;
+        }
+        if (tag === "input" && attrs.get("id") === '"sc-gen-title"') {
+          expect(attrs.has("required")).toBe(true);
+          expect(attrs.get("aria-required")).toBe('"true"');
+          genTitleRequiredChecked += 1;
+        }
+        if (tag === "button" && attrs.get("onClick") === "{handleTogglePreview}") {
+          expect(attrs.get("aria-busy")).toBe("{previewLoading || undefined}");
+          genPreviewBusyBtn += 1;
+        }
+        if (
+          tag === "button" &&
+          (attrs.get("onClick") ?? "").includes("handlePickCover")
+        ) {
+          expect(attrs.get("disabled")).toBe("{pickingCover}");
+          expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
+          genCoverBusyBtn += 1;
+        }
+        if (tag === "button" && attrs.get("aria-label") === '"Remove custom cover"') {
+          expect(attrs.get("disabled")).toBe("{pickingCover}");
+          expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          genRemoveCoverDisabledBtn += 1;
+        }
+      }
+      if (inLive && ts.isIdentifier(node) && node.text === "elapsedSec") {
+        expect(inLive, "GenerateScreen 1s ticking elapsedSec must not appear inside a live region").toBe(false);
+      }
+      ts.forEachChild(node, (c) => walkGen(c, nextInLive, nextInBusy));
+    };
+    walkGen(genSf, false, false);
+    expect(genBusyPipelineContainer).toBe(1);
+    expect(genProgressbarChecked).toBe(1);
+    expect(genStepLiChecked).toBe(1);
+    expect(genTitleRequiredChecked).toBe(1);
+    expect(genPreviewBusyBtn).toBe(1);
+    expect(genCoverBusyBtn).toBe(2);
+    expect(genRemoveCoverDisabledBtn).toBe(1);
+    expect(genStatusCount).toBe(3);
   });
 });

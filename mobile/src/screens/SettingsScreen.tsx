@@ -1,4 +1,4 @@
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { formatSignedOffsetMs, formatSpeed } from "@chart/chartConstants";
 import {
   ChunkErrorBoundary,
@@ -48,6 +48,33 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const [calibratorOpen, setCalibratorOpen] = useState(false);
   const standaloneModalOpen = !onOpenAudioSync && calibratorOpen;
+  const calibrateBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevStandaloneOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (onOpenAudioSync && calibratorOpen) {
+      setCalibratorOpen(false);
+    }
+  }, [onOpenAudioSync, calibratorOpen]);
+
+  useEffect(() => {
+    const wasOpen = prevStandaloneOpenRef.current;
+    prevStandaloneOpenRef.current = standaloneModalOpen;
+    if (wasOpen && !standaloneModalOpen) {
+      const active =
+        typeof document !== "undefined" ? document.activeElement : null;
+      if (
+        !active ||
+        active === document.body ||
+        active === document.documentElement
+      ) {
+        const btn = calibrateBtnRef.current;
+        if (btn && btn.closest("[inert]") === null) {
+          btn.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [standaloneModalOpen]);
 
   const preloadAudioSync = () => {
     if (onOpenAudioSync) return;
@@ -121,6 +148,7 @@ export function SettingsScreen({
             </button>
             <span
               aria-live="polite"
+              aria-atomic="true"
               className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
             >
               {formatSpeed(settings.scrollSpeed)}
@@ -173,12 +201,14 @@ export function SettingsScreen({
             </h2>
             <p
               aria-live="polite"
+              aria-atomic="true"
               className="text-[13px] sc-mono tabular-nums text-[#94A3B8] mt-0.5"
             >
               {formatSignedOffsetMs(settings.audioOffsetMs)}
             </p>
           </div>
           <button
+            ref={calibrateBtnRef}
             type="button"
             onMouseEnter={preloadAudioSync}
             onFocus={preloadAudioSync}
@@ -211,6 +241,7 @@ export function SettingsScreen({
           <button
             type="button"
             disabled={clearingCache}
+            aria-busy={clearingCache || undefined}
             onClick={onClearCache}
             className="min-h-[44px] shrink-0 px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
