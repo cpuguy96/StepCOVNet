@@ -154,6 +154,8 @@ jobs:
               tools/release/ms_store_payload.py \
               tools/release/ms_store_publish.py \
               tools/release/unix_installers.py \
+              tools/release/unix_installers_linux.py \
+              tools/release/unix_installers_macos.py \
               tools/release/appimage_zsync.py \
               tools/release/linux_appimage_runtime.py \
               tools/release/release_notes.py \

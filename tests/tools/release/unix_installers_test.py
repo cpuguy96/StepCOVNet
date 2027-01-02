@@ -253,7 +253,10 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             # GUI run with stubbed zenity and failing uv: error code 7 must propagate!
             zenity_stub = fake_bin / "zenity"
             zenity_stub.write_text(
-                "#!/usr/bin/env bash\ncat > /dev/null\nexit 0\n", encoding="utf-8"
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "--progress" ]]; then cat > /dev/null; fi\n'
+                "exit 0\n",
+                encoding="utf-8",
             )
             zenity_stub.chmod(0o755)
             fake_uv.write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
@@ -266,6 +269,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
             res_fail = subprocess.run(
                 ["bash", str(apprun)],
                 env=env_zenity,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,
