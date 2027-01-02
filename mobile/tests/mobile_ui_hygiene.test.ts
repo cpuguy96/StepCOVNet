@@ -1223,8 +1223,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       /onSubmit=\{\(e\) => \{\s*e\.preventDefault\(\);\s*if \(customTitle\.trim\(\)\.length === 0\) return;\s*stopPreviewNow\(\);\s*onStartGenerate\(\);\s*\}\}/,
     );
     expect(genFormBlock).toContain("<AudioPreviewCard");
-    expect(genFormBlock).toContain('id="sc-gen-title"');
-    expect(genFormBlock).toContain('id="sc-gen-artist"');
+    expect(genFormBlock).toContain("id={titleInputId}");
+    expect(genFormBlock).toContain("id={artistInputId}");
     expect(genFormBlock).toMatch(/<button[^>]*type="submit"[^>]*>\s*Generate Chart\s*<\/button>/);
 
     const genBtnTags = extractAllJsxOpeningTags(genCombinedSrc).filter((t) =>
@@ -1970,24 +1970,49 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     {
       const { raw, sf } = parseScreen("SongEditSheet.tsx");
       expect(raw).not.toMatch(/#ff6b84/i);
+      expect(raw).not.toMatch(/(?:id|htmlFor)="sc-/);
+      expect(hasUseIdVar(sf, "formId")).toBe(true);
+      expect(hasUseIdVar(sf, "titleInputId")).toBe(true);
+      expect(hasUseIdVar(sf, "artistInputId")).toBe(true);
       expect(hasUseIdVar(sf, "timingPanelId")).toBe(true);
+      let foundFormId = false;
+      let foundTitleLabel = false;
+      let foundTitleInput = false;
+      let foundArtistLabel = false;
+      let foundArtistInput = false;
       let foundCoverBusy = false;
       let foundSaveBusy = false;
       let foundExportBusy = false;
       let timingBtnCount = 0;
       let timingPanelCount = 0;
+      let timingGroupCount = 0;
       let liveOffsetCount = 0;
       const scopedTimingLabels = new Set<string>();
       let deletePromptAaa = false;
       let deleteConfirmAaa = false;
       let deleteActionAaa = false;
-      const walkEdit = (node: ts.Node, inTimingPanel: boolean): void => {
-        let nextInTiming = inTimingPanel;
+      const walkEdit = (node: ts.Node, inTimingGroup: boolean): void => {
+        let nextInTimingGroup = inTimingGroup;
         if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
           const open = ts.isJsxElement(node) ? node.openingElement : node;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
           const branches = getClassBranches(open.attributes, sf);
+          if (tag === "form" && attrs.get("id") === "{formId}") {
+            foundFormId = true;
+          }
+          if (tag === "label" && attrs.get("htmlFor") === "{titleInputId}") {
+            foundTitleLabel = true;
+          }
+          if (tag === "input" && attrs.get("id") === "{titleInputId}") {
+            foundTitleInput = true;
+          }
+          if (tag === "label" && attrs.get("htmlFor") === "{artistInputId}") {
+            foundArtistLabel = true;
+          }
+          if (tag === "input" && attrs.get("id") === "{artistInputId}") {
+            foundArtistInput = true;
+          }
           if (tag === "button" && attrs.get("disabled") === "{pickingCover || saving}") {
             foundCoverBusy = true;
             expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
@@ -2008,14 +2033,22 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           if (tag === "div" && attrs.get("id") === "{timingPanelId}") {
             timingPanelCount += 1;
             expect(hasConditionalParent(node, sf, "timingOpen")).toBe(true);
-            nextInTiming = true;
           }
-          if (inTimingPanel && tag === "button" && attrs.has("aria-label")) {
+          if (
+            tag === "div" &&
+            attrs.get("role") === '"group"' &&
+            attrs.get("aria-label") === '"Song timing"'
+          ) {
+            timingGroupCount += 1;
+            nextInTimingGroup = true;
+          }
+          if (inTimingGroup && tag === "button" && attrs.has("aria-label")) {
             scopedTimingLabels.add(attrs.get("aria-label")!);
           }
           if (
             ts.isJsxElement(node) &&
             tag === "span" &&
+            attrs.get("role") === '"status"' &&
             attrs.get("aria-live") === '"polite"' &&
             attrs.get("aria-atomic") === '"true"' &&
             node.getText(sf).includes("{formatSignedOffsetMs(effectiveOffsetMs)}")
@@ -2035,20 +2068,26 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
             }
           }
         }
-        ts.forEachChild(node, (c) => walkEdit(c, nextInTiming));
+        ts.forEachChild(node, (c) => walkEdit(c, nextInTimingGroup));
       };
       walkEdit(sf, false);
+      expect(foundFormId).toBe(true);
+      expect(foundTitleLabel).toBe(true);
+      expect(foundTitleInput).toBe(true);
+      expect(foundArtistLabel).toBe(true);
+      expect(foundArtistInput).toBe(true);
       expect(foundCoverBusy).toBe(true);
       expect(foundSaveBusy).toBe(true);
       expect(foundExportBusy).toBe(true);
       expect(timingBtnCount).toBe(1);
       expect(timingPanelCount).toBe(1);
+      expect(timingGroupCount).toBe(1);
       expect(liveOffsetCount).toBe(1);
       expect(scopedTimingLabels).toEqual(
         new Set([
-          '"Decrease song timing by 5 ms"',
+          '"Decrease song timing (−5 ms)"',
           '"Reset song timing"',
-          '"Increase song timing by 5 ms"',
+          '"Increase song timing (+5 ms)"',
         ]),
       );
       expect(deletePromptAaa, '"Delete saved song?" must use AAA text-[#FF8FA3]').toBe(true);
@@ -2387,9 +2426,20 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     let syncPreviewLiveCount = 0;
     let syncResetLabeled = false;
     let syncHiddenStepperReadout = false;
-    const walkSync = (node: ts.Node, inDialog: boolean, inButton: boolean): void => {
+    let syncGroupCount = 0;
+    let syncAlertSpanCount = 0;
+    const syncStepperLabels = new Set<string>();
+    const walkSync = (
+      node: ts.Node,
+      inDialog: boolean,
+      inButton: boolean,
+      inAlert: boolean,
+      inSyncGroup: boolean,
+    ): void => {
       let nextDialog = inDialog;
       let nextButton = inButton;
+      let nextAlert = inAlert;
+      let nextSyncGroup = inSyncGroup;
       if (
         ts.isVariableDeclaration(node) &&
         ts.isIdentifier(node.name) &&
@@ -2413,6 +2463,18 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
             "AudioSyncModal live region / live role must not be nested inside <button>",
           ).toBe(false);
         }
+        if (role === '"alert"') {
+          nextAlert = true;
+          if (tag === "span") syncAlertSpanCount += 1;
+        }
+        if (
+          tag === "div" &&
+          attrs.get("role") === '"group"' &&
+          attrs.get("aria-label") === '"Audio sync"'
+        ) {
+          syncGroupCount += 1;
+          nextSyncGroup = true;
+        }
         if (attrs.has("aria-live")) {
           expect(
             attrs.get("aria-atomic"),
@@ -2430,7 +2492,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           nextDialog = true;
         }
         if (tag === "button") {
+          expect(
+            inAlert,
+            "AudioSyncModal interactive <button> must not sit inside role='alert'",
+          ).toBe(false);
           nextButton = true;
+          if (inSyncGroup && attrs.has("aria-label")) {
+            syncStepperLabels.add(attrs.get("aria-label")!);
+          }
           if (attrs.get("ref") === "{padRef}") {
             // WCAG 2.5.3: tap pad must not override visible status text with hardcoded aria-label
             expect(attrs.has("aria-label")).toBe(false);
@@ -2468,6 +2537,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         if (
           ts.isJsxElement(node) &&
           tag === "span" &&
+          attrs.get("role") === '"status"' &&
           attrs.get("aria-live") === '"polite"' &&
           attrs.get("aria-atomic") === '"true"' &&
           (attrs.get("className") ?? "").includes("sr-only") &&
@@ -2478,6 +2548,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         if (
           ts.isJsxElement(node) &&
           tag === "div" &&
+          attrs.get("role") === '"status"' &&
           attrs.get("aria-live") === '"polite"' &&
           attrs.get("aria-atomic") === '"true"' &&
           hasJsxCall(node, syncSf, "formatSignedOffsetMs", "draftOffsetMs")
@@ -2493,9 +2564,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           syncHiddenStepperReadout = true;
         }
       }
-      ts.forEachChild(node, (c) => walkSync(c, nextDialog, nextButton));
+      ts.forEachChild(node, (c) =>
+        walkSync(c, nextDialog, nextButton, nextAlert, nextSyncGroup),
+      );
     };
-    walkSync(syncSf, false, false);
+    walkSync(syncSf, false, false, false, false);
     expect(syncTitleUseId).toBe(true);
     expect(totalDialogs).toBe(1);
     expect(totalTitleIds).toBe(1);
@@ -2505,6 +2578,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(syncPreviewLiveCount).toBe(1);
     expect(syncResetLabeled).toBe(true);
     expect(syncHiddenStepperReadout).toBe(true);
+    expect(syncGroupCount).toBe(1);
+    expect(syncAlertSpanCount).toBe(1);
+    expect(syncStepperLabels).toEqual(
+      new Set(['"Decrease audio sync (−5)"', '"Increase audio sync (+5)"']),
+    );
 
     // 3. SettingsScreen: atomic live readouts (outside button & aria-busy), Clear Cache aria-busy, and standalone Calibrate focus restore
     const setRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "SettingsScreen.tsx"), "utf-8");
@@ -2623,11 +2701,17 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
 
     // 4. GenerateScreen (+ AudioPreviewCard): zero live regions inside aria-busy="true", wrapping <button>, or referencing elapsedSec;
     // busy pipeline aria-busy container + progressbar aria-valuetext + active step aria-current="step" + aria-hidden step badges,
-    // required #sc-gen-title, previewLoading & BOTH handlePickCover buttons aria-busy, WCAG 2.5.3 Change/Choose disambiguation, and pickingCover-disabled Remove cover
+    // useId() titleInputId/artistInputId (zero static sc-* IDs), required title input, previewLoading & BOTH handlePickCover buttons aria-busy,
+    // WCAG 2.5.3 Label-in-Name across cover tile/Change/Choose & preview −10s/+10s, and pickingCover-disabled Remove cover
     const genFiles: readonly string[] = [
       path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"),
       path.join(MOBILE_SRC, "components", "AudioPreviewCard.tsx"),
     ];
+    let genUseIdTitle = false;
+    let genUseIdArtist = false;
+    let genTitleLabelWired = 0;
+    let genArtistLabelWired = 0;
+    let genArtistInputWired = 0;
     let genBusyPipelineContainer = 0;
     let genProgressbarChecked = 0;
     let genStepLiChecked = 0;
@@ -2636,16 +2720,31 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     let genTitleRequiredChecked = 0;
     let genPreviewBusyBtn = 0;
     let genCoverBusyBtn = 0;
+    let genCoverTileLabeled = 0;
     let genRemoveCoverDisabledBtn = 0;
     let genChangeAudioLabeled = 0;
     let genCoverActionLabeled = 0;
+    const genPreviewStepLabels = new Set<string>();
     let genStatusCount = 0;
     for (const filePath of genFiles) {
       const genRaw = fs.readFileSync(filePath, "utf-8");
+      expect(genRaw, `${path.basename(filePath)} must not use static sc-* form IDs`).not.toMatch(
+        /(?:id|htmlFor)="sc-/,
+      );
       const genSf = ts.createSourceFile(path.basename(filePath), genRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const walkGen = (node: ts.Node, inLive: boolean, inBusy: boolean): void => {
         let nextInLive = inLive;
         let nextInBusy = inBusy;
+        if (
+          ts.isVariableDeclaration(node) &&
+          ts.isIdentifier(node.name) &&
+          node.initializer &&
+          ts.isCallExpression(node.initializer) &&
+          node.initializer.expression.getText(genSf) === "useId"
+        ) {
+          if (node.name.text === "titleInputId") genUseIdTitle = true;
+          if (node.name.text === "artistInputId") genUseIdArtist = true;
+        }
         if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
           const open = ts.isJsxElement(node) ? node.openingElement : node;
           const tag = open.tagName.getText(genSf);
@@ -2688,14 +2787,30 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
               }
             }
           }
-          if (tag === "input" && attrs.get("id") === '"sc-gen-title"') {
+          if (tag === "label" && attrs.get("htmlFor") === "{titleInputId}") {
+            genTitleLabelWired += 1;
+          }
+          if (tag === "label" && attrs.get("htmlFor") === "{artistInputId}") {
+            genArtistLabelWired += 1;
+          }
+          if (tag === "input" && attrs.get("id") === "{titleInputId}") {
             expect(attrs.has("required")).toBe(true);
             expect(attrs.get("aria-required")).toBe('"true"');
             genTitleRequiredChecked += 1;
           }
+          if (tag === "input" && attrs.get("id") === "{artistInputId}") {
+            genArtistInputWired += 1;
+          }
           if (tag === "button" && attrs.get("onClick") === "{onTogglePreview}") {
             expect(attrs.get("aria-busy")).toBe("{previewLoading || undefined}");
             genPreviewBusyBtn += 1;
+          }
+          if (
+            tag === "button" &&
+            (attrs.get("onClick") ?? "").includes("onStepPreview") &&
+            attrs.has("aria-label")
+          ) {
+            genPreviewStepLabels.add(attrs.get("aria-label")!);
           }
           if (
             tag === "button" &&
@@ -2711,6 +2826,13 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
               lbl.includes("Choose cover image")
             ) {
               genCoverActionLabeled += 1;
+            }
+            if (
+              lbl.includes("customCover.filename") &&
+              lbl.includes("custom cover: change image") &&
+              lbl.includes("Cover art, default: choose custom cover image")
+            ) {
+              genCoverTileLabeled += 1;
             }
           }
           if (tag === "button" && attrs.get("aria-label") === '"Remove custom cover"') {
@@ -2729,6 +2851,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       };
       walkGen(genSf, false, false);
     }
+    expect(genUseIdTitle).toBe(true);
+    expect(genUseIdArtist).toBe(true);
+    expect(genTitleLabelWired).toBe(1);
+    expect(genArtistLabelWired).toBe(1);
+    expect(genArtistInputWired).toBe(1);
     expect(genBusyPipelineContainer).toBe(1);
     expect(genProgressbarChecked).toBe(1);
     expect(genStepLiChecked).toBe(1);
@@ -2737,9 +2864,13 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(genTitleRequiredChecked).toBe(1);
     expect(genPreviewBusyBtn).toBe(1);
     expect(genCoverBusyBtn).toBe(2);
+    expect(genCoverTileLabeled).toBe(1);
     expect(genRemoveCoverDisabledBtn).toBe(1);
     expect(genCoverActionLabeled).toBe(1);
     expect(genChangeAudioLabeled).toBe(1);
+    expect(genPreviewStepLabels).toEqual(
+      new Set(['"Rewind preview (−10s)"', '"Skip preview forward (+10s)"']),
+    );
     expect(genStatusCount).toBe(3);
   });
 });

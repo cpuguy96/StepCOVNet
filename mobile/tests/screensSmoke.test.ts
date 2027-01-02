@@ -423,8 +423,11 @@ describe("mobile screen smoke renders", () => {
     expect(timingBtn, "Missing Song Timing button").not.toBeNull();
     expect(timingBtn![0]).not.toContain("aria-live=");
     expect(html).toMatch(
-      /<span\b[^>]*class="sr-only"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>Song timing \+25 ms<\/span>/,
+      /<span\b[^>]*class="sr-only"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>Song timing \+25 ms<\/span>/,
     );
+    expect(html).not.toContain('id="sc-edit-title"');
+    expect(html).not.toContain('id="sc-edit-artist"');
+    expect(html).not.toContain('id="sc-song-edit-form"');
     expect(html).not.toContain("encoder delay");
     expect(html).not.toContain("chart file");
 
@@ -1154,8 +1157,8 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Audio preview");
     expect(html).toContain("Play audio preview");
     expect(html).toContain("Preview audio position");
-    expect(html).toContain("Rewind preview 10 seconds");
-    expect(html).toContain("Skip preview forward 10 seconds");
+    expect(html).toContain("Rewind preview (−10s)");
+    expect(html).toContain("Skip preview forward (+10s)");
     expect(html).toContain("−10s");
     expect(html).toContain("+10s");
     expect(html).toContain("sc-preview-range");
@@ -1164,8 +1167,10 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Artist (optional)");
     expect(html).toContain("Cover art");
     expect(html).toContain("Default");
+    expect(html).not.toContain('id="sc-gen-title"');
+    expect(html).not.toContain('id="sc-gen-artist"');
     expect(html).toContain('role="region" aria-label="Audio preview"');
-    expect(html).toContain('aria-label="Choose custom cover image"');
+    expect(html).toContain('aria-label="Cover art, default: choose custom cover image"');
     expect(html).toContain('aria-label="Choose cover image"');
     expect(html).toContain('aria-label="Change audio file"');
 
@@ -1222,6 +1227,9 @@ describe("mobile screen smoke renders", () => {
         onResumePending: () => {},
         onDiscardPending: () => {},
       }),
+    );
+    expect(customCoverHtml).toContain(
+      'aria-label="cover.png, custom cover: change image"',
     );
     expect(customCoverHtml).toContain('aria-label="Change cover image"');
     expect(customCoverHtml).toContain('aria-label="Change audio file"');
@@ -1280,11 +1288,23 @@ describe("mobile screen smoke renders", () => {
     expect(unknownDurHtml).not.toContain("of 0:01");
     expect(unknownDurHtml).toContain("disabled:cursor-not-allowed");
     expect(unknownDurHtml).toMatch(/aria-label="Preview audio position"[^>]*disabled=""|disabled=""[^>]*aria-label="Preview audio position"/);
-    expect(unknownDurHtml).toMatch(/aria-label="Rewind preview 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Rewind preview 10 seconds"/);
-    expect(unknownDurHtml).toMatch(/aria-label="Skip preview forward 10 seconds"[^>]*disabled=""|disabled=""[^>]*aria-label="Skip preview forward 10 seconds"/);
-    const titleInputTag = unknownDurHtml.match(/<input\b[^>]*id="sc-gen-title"[^>]*>/)?.[0] ?? "";
+    expect(unknownDurHtml).toMatch(/aria-label="Rewind preview \(−10s\)"[^>]*disabled=""|disabled=""[^>]*aria-label="Rewind preview \(−10s\)"/);
+    expect(unknownDurHtml).toMatch(/aria-label="Skip preview forward \(\+10s\)"[^>]*disabled=""|disabled=""[^>]*aria-label="Skip preview forward \(\+10s\)"/);
+    const titleLabelFor = unknownDurHtml.match(/<label\b[^>]*for="([^"]+)"[^>]*>Song Title<\/label>/)?.[1] ?? "";
+    expect(titleLabelFor, "Missing Song Title label for attribute").toBeTruthy();
+    const titleInputTag =
+      unknownDurHtml.match(
+        new RegExp(`<input\\b[^>]*id="${titleLabelFor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>`),
+      )?.[0] ?? "";
     expect(titleInputTag).toMatch(/\brequired(?:="")?(?=[\s>])/);
     expect(titleInputTag).toContain('aria-required="true"');
+    const artistLabelFor =
+      unknownDurHtml.match(/<label\b[^>]*for="([^"]+)"[^>]*>Artist \(optional\)<\/label>/)?.[1] ?? "";
+    expect(artistLabelFor, "Missing Artist label for attribute").toBeTruthy();
+    expect(artistLabelFor).not.toBe(titleLabelFor);
+    expect(unknownDurHtml).toMatch(
+      new RegExp(`<input\\b[^>]*id="${artistLabelFor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>`),
+    );
 
     // Non-finite and negative durationSec values never leak NaN/Infinity into range or progress bar
     for (const badDur of [Number.NaN, -5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {

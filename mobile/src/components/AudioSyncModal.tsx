@@ -438,7 +438,12 @@ export function AudioSyncModal({
                 {tapCount} / {CALIBRATION_TARGET_TAPS}
               </span>
             </button>
-            <span className="sr-only" aria-live="polite" aria-atomic="true">
+            <span
+              className="sr-only"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
               {audioError
                 ? ""
                 : audioPlaying
@@ -491,6 +496,7 @@ export function AudioSyncModal({
                 />
               </div>
               <div
+                role="status"
                 aria-live="polite"
                 aria-atomic="true"
                 className="text-[26px] [@media(max-height:500px)]:text-[22px] font-bold sc-mono tabular-nums text-[#F8FAFC] leading-none"
@@ -510,10 +516,14 @@ export function AudioSyncModal({
               >
                 Reset
               </button>
-              <div className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+              <div
+                role="group"
+                aria-label="Audio sync"
+                className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden"
+              >
                 <button
                   type="button"
-                  aria-label="Decrease audio sync"
+                  aria-label="Decrease audio sync (−5)"
                   disabled={draftOffsetMs <= MIN_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(-CALIBRATION_STEP_MS)}
                   className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
@@ -528,7 +538,7 @@ export function AudioSyncModal({
                 </span>
                 <button
                   type="button"
-                  aria-label="Increase audio sync"
+                  aria-label="Increase audio sync (+5)"
                   disabled={draftOffsetMs >= MAX_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(CALIBRATION_STEP_MS)}
                   className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
@@ -559,11 +569,8 @@ export function AudioSyncModal({
         )}
 
         {audioError && (
-          <div
-            role="alert"
-            className="rounded-xl border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 px-3 py-2.5 text-[13px] text-[#FECDD3] flex items-center justify-between gap-3"
-          >
-            <span>{audioError}</span>
+          <div className="rounded-xl border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 px-3 py-2.5 text-[13px] text-[#FECDD3] flex items-center justify-between gap-3">
+            <span role="alert">{audioError}</span>
             {!audioUnavailable && (
               <button
                 type="button"

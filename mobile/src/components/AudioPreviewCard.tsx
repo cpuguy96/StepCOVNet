@@ -147,7 +147,7 @@ export function AudioPreviewCard({
           type="button"
           disabled={knownDuration <= 0 || clampedPreviewTime <= 0}
           onClick={() => onStepPreview(-PREVIEW_JUMP_SEC)}
-          aria-label="Rewind preview 10 seconds"
+          aria-label="Rewind preview (−10s)"
           className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#131927] border border-white/[0.1] active:bg-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           −10s
@@ -167,7 +167,7 @@ export function AudioPreviewCard({
           type="button"
           disabled={knownDuration <= 0 || clampedPreviewTime >= knownDuration}
           onClick={() => onStepPreview(PREVIEW_JUMP_SEC)}
-          aria-label="Skip preview forward 10 seconds"
+          aria-label="Skip preview forward (+10s)"
           className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#131927] border border-white/[0.1] active:bg-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           +10s

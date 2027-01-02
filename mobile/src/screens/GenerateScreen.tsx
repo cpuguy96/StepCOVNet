@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { formatSec } from "@chart/chartConstants";
 import { AudioPreviewCard } from "../components/AudioPreviewCard";
 import {
@@ -100,6 +100,9 @@ export function GenerateScreen({
 }: GenerateScreenProps) {
   const busy =
     phase === "uploading" || phase === "generating" || phase === "saving";
+
+  const titleInputId = useId();
+  const artistInputId = useId();
 
   // Managed preview Audio controller & blob URL (cleanly revoked on clear/unmount)
   const previewCtrlRef = useRef<PreviewAudioController | null>(null);
@@ -302,13 +305,13 @@ export function GenerateScreen({
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <label
-                      htmlFor="sc-gen-title"
+                      htmlFor={titleInputId}
                       className="block text-[13px] font-medium text-[#CBD5E1]"
                     >
                       Song Title
                     </label>
                     <input
-                      id="sc-gen-title"
+                      id={titleInputId}
                       type="text"
                       required
                       aria-required="true"
@@ -322,13 +325,13 @@ export function GenerateScreen({
 
                   <div className="space-y-1.5">
                     <label
-                      htmlFor="sc-gen-artist"
+                      htmlFor={artistInputId}
                       className="block text-[13px] font-medium text-[#CBD5E1]"
                     >
                       Artist (optional)
                     </label>
                     <input
-                      id="sc-gen-artist"
+                      id={artistInputId}
                       type="text"
                       value={customArtist}
                       maxLength={80}
@@ -348,8 +351,8 @@ export function GenerateScreen({
                     onClick={() => void handlePickCover()}
                     aria-label={
                       customCover
-                        ? "Change custom cover image"
-                        : "Choose custom cover image"
+                        ? `${customCover.filename}, custom cover: change image`
+                        : "Cover art, default: choose custom cover image"
                     }
                     className="min-w-0 flex-1 rounded-lg flex items-center gap-3 text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >

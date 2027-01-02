@@ -114,6 +114,9 @@ export function SongEditSheet({
   const [confirmReset, setConfirmReset] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [pickingCover, setPickingCover] = useState<boolean>(false);
+  const formId = useId();
+  const titleInputId = useId();
+  const artistInputId = useId();
   const timingPanelId = useId();
   const coverUrlRef = useRef<string | undefined>(undefined);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -291,7 +294,7 @@ export function SongEditSheet({
               )}
             </>
           ) : (
-            <form id="sc-song-edit-form" onSubmit={handleSubmit} className="space-y-4 [@media(max-height:500px)]:space-y-2.5">
+            <form id={formId} onSubmit={handleSubmit} className="space-y-4 [@media(max-height:500px)]:space-y-2.5">
               {/* Cover art row */}
               <div className="flex items-center gap-3.5 [@media(max-height:500px)]:gap-2.5">
                 <div className="w-[72px] h-[72px] [@media(max-height:500px)]:w-14 [@media(max-height:500px)]:h-14 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0">
@@ -338,13 +341,13 @@ export function SongEditSheet({
               {/* Title input (16px avoids iOS/Android WebView auto-zoom) */}
               <div className="space-y-1.5">
                 <label
-                  htmlFor="sc-edit-title"
+                  htmlFor={titleInputId}
                   className="block text-[13px] font-medium text-[#CBD5E1]"
                 >
                   Song Title
                 </label>
                 <input
-                  id="sc-edit-title"
+                  id={titleInputId}
                   type="text"
                   disabled={saving}
                   value={title}
@@ -358,13 +361,13 @@ export function SongEditSheet({
               {/* Artist / Subtitle input */}
               <div className="space-y-1.5">
                 <label
-                  htmlFor="sc-edit-artist"
+                  htmlFor={artistInputId}
                   className="block text-[13px] font-medium text-[#CBD5E1]"
                 >
                   Artist or Subtitle
                 </label>
                 <input
-                  id="sc-edit-artist"
+                  id={artistInputId}
                   type="text"
                   disabled={saving}
                   value={artist}
@@ -412,7 +415,12 @@ export function SongEditSheet({
                     </svg>
                   </span>
                 </button>
-                <span className="sr-only" aria-live="polite" aria-atomic="true">
+                <span
+                  className="sr-only"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
                   Song timing {formatSignedOffsetMs(effectiveOffsetMs)}
                 </span>
 
@@ -421,10 +429,14 @@ export function SongEditSheet({
                     id={timingPanelId}
                     className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.07] space-y-3"
                   >
-                    <div className="grid grid-cols-3 gap-2">
+                    <div
+                      role="group"
+                      aria-label="Song timing"
+                      className="grid grid-cols-3 gap-2"
+                    >
                       <button
                         type="button"
-                        aria-label="Decrease song timing by 5 ms"
+                        aria-label="Decrease song timing (−5 ms)"
                         disabled={saving || offsetDeltaMs <= MIN_DELTA_MS}
                         onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
                         className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
@@ -442,7 +454,7 @@ export function SongEditSheet({
                       </button>
                       <button
                         type="button"
-                        aria-label="Increase song timing by 5 ms"
+                        aria-label="Increase song timing (+5 ms)"
                         disabled={saving || offsetDeltaMs >= MAX_DELTA_MS}
                         onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
                         className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
