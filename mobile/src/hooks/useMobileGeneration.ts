@@ -76,6 +76,7 @@ export function useMobileGeneration({
   const [pendingJob, setPendingJob] = useState<PendingJobRecord | null>(null);
 
   const resumingRef = useRef<boolean>(false);
+  const startingRef = useRef<boolean>(false);
   const customCoverUrlRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -167,11 +168,11 @@ export function useMobileGeneration({
   // Auto-resume active pending job when user switches back to the app
   useEffect(() => {
     return subscribeAppResume(() => {
-      if (resumingRef.current) return;
+      if (resumingRef.current || startingRef.current) return;
       void pendingJobStore
         .load()
         .then((rec) => {
-          if (rec) {
+          if (rec && !resumingRef.current && !startingRef.current) {
             setPendingJob(rec);
             void runResume(rec);
           }
@@ -206,7 +207,8 @@ export function useMobileGeneration({
   }, []);
 
   const handleStartGenerate = useCallback(async () => {
-    if (!selectedAudio || resumingRef.current) return;
+    if (!selectedAudio || resumingRef.current || startingRef.current) return;
+    startingRef.current = true;
     const effectiveTitle = customTitle.trim() || selectedAudio.title;
     const effectiveArtist = customArtist.trim();
     setGenError(null);
@@ -277,11 +279,13 @@ export function useMobileGeneration({
         ),
       );
       setGenPhase("idle");
+    } finally {
+      startingRef.current = false;
     }
   }, [customArtist, customCover, customTitle, runResume, selectedAudio]);
 
   const handleDiscardPending = useCallback(async () => {
-    if (!pendingJob) return;
+    if (!pendingJob || resumingRef.current || startingRef.current) return;
     try {
       await libraryStore.deletePendingAudio(pendingJob.localAudioPath);
       if (pendingJob.customJacketPath) {
@@ -311,7 +315,9 @@ export function useMobileGeneration({
   }, []);
 
   const handleResumePending = useCallback(() => {
-    if (pendingJob) void runResume(pendingJob);
+    if (pendingJob && !resumingRef.current && !startingRef.current) {
+      void runResume(pendingJob);
+    }
   }, [pendingJob, runResume]);
 
   return {

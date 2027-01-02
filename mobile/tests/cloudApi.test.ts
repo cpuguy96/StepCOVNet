@@ -486,4 +486,105 @@ describe("cloudApi", () => {
     expect(toFriendlyMobileError(new TypeError("Failed to fetch"), "Fallback")).toBe("Fallback");
     expect(isCloudApiError({ code: "auth" })).toBe(false);
   });
+
+  it("maps HTTP 413 to an actionable 25 MB error and aborts poll sleep immediately with AbortError", async () => {
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "huge.mp3",
+          title: "Huge",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () => new Response("Payload Too Large", { status: 413 })) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 413,
+      code: "server",
+      message: "This song is over 25 MB. Choose a smaller file.",
+    });
+
+    // 1. Already-aborted signal rejects immediately with AbortError without polling
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const fetchNever = vi.fn();
+    await expect(
+      pollMobileJobUntilDone("job-pre-aborted", {
+        signal: preAborted.signal,
+        fetchImpl: fetchNever as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError", message: "Cancelled" });
+    expect(fetchNever).not.toHaveBeenCalled();
+
+    // 2. Aborting while getMobileJobStatus is in-flight normalizes to AbortError("Cancelled")
+    const acInflight = new AbortController();
+    await expect(
+      pollMobileJobUntilDone("job-inflight-abort", {
+        signal: acInflight.signal,
+        fetchImpl: (async () => {
+          acInflight.abort("user-left");
+          throw new Error("raw-abort-reason");
+        }) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError", message: "Cancelled" });
+
+    // 3. Aborting genuinely mid-sleep clears timer & abort listener immediately (fake timers prove 0 leaks)
+    vi.useFakeTimers();
+    try {
+      const ac = new AbortController();
+      const addSpy = vi.spyOn(ac.signal, "addEventListener");
+      const removeSpy = vi.spyOn(ac.signal, "removeEventListener");
+      let polls = 0;
+      const pollPromise = pollMobileJobUntilDone("job-abort-sleep", {
+        signal: ac.signal,
+        pollIntervalMs: 30_000,
+        maxAttempts: 5,
+        fetchImpl: (async () => {
+          polls += 1;
+          return jsonResponse({ status: "running" });
+        }) as typeof fetch,
+      });
+      // Prevent unhandled rejection warning before assertion attaches
+      const caught = pollPromise.catch((e) => e);
+
+      // Flush attempt 0 microtasks so poll enters sleepWithAbort and registers the 30s timer + abort listener
+      await vi.advanceTimersByTimeAsync(10);
+      expect(polls).toBe(1);
+      expect(addSpy).toHaveBeenCalledWith("abort", expect.any(Function), { once: true });
+      expect(vi.getTimerCount()).toBe(1);
+
+      ac.abort();
+      const err = await caught;
+      expect(err).toMatchObject({ name: "AbortError", message: "Cancelled" });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(polls).toBe(1);
+
+      // 4. Normal sleep timeout removes abort listener cleanly before proceeding to attempt 1
+      const acNormal = new AbortController();
+      const removeNormalSpy = vi.spyOn(acNormal.signal, "removeEventListener");
+      let normalPolls = 0;
+      const normalPromise = pollMobileJobUntilDone("job-normal-sleep", {
+        signal: acNormal.signal,
+        pollIntervalMs: 2_000,
+        maxAttempts: 3,
+        fetchImpl: (async () => {
+          normalPolls += 1;
+          if (normalPolls === 1) return jsonResponse({ status: "running" });
+          return jsonResponse({ status: "completed", sm_text: "#TITLE:Done;" });
+        }) as typeof fetch,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const completed = await normalPromise;
+      expect(completed.status).toBe("completed");
+      expect(normalPolls).toBe(2);
+      expect(removeNormalSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+      expect(removeSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -433,4 +433,35 @@ describe("libraryStore", () => {
     expect(remaining[personalBestKey("song-a", "Hard")]).toBeUndefined();
     expect(remaining[personalBestKey("song-b", "Hard")]?.bestAccuracy).toBe(99);
   });
+
+  it("loads saved M4A songs with standard audio/mp4 MIME and rejects corrupted array personal bests", async () => {
+    const { prefs, files } = createMemoryAdapters();
+    const playableCalls: Array<{ relPath: string; mimeType?: string }> = [];
+    const trackedFiles: SongFileStorageAdapter = {
+      ...files,
+      async getPlayableUrl(relPath, mimeType) {
+        playableCalls.push({ relPath, mimeType });
+        return files.getPlayableUrl(relPath, mimeType);
+      },
+    };
+    const store = new LibraryStore(prefs, trackedFiles);
+    const saved = await store.saveGeneratedSong({
+      id: "song-m4a",
+      title: "M4A Groove",
+      smText: SAMPLE_SM,
+      audioBytes: new Uint8Array([1, 2, 3, 4]),
+      audioFilename: "groove.m4a",
+      audioMimeType: "audio/mp4",
+      createdAt: 3000,
+    });
+
+    await store.loadUserSongForPlay(saved);
+    expect(playableCalls).toContainEqual({
+      relPath: "songs/song-m4a/audio.m4a",
+      mimeType: "audio/mp4",
+    });
+
+    await prefs.set("sc_mobile_best_scores_v1", "[]");
+    expect(await store.getAllPersonalBests()).toEqual({});
+  });
 });

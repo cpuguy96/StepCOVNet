@@ -88,6 +88,29 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
+function makeAbortError(): Error {
+  const err = new Error("Cancelled");
+  err.name = "AbortError";
+  return err;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError());
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function makeApiError(
   message: string,
   status?: number,
@@ -245,6 +268,13 @@ export async function createMobileJob(
         "auth",
       );
     }
+    if (res.status === 413) {
+      throw makeApiError(
+        apiMsg || "This song is over 25 MB. Choose a smaller file.",
+        413,
+        "server",
+      );
+    }
     if (res.status === 503 || res.status === 404) {
       throw makeApiError(
         apiMsg || "Chart service is busy. Please try again shortly.",
@@ -329,19 +359,18 @@ export async function pollMobileJobUntilDone(
   const maxAttempts = options.maxAttempts ?? MAX_POLL_ATTEMPTS;
   const intervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
   const sleep =
-    options.sleepFn ??
-    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    options.sleepFn ?? ((ms: number) => sleepWithAbort(ms, options.signal));
 
   let transientErrors = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (options.signal?.aborted) {
-      throw new Error("Cancelled");
+      throw makeAbortError();
     }
     if (attempt > 0) {
       await sleep(intervalMs);
       if (options.signal?.aborted) {
-        throw new Error("Cancelled");
+        throw makeAbortError();
       }
     }
 
@@ -349,7 +378,7 @@ export async function pollMobileJobUntilDone(
     try {
       poll = await getMobileJobStatus(jobId, options, options.signal);
     } catch (err) {
-      if (options.signal?.aborted) throw err;
+      if (options.signal?.aborted) throw makeAbortError();
       const apiErr = err as CloudApiError;
       const isTransient = apiErr.code === "offline" || (apiErr.status !== undefined && apiErr.status >= 500);
       if (isTransient && transientErrors < MAX_TRANSIENT_POLL_ERRORS - 1) {

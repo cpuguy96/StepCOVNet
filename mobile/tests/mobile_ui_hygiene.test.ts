@@ -3030,5 +3030,80 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(cebAlertDialog).toBe(1);
     expect(cebH2Wired).toBe(1);
     expect(cebDescWired).toBe(1);
+
+    // 6. useMobileGeneration AST re-entrancy guards (prevent double upload on rapid tap, foreground-resume race, & discard during active run)
+    const genHookRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "hooks", "useMobileGeneration.ts"),
+      "utf-8",
+    );
+    const genHookSf = ts.createSourceFile(
+      "useMobileGeneration.ts",
+      genHookRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    let hasStartingRef = false;
+    let startGuardedAndResetInFinally = false;
+    let discardGuarded = false;
+    let resumeBtnGuarded = false;
+    let appResumeGuarded = false;
+    const walkGenHook = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "startingRef" &&
+        node.initializer?.getText(genHookSf).startsWith("useRef")
+      ) {
+        hasStartingRef = true;
+      }
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const text = node.initializer.getText(genHookSf);
+        if (node.name.text === "handleStartGenerate") {
+          let foundFinallyReset = false;
+          const inspectTry = (n: ts.Node): void => {
+            if (
+              ts.isTryStatement(n) &&
+              n.finallyBlock &&
+              n.finallyBlock.getText(genHookSf).includes("startingRef.current = false")
+            ) {
+              foundFinallyReset = true;
+            }
+            ts.forEachChild(n, inspectTry);
+          };
+          inspectTry(node.initializer);
+          startGuardedAndResetInFinally =
+            text.includes("if (!selectedAudio || resumingRef.current || startingRef.current) return;") &&
+            text.includes("startingRef.current = true;") &&
+            foundFinallyReset;
+        }
+        if (node.name.text === "handleDiscardPending") {
+          discardGuarded = text.includes(
+            "if (!pendingJob || resumingRef.current || startingRef.current) return;",
+          );
+        }
+        if (node.name.text === "handleResumePending") {
+          resumeBtnGuarded = text.includes(
+            "if (pendingJob && !resumingRef.current && !startingRef.current)",
+          );
+        }
+      }
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(genHookSf) === "subscribeAppResume"
+      ) {
+        const bodyText = node.getText(genHookSf);
+        appResumeGuarded =
+          bodyText.includes("if (resumingRef.current || startingRef.current) return;") &&
+          bodyText.includes("if (rec && !resumingRef.current && !startingRef.current)");
+      }
+      ts.forEachChild(node, walkGenHook);
+    };
+    walkGenHook(genHookSf);
+    expect(hasStartingRef).toBe(true);
+    expect(startGuardedAndResetInFinally).toBe(true);
+    expect(discardGuarded).toBe(true);
+    expect(resumeBtnGuarded).toBe(true);
+    expect(appResumeGuarded).toBe(true);
   });
 });

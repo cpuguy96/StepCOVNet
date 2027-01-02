@@ -8,6 +8,7 @@ import type {
   StarterTrackCredit,
   UserSongMeta,
 } from "../types/song";
+import { mimeTypeForAudioExt } from "./audioValidate";
 import {
   createDefaultFileStorageAdapter,
   mimeTypeForImageExt,
@@ -299,7 +300,7 @@ export class LibraryStore {
 
     const audioUrl = await this.files.getPlayableUrl(
       `${dir}/audio.${meta.audioExt}`,
-      `audio/${meta.audioExt === "mp3" ? "mpeg" : meta.audioExt}`,
+      mimeTypeForAudioExt(meta.audioExt),
     );
     const jacketExt = resolveJacketExt(meta.jacketFilename);
     const jacketUrl = meta.hasJacket
@@ -386,7 +387,9 @@ export class LibraryStore {
     if (!raw) return {};
     try {
       const parsed = JSON.parse(raw) as Record<string, PersonalBest>;
-      return parsed && typeof parsed === "object" ? parsed : {};
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed
+        : {};
     } catch {
       return {};
     }

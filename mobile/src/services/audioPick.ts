@@ -299,17 +299,42 @@ function pickFileInBrowser(accept: string): Promise<File | null> {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = accept;
+    const supportsCancelEvent = "oncancel" in input;
     let settled = false;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (file: File | null) => {
       if (settled) return;
       settled = true;
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onWindowFocus);
+      }
       resolve(file);
+    };
+    const onWindowFocus = () => {
+      if (settled) return;
+      // Fallback only for older WebViews/Safari lacking input "cancel":
+      // allow ample grace time for large/cloud-backed files to fire "change".
+      focusTimer = setTimeout(() => {
+        focusTimer = null;
+        finish(input.files?.[0] ?? null);
+      }, 1000);
     };
     input.addEventListener("change", () => finish(input.files?.[0] ?? null), {
       once: true,
     });
     input.addEventListener("cancel", () => finish(null), { once: true });
-    input.click();
+    if (!supportsCancelEvent && typeof window !== "undefined") {
+      window.addEventListener("focus", onWindowFocus, { once: true });
+    }
+    try {
+      input.click();
+    } catch {
+      finish(null);
+    }
   });
 }
 
@@ -329,7 +354,6 @@ function createCoverPreviewUrl(bytes: Uint8Array, mimeType: string): string {
 export async function pickCoverImage(): Promise<PickedCoverImage | null> {
   let blob: Blob;
   let filename: string;
-  let rawMime: string;
 
   if (Capacitor.isNativePlatform()) {
     let result: Awaited<ReturnType<typeof FilePicker.pickFiles>>;
@@ -347,7 +371,6 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
     if (!picked) return null;
 
     filename = picked.name || "cover.png";
-    rawMime = picked.mimeType || "";
 
     if (typeof picked.size === "number" && picked.size > MAX_COVER_BYTES) {
       throw new UserFacingError("That image is over 5 MB. Please choose a smaller image.");
@@ -381,7 +404,6 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
     const file = await pickFileInBrowser("image/*");
     if (!file) return null;
     filename = file.name;
-    rawMime = file.type || "";
     blob = file;
   }
 
@@ -397,10 +419,7 @@ export async function pickCoverImage(): Promise<PickedCoverImage | null> {
   if (bytes.byteLength > MAX_COVER_BYTES) {
     throw new UserFacingError("That image is over 5 MB. Please choose a smaller image.");
   }
-  const mimeType =
-    rawMime && rawMime.startsWith("image/") && rawMime !== "image/svg+xml"
-      ? rawMime
-      : check.mimeType;
+  const mimeType = check.mimeType;
 
   return {
     bytes,

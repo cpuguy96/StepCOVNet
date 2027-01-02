@@ -368,5 +368,101 @@ describe("audioPick", () => {
     expect(picked?.filename).toBe("cover.webp");
     expect(picked?.mimeType).toBe("image/webp");
     expect(picked?.bytes).toEqual(pngBytes);
+
+    // Wildcard or parameterized SVG rawMime must normalize to the validated extension MIME
+    mockPickFiles.mockResolvedValue({
+      files: [
+        {
+          name: "cover.png",
+          mimeType: "image/svg+xml; charset=utf-8",
+          size: pngBytes.byteLength,
+          webPath: "https://localhost/webpath/cover.png",
+        },
+      ],
+    });
+    const sanitized = await pickCoverImage();
+    expect(sanitized?.mimeType).toBe("image/png");
+  });
+
+  it("settles browser file picker cleanly across cancel, focus fallback, change within grace, and native oncancel support", async () => {
+    vi.useFakeTimers();
+    mockIsNativePlatform.mockReturnValue(false);
+    const origDocument = globalThis.document;
+    const origWindow = globalThis.window;
+
+    const makeBrowserHarness = (opts: { supportsOnCancel: boolean }) => {
+      const inputListeners = new Map<string, () => void>();
+      const windowListeners = new Map<string, () => void>();
+      const fakeInput: Record<string, unknown> = {
+        type: "",
+        accept: "",
+        files: [] as File[],
+        addEventListener: (ev: string, fn: () => void) => {
+          inputListeners.set(ev, fn);
+        },
+        click: vi.fn(),
+      };
+      if (opts.supportsOnCancel) {
+        fakeInput.oncancel = null;
+      }
+      const addWindowListener = vi.fn((ev: string, fn: () => void) => {
+        windowListeners.set(ev, fn);
+      });
+      const removeWindowListener = vi.fn((ev: string) => {
+        windowListeners.delete(ev);
+      });
+      Object.defineProperty(globalThis, "document", {
+        value: { createElement: () => fakeInput },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          addEventListener: addWindowListener,
+          removeEventListener: removeWindowListener,
+        },
+        configurable: true,
+      });
+      return { fakeInput, inputListeners, windowListeners, addWindowListener, removeWindowListener };
+    };
+
+    try {
+      // 1. Modern browser with native `oncancel`: does NOT attach window focus fallback
+      const modern = makeBrowserHarness({ supportsOnCancel: true });
+      modern.fakeInput.click = () => modern.inputListeners.get("cancel")?.();
+      await expect(pickCoverImage()).resolves.toBeNull();
+      expect(modern.addWindowListener).not.toHaveBeenCalled();
+
+      // 2. Older browser lacking `oncancel`: window focus settles null after grace window
+      const legacy = makeBrowserHarness({ supportsOnCancel: false });
+      legacy.fakeInput.click = () => legacy.windowListeners.get("focus")?.();
+      const pendingDismiss = pickCoverImage();
+      await vi.advanceTimersByTimeAsync(1050);
+      await expect(pendingDismiss).resolves.toBeNull();
+      expect(legacy.addWindowListener).toHaveBeenCalledWith("focus", expect.any(Function), { once: true });
+      expect(legacy.removeWindowListener).toHaveBeenCalledWith("focus", expect.any(Function));
+
+      // 3. Legacy browser where `change` arrives within grace window cancels timer and returns File
+      const slowFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "art.png", {
+        type: "image/*",
+      });
+      const grace = makeBrowserHarness({ supportsOnCancel: false });
+      grace.fakeInput.click = () => {
+        grace.windowListeners.get("focus")?.();
+        setTimeout(() => {
+          grace.fakeInput.files = [slowFile];
+          grace.inputListeners.get("change")?.();
+        }, 500);
+      };
+      const pendingPick = pickCoverImage();
+      await vi.advanceTimersByTimeAsync(600);
+      const picked = await pendingPick;
+      expect(picked?.filename).toBe("art.png");
+      expect(picked?.mimeType).toBe("image/png");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "document", { value: origDocument, configurable: true });
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true });
+    }
   });
 });
