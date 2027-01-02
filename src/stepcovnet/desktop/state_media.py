@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import hashlib
 import importlib
 import json
 import mimetypes
+import os
 import pathlib
+import tempfile
 import threading
 import typing
 import uuid
@@ -67,7 +70,10 @@ class MediaRegistry:
         Raises:
             FileNotFoundError: If ``file_path`` does not exist on disk.
         """
-        resolved = pathlib.Path(file_path).resolve()
+        try:
+            resolved = pathlib.Path(file_path).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise FileNotFoundError(f"Media file not found: {file_path}") from exc
         if not resolved.is_file():
             raise FileNotFoundError(f"Media file not found: {resolved}")
         with self._lock:
@@ -82,11 +88,11 @@ class MediaRegistry:
     def media_url(self, file_path: str | pathlib.Path) -> str:
         """Register ``file_path`` and return its tokenized, cache-busted ``/api/media/<id>`` URL."""
         media_id = self.register(file_path)
-        resolved = pathlib.Path(file_path).resolve()
+        with self._lock:
+            resolved = self._id_to_path[media_id]
+            token = self._token
         st = resolved.stat()
         ver = f"{st.st_mtime_ns}-{st.st_size}"
-        with self._lock:
-            token = self._token
         if token:
             return f"/api/media/{media_id}?token={token}&v={ver}"
         return f"/api/media/{media_id}?v={ver}"
@@ -109,6 +115,37 @@ class MediaRegistry:
         return guessed or "application/octet-stream"
 
 
+def _normalize_cover_ext(ext: str) -> str:
+    """Return a validated, lowercased image extension from the allowlist."""
+    raw = ext.strip().lower()
+    candidate = raw if raw.startswith(".") else f".{raw}"
+    return candidate if candidate in desktop_sm.SUPPORTED_IMAGE_EXTENSIONS else ".jpg"
+
+
+def _atomic_write_bytes(dest_path: pathlib.Path, content: bytes) -> None:
+    """Write ``content`` to ``dest_path`` atomically via a same-directory temp file."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=dest_path.parent,
+            prefix=f".{dest_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_f:
+            tmp_path = pathlib.Path(tmp_f.name)
+            tmp_f.write(content)
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
+        tmp_path.replace(dest_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+
+
 def _save_cover_bytes(
     data: bytes,
     ext: str,
@@ -118,10 +155,16 @@ def _save_cover_bytes(
     cover_dir = cache_dir / "desktop_covers"
     cover_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(data).hexdigest()[:16]
-    safe_ext = ext if ext.startswith(".") else f".{ext or 'jpg'}"
+    safe_ext = _normalize_cover_ext(ext)
     dest = cover_dir / f"cover_{digest}{safe_ext}"
-    if not dest.is_file():
-        dest.write_bytes(data)
+    with contextlib.suppress(OSError):
+        if (
+            not dest.is_symlink()
+            and dest.is_file()
+            and dest.stat().st_size == len(data)
+        ):
+            return dest
+    _atomic_write_bytes(dest, data)
     return dest
 
 
@@ -145,7 +188,10 @@ def inspect_track(
         FileNotFoundError: If ``audio_path`` does not exist.
         ValueError: If ``audio_path`` has an unsupported audio extension.
     """
-    path = pathlib.Path(audio_path).resolve()
+    try:
+        path = pathlib.Path(audio_path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise FileNotFoundError(f"Audio file not found: {audio_path}") from exc
     if not path.is_file():
         raise FileNotFoundError(f"Audio file not found: {path}")
     if path.suffix.lower() not in desktop_sm.SUPPORTED_AUDIO_EXTENSIONS:
@@ -178,7 +224,7 @@ def inspect_track(
     if not cover_url and media_registry is not None and discovered.jacket is not None:
         try:
             jacket_target = discovered.jacket.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             jacket_target = None
         if (
             jacket_target is not None

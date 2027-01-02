@@ -117,6 +117,7 @@ class ModelDownloadManager:
             with self._lock:
                 self._downloads[dl_id]["status"] = "error"
                 self._downloads[dl_id]["error"] = "Failed to start download thread"
+                self._subscribers.pop(dl_id, None)
             raise
         return initial_snapshot
 
@@ -182,7 +183,7 @@ class ModelDownloadManager:
             payload = dict(snap)
             subs = list(self._subscribers.get(dl_id, []))
             if finish:
-                self._subscribers[dl_id] = []
+                self._subscribers.pop(dl_id, None)
         for q in subs:
             q.put(payload)
             if finish:
@@ -202,7 +203,15 @@ class ModelDownloadManager:
             nonlocal finish_called
             if not finish_called and on_finish is not None:
                 finish_called = True
-                on_finish()
+                try:
+                    on_finish()
+                except Exception as exc:  # noqa: BLE001
+                    desktop_logs.log_exception(
+                        self._logs,
+                        f"Model download [{dl_id}] finish callback failed "
+                        f"({preset_name})",
+                        exc,
+                    )
 
         try:
             if preset_name == presets.CUSTOM_PRESET_NAME:
@@ -272,7 +281,7 @@ class ModelDownloadManager:
                     total_files = max(1, len(seen_order))
                     file_idx = seen_order.index(rel_path)
                 file_frac = (
-                    min(1.0, float(done) / float(total))
+                    max(0.0, min(1.0, float(done) / float(total)))
                     if total is not None and total > 0
                     else 0.0
                 )

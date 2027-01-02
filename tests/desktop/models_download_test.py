@@ -9,6 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
+from stepcovnet.desktop import logs as desktop_logs
 from stepcovnet.desktop import models as desktop_models
 from tests.desktop import _models_test_helpers as _h
 
@@ -173,6 +174,7 @@ class ModelsDownloadManagerTest(unittest.TestCase):
                 started.set()
                 release.wait(timeout=5.0)
                 assert callable(progress_cb)
+                progress_cb("models/s1.pt", -10, 100)
                 progress_cb("models/s1.pt", 25, 100)
                 progress_cb("models/s1.pt", 50, None)
                 return [app_root / "models/s1.pt"]
@@ -208,6 +210,12 @@ class ModelsDownloadManagerTest(unittest.TestCase):
                     events.append(item)
 
             self.assertTrue(any(e["current_file"] == "models/s1.pt" for e in events))
+            self.assertTrue(
+                all(
+                    isinstance(e["progress"], (int, float)) and e["progress"] >= 0.0
+                    for e in events
+                )
+            )
             self.assertEqual(events[-1]["status"], "done")
             drop_ev = q_drop.get(timeout=1.0)
             assert drop_ev is not None
@@ -387,6 +395,85 @@ class ModelsDownloadManagerTest(unittest.TestCase):
                         break
                     evs_fb.append(it)
             self.assertEqual(evs_fb[-1]["status"], "done")
+
+    def test_download_manager_raising_on_finish_still_emits_terminal_events(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            logs = desktop_logs.DesktopLogBuffer()
+            mgr = desktop_models.ModelDownloadManager(app_root=root, logs=logs)
+
+            # Error path: a failing on_finish callback must not hang SSE or leave is_running True.
+            err_calls = [0]
+
+            def _bad_finish_err() -> None:
+                err_calls[0] += 1
+                raise RuntimeError("cleanup crash")
+
+            with mock.patch.object(
+                desktop_models.desktop_launch,
+                "resolve_weights_base_url",
+                side_effect=RuntimeError("mirror unreachable"),
+                autospec=True,
+            ):
+                snap_err = mgr.start("champion", on_finish=_bad_finish_err)
+                q_err = mgr.subscribe(snap_err["download_id"])
+                assert q_err is not None
+                evs_err = []
+                while True:
+                    item = q_err.get(timeout=5.0)
+                    if item is None:
+                        break
+                    evs_err.append(item)
+            self.assertEqual(err_calls[0], 1)
+            self.assertEqual(evs_err[-1]["status"], "error")
+            self.assertIn("mirror unreachable", evs_err[-1]["error"])
+            self.assertFalse(mgr.is_running())
+
+            # Success path: a failing on_finish callback still emits done and cleans up.
+            ok_calls = [0]
+
+            def _bad_finish_ok() -> None:
+                ok_calls[0] += 1
+                raise RuntimeError("post-hook crash")
+
+            with (
+                mock.patch.object(
+                    desktop_models.desktop_launch,
+                    "resolve_weights_base_url",
+                    return_value=None,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.pretrained,
+                    "resolve_onset_model_path",
+                    return_value="/tmp/o.pt",
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    desktop_models.pretrained,
+                    "resolve_arrow_model_path",
+                    return_value="/tmp/a.pt",
+                    autospec=True,
+                ),
+            ):
+                snap_ok = mgr.start("default", on_finish=_bad_finish_ok)
+                q_ok = mgr.subscribe(snap_ok["download_id"])
+                assert q_ok is not None
+                evs_ok = []
+                while True:
+                    item = q_ok.get(timeout=5.0)
+                    if item is None:
+                        break
+                    evs_ok.append(item)
+            self.assertEqual(ok_calls[0], 1)
+            self.assertEqual(evs_ok[-1]["status"], "done")
+            self.assertFalse(mgr.is_running())
+            entries = logs.snapshot()["entries"]
+            joined_logs = "\n".join(str(e["text"]) for e in entries)
+            self.assertIn("finish callback failed", joined_logs)
+            self.assertIn("mirror unreachable", joined_logs)
 
 
 if __name__ == "__main__":
