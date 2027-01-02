@@ -928,7 +928,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(controlsHelpSrc).not.toContain("bg-[#38BDF8]/15");
     expect(controlsHelpSrc).not.toContain("#64748B");
     expect(controlsHelpSrc).toContain('e.key === "Escape" || e.code === "Escape"');
-    expect(controlsHelpSrc).toContain("triggerRef.current?.focus()");
+    expect(controlsHelpSrc).toContain("triggerRef.current?.focus({ preventScroll: true })");
 
     const indexSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "index.astro"), "utf-8");
     expect(indexSrc).not.toContain("bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25");
@@ -2373,6 +2373,7 @@ describe("Customer-facing website copy hygiene", () => {
       let foundTrigger = false;
       let foundControlledList = false;
       let foundOpenFocusEffect = false;
+      let foundWindowOnKeyDown = false;
       const visitMenu = (n: ts.Node): void => {
         if (
           ts.isJsxElement(n) &&
@@ -2395,6 +2396,10 @@ describe("Customer-facing website copy hygiene", () => {
           if (fileName === "TrackSwitcherMenu.tsx") {
             expect(getJsxAttrText(n.openingElement.attributes, sf, "aria-label")).toBe(
               "{`Switch song: ${activeTrack.title}`}",
+            );
+          } else {
+            expect(getJsxAttrText(n.openingElement.attributes, sf, "aria-label")).toBe(
+              "{`Change difficulty: ${activeChart.difficulty} Lv ${activeChart.meter}`}",
             );
           }
 
@@ -2429,6 +2434,7 @@ describe("Customer-facing website copy hygiene", () => {
           for (const requiredGuard of [
             "open",
             "isPlaying",
+            "e.defaultPrevented",
             "e.repeat",
             "e.metaKey",
             "e.ctrlKey",
@@ -2495,9 +2501,40 @@ describe("Customer-facing website copy hygiene", () => {
             expect(focusBlockText).toContain(
               'focusTarget === "last" ? options[options.length - 1] : options[0]',
             );
-            expect(focusBlockText).toContain("(selectedOption ?? fallbackOption)?.focus()");
+            expect(focusBlockText).toContain("(selectedOption ?? fallbackOption)?.focus({ preventScroll: true })");
             expect(normCode(n.arguments[1], sf)).toBe("[open, isPlaying]");
           }
+        }
+        if (
+          ts.isVariableDeclaration(n) &&
+          ts.isIdentifier(n.name) &&
+          n.name.text === "onKeyDown" &&
+          n.initializer &&
+          ts.isArrowFunction(n.initializer) &&
+          ts.isBlock(n.initializer.body) &&
+          n.initializer.body.statements.length > 0 &&
+          ts.isIfStatement(n.initializer.body.statements[0])
+        ) {
+          const topGuard = n.initializer.body.statements[0];
+          const topGuardTerms = flattenOrTerms(topGuard.expression, sf);
+          for (const g of ["e.defaultPrevented", "e.metaKey", "e.ctrlKey", "e.altKey"]) {
+            expect(topGuardTerms, `${fileName} onKeyDown missing ${g} guard`).toContain(g);
+          }
+          expect(topGuardTerms, `${fileName} top guard must not block Arrow repeat`).not.toContain("e.repeat");
+          expect(
+            ts.isReturnStatement(topGuard.thenStatement) ||
+              (ts.isBlock(topGuard.thenStatement) &&
+                topGuard.thenStatement.statements.some((s) => ts.isReturnStatement(s))),
+          ).toBe(true);
+          const escBranch = n.initializer.body.statements.find(
+            (s): s is ts.IfStatement =>
+              ts.isIfStatement(s) &&
+              flattenOrTerms(s.expression, sf).includes('e.key === "Escape"') &&
+              flattenOrTerms(s.expression, sf).includes('e.code === "Escape"'),
+          );
+          expect(escBranch, `${fileName} missing Escape branch in onKeyDown`).toBeDefined();
+          expect(normCode(escBranch!.thenStatement, sf)).toContain("if (e.repeat) return;");
+          foundWindowOnKeyDown = true;
         }
         ts.forEachChild(n, visitMenu);
       };
@@ -2505,6 +2542,8 @@ describe("Customer-facing website copy hygiene", () => {
       expect(foundTrigger, `Missing listbox trigger in ${fileName}`).toBe(true);
       expect(foundControlledList, `Missing controlled <ul id={listId} role="listbox"> in ${fileName}`).toBe(true);
       expect(foundOpenFocusEffect, `Missing open-focus useEffect([open, isPlaying]) in ${fileName}`).toBe(true);
+      expect(foundWindowOnKeyDown, `Missing window onKeyDown guard in ${fileName}`).toBe(true);
+      expect(cleanSrc, `${fileName} has bare .focus() without preventScroll`).not.toMatch(/\.focus\(\s*\)/);
     }
 
     const helpClean = stripCodeComments(
@@ -2519,8 +2558,18 @@ describe("Customer-facing website copy hygiene", () => {
     );
     let foundHelpTrigger = false;
     let foundHelpPanel = false;
+    let foundHelpHeading = false;
     let foundHiddenEscapeGuard = false;
+    expect(helpClean).toContain("const headingId = useId()");
+    expect(helpClean, "ControlsHelpButton has bare .focus() without preventScroll").not.toMatch(/\.focus\(\s*\)/);
     const visitHelp = (n: ts.Node): void => {
+      if (
+        ts.isJsxElement(n) &&
+        n.openingElement.tagName.getText(helpSf) === "h2" &&
+        getJsxAttrText(n.openingElement.attributes, helpSf, "id") === "{headingId}"
+      ) {
+        foundHelpHeading = true;
+      }
       if (
         ts.isJsxElement(n) &&
         n.openingElement.tagName.getText(helpSf) === "button" &&
@@ -2537,6 +2586,12 @@ describe("Customer-facing website copy hygiene", () => {
         getJsxAttrText(n.openingElement.attributes, helpSf, "role") === '"region"' &&
         getJsxAttrText(n.openingElement.attributes, helpSf, "id") === "{panelId}"
       ) {
+        expect(getJsxAttrText(n.openingElement.attributes, helpSf, "aria-labelledby")).toBe(
+          "{headingId}",
+        );
+        expect(getJsxAttrText(n.openingElement.attributes, helpSf, "data-controls-help-panel")).toBe(
+          '"true"',
+        );
         foundHelpPanel = true;
       }
       if (
@@ -2545,6 +2600,18 @@ describe("Customer-facing website copy hygiene", () => {
         ts.isBlock(n.thenStatement)
       ) {
         const escStmts = n.thenStatement.statements;
+        const modGuardIdx = escStmts.findIndex((s) => {
+          if (!ts.isIfStatement(s)) return false;
+          const hasRet =
+            ts.isReturnStatement(s.thenStatement) ||
+            (ts.isBlock(s.thenStatement) &&
+              s.thenStatement.statements.some((cs) => ts.isReturnStatement(cs)));
+          if (!hasRet) return false;
+          const terms = flattenOrTerms(s.expression, helpSf);
+          return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"].every(
+            (g) => terms.includes(g),
+          );
+        });
         const hiddenDeclIdx = escStmts.findIndex((s) =>
           normCode(s, helpSf).includes("rootRef.current.getClientRects().length === 0"),
         );
@@ -2559,10 +2626,11 @@ describe("Customer-facing website copy hygiene", () => {
         const preventIdx = escStmts.findIndex((s) => normCode(s, helpSf) === "e.preventDefault();");
         const stopIdx = escStmts.findIndex((s) => normCode(s, helpSf) === "e.stopPropagation();");
         const focusIdx = escStmts.findIndex(
-          (s) => normCode(s, helpSf) === "triggerRef.current?.focus();",
+          (s) => normCode(s, helpSf) === "triggerRef.current?.focus({ preventScroll: true });",
         );
         if (
-          hiddenDeclIdx >= 0 &&
+          modGuardIdx >= 0 &&
+          hiddenDeclIdx > modGuardIdx &&
           hiddenIfIdx > hiddenDeclIdx &&
           preventIdx > hiddenIfIdx &&
           stopIdx > hiddenIfIdx &&
@@ -2576,6 +2644,7 @@ describe("Customer-facing website copy hygiene", () => {
     visitHelp(helpSf);
     expect(foundHelpTrigger, "Missing ControlsHelpButton trigger").toBe(true);
     expect(foundHelpPanel, 'Missing controlled <div id={panelId} role="region">').toBe(true);
+    expect(foundHelpHeading, "Missing <h2 id={headingId}> inside ControlsHelpButton").toBe(true);
     expect(foundHiddenEscapeGuard, "ControlsHelpButton Escape handler must guard hidden instances before preventDefault/stopPropagation/focus").toBe(true);
 
     const topBarClean = stripCodeComments(

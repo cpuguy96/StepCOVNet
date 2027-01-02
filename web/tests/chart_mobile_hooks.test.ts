@@ -949,7 +949,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
         onSelectDifficulty: () => {},
       }),
     );
-    expect(diffMenuHtml).toContain('aria-label="Change difficulty: Hard level 8"');
+    expect(diffMenuHtml).toContain('aria-label="Change difficulty: Hard Lv 8"');
     expect(diffMenuHtml).not.toContain("aria-controls=");
 
     const helpBtnHtml = renderToStaticMarkup(
@@ -1127,7 +1127,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
         onEnterFullStage: () => {},
       }),
     );
-    expect(controlsHtml).toContain("Change difficulty: Hard level 8");
+    expect(controlsHtml).toContain("Change difficulty: Hard Lv 8");
     expect(controlsHtml).toContain("Full screen");
     expect(controlsHtml).toContain('role="group" aria-label="Playback mode"');
     expect(controlsHtml).toContain('role="status" aria-live="polite" aria-atomic="true"');

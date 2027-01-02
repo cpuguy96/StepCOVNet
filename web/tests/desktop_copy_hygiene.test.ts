@@ -622,7 +622,13 @@ describe("Desktop Studio UI copy hygiene", () => {
 
     // Lock ConsoleLogsDrawer visibility-checked Escape guard behind open modals/menus/popovers/tooltips/inline play
     // plus SVG close icon and focus-visible rings on all buttons
-    expect(logsSrc).toContain('[role="region"][aria-label="Keyboard controls"]');
+    expect(logsSrc).toContain('[data-controls-help-panel="true"]');
+    expect(
+      fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "..", "src", "components", "chart", "ControlsHelpButton.tsx"),
+        "utf-8",
+      ),
+    ).toContain('data-controls-help-panel="true"');
     expect(logsSrc).toContain('[data-play-escape-active="true"]');
     expect(logsSrc).toContain("getClientRects().length > 0");
     expect(logsSrc).toContain("e.defaultPrevented || e.repeat");
@@ -1191,10 +1197,11 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(editModalClean).toContain("decrease (−)");
     expect(editModalClean).not.toContain("(-)");
     const editOffsetInput = extractJsxTags(editModalClean, "input").find((tag) =>
-      tag.includes('id="edit-chart-offset"'),
+      tag.includes("id={offsetInputId}"),
     );
-    expect(editOffsetInput, "Missing #edit-chart-offset <input>").toBeDefined();
+    expect(editOffsetInput, "Missing offsetInputId <input>").toBeDefined();
     expect(editOffsetInput).toContain("focus-visible:ring-inset");
+    expect(editOffsetInput).not.toContain("aria-label=");
 
     // ConsoleLogsDrawer filter input keeps explicit focus-visible ring parity (bounded to exact <input> tag)
     const logsDrawerSrc = stripComments(
@@ -1734,6 +1741,7 @@ describe("Desktop Studio UI copy hygiene", () => {
         if (fileName === "EditChartMetadataSection.tsx") {
           expect(hasUseIdVar(comp!, sf, "metadataHeadingId")).toBe(true);
           expect(hasUseIdVar(comp!, sf, "timingHeadingId")).toBe(true);
+          expect(hasUseIdVar(comp!, sf, "offsetInputId")).toBe(true);
         }
         if (fileName === "EditChartArtworkSection.tsx") {
           expect(hasUseIdVar(comp!, sf, "artworkHeadingId")).toBe(true);

@@ -53,7 +53,7 @@ export function TrackSwitcherMenu({
       );
       const fallbackOption =
         focusTarget === "last" ? options[options.length - 1] : options[0];
-      (selectedOption ?? fallbackOption)?.focus();
+      (selectedOption ?? fallbackOption)?.focus({ preventScroll: true });
     }
 
     const onPointerDown = (e: PointerEvent) => {
@@ -69,9 +69,13 @@ export function TrackSwitcherMenu({
     // Capture phase so Escape closes the song menu before Full Height exits,
     // and ArrowDown/ArrowUp/Home/End rove cleanly across listbox options.
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
       const hidden =
         rootRef.current !== null && rootRef.current.getClientRects().length === 0;
       if (e.key === "Escape" || e.code === "Escape") {
+        if (e.repeat) return;
         // Hidden menus across responsive breakpoints must never swallow Escape
         if (hidden) {
           setOpen(false);
@@ -80,14 +84,11 @@ export function TrackSwitcherMenu({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
         return;
       }
       if (
         !hidden &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
         !e.shiftKey &&
         (e.key === "ArrowDown" ||
           e.key === "ArrowUp" ||
@@ -127,7 +128,7 @@ export function TrackSwitcherMenu({
         } else if (e.key === "End") {
           nextIdx = options.length - 1;
         }
-        options[nextIdx]?.focus();
+        options[nextIdx]?.focus({ preventScroll: true });
       }
     };
 
@@ -232,6 +233,7 @@ export function TrackSwitcherMenu({
           if (
             open ||
             isPlaying ||
+            e.defaultPrevented ||
             e.repeat ||
             e.metaKey ||
             e.ctrlKey ||
@@ -315,7 +317,7 @@ export function TrackSwitcherMenu({
                     if (isPointer) e.currentTarget.blur();
                     setOpen(false);
                     onSelectTrack(track.id);
-                    if (!isPointer) triggerRef.current?.focus();
+                    if (!isPointer) triggerRef.current?.focus({ preventScroll: true });
                   }}
                   className={`w-full min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     selected

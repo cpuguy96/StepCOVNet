@@ -25,6 +25,7 @@ export function ControlsHelpButton({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  const headingId = useId();
   const sizeClass = "w-8 h-8 rounded-lg";
   const idleClass =
     size === "stage"
@@ -73,6 +74,15 @@ export function ControlsHelpButton({
     // Capture phase so Escape closes this popover before Full Height's Escape handler fires
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.code === "Escape") {
+        if (
+          e.defaultPrevented ||
+          e.repeat ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey
+        ) {
+          return;
+        }
         const hidden =
           rootRef.current !== null &&
           rootRef.current.getClientRects().length === 0;
@@ -83,7 +93,7 @@ export function ControlsHelpButton({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
 
@@ -147,20 +157,21 @@ export function ControlsHelpButton({
         <div
           id={panelId}
           role="region"
-          aria-label="Keyboard controls"
+          aria-labelledby={headingId}
+          data-controls-help-panel="true"
           className="absolute right-0 top-full mt-2 z-40 w-64 rounded-xl bg-[#0D121F]/98 backdrop-blur-md border border-white/[0.14] shadow-[0_20px_44px_-12px_rgba(0,0,0,0.85)] p-3 text-left"
         >
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/[0.08]">
-            <span className="text-xs font-semibold text-[#F8FAFC]">
+            <h2 id={headingId} className="text-xs font-semibold text-[#F8FAFC]">
               Keyboard Controls
-            </span>
+            </h2>
             <button
               type="button"
               onClick={(e) => {
                 const isPointer = e.detail > 0;
                 if (isPointer) e.currentTarget.blur();
                 setOpen(false);
-                if (!isPointer) triggerRef.current?.focus();
+                if (!isPointer) triggerRef.current?.focus({ preventScroll: true });
               }}
               aria-label="Close keyboard controls"
               className="w-7 h-7 -mr-1 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.08] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"

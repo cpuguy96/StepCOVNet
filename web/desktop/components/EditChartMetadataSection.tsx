@@ -40,6 +40,7 @@ export function EditChartMetadataSection({
 }: EditChartMetadataSectionProps) {
   const metadataHeadingId = useId();
   const timingHeadingId = useId();
+  const offsetInputId = useId();
 
   return (
     <>
@@ -119,7 +120,7 @@ export function EditChartMetadataSection({
               content="Chart timing offset in milliseconds. Increase (+) for earlier arrows, decrease (−) for later arrows."
             >
               <label
-                htmlFor="edit-chart-offset"
+                htmlFor={offsetInputId}
                 className="text-xs text-[#94A3B8]"
               >
                 Offset (ms)
@@ -136,14 +137,13 @@ export function EditChartMetadataSection({
                 −5
               </button>
               <input
-                id="edit-chart-offset"
+                id={offsetInputId}
                 type="number"
                 disabled={busy}
                 step="1"
                 value={offsetMs}
                 placeholder="0"
                 onChange={(e) => onChangeOffsetMs(e.target.value)}
-                aria-label="Timing offset in milliseconds"
                 className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
               />
               <button
@@ -167,7 +167,6 @@ export function EditChartMetadataSection({
               step="0.5"
               value={sampleStart}
               onChange={(e) => onChangeSampleStart(e.target.value)}
-              aria-label="Song preview start seconds"
               className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             />
           </label>
@@ -181,7 +180,6 @@ export function EditChartMetadataSection({
               step="1"
               value={sampleLength}
               onChange={(e) => onChangeSampleLength(e.target.value)}
-              aria-label="Song preview length seconds"
               className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             />
           </label>

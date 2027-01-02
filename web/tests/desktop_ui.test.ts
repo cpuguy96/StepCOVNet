@@ -924,13 +924,19 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       dualModalHtml.matchAll(/<section\b[^>]*aria-labelledby="([^"]+)"/g),
       (m) => m[1],
     );
+    const dualOffsetInputIds = Array.from(
+      dualModalHtml.matchAll(/<label\b[^>]*for="([^"]+)"[^>]*>Offset \(ms\)<\/label>/g),
+      (m) => m[1],
+    );
     expect(dualEditTitleIds).toHaveLength(2);
     expect(new Set(dualEditTitleIds).size).toBe(2);
     expect(dualEditDescIds).toHaveLength(2);
     expect(new Set(dualEditDescIds).size).toBe(2);
     expect(dualSectionIds).toHaveLength(6);
     expect(new Set(dualSectionIds).size).toBe(6);
-    expect(new Set([...dualEditTitleIds, ...dualEditDescIds, ...dualSectionIds]).size).toBe(10);
+    expect(dualOffsetInputIds).toHaveLength(2);
+    expect(new Set(dualOffsetInputIds).size).toBe(2);
+    expect(new Set([...dualEditTitleIds, ...dualEditDescIds, ...dualSectionIds, ...dualOffsetInputIds]).size).toBe(12);
 
     // Busy saving state exposes aria-busy="true" on Save Changes and disables all inputs & controls
     const busyModalHtml = renderToStaticMarkup(
@@ -978,14 +984,21 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       "Chart artist",
       "Chart subtitle",
       "Chart genre",
-      "Timing offset in milliseconds",
-      "Song preview start seconds",
-      "Song preview length seconds",
     ]) {
       const inp = busyModalHtml.match(
         new RegExp(`<input\\b[^>]*aria-label="${inputLabel}"[^>]*>`),
       )?.[0] ?? "";
       expect(inp, `Busy ${inputLabel} missing disabled`).toContain('disabled=""');
+    }
+    // Numeric inputs rely on visible <label> for WCAG 2.5.3 Label-in-Name (no overriding aria-label)
+    const busyNumInputs = Array.from(
+      busyModalHtml.matchAll(/<input\b[^>]*type="number"[^>]*>/g),
+      (m) => m[0],
+    );
+    expect(busyNumInputs).toHaveLength(3);
+    for (const inp of busyNumInputs) {
+      expect(inp).toContain('disabled=""');
+      expect(inp).not.toContain("aria-label=");
     }
 
     // WaveformPlayer: empty audioUrl disables Play & omits <audio>; duration=0 uses (unknown duration); no contradictory aria-pressed
@@ -1014,9 +1027,23 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(sweepWaveHtml).toContain('role="progressbar"');
     expect(modalHtml).not.toContain("Chart Credit");
     expect(modalHtml).not.toContain('aria-label="Chart credit"');
-    expect(modalHtml).toContain('aria-label="Timing offset in milliseconds"');
-    expect(modalHtml).toContain('aria-label="Song preview start seconds"');
-    expect(modalHtml).toContain('aria-label="Song preview length seconds"');
+    // Numeric inputs rely on visible <label> for WCAG 2.5.3 Label-in-Name
+    const offsetLabelMatch = modalHtml.match(
+      /<label\b[^>]*for="([^"]+)"[^>]*>Offset \(ms\)<\/label>/,
+    );
+    expect(offsetLabelMatch, "Missing <label for> for Offset (ms)").not.toBeNull();
+    expect(modalHtml).toMatch(
+      new RegExp(`<input\\b[^>]*id="${offsetLabelMatch![1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*type="number"`),
+    );
+    expect(modalHtml).toMatch(
+      /<label\b[^>]*>\s*<span\b[^>]*>Preview Start \(s\)<\/span>\s*<input\b[^>]*type="number"[^>]*>\s*<\/label>/,
+    );
+    expect(modalHtml).toMatch(
+      /<label\b[^>]*>\s*<span\b[^>]*>Preview Length \(s\)<\/span>\s*<input\b[^>]*type="number"[^>]*>\s*<\/label>/,
+    );
+    expect(modalHtml).not.toContain('aria-label="Timing offset in milliseconds"');
+    expect(modalHtml).not.toContain('aria-label="Song preview start seconds"');
+    expect(modalHtml).not.toContain('aria-label="Song preview length seconds"');
     expect(modalHtml).toContain("Cover / Jacket");
     expect(modalHtml).toContain("Banner");
     expect(modalHtml).toContain("Background");
@@ -1049,7 +1076,11 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         }),
       );
       expect(missingOffsetHtml).toContain('aria-modal="true"');
-      expect(missingOffsetHtml).toContain('id="edit-chart-offset"');
+      const missingOffsetLabel = missingOffsetHtml.match(
+        /<label\b[^>]*for="([^"]+)"[^>]*>Offset \(ms\)<\/label>/,
+      );
+      expect(missingOffsetLabel).not.toBeNull();
+      expect(missingOffsetHtml).toContain(`id="${missingOffsetLabel![1]}"`);
       expect(missingOffsetHtml).toContain('value="0"');
       expect(missingOffsetHtml).not.toContain('value="NaN"');
       expect(missingOffsetHtml).not.toContain('value="Infinity"');

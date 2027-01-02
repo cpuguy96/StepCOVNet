@@ -37,7 +37,7 @@ export function filterConsoleEntries(
 }
 
 const MODAL_OR_POPOVER_SELECTOR =
-  '[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], [role="region"][aria-label="Keyboard controls"]';
+  '[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], [data-controls-help-panel="true"]';
 const HIGHER_ESCAPE_SURFACE_SELECTOR = `${MODAL_OR_POPOVER_SELECTOR}, [data-play-escape-active="true"]`;
 
 function hasVisibleHigherEscapeSurface(target: EventTarget | null): boolean {
