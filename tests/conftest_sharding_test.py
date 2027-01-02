@@ -123,9 +123,24 @@ class ConftestLptShardingTest(unittest.TestCase):
 
         repo_weights = tests_conftest._load_shard_weights()
         self.assertGreater(len(repo_weights), 100)
+        file_level_weights: list[float] = []
+        node_level_weights: list[float] = []
         for key, val in repo_weights.items():
             self.assertIsInstance(key, str)
+            self.assertNotIn("\\", key)
+            file_rel = key.split("::", 1)[0]
+            self.assertTrue(file_rel.startswith("tests/"), key)
+            self.assertTrue(file_rel.endswith("_test.py"), key)
             self.assertTrue(math.isfinite(val) and val > 0.0)
+            if "::" in key:
+                node_level_weights.append(val)
+            else:
+                file_level_weights.append(val)
+        # Keep every file-level fallback weight strictly below the smallest
+        # explicit slow-node weight so fast tests never sort ahead of slow nodes.
+        self.assertTrue(file_level_weights)
+        self.assertTrue(node_level_weights)
+        self.assertLess(max(file_level_weights), min(node_level_weights))
 
     def test_seed_numba_cache_dir_copies_files_and_guards_overlap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,14 +207,14 @@ class ConftestLptShardingTest(unittest.TestCase):
         self.assertFalse(tests_conftest._is_xdist_controller(worker))  # type: ignore[arg-type]
         self.assertFalse(tests_conftest._is_xdist_controller(single))  # type: ignore[arg-type]
 
-        # Real repo partition across 7 and 9 shards covers every *_test.py disjointly.
+        # Real repo partition across 7, 8, and 9 shards covers every *_test.py disjointly.
         repo_files = sorted(
             p.relative_to(tests_conftest._REPO_ROOT).as_posix()
             for p in tests_conftest._TESTS_ROOT.rglob("*_test.py")
             if p.is_file()
         )
         repo_weights = tests_conftest._load_shard_weights()
-        for n_shards in (7, 9):
+        for n_shards in (7, 8, 9):
             repo_map = tests_conftest.partition_test_files(
                 repo_files, shard_count=n_shards, item_weights=repo_weights
             )
