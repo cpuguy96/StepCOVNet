@@ -6,6 +6,7 @@ import {
   DIFF_TONAL_TEXT,
   applyAudioOffsetSec,
   computeLeadInSec,
+  configurePlaybackAudioSession,
   createFinishResultReporter,
   type FinishResultMeta,
 } from "@chart/chartConstants";
@@ -490,6 +491,7 @@ export function PlayAlongScreen({
 
   const startPlaybackRun = useCallback(
     (reuseGestureStart = false) => {
+      configurePlaybackAudioSession();
       const audio = audioRef.current;
       const nowMs = performance.now();
       finishedRef.current = false;
@@ -563,6 +565,7 @@ export function PlayAlongScreen({
 
   const handleResume = useCallback(() => {
     if (phaseRef.current !== "paused") return;
+    configurePlaybackAudioSession();
     updatePauseView("pause");
     const nowMs = performance.now();
     countdownStartPerfRef.current = nowMs;

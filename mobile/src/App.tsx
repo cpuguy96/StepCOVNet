@@ -2,7 +2,10 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Capacitor } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import { type DifficultyName } from "@chart/SmParser";
-import { type FinishResultMeta } from "@chart/chartConstants";
+import {
+  configurePlaybackAudioSession,
+  type FinishResultMeta,
+} from "@chart/chartConstants";
 import type { GameSummary } from "@chart/GameEngine";
 import { BottomNav } from "./components/BottomNav";
 import {
@@ -408,16 +411,25 @@ export default function App() {
 
   const handleDiscardPending = useCallback(async () => {
     if (!pendingJob) return;
-    await libraryStore.deletePendingAudio(pendingJob.localAudioPath);
-    if (pendingJob.customJacketPath) {
-      await libraryStore
-        .deletePendingAudio(pendingJob.customJacketPath)
-        .catch(() => undefined);
+    try {
+      await libraryStore.deletePendingAudio(pendingJob.localAudioPath);
+      if (pendingJob.customJacketPath) {
+        await libraryStore
+          .deletePendingAudio(pendingJob.customJacketPath)
+          .catch(() => undefined);
+      }
+      await pendingJobStore.clear();
+      setPendingJob(null);
+      setGenError(null);
+    } catch (err) {
+      showToast(
+        toFriendlyMobileError(
+          err,
+          "Could not discard pending job. Please try again.",
+        ),
+      );
     }
-    await pendingJobStore.clear();
-    setPendingJob(null);
-    setGenError(null);
-  }, [pendingJob]);
+  }, [pendingJob, showToast]);
 
   const handleExportSong = useCallback(
     async (song: LibrarySong) => {
@@ -471,29 +483,41 @@ export default function App() {
 
   const handleResetScores = useCallback(
     async (song: LibrarySong) => {
-      await libraryStore.clearPersonalBestsForSong(song.id);
-      const nextBests = await libraryStore.getAllPersonalBests();
-      setPersonalBests(nextBests);
-      showToast(`Reset scores for "${song.title}".`);
+      try {
+        await libraryStore.clearPersonalBestsForSong(song.id);
+        const nextBests = await libraryStore.getAllPersonalBests();
+        setPersonalBests(nextBests);
+        showToast(`Reset scores for "${song.title}".`);
+      } catch (err) {
+        showToast(
+          toFriendlyMobileError(err, "Could not reset scores. Please try again."),
+        );
+      }
     },
     [showToast],
   );
 
   const handleDeleteSong = useCallback(
     async (song: LibrarySong) => {
-      await libraryStore.deleteUserSong(song.id);
-      if (prepSong?.id === song.id) {
-        setPrepSong(null);
-        setPrepInitialDifficulty(undefined);
+      try {
+        await libraryStore.deleteUserSong(song.id);
+        if (prepSong?.id === song.id) {
+          setPrepSong(null);
+          setPrepInitialDifficulty(undefined);
+        }
+        if (editSong?.id === song.id) {
+          setEditSong(null);
+        }
+        if (activePlay?.song.id === song.id) {
+          setActivePlay(null);
+        }
+        await refreshLibrary();
+        showToast(`Deleted "${song.title}".`);
+      } catch (err) {
+        showToast(
+          toFriendlyMobileError(err, "Could not delete song. Please try again."),
+        );
       }
-      if (editSong?.id === song.id) {
-        setEditSong(null);
-      }
-      if (activePlay?.song.id === song.id) {
-        setActivePlay(null);
-      }
-      await refreshLibrary();
-      showToast(`Deleted "${song.title}".`);
     },
     [activePlay?.song.id, editSong?.id, prepSong?.id, refreshLibrary, showToast],
   );
@@ -525,7 +549,15 @@ export default function App() {
     setClearingCache(true);
     try {
       await libraryStore.clearCache();
+      const nextBytes = await libraryStore.getStorageUsageBytes().catch(() => null);
+      if (nextBytes !== null) {
+        setStorageBytes(nextBytes);
+      }
       showToast("Cache cleared.");
+    } catch (err) {
+      showToast(
+        toFriendlyMobileError(err, "Could not clear cache. Please try again."),
+      );
     } finally {
       setClearingCache(false);
     }
@@ -533,7 +565,8 @@ export default function App() {
 
   const handleLaunchPlay = useCallback(
     (song: LibrarySong, config: PlayLaunchConfig) => {
-      // Prime & unlock HTMLAudioElement synchronously inside the Play tap gesture
+      // Configure iOS/Safari playback audio session & prime HTMLAudioElement inside the Play gesture
+      configurePlaybackAudioSession();
       if (typeof Audio !== "undefined") {
         const audio = sharedAudioRef.current ?? new Audio();
         sharedAudioRef.current = audio;
@@ -889,15 +922,18 @@ export default function App() {
         </ChunkErrorBoundary>
       )}
 
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="sc-toast-offset absolute left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
-        >
-          {toast}
-        </div>
-      )}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className={
+          toast
+            ? "sc-toast-offset absolute left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100%-2rem)] px-4 py-2.5 rounded-xl bg-[#0E1525]/95 border border-[#38BDF8]/40 text-[13px] font-medium text-[#F8FAFC] shadow-2xl text-center pointer-events-none"
+            : "sr-only"
+        }
+      >
+        {toast ?? ""}
+      </div>
     </div>
   );
 

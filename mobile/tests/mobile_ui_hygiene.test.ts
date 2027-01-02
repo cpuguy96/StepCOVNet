@@ -1277,5 +1277,169 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     );
     expect(settingsClearCacheBtn, "Missing SettingsScreen Clear Cache button").toBeDefined();
     expect(settingsClearCacheBtn).toContain("disabled:cursor-not-allowed");
+
+    // Lock Wave 42B Mobile App reliability & iOS audio-session parity via TypeScript AST:
+    // configurePlaybackAudioSession in Play launch/start/resume, persistent live-region toast
+    // outside inert containers, fresh storageBytes after clearCache, and guarded catch handlers
+    const appRaw = fs.readFileSync(path.join(MOBILE_SRC, "App.tsx"), "utf-8");
+    const appSf = ts.createSourceFile("App.tsx", appRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const playRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"),
+      "utf-8",
+    );
+    const playSf = ts.createSourceFile(
+      "PlayAlongScreen.tsx",
+      playRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const extractUseCallbackBody = (sf: ts.SourceFile, varName: string): ts.Block => {
+      let found: ts.Block | null = null;
+      const walk = (node: ts.Node): void => {
+        if (found) return;
+        if (
+          ts.isVariableDeclaration(node) &&
+          ts.isIdentifier(node.name) &&
+          node.name.text === varName &&
+          node.initializer &&
+          ts.isCallExpression(node.initializer) &&
+          ts.isIdentifier(node.initializer.expression) &&
+          node.initializer.expression.text === "useCallback" &&
+          node.initializer.arguments.length >= 1
+        ) {
+          const cb = node.initializer.arguments[0];
+          if (ts.isArrowFunction(cb) && ts.isBlock(cb.body)) {
+            found = cb.body;
+            return;
+          }
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(sf);
+      expect(found, `Missing useCallback(${varName})`).not.toBeNull();
+      return found!;
+    };
+    const hasCallTo = (root: ts.Node, calleeName: string): boolean => {
+      let hit = false;
+      const walk = (node: ts.Node): void => {
+        if (hit) return;
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === calleeName
+        ) {
+          hit = true;
+          return;
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(root);
+      return hit;
+    };
+    const findTryCatchBlock = (root: ts.Node): ts.TryStatement | null => {
+      let hit: ts.TryStatement | null = null;
+      const walk = (node: ts.Node): void => {
+        if (hit) return;
+        if (ts.isTryStatement(node) && node.catchClause) {
+          hit = node;
+          return;
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(root);
+      return hit;
+    };
+
+    expect(
+      hasCallTo(extractUseCallbackBody(appSf, "handleLaunchPlay"), "configurePlaybackAudioSession"),
+    ).toBe(true);
+    expect(
+      hasCallTo(extractUseCallbackBody(playSf, "startPlaybackRun"), "configurePlaybackAudioSession"),
+    ).toBe(true);
+    expect(
+      hasCallTo(extractUseCallbackBody(playSf, "handleResume"), "configurePlaybackAudioSession"),
+    ).toBe(true);
+
+    // Every storage mutation handler catches errors via showToast(toFriendlyMobileError(...))
+    for (const handlerName of [
+      "handleDiscardPending",
+      "handleResetScores",
+      "handleDeleteSong",
+      "handleClearCache",
+    ]) {
+      const body = extractUseCallbackBody(appSf, handlerName);
+      const tryStmt = findTryCatchBlock(body);
+      expect(tryStmt, `${handlerName} missing try/catch`).not.toBeNull();
+      expect(
+        hasCallTo(tryStmt!.catchClause!, "toFriendlyMobileError"),
+        `${handlerName} catch missing toFriendlyMobileError`,
+      ).toBe(true);
+      expect(
+        hasCallTo(tryStmt!.catchClause!, "showToast"),
+        `${handlerName} catch missing showToast`,
+      ).toBe(true);
+    }
+    const clearCacheBody = extractUseCallbackBody(appSf, "handleClearCache");
+    const clearCacheTryText = findTryCatchBlock(clearCacheBody)!.tryBlock.getText(appSf);
+    expect(clearCacheTryText).toContain("libraryStore.clearCache()");
+    expect(clearCacheTryText).toMatch(/libraryStore\.getStorageUsageBytes\(\)\.catch\(\(\) => null\)/);
+    expect(clearCacheTryText).toContain("setStorageBytes(nextBytes)");
+    expect(clearCacheTryText).toContain('showToast("Cache cleared.")');
+
+    // Persistent live-region toast: unconditionally mounted (not inside a conditional expression),
+    // outside any inert ancestor, toggles visible styling vs "sr-only", and renders {toast ?? ""}.
+    let toastNode: ts.JsxElement | null = null;
+    const findToastNode = (node: ts.Node): void => {
+      if (toastNode) return;
+      if (ts.isJsxElement(node) && node.openingElement.tagName.getText(appSf) === "div") {
+        const attrMap = new Map<string, string>();
+        for (const prop of node.openingElement.attributes.properties) {
+          if (ts.isJsxAttribute(prop) && prop.initializer) {
+            attrMap.set(prop.name.getText(appSf), prop.initializer.getText(appSf));
+          }
+        }
+        if (
+          attrMap.get("role") === '"status"' &&
+          attrMap.get("aria-live") === '"polite"' &&
+          attrMap.get("aria-atomic") === '"true"'
+        ) {
+          toastNode = node;
+          return;
+        }
+      }
+      ts.forEachChild(node, findToastNode);
+    };
+    findToastNode(appSf);
+    expect(toastNode, "Missing persistent aria-live toast <div> in App.tsx").not.toBeNull();
+    let ancestor: ts.Node | undefined = toastNode!.parent;
+    while (ancestor) {
+      expect(
+        ts.isBinaryExpression(ancestor) || ts.isConditionalExpression(ancestor),
+        "Toast live region must be unconditionally mounted (not conditionally rendered)",
+      ).toBe(false);
+      if (ts.isJsxElement(ancestor)) {
+        const hasInert = ancestor.openingElement.attributes.properties.some(
+          (p) => ts.isJsxAttribute(p) && p.name.getText(appSf) === "inert",
+        );
+        expect(
+          hasInert,
+          "Toast live region must sit outside inert overlay/background wrappers",
+        ).toBe(false);
+      }
+      ancestor = ancestor.parent;
+    }
+    const toastClsAttr = toastNode!.openingElement.attributes.properties.find(
+      (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(appSf) === "className",
+    );
+    expect(toastClsAttr?.initializer && ts.isJsxExpression(toastClsAttr.initializer)).toBe(true);
+    const toastClsExpr = (toastClsAttr!.initializer as ts.JsxExpression).expression!;
+    expect(ts.isConditionalExpression(toastClsExpr)).toBe(true);
+    const toastCond = toastClsExpr as ts.ConditionalExpression;
+    expect(toastCond.condition.getText(appSf)).toBe("toast");
+    expect(ts.isStringLiteral(toastCond.whenTrue) && toastCond.whenTrue.text.includes("sc-toast-offset")).toBe(true);
+    expect(ts.isStringLiteral(toastCond.whenFalse) && toastCond.whenFalse.text === "sr-only").toBe(true);
+    const toastChildExprs = toastNode!.children.filter(ts.isJsxExpression);
+    expect(toastChildExprs.some((c) => c.expression?.getText(appSf) === 'toast ?? ""')).toBe(true);
   });
 });
