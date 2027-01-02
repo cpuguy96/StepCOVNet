@@ -442,6 +442,10 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(settingsSrc).toContain("createRetryableLazy");
     expect(settingsSrc).toContain("OverlayLoadingFallback");
     expect(settingsSrc).toContain("inert={standaloneModalOpen}");
+    // Mutually exclusive height bands prevent Tailwind v4 lexicographic @media sort from letting 600px override 450px
+    expect(settingsSrc).not.toContain("[@media(max-height:600px)]:");
+    expect(settingsSrc).toContain("[@media(min-height:451px)_and_(max-height:600px)]:py-2.5");
+    expect(settingsSrc).toContain("[@media(max-height:450px)]:py-2");
     expect(settingsSrc).not.toMatch(/\blazy\s*\(/);
     // Clear Cache must stay neutral obsidian (storageBytes tracks saved songs, not cache)
     expect(settingsSrc).not.toContain("#FF3B5C");
@@ -452,6 +456,18 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(prepSrc).toContain("w-32 h-32 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16");
     expect(prepSrc).toContain("[@media(max-height:500px)]:flex-row");
     expect(prepSrc).toContain("[@media(max-height:500px)]:line-clamp-2");
+    expect(prepSrc).toContain("[@media(max-height:500px)]:space-y-1.5");
+    const prepButtons = extractMatchingJsxTags(prepSrc, /<button\b/g);
+    const prepDoneBtn = prepButtons.find((t) => t.includes("setOptionsOpen(false)") && t.includes("btn-accent"));
+    expect(prepDoneBtn, "Missing SongPrepSheet Options Done button").toBeDefined();
+    expect(prepDoneBtn).toContain("[@media(max-height:500px)]:h-11");
+    for (const label of ["Decrease audio sync", "Increase audio sync"]) {
+      const btn = prepButtons.find((t) => t.includes(`aria-label="${label}"`));
+      expect(btn, `Missing SongPrepSheet button "${label}"`).toBeDefined();
+      expect(btn).toContain("text-[14px]");
+    }
+    // Every visible middot in SongPrepSheet must be wrapped in aria-hidden="true"
+    expect(prepSrc.replace(/<span aria-hidden="true">·<\/span>/g, "")).not.toContain("·");
     expect(prepSrc).not.toContain("line-clamp-1");
 
     const genSrc = stripComments(
@@ -608,13 +624,19 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(mobileBaseBlocks.join("\n")).toMatch(/:where\([^)]*\):focus-visible/);
     expect(mobileOutsideBase).not.toContain(":focus-visible");
 
-    // Lock AudioSyncModal matched corner radii directly on the −5 / +5 stepper buttons
+    // Lock AudioSyncModal matched corner radii & 14px stepper parity directly on the −5 / +5 buttons
     const decSyncBtn = audioSyncButtons.find((t) => t.includes("Decrease audio sync"));
     const incSyncBtn = audioSyncButtons.find((t) => t.includes("Increase audio sync"));
     expect(decSyncBtn, "Missing Decrease audio sync button").toBeDefined();
     expect(incSyncBtn, "Missing Increase audio sync button").toBeDefined();
     expect(decSyncBtn).toContain("rounded-l-xl");
+    expect(decSyncBtn).toContain("text-[14px]");
     expect(incSyncBtn).toContain("rounded-r-xl");
+    expect(incSyncBtn).toContain("text-[14px]");
+    const resetSyncBtn = audioSyncButtons.find((t) => t.includes('aria-label="Reset audio sync"'));
+    expect(resetSyncBtn, "Missing Reset audio sync button").toBeDefined();
+    expect(resetSyncBtn).toContain("disabled:opacity-50");
+    expect(resetSyncBtn).toContain("text-[#E2E8F0]");
 
     // Repo-wide WCAG 2.4.7 guard: any element suppressing outline on focus-visible MUST provide a ring or border
     for (const { relPath, content } of collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/)) {
@@ -635,6 +657,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(editSheetSrc).not.toContain("pb-safe-nav");
     expect(editSheetSrc).toContain("var(--sc-safe-bottom)");
     expect(editSheetSrc).toContain("[@media(max-height:500px)]:py-1");
+    expect(editSheetSrc).toContain('<span aria-hidden="true">·</span>');
+    expect(editSheetSrc.replace(/<span aria-hidden="true">·<\/span>/g, "")).not.toContain("·");
     expect(editSheetSrc).not.toMatch(/\bbg-\[#FF3B5C\](?!\/\d)/);
     expect(editSheetSrc).not.toContain("bg-[#2563EB]");
     expect(editSheetSrc).not.toContain("#101624");
@@ -716,6 +740,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       const btn = playPauseButtons.find((t) => t.includes(`aria-label="${label}"`));
       expect(btn, `Missing PlayPauseOverlay button "${label}"`).toBeDefined();
       expect(btn).toContain("disabled:cursor-not-allowed");
+      if (label.includes("audio sync")) {
+        expect(btn).toContain("text-[14px]");
+      }
     }
 
     // Lock SettingsScreen rounded Privacy Policy focus pill, inset Speed stepper rings, z-10 Direction buttons, and focus-visible rings on all buttons

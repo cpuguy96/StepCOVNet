@@ -269,11 +269,18 @@ export function SongEditSheet({
                   <div className="text-[16px] font-semibold text-[#F8FAFC] leading-snug line-clamp-2 break-words">
                     {song.title}
                   </div>
-                  <div className="text-[13px] text-[#94A3B8] sc-mono tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  {song.subtitle && (
+                    <div className="text-[13px] text-[#CBD5E1] truncate">
+                      {song.subtitle}
+                    </div>
+                  )}
+                  <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center gap-1.5">
                     <span>{Math.round(song.bpm)} BPM</span>
-                    {song.durationSec > 0 && <span>{formatSec(song.durationSec)}</span>}
-                    {song.subtitle && (
-                      <span className="font-sans text-[#94A3B8]">{song.subtitle}</span>
+                    {song.durationSec > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatSec(song.durationSec)}</span>
+                      </>
                     )}
                   </div>
                   <div className="text-[12px] text-[#94A3B8]">

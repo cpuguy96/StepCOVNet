@@ -259,7 +259,7 @@ export function PlayPauseOverlay({
                   aria-label="Decrease audio sync"
                   disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                   onClick={() => onOffsetStep(-5)}
-                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[14px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   −5
                 </button>
@@ -276,7 +276,7 @@ export function PlayPauseOverlay({
                   aria-label="Increase audio sync"
                   disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                   onClick={() => onOffsetStep(5)}
-                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[14px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   +5
                 </button>

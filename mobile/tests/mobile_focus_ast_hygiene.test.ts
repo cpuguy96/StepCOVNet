@@ -357,7 +357,12 @@ describe("Mobile repo-wide AST focus-visible, accent-ring, and copy hygiene", ()
 
     // Lock Wave 28B narrow-320px & compact-height layout guards on SettingsScreen & PlayAlongScreen
     expect(settingsSrc.match(/w-\[164px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(2);
-    expect(settingsSrc.match(/\[@media\(max-height:600px\)\]:py-2\.5/g)).toHaveLength(4);
+    expect(
+      settingsSrc.match(
+        /\[@media\(min-height:451px\)_and_\(max-height:600px\)\]:py-2\.5/g,
+      ),
+    ).toHaveLength(4);
+    expect(settingsSrc.match(/\[@media\(max-height:450px\)\]:py-2(?![.\d])/g)).toHaveLength(4);
     const settingsBtns = extractMatchingJsxTags(settingsSrc, /<button\b/g);
     const clearCacheBtn = settingsBtns.find((t) => t.includes("onClearCache"));
     expect(clearCacheBtn, "Missing SettingsScreen Clear Cache button").toBeDefined();

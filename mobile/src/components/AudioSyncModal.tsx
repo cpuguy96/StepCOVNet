@@ -512,7 +512,7 @@ export function AudioSyncModal({
                 aria-label="Reset audio sync"
                 disabled={draftOffsetMs === DEFAULT_AUDIO_OFFSET_MS}
                 onClick={() => setDraftOffsetMs(DEFAULT_AUDIO_OFFSET_MS)}
-                className="min-h-[44px] px-3 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[13px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="min-h-[44px] px-3 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Reset
               </button>
@@ -526,7 +526,7 @@ export function AudioSyncModal({
                   aria-label="Decrease audio sync (−5)"
                   disabled={draftOffsetMs <= MIN_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(-CALIBRATION_STEP_MS)}
-                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[14px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   −5
                 </button>
@@ -541,7 +541,7 @@ export function AudioSyncModal({
                   aria-label="Increase audio sync (+5)"
                   disabled={draftOffsetMs >= MAX_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(CALIBRATION_STEP_MS)}
-                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[14px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   +5
                 </button>
