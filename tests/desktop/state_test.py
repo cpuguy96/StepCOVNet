@@ -6,6 +6,7 @@ import wave
 from unittest import mock
 
 from stepcovnet.desktop import state as desktop_state
+from stepcovnet.desktop import state_media, state_prefs
 
 
 def _write_wav(path: pathlib.Path) -> None:
@@ -674,6 +675,27 @@ class MediaInspectAndRecentChartsTest(unittest.TestCase):
             ):
                 bp = st.bootstrap_payload(token="tok")
             self.assertEqual(bp["cloud_api_url"], "https://stepcov.net")
+
+    def test_submodule_direct_api_and_facade_parity(self) -> None:
+        self.assertIs(desktop_state.ALL_DIFFICULTIES, state_prefs.ALL_DIFFICULTIES)
+        self.assertEqual(desktop_state.PREFS_FILENAME, state_prefs.PREFS_FILENAME)
+        self.assertIs(desktop_state.DesktopPrefs, state_prefs.DesktopPrefs)
+        self.assertIs(desktop_state.DesktopSettings, state_prefs.DesktopSettings)
+        self.assertIs(desktop_state.load_prefs, state_prefs.load_prefs)
+        self.assertIs(desktop_state.save_prefs, state_prefs.save_prefs)
+        self.assertIs(
+            desktop_state.normalize_difficulties, state_prefs.normalize_difficulties
+        )
+        self.assertIs(desktop_state.normalize_run_mode, state_prefs.normalize_run_mode)
+        self.assertIs(
+            desktop_state.select_default_preset, state_prefs.select_default_preset
+        )
+        self.assertEqual(desktop_state.MAX_RECENT_CHARTS, state_media.MAX_RECENT_CHARTS)
+        self.assertEqual(desktop_state.RECENT_FILENAME, state_media.RECENT_FILENAME)
+        self.assertIs(desktop_state.MediaRegistry, state_media.MediaRegistry)
+        self.assertIs(desktop_state.RecentChartsStore, state_media.RecentChartsStore)
+        self.assertIs(desktop_state.inspect_track, state_media.inspect_track)
+        self.assertIs(desktop_state.sm_media, state_media.require_sm_media())
 
 
 if __name__ == "__main__":
