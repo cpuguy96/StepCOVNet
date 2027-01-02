@@ -349,4 +349,48 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(navHtml).toContain("bg-[#1E293B]");
     expect(navHtml).not.toContain("bg-[#38BDF8]/[0.14]");
   });
+
+  it("locks WCAG AA muted/placeholder contrast, retryable lazy Settings modal, and elevated Mobile UI craft", () => {
+    const screenFiles = collectSourceFiles(
+      path.join(MOBILE_SRC, "screens"),
+      "src/screens",
+      /\.tsx$/,
+    );
+    expect(screenFiles.length).toBeGreaterThanOrEqual(5);
+    for (const { relPath, content } of screenFiles) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `Sub-AA #64748B text or placeholder found in ${relPath}; use #94A3B8 or #94A3B8/80 instead`,
+      ).not.toMatch(/(?:placeholder:)?text-\[#64748B\]/);
+    }
+
+    const settingsSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SettingsScreen.tsx"), "utf-8"),
+    );
+    expect(settingsSrc).toContain("createRetryableLazy");
+    expect(settingsSrc).toContain("OverlayLoadingFallback");
+    expect(settingsSrc).toContain("inert={standaloneModalOpen}");
+    expect(settingsSrc).not.toMatch(/\blazy\s*\(/);
+    // Clear Cache must stay neutral obsidian (storageBytes tracks saved songs, not cache)
+    expect(settingsSrc).not.toContain("#FF3B5C");
+
+    const prepSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongPrepSheet.tsx"), "utf-8"),
+    );
+    expect(prepSrc).toContain("w-32 h-32 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16");
+    expect(prepSrc).toContain("[@media(max-height:500px)]:flex-row");
+    expect(prepSrc).toContain("[@media(max-height:500px)]:line-clamp-2");
+    expect(prepSrc).not.toContain("line-clamp-1");
+
+    const genSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"), "utf-8"),
+    );
+    expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
+    expect(genSrc).toMatch(/<ul[\s\S]*?aria-label="Supported audio formats"/);
+    expect(genSrc).toContain("Any song");
+    expect(genSrc).toContain("Beat-synced");
+    expect(genSrc).toContain("5 levels");
+    expect(genSrc).not.toContain("<dl");
+  });
 });

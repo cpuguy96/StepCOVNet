@@ -270,7 +270,7 @@ export function SongEditSheet({
                       <span className="font-sans text-[#94A3B8]">{song.subtitle}</span>
                     )}
                   </div>
-                  <div className="text-[12px] text-[#64748B]">
+                  <div className="text-[12px] text-[#94A3B8]">
                     Included starter track
                   </div>
                 </div>
@@ -346,7 +346,7 @@ export function SongEditSheet({
                   maxLength={80}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Enter song title"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
                 />
               </div>
 
@@ -365,7 +365,7 @@ export function SongEditSheet({
                   maxLength={80}
                   onChange={(e) => setArtist(e.target.value)}
                   placeholder="Optional artist or genre"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
                 />
               </div>
 

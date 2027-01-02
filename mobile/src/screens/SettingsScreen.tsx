@@ -1,6 +1,12 @@
-import { Suspense, lazy, useState } from "react";
+import { Suspense, useState } from "react";
 import { formatSignedOffsetMs, formatSpeed } from "@chart/chartConstants";
+import {
+  ChunkErrorBoundary,
+  OverlayLoadingFallback,
+  createRetryableLazy,
+} from "../components/ChunkErrorBoundary";
 import { formatBytes } from "../services/audioValidate";
+import { BACK_PRIORITY } from "../services/backNavigation";
 import {
   MAX_SCROLL_SPEED,
   MIN_SCROLL_SPEED,
@@ -8,11 +14,12 @@ import {
 } from "../services/settingsStore";
 import type { AppSettings, ScrollDirection } from "../types/song";
 
-const LazyAudioSyncModal = lazy(() =>
+const lazyAudioSyncModal = createRetryableLazy(() =>
   import("../components/AudioSyncModal").then((m) => ({
     default: m.AudioSyncModal,
   })),
 );
+const AudioSyncModalComp = lazyAudioSyncModal.Component;
 
 export interface SettingsScreenProps {
   settings: AppSettings;
@@ -40,9 +47,14 @@ export function SettingsScreen({
   onOpenAudioSync,
 }: SettingsScreenProps) {
   const [calibratorOpen, setCalibratorOpen] = useState(false);
+  const standaloneModalOpen = !onOpenAudioSync && calibratorOpen;
 
   return (
     <div className="px-4 pt-3 pb-6 max-w-lg mx-auto">
+      <div
+        aria-hidden={standaloneModalOpen ? "true" : undefined}
+        inert={standaloneModalOpen}
+      >
       <header className="pt-1 pb-4">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Settings
@@ -189,7 +201,7 @@ export function SettingsScreen({
             type="button"
             disabled={clearingCache}
             onClick={onClearCache}
-            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition"
           >
             {clearingCache ? "Clearing..." : "Clear Cache"}
           </button>
@@ -210,19 +222,36 @@ export function SettingsScreen({
           StepCOVNet
         </span>
       </footer>
+      </div>
 
-      {!onOpenAudioSync && calibratorOpen && (
-        <Suspense fallback={null}>
-          <LazyAudioSyncModal
-            currentOffsetMs={settings.audioOffsetMs}
-            hapticsEnabled={settings.hapticsEnabled}
-            onSave={(nextMs) => {
-              onChangeOffset(nextMs);
-              setCalibratorOpen(false);
-            }}
-            onClose={() => setCalibratorOpen(false)}
-          />
-        </Suspense>
+      {standaloneModalOpen && (
+        <ChunkErrorBoundary
+          resetKey="settings-audio-sync"
+          backPriority={BACK_PRIORITY.MODAL}
+          dismissLabel="Close"
+          onRetry={() => lazyAudioSyncModal.reset()}
+          onDismiss={() => setCalibratorOpen(false)}
+        >
+          <Suspense
+            fallback={
+              <OverlayLoadingFallback
+                label="Loading audio sync"
+                backPriority={BACK_PRIORITY.MODAL}
+                onCancel={() => setCalibratorOpen(false)}
+              />
+            }
+          >
+            <AudioSyncModalComp
+              currentOffsetMs={settings.audioOffsetMs}
+              hapticsEnabled={settings.hapticsEnabled}
+              onSave={(nextMs) => {
+                onChangeOffset(nextMs);
+                setCalibratorOpen(false);
+              }}
+              onClose={() => setCalibratorOpen(false)}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
       )}
     </div>
   );

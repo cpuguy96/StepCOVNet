@@ -202,21 +202,21 @@ export function SongPrepSheet({
       {artUrl && (
         <div
           aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-56 overflow-hidden pointer-events-none"
+          className="absolute inset-x-0 top-0 h-72 overflow-hidden pointer-events-none"
         >
           <img
             src={artUrl}
             alt=""
-            className={`w-full h-full object-cover blur-xl opacity-22 ${
+            className={`w-full h-full object-cover blur-xl opacity-24 ${
               isStarterBg ? "scale-[1.35]" : "scale-110"
             }`}
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#06080C]/40 via-[#06080C]/80 to-[#06080C]" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#06080C]/35 via-[#06080C]/78 to-[#06080C]" />
         </div>
       )}
 
       {/* Tactile frosted top bar (prevents scrolled title bleed on short/landscape viewports) */}
-      <header className="relative z-20 px-4 pt-safe-top pb-2 bg-[#06080C]/88 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
+      <header className="relative z-20 px-4 pt-safe-top pb-2 [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.25rem)] [@media(max-height:500px)]:pb-1.5 bg-[#06080C]/88 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
           onClick={onBack}
@@ -254,11 +254,11 @@ export function SongPrepSheet({
       </header>
 
       {/* Vertically balanced calm Ready Card body */}
-      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-safe-nav flex flex-col">
-        <div className="my-auto w-full max-w-md mx-auto py-4 space-y-6 [@media(max-height:500px)]:py-2 [@media(max-height:500px)]:space-y-3">
-          {/* Song identity */}
-          <section className="flex flex-col items-center text-center gap-3.5">
-            <div className="w-24 h-24 rounded-2xl overflow-hidden bg-[#131927] border border-white/[0.12] shadow-2xl shrink-0">
+      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-safe-nav [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
+        <div className="my-auto w-full max-w-md [@media(max-height:500px)]:max-w-lg mx-auto pt-2 pb-4 space-y-5 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-2">
+          {/* Song identity (compact horizontal row in landscape so Play + Options sit cleanly above 390px) */}
+          <section className="flex flex-col items-center text-center gap-3 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:items-center [@media(max-height:500px)]:text-left [@media(max-height:500px)]:gap-3.5">
+            <div className="w-32 h-32 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16 rounded-2xl [@media(max-height:500px)]:rounded-xl overflow-hidden bg-[#131927] ring-1 ring-white/[0.14] shadow-[0_18px_40px_rgba(0,0,0,0.65)] shrink-0">
               {artUrl ? (
                 <img
                   src={artUrl}
@@ -268,29 +268,31 @@ export function SongPrepSheet({
                   }`}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-xl sc-mono tabular-nums">
+                <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-2xl [@media(max-height:500px)]:text-lg sc-mono tabular-nums">
                   {Math.round(song.bpm)}
                 </div>
               )}
             </div>
 
-            <div className="space-y-1 max-w-full px-2">
-              <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-snug break-words">
+            <div className="space-y-1 [@media(max-height:500px)]:space-y-0.5 max-w-full min-w-0 flex-1 px-2 [@media(max-height:500px)]:px-0">
+              <h1 className="text-[22px] [@media(max-height:500px)]:text-[18px] font-semibold tracking-tight text-[#F8FAFC] leading-snug break-words [@media(max-height:500px)]:line-clamp-2">
                 {song.title}
               </h1>
-              {song.subtitle && (
-                <div className="text-[13px] text-[#CBD5E1] break-words">
-                  {song.subtitle}
-                </div>
-              )}
-              <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center justify-center gap-2 pt-0.5">
-                <span>{Math.round(song.bpm)} BPM</span>
-                {song.durationSec > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatSec(song.durationSec)}</span>
-                  </>
+              <div className="flex flex-col items-center [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:flex-wrap [@media(max-height:500px)]:items-center [@media(max-height:500px)]:gap-x-2">
+                {song.subtitle && (
+                  <div className="text-[13px] text-[#CBD5E1] break-words">
+                    {song.subtitle}
+                  </div>
                 )}
+                <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center justify-center [@media(max-height:500px)]:justify-start gap-2 pt-0.5 [@media(max-height:500px)]:pt-0">
+                  <span>{Math.round(song.bpm)} BPM</span>
+                  {song.durationSec > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatSec(song.durationSec)}</span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           </section>

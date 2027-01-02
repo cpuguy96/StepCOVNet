@@ -158,26 +158,31 @@ export function LibraryScreen({
             <h3 className="text-[15px] font-semibold text-[#F8FAFC] line-clamp-2 leading-snug break-words">
               {song.title}
             </h3>
-            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="shrink-0">{Math.round(song.bpm)} BPM</span>
+            <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center gap-1.5 min-w-0">
+              <span className="text-[#CBD5E1] shrink-0">{Math.round(song.bpm)} BPM</span>
               {song.durationSec > 0 && (
-                <span className="shrink-0">{formatSec(song.durationSec)}</span>
+                <>
+                  <span aria-hidden="true" className="shrink-0">·</span>
+                  <span className="shrink-0">{formatSec(song.durationSec)}</span>
+                </>
               )}
-              <span className="font-sans text-[#94A3B8] truncate">
-                {song.subtitle}
-              </span>
             </div>
-            {(rangeLabel || best) && (
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
+            {(rangeLabel || song.subtitle || best) && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 min-w-0">
                 {rangeLabel && (
-                  <span className="text-[12px] font-medium sc-mono tabular-nums text-[#94A3B8]">
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#CBD5E1] leading-none shrink-0">
                     {rangeLabel}
+                  </span>
+                )}
+                {song.subtitle && (
+                  <span className="text-[12px] text-[#94A3B8] truncate min-w-0">
+                    {song.subtitle}
                   </span>
                 )}
                 {best && (
                   <span
                     aria-label={`Personal best ${best.bestGrade}, ${best.bestAccuracy.toFixed(1)} percent`}
-                    className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none ${GRADE_COLORS[best.bestGrade]}`}
+                    className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none shrink-0 ${GRADE_COLORS[best.bestGrade]}`}
                   >
                     {best.bestGrade} {best.bestAccuracy.toFixed(0)}%
                   </span>
@@ -193,7 +198,7 @@ export function LibraryScreen({
             type="button"
             onClick={() => onPlaySong(song)}
             aria-label={`Play ${song.title}`}
-            className="w-11 h-11 rounded-full bg-[#2563EB]/20 border border-[#38BDF8]/40 text-[#7DD3FC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            className="w-11 h-11 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] hover:border-[#38BDF8]/55 hover:text-[#7DD3FC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
           >
             <PlayIcon />
           </button>
@@ -214,23 +219,49 @@ export function LibraryScreen({
     <button
       type="button"
       onClick={onGoToGenerate}
-      className="w-full rounded-2xl bg-[#0B111E] border border-[#38BDF8]/25 hover:border-[#38BDF8]/45 px-4 py-3.5 flex items-center gap-3.5 text-left cursor-pointer active:scale-[0.99] transition"
+      className="w-full min-h-[44px] rounded-2xl bg-[#0B0F17] border border-white/[0.1] hover:border-white/[0.18] px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition"
     >
-      <div className="w-11 h-11 rounded-xl bg-[#2563EB]/18 border border-[#38BDF8]/35 text-[#38BDF8] inline-flex items-center justify-center shrink-0">
+      <div className="w-10 h-10 rounded-xl bg-[#131927] border border-white/[0.1] text-[#38BDF8] inline-flex items-center justify-center shrink-0">
         <MusicNoteIcon />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-semibold text-[#F8FAFC]">
+        <div className="text-[14px] font-semibold text-[#F8FAFC] leading-snug">
           Add your own song
         </div>
-        <p className="text-[12px] text-[#94A3B8] mt-0.5">
+        <p className="text-[12px] text-[#94A3B8]">
           Turn any song into a playable chart
         </p>
       </div>
-      <span className="text-[#7DD3FC] shrink-0">
+      <span className="w-8 h-8 rounded-lg bg-[#131927] border border-white/[0.1] text-[#E2E8F0] inline-flex items-center justify-center shrink-0">
         <PlusIcon />
       </span>
     </button>
+  );
+
+  const renderEmptyMySongs = () => (
+    <section
+      aria-label="Empty saved songs"
+      className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] px-5 py-8 flex flex-col items-center text-center gap-3.5"
+    >
+      <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] text-[#38BDF8] inline-flex items-center justify-center">
+        <MusicNoteIcon />
+      </div>
+      <div className="space-y-1">
+        <h2 className="text-[16px] font-semibold text-[#F8FAFC]">
+          No saved songs yet
+        </h2>
+        <p className="text-[13px] text-[#94A3B8]">
+          Turn any audio file into a playable chart.
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onGoToGenerate}
+        className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer"
+      >
+        Add your own song
+      </button>
+    </section>
   );
 
   const filterItems: ReadonlyArray<{ id: LibraryFilter; label: string }> = [
@@ -295,7 +326,7 @@ export function LibraryScreen({
       {/* Clean search bar when library has more than 3 songs */}
       {showSearch && (
         <div className="relative flex items-center">
-          <span className="absolute left-3.5 text-[#64748B] pointer-events-none">
+          <span className="absolute left-3.5 text-[#94A3B8] pointer-events-none">
             <SearchIcon />
           </span>
           <input
@@ -304,7 +335,7 @@ export function LibraryScreen({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search songs or artists"
             aria-label="Search songs"
-            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
           />
           {query && (
             <button
@@ -324,9 +355,12 @@ export function LibraryScreen({
           Loading...
         </div>
       ) : (
-        <div className="space-y-5">
-          {!normalizedQuery && userSongs.length === 0 && filter !== "starters" && (
+        <div className="space-y-4">
+          {!normalizedQuery && userSongs.length === 0 && filter === "all" && (
             renderAddOwnPrompt()
+          )}
+          {!normalizedQuery && userSongs.length === 0 && filter === "user" && (
+            renderEmptyMySongs()
           )}
 
           {filter === "all" && !normalizedQuery ? (

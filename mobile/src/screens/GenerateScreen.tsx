@@ -44,6 +44,8 @@ export interface GenerateScreenProps {
   onDiscardPending: () => void;
 }
 
+const AUDIO_FORMAT_PILLS = ["MP3", "M4A", "WAV", "FLAC", "OGG"] as const;
+
 const PIPELINE_STAGES = [
   "Uploading audio",
   "Creating charts",
@@ -201,8 +203,9 @@ export function GenerateScreen({
   );
 
   return (
-    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto space-y-5">
-      <header className="pt-1">
+    <div className="min-h-full px-4 pt-3 pb-6 max-w-lg mx-auto flex flex-col justify-between gap-5">
+      <div className="space-y-5 flex-1 flex flex-col">
+      <header className="pt-1 shrink-0">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Add Song
         </h1>
@@ -212,7 +215,7 @@ export function GenerateScreen({
       {pendingJob && !busy && (
         <section
           role="status"
-          className="rounded-2xl border border-[#38BDF8]/40 bg-[#0B1426] p-4 space-y-3"
+          className="rounded-2xl border border-[#38BDF8]/40 bg-[#0B1426] p-4 space-y-3 shrink-0"
         >
           <div>
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
@@ -241,19 +244,33 @@ export function GenerateScreen({
         </section>
       )}
 
-      {/* Main studio card */}
-      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-4 space-y-4">
+      {/* Main studio card (vertically centered when idle so thumb zone stays balanced) */}
+      <div className={!selectedAudio && !busy ? "my-auto space-y-5" : "space-y-4"}>
+      <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-5 space-y-4">
         {!selectedAudio && !busy && (
-          <div className="space-y-4 text-center py-4">
-            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#38BDF8]">
+          <div className="space-y-5 text-center py-3">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#131927] border border-white/[0.12] flex items-center justify-center text-[#38BDF8]">
               <MusicNoteIcon />
             </div>
-            <div className="space-y-1">
-              <h2 className="text-[16px] font-semibold text-[#F8FAFC]">
+            <div className="space-y-2.5">
+              <h2 className="text-[17px] font-semibold text-[#F8FAFC] tracking-tight">
                 Choose an audio file
               </h2>
-              <p className="text-[13px] text-[#94A3B8]">
-                MP3, M4A, WAV, FLAC, or OGG. Up to 25 MB and 6 minutes.
+              <ul
+                className="flex flex-wrap items-center justify-center gap-1.5 list-none m-0 p-0"
+                aria-label="Supported audio formats"
+              >
+                {AUDIO_FORMAT_PILLS.map((fmt) => (
+                  <li
+                    key={fmt}
+                    className="px-2 py-0.5 rounded-md border border-white/[0.08] bg-[#06080C]/85 text-[12px] sc-mono text-[#CBD5E1]"
+                  >
+                    {fmt}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[12px] sc-mono text-[#94A3B8]">
+                Up to 25 MB · 6 min
               </p>
             </div>
             <button
@@ -322,7 +339,7 @@ export function GenerateScreen({
                   maxLength={80}
                   onChange={(e) => onChangeTitle(e.target.value)}
                   placeholder="Enter song title"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
                 />
               </div>
 
@@ -340,7 +357,7 @@ export function GenerateScreen({
                   maxLength={80}
                   onChange={(e) => onChangeArtist(e.target.value)}
                   placeholder="Artist or subtitle"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#64748B]"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
                 />
               </div>
             </div>
@@ -464,7 +481,7 @@ export function GenerateScreen({
                         ? "text-[#34D399]"
                         : active
                           ? "text-[#F8FAFC] font-medium"
-                          : "text-[#64748B]"
+                          : "text-[#94A3B8]"
                     }`}
                   >
                     <span
@@ -473,7 +490,7 @@ export function GenerateScreen({
                           ? "bg-[#10B981]/15 border-[#10B981]/50 text-[#34D399]"
                           : active
                             ? "bg-[#38BDF8]/15 border-[#38BDF8]/60 text-[#7DD3FC]"
-                            : "bg-white/[0.03] border-white/[0.1] text-[#64748B]"
+                            : "bg-white/[0.03] border-white/[0.1] text-[#94A3B8]"
                       }`}
                     >
                       {done ? <CheckIcon /> : idx + 1}
@@ -491,6 +508,23 @@ export function GenerateScreen({
         )}
       </section>
 
+      {!selectedAudio && !busy && (
+        <ol className="grid grid-cols-3 gap-3 border-t border-white/[0.08] pt-4 text-center list-none m-0">
+          <li className="space-y-0.5">
+            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">01</span>
+            <span className="block text-[12px] font-medium text-[#CBD5E1]">Any song</span>
+          </li>
+          <li className="space-y-0.5">
+            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">02</span>
+            <span className="block text-[12px] font-medium text-[#CBD5E1]">Beat-synced</span>
+          </li>
+          <li className="space-y-0.5">
+            <span aria-hidden="true" className="block text-[12px] sc-mono text-[#7DD3FC]">03</span>
+            <span className="block text-[12px] font-medium text-[#CBD5E1]">5 levels</span>
+          </li>
+        </ol>
+      )}
+
       {errorMsg && (
         <div
           role="alert"
@@ -499,8 +533,10 @@ export function GenerateScreen({
           {errorMsg}
         </div>
       )}
+      </div>
+      </div>
 
-      <p className="text-[12px] text-[#94A3B8] text-center px-2">
+      <p className="text-[12px] text-[#94A3B8] text-center px-2 shrink-0">
         Audio is removed after your chart is made.
       </p>
     </div>
