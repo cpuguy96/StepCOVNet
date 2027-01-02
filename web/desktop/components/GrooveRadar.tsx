@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { DifficultyName } from "../../src/components/chart/SmParser";
 import type { DifficultySummary, GrooveRadarData } from "../types";
 import { Tooltip } from "./Tooltip";
@@ -81,6 +82,7 @@ export function GrooveRadar({
   embedded = false,
   sidebar = false,
 }: GrooveRadarProps) {
+  const headingId = useId();
   const cx = 125;
   const cy = 104;
   const radius = 64;
@@ -142,7 +144,12 @@ export function GrooveRadar({
     },
     {
       label: "Peak Speed",
-      value: (difficulty?.peak_nps ?? 0).toFixed(1),
+      value: (
+        typeof difficulty?.peak_nps === "number" &&
+        Number.isFinite(difficulty.peak_nps)
+          ? difficulty.peak_nps
+          : 0
+      ).toFixed(1),
       unit: "steps/s",
       tooltip: "Fastest burst density in steps per second across any 4-second window.",
     },
@@ -279,11 +286,11 @@ export function GrooveRadar({
 
   if (sidebar) {
     return (
-      <section className="space-y-3 min-w-0 flex flex-col">
+      <section aria-labelledby={headingId} className="space-y-3 min-w-0 flex flex-col">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-[#94A3B8]">
+          <h3 id={headingId} className="text-xs font-medium text-[#94A3B8]">
             Groove Radar
-          </span>
+          </h3>
           {errorBadge}
         </div>
 
