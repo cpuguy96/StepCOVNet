@@ -1004,7 +1004,7 @@ class AudioMetadataReaderTest(unittest.TestCase):
                     audio_metadata.AudioMetadata(),
                 )
 
-            # MP3 where stat() raises OSError inside _read_id3v1 (Py3.12-3.14 safe).
+            # MP3 where stat() raises OSError inside read_id3v1 (Py3.12-3.14 safe).
             mp3_stat_err = tmp / "stat_err.mp3"
             mp3_stat_err.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 16)
 
@@ -1014,7 +1014,7 @@ class AudioMetadataReaderTest(unittest.TestCase):
                 if self == mp3_stat_err:
                     frame = sys._getframe(1)
                     while frame is not None:
-                        if frame.f_code.co_name == "_read_id3v1":
+                        if frame.f_code.co_name == "read_id3v1":
                             raise OSError("stat failed")
                         frame = frame.f_back
                 return real_stat(self, *a, **kw)
