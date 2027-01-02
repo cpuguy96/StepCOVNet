@@ -121,7 +121,10 @@ export function resetGameForSeek(
   state: GameState,
   targetTimeSec: number,
 ): void {
-  const cutoffSec = targetTimeSec <= 0.1 ? -Infinity : targetTimeSec - 0.05;
+  const safeTarget = Number.isFinite(targetTimeSec)
+    ? Math.max(0, targetTimeSec)
+    : 0;
+  const cutoffSec = safeTarget <= 0.1 ? -Infinity : safeTarget - 0.05;
   let firstPending = state.entries.length;
   for (let i = 0; i < state.entries.length; i++) {
     const entry = state.entries[i];
@@ -175,6 +178,7 @@ export function advanceGameTime(
   timeSec: number,
   nowMs: number,
 ): void {
+  if (!Number.isFinite(timeSec)) return;
   const missCutoff = timeSec - TIMING_WINDOWS_SEC.miss - TIMING_EPS_SEC;
 
   while (state.nextPendingCursor < state.entries.length) {
@@ -280,7 +284,7 @@ export function finalizeGame(
   audioEndSec: number,
   nowMs: number,
 ): void {
-  let maxEndSec = audioEndSec;
+  let maxEndSec = Number.isFinite(audioEndSec) ? Math.max(0, audioEndSec) : 0;
   for (let i = state.nextPendingCursor; i < state.entries.length; i++) {
     const n = state.entries[i].note;
     if (n.timeSec > maxEndSec) maxEndSec = n.timeSec;
@@ -303,6 +307,7 @@ export function pressLane(
   timeSec: number,
   nowMs: number,
 ): Judgment | null {
+  if (!Number.isFinite(timeSec)) return null;
   advanceGameTime(state, timeSec, nowMs);
   state.pressedLanes[col] = true;
   state.lanePressMs[col] = nowMs;

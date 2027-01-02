@@ -678,4 +678,38 @@ describe("GameEngine", () => {
     expect(state.lanePressMs).toEqual([0, 0, 0, 0]);
     expect(state.laneReleaseMs).toEqual([0, 0, 0, 0]);
   });
+
+  it("ignores non-finite timestamps in advanceGameTime/pressLane and finalizes holds cleanly when audioEndSec is NaN", () => {
+    const hold: ParsedNote = {
+      beat: 2,
+      timeSec: 1.0,
+      col: 0,
+      kind: "hold",
+      quant: 4,
+      endBeat: 4,
+      endTimeSec: 2.0,
+    };
+    const state = createGameState([hold, makeTap(3.0, 1)]);
+
+    // Non-finite press/advance calls must never poison state or mark notes missed
+    expect(pressLane(state, 0, Number.NaN, 500)).toBeNull();
+    advanceGameTime(state, Number.POSITIVE_INFINITY, 600);
+    expect(state.counts.miss).toBe(0);
+    expect(state.judgedCount).toBe(0);
+
+    // Hit hold head cleanly and keep lane pressed through audio EOF with NaN audioEndSec
+    expect(pressLane(state, 0, 1.0, 1000)).toBe("marvelous");
+    advanceGameTime(state, 1.95, 1950);
+    finalizeGame(state, Number.NaN, 3500);
+
+    // Held note completes as OK (not NG!), and unhit tap at 3.0s is finalized as Miss
+    expect(state.holdOkCount).toBe(1);
+    expect(state.holdNgCount).toBe(0);
+    expect(state.counts.miss).toBe(1);
+
+    // resetGameForSeek with NaN/negative resets all notes cleanly to pending
+    resetGameForSeek(state, Number.NaN);
+    expect(state.nextPendingCursor).toBe(0);
+    expect(state.entries.every((e) => e.status === "pending")).toBe(true);
+  });
 });
