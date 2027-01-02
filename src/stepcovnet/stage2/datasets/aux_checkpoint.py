@@ -90,37 +90,30 @@ def next_checkpoint_seq(cache_dir: pathlib.Path, cache_key: str) -> int:
     return max_seq + 1
 
 
-def _write_pooled_shard(
-    pooled_path: pathlib.Path,
-    pooled_parts: collections.abc.Sequence[np.ndarray],
-    out_dtype: np.dtype[Any],
-) -> bool:
-    """Atomically write a Mode-B mini-shard ``.pooled.npy`` from ``pooled_parts``."""
-    tail_shapes = {arr.shape[1:] for arr in pooled_parts if arr.shape[0] > 0}
-    if len(tail_shapes) != 1:
-        return False
-    tail_shape = next(iter(tail_shapes))
-    total_rows = sum(int(arr.shape[0]) for arr in pooled_parts)
-    expected_shape = (total_rows, *tail_shape)
+def _get_pooled_slice(
+    ch: chart_mod.SelectionChart,
+    chart_idx: int,
+    r_key: int,
+    pooled_slice_fn: collections.abc.Callable[[int], np.ndarray | None] | None,
+) -> np.ndarray | None:
+    """Return pooled audio slice for ``ch`` from chart RAM cache or callback.
 
-    def _stream(handle: Any) -> None:
-        np_format.write_array_header_2_0(
-            handle,
-            {
-                "descr": np_format.dtype_to_descr(out_dtype),
-                "fortran_order": False,
-                "shape": expected_shape,
-            },
-        )
-        for arr in pooled_parts:
-            if arr.shape[0] > 0:
-                handle.write(np.ascontiguousarray(arr, dtype=out_dtype).tobytes())
+    Args:
+        ch: Target selection chart.
+        chart_idx: Global chart index passed to ``pooled_slice_fn``.
+        r_key: Expected audio radius cache key.
+        pooled_slice_fn: Optional callback returning pooled slice when streamed.
 
-    try:
-        aux_disk_cache_core._atomic_write(pooled_path, _stream)
-    except OSError:
-        return False
-    return True
+    Returns:
+        Pooled numpy array if available, else ``None``.
+    """
+    if ch._ddcl_mert_pooled_cache is not None and (
+        ch._ddcl_mert_pooled_cache[0] == r_key
+    ):
+        return ch._ddcl_mert_pooled_cache[1]
+    if pooled_slice_fn is not None:
+        return pooled_slice_fn(chart_idx)
+    return None
 
 
 def _stream_pooled_shard_from_getter(
@@ -131,10 +124,25 @@ def _stream_pooled_shard_from_getter(
     out_dtype: np.dtype[Any],
     indexed_charts: collections.abc.Sequence[tuple[int, chart_mod.SelectionChart]],
     r_key: int,
-    pooled_slice_fn: (collections.abc.Callable[[int], np.ndarray | None] | None),
-    prefetched: dict[int, np.ndarray],
+    pooled_slice_fn: collections.abc.Callable[[int], np.ndarray | None] | None,
+    prefetched: tuple[int, np.ndarray] | None,
 ) -> bool:
-    """Atomically write a Mode-B mini-shard ``.pooled.npy`` one chart at a time."""
+    """Atomically write a Mode-B mini-shard ``.pooled.npy`` one chart at a time.
+
+    Args:
+        pooled_path: Destination ``.pooled.npy`` mini-shard path.
+        tail_shape: Trailing per-step dimensions shared across all charts.
+        total_rows: Total step count across ``indexed_charts``.
+        out_dtype: Target output numpy dtype.
+        indexed_charts: ``(chart_idx, chart)`` pairs to write sequentially.
+        r_key: Expected audio radius cache key.
+        pooled_slice_fn: Optional callback returning pooled slice when streamed.
+        prefetched: Optional ``(pos, arr)`` for the first non-empty chart slice
+            already fetched during budget validation.
+
+    Returns:
+        ``True`` if the mini-shard was written atomically, else ``False``.
+    """
     expected_shape = (total_rows, *tail_shape)
 
     def _stream(handle: Any) -> None:
@@ -149,16 +157,13 @@ def _stream_pooled_shard_from_getter(
         for pos, (chart_idx, ch) in enumerate(indexed_charts):
             if ch.n_steps <= 0:
                 continue
-            arr = prefetched.pop(pos, None)
-            if arr is None:
-                if ch._ddcl_mert_pooled_cache is not None and (
-                    ch._ddcl_mert_pooled_cache[0] == r_key
-                ):
-                    arr = ch._ddcl_mert_pooled_cache[1]
-                elif pooled_slice_fn is not None:
-                    arr = pooled_slice_fn(chart_idx)
+            if prefetched is not None and pos == prefetched[0]:
+                arr: np.ndarray | None = prefetched[1]
+            else:
+                arr = _get_pooled_slice(ch, chart_idx, r_key, pooled_slice_fn)
             if (
                 arr is None
+                or arr.ndim < 1
                 or int(arr.shape[0]) != int(ch.n_steps)
                 or tuple(int(d) for d in arr.shape[1:]) != tail_shape
             ):
@@ -215,24 +220,18 @@ def flush_checkpoint_shard(
     pooled_saved = False
     if need_pooled:
         out_dtype = aux_disk_cache._expected_pooled_dtype(dataset_config)
-        prefetched: dict[int, np.ndarray] = {}
+        prefetched: tuple[int, np.ndarray] | None = None
         tail_shape: tuple[int, ...] | None = None
         for pos, (chart_idx, ch) in enumerate(indexed_charts):
             if ch.n_steps <= 0:
                 continue
-            arr: np.ndarray | None = None
-            if ch._ddcl_mert_pooled_cache is not None and (
-                ch._ddcl_mert_pooled_cache[0] == r_key
-            ):
-                arr = ch._ddcl_mert_pooled_cache[1]
-            elif pooled_slice_fn is not None:
-                arr = pooled_slice_fn(chart_idx)
-            if arr is None:
+            arr = _get_pooled_slice(ch, chart_idx, r_key, pooled_slice_fn)
+            if arr is None or arr.ndim < 1 or int(arr.shape[0]) != int(ch.n_steps):
                 return False, False
             tail_shape = tuple(int(d) for d in arr.shape[1:])
-            prefetched[pos] = arr
+            prefetched = (pos, arr)
             break
-        if tail_shape is None:
+        if tail_shape is None or prefetched is None:
             return False, False
         total_rows = int(step_counts.sum())
         pooled_nbytes = total_rows * math.prod(tail_shape) * out_dtype.itemsize
@@ -275,7 +274,7 @@ def flush_checkpoint_shard(
             if not pooled_saved:
                 return False, False
         else:
-            prefetched.clear()
+            prefetched = None
             warnings.warn(
                 f"[selection_aux] skipping pooled mini-shard {seq:04d} due to low disk "
                 f"free space/budget (free={free_bytes}, need={pooled_nbytes}); "

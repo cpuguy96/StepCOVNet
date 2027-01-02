@@ -333,6 +333,9 @@ def _load_pooled_bundle(
             active_mmaps=_ACTIVE_POOLED_MMAPS,
             spawn_prewarm=_spawn_mmap_page_cache_prewarm,
             advise_dontneed=_advise_dontneed,
+            is_dual_ssl=bool(
+                str(dataset_config.secondary_mert_file_suffix or "").strip()
+            ),
         )
     ):
         return True

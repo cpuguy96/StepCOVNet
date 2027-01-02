@@ -239,7 +239,9 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertEqual(len(ch0._motif_v3_cand_cache), 1)
 
     def test_precompute_evicts_dual_ssl_per_song_and_trims_periodically(self) -> None:
-        """One-pass warming evicts each song immediately (even on error) and trims every 32."""
+        """Dual-SSL warming evicts per song and trims every 32; single-SSL retains LRU."""
+        import gc
+
         from stepcovnet.stage2.datasets import chart as chart_mod
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -303,10 +305,7 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
                 mirror_augment=False,
             )
             with mock.patch.object(
-                aux_disk_cache.gc,
-                "collect",
-                wraps=aux_disk_cache.gc.collect,
-                autospec=True,
+                gc, "collect", wraps=gc.collect, autospec=True
             ) as mock_gc:
                 aux_features.precompute_selection_aux(
                     charts,
@@ -319,6 +318,26 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertEqual(peak_cached, 1)
             self.assertEqual(len(evict_calls), n_songs)
             self.assertGreaterEqual(mock_gc.call_count, 1)
+
+            # Single-SSL with need_pooled=False retains its bounded LRU and skips 32-song trim.
+            evict_calls.clear()
+            for ch in charts:
+                ch._mert_accent_cache = None
+            ds_single = dataclasses.replace(ds_dual, secondary_mert_file_suffix="")
+            with mock.patch.object(
+                gc, "collect", wraps=gc.collect, autospec=True
+            ) as mock_gc_single:
+                aux_features.precompute_selection_aux(
+                    charts,
+                    ds_single,
+                    include_ddcl_mert_pooled=False,
+                    num_workers=1,
+                    progress_every_songs=250,
+                )
+            self.assertEqual(cache.cached_song_count, n_songs)
+            self.assertEqual(evict_calls, [])
+            self.assertEqual(mock_gc_single.call_count, 0)
+            cache.clear()
 
             # Exception inside _warm_song_group still evicts via finally:.
             boom_chart = charts[0]

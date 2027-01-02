@@ -285,8 +285,21 @@ def test_dual_ssl_pooled_budget_scales_default_and_streams_53gib_on_15gib_host(
         use_motif_input=False,
         mirror_augment=False,
     )
+    assert aux_pooled_budget.resolve_pooled_cache_max_bytes() == 48 * _GIB
     assert aux_pooled_budget.resolve_pooled_cache_max_bytes(single_cfg) == 48 * _GIB
     assert aux_pooled_budget.resolve_pooled_cache_max_bytes(dual_cfg) == 96 * _GIB
+    assert (
+        aux_pooled_budget.resolve_pooled_cache_max_bytes(
+            is_dual_ssl=True, default_gib=10.0
+        )
+        == 20 * _GIB
+    )
+    assert (
+        aux_pooled_budget.resolve_pooled_cache_max_bytes(
+            is_dual_ssl=False, default_gib=10.0
+        )
+        == 10 * _GIB
+    )
     with mock.patch.dict(os.environ, {disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR: "32"}):
         assert aux_pooled_budget.resolve_pooled_cache_max_bytes(dual_cfg) == 32 * _GIB
 

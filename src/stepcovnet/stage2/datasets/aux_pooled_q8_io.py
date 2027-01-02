@@ -140,6 +140,7 @@ def ensure_quantized_pooled_cache(
     chunk_bytes: int = CONVERT_CHUNK_BYTES,
     min_free_bytes: int = DEFAULT_MIN_POOLED_CACHE_FREE_BYTES,
     suffixes: tuple[str, ...] = AUX_CACHE_SUFFIXES,
+    is_dual_ssl: bool = False,
 ) -> tuple[pathlib.Path, pathlib.Path] | None:
     """Build or reuse block-64 ``int8`` sidecars for a ``float16`` ``.pooled.npy``.
 
@@ -184,8 +185,10 @@ def ensure_quantized_pooled_cache(
     stale_bytes = disk_cache.safe_file_size(q_path) + disk_cache.safe_file_size(
         scale_path
     )
-    max_cache_bytes = disk_cache.resolve_cache_max_bytes(
-        disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR, disk_cache.DEFAULT_AUX_CACHE_MAX_GIB
+    max_cache_bytes = aux_pooled_budget.resolve_pooled_cache_max_bytes(
+        is_dual_ssl=is_dual_ssl,
+        env_var=disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR,
+        default_gib=disk_cache.DEFAULT_AUX_CACHE_MAX_GIB,
     )
     if not aux_pooled_budget.check_pooled_write_budget(
         pooled_path.parent,
@@ -292,6 +295,7 @@ def attach_quantized_pooled_bundle(
     total_steps: int,
     r_key: int,
     block_size: int = DEFAULT_POOLED_Q8_BLOCK_SIZE,
+    is_dual_ssl: bool = False,
 ) -> tuple[list[tuple[pathlib.Path, int]], int] | None:
     """Ensure, validate, mmap-open, and attach ``QuantizedPooledView`` slices.
 
@@ -300,7 +304,9 @@ def attach_quantized_pooled_bundle(
     """
     from stepcovnet.stage2.datasets import aux_pooled_q8  # noqa: PLC0415
 
-    sidecars = ensure_quantized_pooled_cache(pooled_path, block_size=block_size)
+    sidecars = ensure_quantized_pooled_cache(
+        pooled_path, block_size=block_size, is_dual_ssl=is_dual_ssl
+    )
     if sidecars is None:
         return None
     q_path, scale_path = sidecars
@@ -361,6 +367,7 @@ def try_attach_q8_pooled(
     active_mmaps: dict[pathlib.Path, int],
     spawn_prewarm: Any,
     advise_dontneed: Any,
+    is_dual_ssl: bool = False,
 ) -> bool:
     """Attach block-64 ``int8`` mmap sidecars, register them, and log status."""
     attached = attach_quantized_pooled_bundle(
@@ -369,6 +376,7 @@ def try_attach_q8_pooled(
         expected_counts=expected_counts,
         total_steps=total_steps,
         r_key=r_key,
+        is_dual_ssl=is_dual_ssl,
     )
     if attached is None:
         return False

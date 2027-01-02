@@ -50,6 +50,16 @@ def resolve_host_capped_audio_cache_size(
     and val to 48 songs prevents >=85% RSS cliffs while keeping Stage-2 data time
     under 0.5s/epoch. On <=20 GiB hosts with Dual-SSL (in-RAM concatenated arrays),
     caps train to 16 songs and val to 8 songs.
+
+    Args:
+        configured_max_songs: Requested maximum number of cached songs.
+        n_charts: Number of charts in the split.
+        split: Dataset split name (``"train"`` or ``"val"``).
+        host_total_gib: Optional host RAM override in GiB for testing.
+        is_dual_ssl: Whether Dual-SSL concatenation allocates in-RAM song arrays.
+
+    Returns:
+        Effective bounded LRU cache size in songs (at least ``1``).
     """
     base = max(1, int(configured_max_songs))
     ram_gib = _host_total_ram_gib() if host_total_gib is None else host_total_gib

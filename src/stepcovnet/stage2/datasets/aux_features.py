@@ -739,6 +739,7 @@ def precompute_selection_aux(
             allow_env="STEPCOVNET_ALLOW_MISSING_CHROMA",
         )
 
+    is_dual_ssl = bool(str(dataset_config.secondary_mert_file_suffix or "").strip())
     need_pooled = bool(
         include_ddcl_mert_pooled
         and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
@@ -1505,11 +1506,7 @@ def precompute_selection_aux(
                         work_audio = None
                         song_frame_norms = None
                         song_motif_embs = None
-                        if (
-                            need_pooled
-                            or bool(dataset_config.secondary_mert_file_suffix)
-                            or len(song_groups) > 1
-                        ):
+                        if need_pooled or is_dual_ssl:
                             evict_fn = getattr(
                                 first_chart._song_audio_loader, "evict", None
                             )
@@ -1595,7 +1592,6 @@ def precompute_selection_aux(
             done_songs = 0
             last_log_t = t_start
 
-            is_dual_ssl = bool(dataset_config.secondary_mert_file_suffix)
             trim_step = 32
 
             def _maybe_log_progress() -> None:
@@ -1606,8 +1602,8 @@ def precompute_selection_aux(
                 )
                 by_time = progress_sec > 0.0 and (now - last_log_t) >= progress_sec
                 is_streaming = pooled_writer is not None and pooled_writer.is_streaming
-                by_trim = (is_streaming or is_dual_ssl) and done_songs % trim_step == 0
-                if (by_count or by_time or by_trim) and (is_streaming or is_dual_ssl):
+                by_trim = is_dual_ssl and done_songs % trim_step == 0
+                if ((by_count or by_time) and (is_streaming or is_dual_ssl)) or by_trim:
                     aux_disk_cache._malloc_trim()
                 if by_count or by_time:
                     elapsed_now = now - t_start

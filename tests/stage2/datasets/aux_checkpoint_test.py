@@ -160,15 +160,10 @@ def test_aux_checkpoint_env_and_failure_paths(tmp_path: pathlib.Path) -> None:
     ) == (False, False)
     assert not list(tmp_path.glob("k.__ckpt_*"))
 
-    # need_pooled=False and 0-row pooled shard coverage.
+    # need_pooled=False coverage.
     assert aux_checkpoint.flush_checkpoint_shard(
         tmp_path, "k_nopool", 1, [(0, charts[0])], cfg, motif_k=1, need_pooled=False
     ) == (False, False)
-    assert aux_checkpoint._write_pooled_shard(
-        tmp_path / "zero.pooled.npy",
-        [np.zeros((0, 2, 8), dtype=np.float32), np.ones((6, 2, 8), dtype=np.float32)],
-        np.dtype(np.float32),
-    )
     # In-RAM _ddcl_mert_pooled_cache path without pooled_slice_fn.
     charts[0]._ddcl_mert_pooled_cache = (
         cfg.audio_radius,
@@ -184,6 +179,29 @@ def test_aux_checkpoint_env_and_failure_paths(tmp_path: pathlib.Path) -> None:
     )
     assert aux_checkpoint.flush_checkpoint_shard(
         tmp_path, "k_allzero", 1, [(0, c_zero)], cfg, motif_k=1, need_pooled=True
+    ) == (False, False)
+
+    # Prefetch rejects wrong row count and 0D slices before disk-usage checks.
+    c_bad_pf = _build_songs(tmp_path / "sub_bad_pf", 1)[0]
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path,
+        "k_badrow",
+        1,
+        [(0, c_bad_pf)],
+        cfg,
+        motif_k=1,
+        need_pooled=True,
+        pooled_slice_fn=lambda _i: np.ones((2, 2, 8), dtype=np.float32),
+    ) == (False, False)
+    assert aux_checkpoint.flush_checkpoint_shard(
+        tmp_path,
+        "k_bad0d",
+        1,
+        [(0, c_bad_pf)],
+        cfg,
+        motif_k=1,
+        need_pooled=True,
+        pooled_slice_fn=lambda _i: np.array(1.0, dtype=np.float32),
     ) == (False, False)
 
     # Zero-step leading chart followed by non-empty chart fetches slice once.

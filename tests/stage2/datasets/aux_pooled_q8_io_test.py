@@ -522,6 +522,82 @@ def test_r1_budget_record_touch_and_save_protection(
     assert not sv_q.exists() and not sv_sc.exists()
 
 
+def test_dual_ssl_q8_quantization_uses_96gib_budget_cap(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dual-SSL q8 sidecar conversion uses the 2x (96 GiB) default budget cap."""
+    monkeypatch.delenv(aux_disk_cache.AUX_CACHE_MAX_GIB_ENV_VAR, raising=False)
+    monkeypatch.setenv(aux_pooled_q8.POOLED_QUANT_ENV_VAR, "q8")
+    monkeypatch.setenv(aux_disk_cache.POOLED_MMAP_ENV_VAR, "1")
+    pooled_path = tmp_path / "dual.pooled.npy"
+    _write_fp16_npy(pooled_path, np.ones((8, 2, 64), dtype=np.float16))
+    fake_usage = type("U", (), {"free": 200 * 1024**3})()
+
+    with (
+        mock.patch.object(
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        mock.patch.object(
+            aux_pooled_budget,
+            "check_pooled_write_budget",
+            wraps=aux_pooled_budget.check_pooled_write_budget,
+            autospec=True,
+        ) as spy_budget,
+    ):
+        assert (
+            aux_pooled_q8_io.ensure_quantized_pooled_cache(
+                pooled_path, is_dual_ssl=False
+            )
+            is not None
+        )
+    assert spy_budget.call_args.kwargs["max_cache_bytes"] == 48 * 1024**3
+
+    aux_pooled_q8_io.unlink_quantized_sidecars(pooled_path)
+    from stepcovnet.stage2 import config
+
+    dual_cfg = config.SelectionDatasetConfig(
+        training_index_path=str(tmp_path / "idx.json"),
+        data_root=str(tmp_path),
+        audio_feature_type="mert",
+        mert_file_suffix=".mert.npy",
+        secondary_mert_file_suffix=".muq.npy",
+        audio_cache_dtype="float16",
+        audio_radius=2,
+    )
+    ch = _make_chart(8, song_key="dual_q8")
+    with (
+        mock.patch.object(
+            aux_pooled_budget.shutil,
+            "disk_usage",
+            return_value=fake_usage,
+            autospec=True,
+        ),
+        mock.patch.object(
+            aux_pooled_budget,
+            "check_pooled_write_budget",
+            wraps=aux_pooled_budget.check_pooled_write_budget,
+            autospec=True,
+        ) as spy_dual_budget,
+    ):
+        assert (
+            aux_disk_cache._load_pooled_bundle(
+                pooled_path,
+                [ch],
+                dual_cfg,
+                force_mmap=True,
+                allow_prewarm=False,
+                register_active_mmap=False,
+            )
+            is True
+        )
+    assert spy_dual_budget.call_args.kwargs["max_cache_bytes"] == 96 * 1024**3
+    ch._ddcl_mert_pooled_cache = None
+
+
 def test_r2_try_load_cached_aux_double_hit_preserves_q8_freshness(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
