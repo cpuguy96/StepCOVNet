@@ -185,13 +185,15 @@ function errorResponse(
     h1{margin:0 0 10px;font-size:20px}
     p{margin:0 0 20px;color:#cbd5e1;font-size:14px;line-height:1.6}
     a{display:inline-block;padding:10px 18px;border-radius:10px;background:#1d4ed8;color:#fff;text-decoration:none;font-weight:600;font-size:14px}
+    a:hover{background:#2563eb}
+    a:focus-visible{outline:2px solid rgba(56,189,248,.8);outline-offset:2px}
   </style>
 </head>
 <body>
   <main>
     <h1>Desktop download unavailable right now</h1>
     <p>${escapeHtml(error)}</p>
-    <a href="/download">Back to Download</a>
+    <a href="/download/">Back to Download</a>
   </main>
 </body>
 </html>`;
@@ -499,6 +501,10 @@ export async function handleDownload(
         ),
         "download_edge_cache_write_error",
       );
+    }
+
+    if (method === "HEAD") {
+      await upstream.body?.cancel().catch(() => {});
     }
 
     return new Response(method === "HEAD" ? null : upstream.body, {

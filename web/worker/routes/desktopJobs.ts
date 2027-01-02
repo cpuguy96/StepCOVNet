@@ -50,7 +50,16 @@ export function isLoopbackDesktopOrigin(origin: string): boolean {
   if (hostPort === "") return true;
   if (!hostPort.startsWith(":")) return false;
   const port = hostPort.slice(1);
-  return port.length >= 1 && port.length <= 5 && DIGITS_ONLY_RE.test(port);
+  if (
+    port.length < 1 ||
+    port.length > 5 ||
+    port.startsWith("0") ||
+    !DIGITS_ONLY_RE.test(port)
+  ) {
+    return false;
+  }
+  const portNum = Number.parseInt(port, 10);
+  return portNum >= 1 && portNum <= 65535;
 }
 
 function checkDesktopCors(request: Request): CorsCheckResult {
@@ -414,6 +423,7 @@ export async function handleDesktopJobCreate(
     });
   }
 
+  await upstreamRes.body?.cancel().catch(() => {});
   return jsonResponse(
     {
       error:
@@ -545,6 +555,7 @@ export async function handleDesktopJobPoll(
     });
   }
 
+  await upstreamRes.body?.cancel().catch(() => {});
   return jsonResponse(
     { error: "Online generation service returned an unexpected response." },
     upstreamRes.ok ? 502 : upstreamRes.status,

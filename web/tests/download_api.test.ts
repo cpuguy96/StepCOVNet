@@ -166,7 +166,8 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     expect(htmlRes.status).toBe(503);
     expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
     const html = await htmlRes.text();
-    expect(html).toContain('href="/download"');
+    expect(html).toContain('href="/download/"');
+    expect(html).toContain("a:focus-visible{");
   });
 
   it("handles ?channel=nightly, upstream 502 errors, and network failure fallback", async () => {
@@ -386,5 +387,24 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     expect(recovered.status).toBe(200);
     expect(recovered.headers.get("X-StepCOVNet-Cache")).toBe("MISS");
     expect(calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("cancels unconsumed upstream response bodies on HEAD requests", async () => {
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const fakeStream = { cancel: cancelSpy } as unknown as ReadableStream;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Content-Length": "1234" }),
+        body: fakeStream,
+      })),
+    );
+
+    const res = await callDownload("linux", { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(res.body).toBeNull();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });

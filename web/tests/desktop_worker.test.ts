@@ -38,6 +38,8 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
   it("allows only loopback http://127.0.0.1 and http://localhost origins", () => {
     expect(isLoopbackDesktopOrigin("http://127.0.0.1:41234")).toBe(true);
     expect(isLoopbackDesktopOrigin("http://localhost:5173")).toBe(true);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:1")).toBe(true);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:65535")).toBe(true);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1")).toBe(true);
     expect(isLoopbackDesktopOrigin("http://localhost")).toBe(true);
     expect(isLoopbackDesktopOrigin("  http://localhost:8080  ")).toBe(true);
@@ -46,6 +48,10 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
     expect(isLoopbackDesktopOrigin("http://127.0.0.1.evil.com")).toBe(false);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1:8080/path")).toBe(false);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1:")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:0")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:080")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:65536")).toBe(false);
+    expect(isLoopbackDesktopOrigin("http://127.0.0.1:99999")).toBe(false);
     expect(isLoopbackDesktopOrigin("http://127.0.0.1:123456")).toBe(false);
   });
 
@@ -237,5 +243,62 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
       "frame-ancestors http://127.0.0.1:* http://localhost:* https://stepcov.net",
     );
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("cancels unconsumed non-JSON upstream bodies on create and poll", async () => {
+    const env = makeEnv();
+    const createCancel = vi.fn().mockResolvedValue(undefined);
+    const pollCancel = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("challenges.cloudflare.com/turnstile")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            action: DESKTOP_TURNSTILE_ACTION,
+            hostname: "stepcov.net",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://modal.example.com/jobs") {
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "Content-Type": "text/html" }),
+          body: { cancel: createCancel },
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 502,
+        headers: new Headers({ "Content-Type": "text/plain" }),
+        body: { cancel: pollCancel },
+      } as unknown as Response;
+    });
+
+    const createRes = await handleDesktopJobCreate(
+      new Request("https://stepcov.net/api/desktop/jobs", {
+        method: "POST",
+        headers: {
+          "X-Turnstile-Token": "valid-ts",
+          "CF-Connecting-IP": "198.51.100.30",
+        },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+      env,
+    );
+    expect(createRes.status).toBe(503);
+    expect(createCancel).toHaveBeenCalledTimes(1);
+
+    const pollRes = await handleDesktopJobPoll(
+      new Request("https://stepcov.net/api/desktop/jobs/desk_job_999", {
+        headers: { "CF-Connecting-IP": "198.51.100.30" },
+      }),
+      env,
+      "desk_job_999",
+    );
+    expect(pollRes.status).toBe(502);
+    expect(pollCancel).toHaveBeenCalledTimes(1);
   });
 });

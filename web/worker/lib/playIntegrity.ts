@@ -200,7 +200,10 @@ async function getGoogleAccessToken(
     body: form.toString(),
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
 
   const data = (await res.json()) as {
     access_token?: unknown;
@@ -278,6 +281,7 @@ export async function verifyPlayIntegrityToken(
     cachedToken = null;
   }
   if (!decodeRes.ok) {
+    await decodeRes.body?.cancel().catch(() => {});
     return { ok: false, reason: `play_integrity_http_${decodeRes.status}` };
   }
 

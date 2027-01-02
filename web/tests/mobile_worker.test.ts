@@ -1180,4 +1180,106 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
     );
     expect(badEnc.status).toBe(400);
   });
+
+  it("cancels unconsumed non-JSON upstream bodies on mobile create and poll", async () => {
+    const { kv } = createMemoryKv();
+    const env: MobileJobsEnv = {
+      UPLOAD_ENABLED: "true",
+      RATE_LIMIT_KV: kv,
+      MODAL_INGRESS_URL: "https://modal.example",
+      MODAL_API_SECRET: "modal-secret-xyz",
+      MOBILE_DEV_SECRET: "dev-secret-abc",
+    };
+    const createCancel = vi.fn().mockResolvedValue(undefined);
+    const pollCancel = vi.fn().mockResolvedValue(undefined);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://modal.example/jobs") {
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "Content-Type": "text/html" }),
+          body: { cancel: createCancel },
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 502,
+        headers: new Headers({ "Content-Type": "text/plain" }),
+        body: { cancel: pollCancel },
+      } as unknown as Response;
+    });
+
+    const createRes = await handleMobileJobCreate(
+      new Request("https://stepcov.net/api/mobile/jobs", {
+        method: "POST",
+        headers: {
+          "X-Mobile-Dev-Secret": "dev-secret-abc",
+          "CF-Connecting-IP": "198.51.100.77",
+        },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+      env,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(createRes.status).toBe(503);
+    expect(createCancel).toHaveBeenCalledTimes(1);
+
+    const pollRes = await handleMobileJobPoll(
+      new Request("https://stepcov.net/api/mobile/jobs/mob_job_999", {
+        headers: { "CF-Connecting-IP": "198.51.100.77" },
+      }),
+      env,
+      "mob_job_999",
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(pollRes.status).toBe(502);
+    expect(pollCancel).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels unconsumed non-OK response bodies in Play Integrity OAuth and decode calls", async () => {
+    const oauthCancel = vi.fn().mockResolvedValue(undefined);
+    const oauthFailFetch = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      body: { cancel: oauthCancel },
+    }));
+    const oauthRes = await verifyPlayIntegrityToken(
+      testServiceAccountJson,
+      "tok",
+      "nonce_1234567890123456",
+      oauthFailFetch as unknown as typeof fetch,
+    );
+    expect(oauthRes).toEqual({ ok: false, reason: "oauth_exchange_failed" });
+    expect(oauthCancel).toHaveBeenCalledTimes(1);
+
+    const decodeCancel = vi.fn().mockResolvedValue(undefined);
+    const decodeFailFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === GOOGLE_OAUTH_TOKEN_URL) {
+        return new Response(
+          JSON.stringify({ access_token: "ya29.test", expires_in: 3600 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return {
+        ok: false,
+        status: 503,
+        body: { cancel: decodeCancel },
+      } as unknown as Response;
+    });
+    const decodeRes = await verifyPlayIntegrityToken(
+      testServiceAccountJson,
+      "tok",
+      "nonce_1234567890123456",
+      decodeFailFetch as unknown as typeof fetch,
+    );
+    expect(decodeRes).toEqual({
+      ok: false,
+      reason: "play_integrity_http_503",
+    });
+    expect(decodeCancel).toHaveBeenCalledTimes(1);
+  });
 });
