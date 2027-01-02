@@ -33,28 +33,38 @@ public class PlayIntegrityPlugin extends Plugin {
             call.reject("Android context is unavailable.");
             return;
         }
+        Context appContext = context.getApplicationContext();
+        Context integrityContext = appContext != null ? appContext : context;
 
-        IntegrityManager integrityManager = IntegrityManagerFactory.create(context);
-        IntegrityTokenRequest.Builder requestBuilder =
-            IntegrityTokenRequest.builder().setNonce(nonce);
+        final Task<IntegrityTokenResponse> tokenTask;
+        try {
+            IntegrityManager integrityManager = IntegrityManagerFactory.create(integrityContext);
+            IntegrityTokenRequest.Builder requestBuilder =
+                IntegrityTokenRequest.builder().setNonce(nonce);
 
-        String projectNumberRaw = context.getString(R.string.google_cloud_project_number);
-        if (!TextUtils.isEmpty(projectNumberRaw)) {
-            try {
-                long projectNumber = Long.parseLong(projectNumberRaw.trim());
-                if (projectNumber > 0L) {
-                    requestBuilder.setCloudProjectNumber(projectNumber);
+            String projectNumberRaw = integrityContext.getString(R.string.google_cloud_project_number);
+            if (!TextUtils.isEmpty(projectNumberRaw)) {
+                try {
+                    long projectNumber = Long.parseLong(projectNumberRaw.trim());
+                    if (projectNumber > 0L) {
+                        requestBuilder.setCloudProjectNumber(projectNumber);
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Skip invalid project number; Play Console-linked apps do not strictly require it.
                 }
-            } catch (NumberFormatException ignored) {
-                // Skip invalid project number; Play Console-linked apps do not strictly require it.
             }
+
+            tokenTask = integrityManager.requestIntegrityToken(requestBuilder.build());
+        } catch (RuntimeException error) {
+            String message = !TextUtils.isEmpty(error.getMessage())
+                ? error.getMessage()
+                : "Play Integrity attestation failed.";
+            call.reject(message, error);
+            return;
         }
 
-        Task<IntegrityTokenResponse> tokenTask =
-            integrityManager.requestIntegrityToken(requestBuilder.build());
-
         tokenTask.addOnSuccessListener(response -> {
-            String token = response.token();
+            String token = response != null ? response.token() : null;
             if (TextUtils.isEmpty(token)) {
                 call.reject("Play Integrity returned an empty token.");
                 return;
@@ -70,5 +80,9 @@ public class PlayIntegrityPlugin extends Plugin {
                 : "Play Integrity attestation failed.";
             call.reject(message, error);
         });
+
+        tokenTask.addOnCanceledListener(() ->
+            call.reject("Play Integrity attestation was canceled.")
+        );
     }
 }

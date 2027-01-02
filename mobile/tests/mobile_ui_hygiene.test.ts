@@ -462,12 +462,39 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     );
     const genCombinedSrc = `${genSrc}\n${audioPreviewSrc}`;
     expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
+    expect(genSrc).toContain("[@media(max-height:500px)]:w-9 [@media(max-height:500px)]:h-9");
+    expect(genSrc).toContain("[@media(max-height:500px)]:p-3");
+    expect(genSrc).toContain("[@media(max-height:500px)]:min-h-[44px]");
     expect(
       extractMatchingJsxTags(genSrc, /<ul\b/g).some((t) =>
         t.includes('aria-label="Supported audio formats"'),
       ),
     ).toBe(true);
     expect(genCombinedSrc).not.toContain("<dl");
+
+    // Lock Wave 71B: Android PlayIntegrityPlugin uses application context, catches sync RuntimeException,
+    // null-checks response, and rejects on Task cancellation so JS Promises never hang.
+    const playIntegrityJava = fs.readFileSync(
+      path.join(
+        MOBILE_SRC,
+        "..",
+        "android",
+        "app",
+        "src",
+        "main",
+        "java",
+        "net",
+        "stepcov",
+        "app",
+        "PlayIntegrityPlugin.java",
+      ),
+      "utf-8",
+    );
+    expect(playIntegrityJava).toContain("context.getApplicationContext()");
+    expect(playIntegrityJava).toContain("IntegrityManagerFactory.create(integrityContext)");
+    expect(playIntegrityJava).toContain("catch (RuntimeException error)");
+    expect(playIntegrityJava).toContain("response != null ? response.token() : null");
+    expect(playIntegrityJava).toContain("tokenTask.addOnCanceledListener");
     // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens & components
     for (const { relPath, content } of uiFiles) {
       const cleaned = stripComments(content);

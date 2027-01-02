@@ -192,10 +192,10 @@ export function GenerateScreen({
       : statusHint;
 
   return (
-    <div className="min-h-full px-4 pt-3 pb-6 max-w-lg mx-auto flex flex-col justify-between gap-5">
-      <div className="space-y-5 flex-1 flex flex-col">
-        <header className="pt-1 shrink-0">
-          <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
+    <div className="min-h-full px-4 pt-3 pb-6 [@media(max-height:500px)]:pt-2 [@media(max-height:500px)]:pb-2.5 max-w-lg mx-auto flex flex-col justify-between gap-5 [@media(max-height:500px)]:gap-2">
+      <div className="space-y-5 [@media(max-height:500px)]:space-y-2 flex-1 flex flex-col">
+        <header className="pt-1 [@media(max-height:500px)]:pt-0 shrink-0">
+          <h1 className="text-[22px] [@media(max-height:500px)]:text-[18px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
             Add Song
           </h1>
         </header>
@@ -239,14 +239,14 @@ export function GenerateScreen({
         >
           <section
             aria-label="Song setup"
-            className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-5 space-y-4"
+            className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-5 [@media(max-height:500px)]:p-3 space-y-4 [@media(max-height:500px)]:space-y-2.5"
           >
             {!selectedAudio && !busy && (
-              <div className="space-y-5 text-center py-3">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#131927] border border-white/[0.12] flex items-center justify-center text-[#CBD5E1]">
+              <div className="space-y-5 [@media(max-height:500px)]:space-y-2.5 text-center py-3 [@media(max-height:500px)]:py-0.5">
+                <div className="w-14 h-14 [@media(max-height:500px)]:w-9 [@media(max-height:500px)]:h-9 [@media(max-height:500px)]:rounded-xl mx-auto rounded-2xl bg-[#131927] border border-white/[0.12] flex items-center justify-center text-[#CBD5E1]">
                   <MusicNoteIcon />
                 </div>
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 [@media(max-height:500px)]:space-y-1.5">
                   <h2 className="text-[17px] font-semibold text-[#F8FAFC] tracking-tight">
                     Choose an audio file
                   </h2>
@@ -270,7 +270,7 @@ export function GenerateScreen({
                 <button
                   type="button"
                   onClick={onPickAudio}
-                  className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
+                  className="btn-accent w-full min-h-[48px] [@media(max-height:500px)]:min-h-[44px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
                 >
                   Select Audio File
                 </button>
