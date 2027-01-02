@@ -1175,7 +1175,8 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsHtml).toContain("Saved Models");
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
-    expect(modelsHtml).toContain("disabled:pointer-events-none");
+    expect(modelsHtml).toContain("disabled:cursor-not-allowed");
+    expect(modelsHtml).not.toContain("disabled:pointer-events-none");
     expect(modelsHtml).toContain("Included with Best");
     expect(modelsHtml).toContain(">Ready<");
     expect(modelsHtml).not.toContain("Offline ✓");
@@ -3405,9 +3406,121 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(pausedNoDirHtml).not.toContain(">Required<");
+    expect(pausedNoDirHtml).not.toContain("aria-describedby=");
+    expect(pausedNoDirHtml).not.toContain("aria-invalid=");
     expect(pausedNoDirHtml).toMatch(
       /aria-label="Batch output folder"[^>]*border-white\/\[0\.12\]/,
     );
+
+    // Output-required state wires useId() aria-describedby + aria-invalid to unique Required hint;
+    // running items expose aria-valuetext + atomic status live region
+    const reqDirHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "",
+          items: [queuedItem],
+        },
+        packName: "Pack",
+        outputDir: "",
+        ...queueHandlers,
+      }),
+    );
+    const queueDirInputTag =
+      reqDirHtml.match(/<input\b[^>]*id="queue-output-dir"[^>]*>/)?.[0] ?? "";
+    const reqHintId = queueDirInputTag.match(/aria-describedby="([^"]+)"/)?.[1];
+    expect(reqHintId, "Required QueueView output input missing aria-describedby").toBeTruthy();
+    expect(queueDirInputTag).toContain('aria-invalid="true"');
+    const escReqHintId = reqHintId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(reqDirHtml.match(new RegExp(`\\sid="${escReqHintId}"`, "g"))).toHaveLength(1);
+    expect(reqDirHtml).toMatch(new RegExp(`<span\\b[^>]*id="${escReqHintId}"[^>]*>Required</span>`));
+
+    const dualReqDirHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(QueueView, {
+          queue: { status: "idle", pack_name: "P1", output_dir: "", items: [queuedItem] },
+          packName: "P1",
+          outputDir: "",
+          ...queueHandlers,
+        }),
+        createElement(QueueView, {
+          queue: { status: "idle", pack_name: "P2", output_dir: "", items: [queuedItem] },
+          packName: "P2",
+          outputDir: "",
+          ...queueHandlers,
+        }),
+      ),
+    );
+    const dualReqIds = Array.from(
+      dualReqDirHtml.matchAll(/aria-describedby="([^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(dualReqIds).toHaveLength(2);
+    expect(new Set(dualReqIds).size).toBe(2);
+
+    const runningQueueHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "running",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [
+            {
+              ...queuedItem,
+              status: "running",
+              progress: 0.42,
+              message: "Analyzing beats…",
+            },
+          ],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        ...queueHandlers,
+      }),
+    );
+    const itemProgBar =
+      runningQueueHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(itemProgBar).toContain('aria-valuenow="42"');
+    expect(itemProgBar).toContain('aria-valuetext="42%"');
+    expect(runningQueueHtml).toMatch(
+      /<div\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>Analyzing beats…<\/div>/,
+    );
+    expect(runningQueueHtml).toMatch(
+      /<div\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>[^<]*<span[^>]*>.*?Processing 0 of 1 track…/,
+    );
+
+    // QueueView clamps NaN, negative, and >1 progress values cleanly into [0, 100]
+    const clampedQueueHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "running",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [
+            { ...queuedItem, id: "q-nan", title: "NaN Track", status: "running", progress: Number.NaN },
+            { ...queuedItem, id: "q-neg", title: "Neg Track", status: "running", progress: -0.4 },
+            { ...queuedItem, id: "q-over", title: "Over Track", status: "running", progress: 1.8 },
+          ],
+        },
+        packName: "Pack",
+        outputDir: "/songs",
+        ...queueHandlers,
+      }),
+    );
+    const clampedQueueBars = Array.from(
+      clampedQueueHtml.matchAll(/<div\b[^>]*role="progressbar"[^>]*>/g),
+      (m) => m[0],
+    );
+    expect(clampedQueueBars).toHaveLength(3);
+    expect(clampedQueueBars[0]).toContain('aria-valuenow="0"');
+    expect(clampedQueueBars[0]).toContain('aria-valuetext="0%"');
+    expect(clampedQueueBars[1]).toContain('aria-valuenow="0"');
+    expect(clampedQueueBars[1]).toContain('aria-valuetext="0%"');
+    expect(clampedQueueBars[2]).toContain('aria-valuenow="100"');
+    expect(clampedQueueBars[2]).toContain('aria-valuetext="100%"');
 
     const finishedHtml = renderToStaticMarkup(
       createElement(QueueView, {
@@ -3495,6 +3608,272 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(externalPlusEncodersHtml).toContain("Local app folder");
     expect(externalPlusEncodersHtml).not.toContain("bg-[#38BDF8]");
     expect(externalPlusEncodersHtml).toContain("bg-[#10B981]");
+    expect(externalPlusEncodersHtml).not.toContain("disabled:pointer-events-none");
+
+    // ModelsView active install + active download expose backend/preset-scoped aria-busy, clamped aria-valuetext, atomic status, and disabled:cursor-not-allowed
+    const modelsGenericBusyHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        busy: true,
+        onInstallOfflineEngine: () => {},
+        models: {
+          ...baseOverview,
+          hardware: {
+            ...baseOverview.hardware,
+            nvidia_gpu_name: "NVIDIA GeForce RTX 4070",
+            offline_engine_installed: false,
+            can_install_offline_engine: true,
+          },
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+          presets: [
+            {
+              key: "fast",
+              label: "Fast",
+              description: "Fast",
+              version: "v1",
+              ready: false,
+              available: true,
+              file_count: 1,
+              total_bytes: 100,
+              sha_verified: false,
+              mirror_available: true,
+            },
+          ],
+        },
+      }),
+    );
+    // Generic busy disables controls but never sets aria-busy when no install/download is running
+    expect(modelsGenericBusyHtml).not.toContain("aria-busy=");
+
+    const modelsAccelRunningHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        onInstallOfflineEngine: () => {},
+        acceleration: {
+          op_id: "acc-1",
+          backend: "offline_cpu",
+          status: "running",
+          progress: 0.55,
+          message: "Installing offline engine…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        models: {
+          ...baseOverview,
+          hardware: {
+            ...baseOverview.hardware,
+            nvidia_gpu_name: "NVIDIA GeForce RTX 4070",
+            offline_engine_installed: false,
+            can_install_offline_engine: true,
+          },
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+          presets: [
+            {
+              key: "fast",
+              label: "Fast",
+              description: "Fast",
+              version: "v1",
+              ready: false,
+              available: true,
+              file_count: 1,
+              total_bytes: 100,
+              sha_verified: false,
+              mirror_available: true,
+            },
+          ],
+        },
+      }),
+    );
+    const accelEngineBar =
+      modelsAccelRunningHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(accelEngineBar).toContain('aria-label="Offline engine setup progress"');
+    expect(accelEngineBar).toContain('aria-valuenow="55"');
+    expect(accelEngineBar).toContain('aria-valuetext="55%"');
+    expect(modelsAccelRunningHtml).toMatch(
+      /<div\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>Installing offline engine…<\/div>/,
+    );
+    const cpuInstallBtn =
+      modelsAccelRunningHtml.match(
+        /<button\b[^>]*>Installing Offline Engine…<\/button>/,
+      )?.[0] ?? "";
+    expect(cpuInstallBtn).toContain('disabled=""');
+    expect(cpuInstallBtn).toContain('aria-busy="true"');
+    expect(cpuInstallBtn).toContain("disabled:cursor-not-allowed");
+    const gpuInstallBtn =
+      modelsAccelRunningHtml.match(
+        /<button\b[^>]*>Install with NVIDIA GPU \(GeForce RTX 4070\)<\/button>/,
+      )?.[0] ?? "";
+    expect(gpuInstallBtn).toContain('disabled=""');
+    expect(gpuInstallBtn).not.toContain("aria-busy=");
+    expect(gpuInstallBtn).toContain("disabled:cursor-not-allowed");
+    const fastInstallEngineBtn =
+      modelsAccelRunningHtml.match(/<button\b[^>]*>Installing Engine…<\/button>/)?.[0] ?? "";
+    expect(fastInstallEngineBtn).toContain('disabled=""');
+    expect(fastInstallEngineBtn).not.toContain("aria-busy=");
+
+    const modelsCudaAccelHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        onInstallOfflineEngine: () => {},
+        acceleration: {
+          op_id: "acc-2",
+          backend: "offline_cuda",
+          status: "running",
+          progress: 1.5,
+          message: "Installing CUDA engine…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        models: {
+          ...baseOverview,
+          hardware: {
+            ...baseOverview.hardware,
+            nvidia_gpu_name: "NVIDIA GeForce RTX 4070",
+            offline_engine_installed: false,
+            can_install_offline_engine: true,
+          },
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+        },
+      }),
+    );
+    const cudaBar =
+      modelsCudaAccelHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(cudaBar).toContain('aria-valuenow="100"');
+    expect(cudaBar).toContain('aria-valuetext="100%"');
+    const cpuIdleDuringCudaBtn =
+      modelsCudaAccelHtml.match(
+        /<button\b[^>]*>Install Offline Engine \(CPU\)<\/button>/,
+      )?.[0] ?? "";
+    expect(cpuIdleDuringCudaBtn).toContain('disabled=""');
+    expect(cpuIdleDuringCudaBtn).not.toContain("aria-busy=");
+    const gpuActiveDuringCudaBtn =
+      modelsCudaAccelHtml.match(
+        /<button\b[^>]*>Installing GPU Engine…<\/button>/,
+      )?.[0] ?? "";
+    expect(gpuActiveDuringCudaBtn).toContain('disabled=""');
+    expect(gpuActiveDuringCudaBtn).toContain('aria-busy="true"');
+
+    const modelsDownloadingHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        download: {
+          download_id: "dl-1",
+          preset: "fast",
+          status: "running",
+          progress: 0.72,
+          bytes_done: 72,
+          total_bytes: 100,
+          current_file: "model.pt",
+          message: "Downloading model.pt…",
+          error: null,
+        },
+        models: {
+          ...baseOverview,
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+          presets: [
+            {
+              key: "fast",
+              label: "Fast",
+              description: "Fast",
+              version: "v1",
+              ready: false,
+              available: true,
+              file_count: 1,
+              total_bytes: 100,
+              sha_verified: false,
+              mirror_available: true,
+            },
+            {
+              key: "champion",
+              label: "Best",
+              description: "Best",
+              version: "v1",
+              ready: false,
+              available: true,
+              file_count: 1,
+              total_bytes: 200,
+              sha_verified: false,
+              mirror_available: true,
+            },
+          ],
+        },
+      }),
+    );
+    const dlBar =
+      modelsDownloadingHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
+    expect(dlBar).toContain('aria-label="Fast download progress"');
+    expect(dlBar).toContain('aria-valuenow="72"');
+    expect(dlBar).toContain('aria-valuetext="72%"');
+    const dlStatusTag =
+      modelsDownloadingHtml.match(/<div\b[^>]*role="status"[^>]*>/)?.[0] ?? "";
+    expect(dlStatusTag).toContain('aria-live="polite"');
+    expect(dlStatusTag).toContain('aria-atomic="true"');
+    expect(dlStatusTag).not.toContain("aria-busy=");
+    const dlBtn =
+      modelsDownloadingHtml.match(/<button\b[^>]*>Downloading…<\/button>/)?.[0] ?? "";
+    expect(dlBtn).toContain('disabled=""');
+    expect(dlBtn).toContain('aria-busy="true"');
+    expect(dlBtn).toContain("disabled:cursor-not-allowed");
+    const otherPresetBtn =
+      modelsDownloadingHtml.match(/<button\b[^>]*>Download<\/button>/)?.[0] ?? "";
+    expect(otherPresetBtn).not.toContain("aria-busy=");
+
+    // Non-finite/negative progress in ModelsView clamps cleanly to 0%
+    const modelsNanProgHtml = renderToStaticMarkup(
+      createElement(ModelsView, {
+        ...modelsHandlers,
+        acceleration: {
+          op_id: "acc-nan",
+          backend: "offline_cpu",
+          status: "running",
+          progress: Number.NaN,
+          message: "Preparing…",
+          error: null,
+          restart_required: false,
+          relaunching: false,
+        },
+        download: {
+          download_id: "dl-neg",
+          preset: "fast",
+          status: "running",
+          progress: -0.25,
+          bytes_done: 0,
+          total_bytes: 100,
+          current_file: "model.pt",
+          message: "Starting…",
+          error: null,
+        },
+        models: {
+          ...baseOverview,
+          disk: { app_root: "/app", models_bytes: 0, cache_bytes: 0 },
+          presets: [
+            {
+              key: "fast",
+              label: "Fast",
+              description: "Fast",
+              version: "v1",
+              ready: false,
+              available: true,
+              file_count: 1,
+              total_bytes: 100,
+              sha_verified: false,
+              mirror_available: true,
+            },
+          ],
+        },
+      }),
+    );
+    const nanBars = Array.from(
+      modelsNanProgHtml.matchAll(/<div\b[^>]*role="progressbar"[^>]*>/g),
+      (m) => m[0],
+    );
+    expect(nanBars).toHaveLength(2);
+    for (const bar of nanBars) {
+      expect(bar).toContain('aria-valuenow="0"');
+      expect(bar).toContain('aria-valuetext="0%"');
+    }
 
     // 6. StudioView Idle shows single Choose File (no sidebar duplicate) + adaptive Recent grid with levelCount
     const recentChart = {

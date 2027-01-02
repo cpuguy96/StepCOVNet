@@ -2175,5 +2175,287 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(iframeCount).toBe(1);
       expect(escapeModGuardOk).toBe(true);
     }
+
+    // 7. ModelsView: zero disabled:pointer-events-none, disabled:cursor-not-allowed on all 15 disabled buttons, progressbar aria-valuetext + atomic status, backend/preset-scoped aria-busy, overlay-aware capture-phase Escape confirmation revert + scope-safe stale-confirm reset + cancelConfirmRef focus
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8");
+      expect(raw).not.toContain("disabled:pointer-events-none");
+      const sf = ts.createSourceFile("ModelsView.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const comp = findComponentFn(sf, "ModelsView");
+      expect(comp, "Missing ModelsView function").not.toBeNull();
+      const modelsKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      expect(modelsKeydownFn, "ModelsView missing capture-phase Escape listener").not.toBeNull();
+      let progressbarCount = 0;
+      let statusCount = 0;
+      let disabledBtnsCount = 0;
+      let busyCpuBtnCount = 0;
+      let busyCudaBtnCount = 0;
+      let busyDownloadBtnCount = 0;
+      let totalAriaBusyCount = 0;
+      let cancelConfirmBtnCount = 0;
+      let staleResetEffectOk = false;
+      let focusRestoreEffectOk = false;
+      const callsSetterWithArg = (
+        stmt: ts.Statement,
+        fnName: string,
+        expectedKind: ts.SyntaxKind,
+      ): boolean => {
+        const bodyStmts = ts.isBlock(stmt) ? stmt.statements : [stmt];
+        return bodyStmts.some(
+          (st) =>
+            ts.isExpressionStatement(st) &&
+            ts.isCallExpression(st.expression) &&
+            st.expression.expression.getText(sf) === fnName &&
+            st.expression.arguments.length === 1 &&
+            st.expression.arguments[0].kind === expectedKind,
+        );
+      };
+      if (ts.isFunctionDeclaration(comp!) && comp.body) {
+        for (const stmt of comp.body.statements) {
+          if (
+            ts.isExpressionStatement(stmt) &&
+            ts.isCallExpression(stmt.expression) &&
+            stmt.expression.expression.getText(sf) === "useEffect" &&
+            stmt.expression.arguments.length >= 2 &&
+            ts.isArrowFunction(stmt.expression.arguments[0]) &&
+            ts.isBlock(stmt.expression.arguments[0].body) &&
+            ts.isArrayLiteralExpression(stmt.expression.arguments[1])
+          ) {
+            const stmts = stmt.expression.arguments[0].body.statements;
+            const deps = stmt.expression.arguments[1].elements.map((e) => e.getText(sf));
+            const clearsPreset = stmts.some(
+              (s) =>
+                ts.isIfStatement(s) &&
+                flattenAndTerms(s.expression, sf).includes("confirmRemovePreset !== null") &&
+                flattenAndTerms(s.expression, sf).includes("activeConfirmPreset === null") &&
+                callsSetterWithArg(s.thenStatement, "setConfirmRemovePreset", ts.SyntaxKind.NullKeyword),
+            );
+            const clearsScope = stmts.some(
+              (s) =>
+                ts.isIfStatement(s) &&
+                flattenAndTerms(s.expression, sf).includes("confirmRemoveScope !== null") &&
+                flattenAndTerms(s.expression, sf).includes("activeConfirmRemoveScope === null") &&
+                callsSetterWithArg(s.thenStatement, "setConfirmRemoveScope", ts.SyntaxKind.NullKeyword),
+            );
+            const clearsCache = stmts.some(
+              (s) =>
+                ts.isIfStatement(s) &&
+                flattenAndTerms(s.expression, sf).includes("confirmClear") &&
+                flattenAndTerms(s.expression, sf).includes("!hasLocalCache") &&
+                callsSetterWithArg(s.thenStatement, "setConfirmClear", ts.SyntaxKind.FalseKeyword),
+            );
+            if (
+              clearsPreset &&
+              clearsScope &&
+              clearsCache &&
+              [
+                "confirmRemovePreset",
+                "activeConfirmPreset",
+                "confirmRemoveScope",
+                "activeConfirmRemoveScope",
+                "confirmClear",
+                "hasLocalCache",
+              ].every((d) => deps.includes(d))
+            ) {
+              staleResetEffectOk = true;
+            }
+            const effectBodyText = stmt.expression.arguments[0].body.getText(sf);
+            if (
+              deps.length === 1 &&
+              deps[0] === "activeConfirmKey" &&
+              effectBodyText.includes("cancelConfirmRef.current?.focus()") &&
+              effectBodyText.includes("restoreTriggerOnCancelRef.current") &&
+              effectBodyText.includes("!target.disabled") &&
+              effectBodyText.includes("target.focus()")
+            ) {
+              focusRestoreEffectOk = true;
+            }
+          }
+        }
+      }
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
+            progressbarCount += 1;
+            expect(attrs.get("aria-valuemin")).toBe("{0}");
+            expect(attrs.get("aria-valuemax")).toBe("{100}");
+            expect(attrs.has("aria-label")).toBe(true);
+            const vNow = attrs.get("aria-valuenow");
+            const vText = attrs.get("aria-valuetext");
+            expect(
+              (vNow === "{accelPct}" && vText === "{`${accelPct}%`}") ||
+                (vNow === "{dlPct}" && vText === "{`${dlPct}%`}"),
+            ).toBe(true);
+          }
+          if (normalizeStringAttr(attrs.get("role")) === "status") {
+            statusCount += 1;
+            expect(normalizeStringAttr(attrs.get("aria-live"))).toBe("polite");
+            expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
+            expect(attrs.has("aria-busy")).toBe(false);
+          }
+          if (tag === "button" && attrs.has("disabled")) {
+            disabledBtnsCount += 1;
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+          if (attrs.has("aria-busy")) {
+            totalAriaBusyCount += 1;
+          }
+          if (tag === "button" && attrs.get("aria-busy") === "{accelCpuRunning || undefined}") {
+            busyCpuBtnCount += 1;
+          }
+          if (tag === "button" && attrs.get("aria-busy") === "{accelCudaRunning || undefined}") {
+            busyCudaBtnCount += 1;
+          }
+          if (tag === "button" && attrs.get("aria-busy") === "{isDownloading || undefined}") {
+            busyDownloadBtnCount += 1;
+          }
+          if (tag === "button" && attrs.get("ref") === "{cancelConfirmRef}") {
+            cancelConfirmBtnCount += 1;
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(comp!);
+      let escapeRevertOk = false;
+      if (modelsKeydownFn?.body && ts.isBlock(modelsKeydownFn.body)) {
+        for (const topStmt of modelsKeydownFn.body.statements) {
+          if (
+            ts.isIfStatement(topStmt) &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.key === "Escape"') &&
+            flattenOrTerms(topStmt.expression, sf).includes('e.code === "Escape"') &&
+            ts.isBlock(topStmt.thenStatement)
+          ) {
+            const stmts = topStmt.thenStatement.statements;
+            const modIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const terms = flattenOrTerms(s.expression, sf);
+              return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"].every((t) =>
+                terms.includes(t),
+              );
+            });
+            const overlayIdx = stmts.findIndex((s) => {
+              if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+              const exprText = s.expression.getText(sf);
+              return (
+                exprText.includes("document.querySelectorAll") &&
+                exprText.includes('[role="tooltip"]') &&
+                exprText.includes('[aria-modal="true"]') &&
+                exprText.includes('[role="dialog"]') &&
+                exprText.includes('[role="menu"]') &&
+                exprText.includes('[role="listbox"]') &&
+                exprText.includes("getClientRects().length > 0")
+              );
+            });
+            const preventIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.preventDefault",
+            );
+            const stopIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(sf) === "e.stopPropagation",
+            );
+            const restoreFlagIdx = stmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isBinaryExpression(s.expression) &&
+                s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+                s.expression.left.getText(sf) === "restoreTriggerOnCancelRef.current" &&
+                s.expression.right.kind === ts.SyntaxKind.TrueKeyword,
+            );
+            const resetPresetIdx = stmts.findIndex((s) =>
+              callsSetterWithArg(s, "setConfirmRemovePreset", ts.SyntaxKind.NullKeyword),
+            );
+            const resetScopeIdx = stmts.findIndex((s) =>
+              callsSetterWithArg(s, "setConfirmRemoveScope", ts.SyntaxKind.NullKeyword),
+            );
+            const resetClearIdx = stmts.findIndex((s) =>
+              callsSetterWithArg(s, "setConfirmClear", ts.SyntaxKind.FalseKeyword),
+            );
+            if (
+              modIdx >= 0 &&
+              overlayIdx > modIdx &&
+              preventIdx > overlayIdx &&
+              stopIdx > overlayIdx &&
+              restoreFlagIdx > stopIdx &&
+              resetPresetIdx > restoreFlagIdx &&
+              resetScopeIdx > restoreFlagIdx &&
+              resetClearIdx > restoreFlagIdx
+            ) {
+              escapeRevertOk = true;
+            }
+          }
+        }
+      }
+      expect(progressbarCount).toBe(2);
+      expect(statusCount).toBe(2);
+      expect(disabledBtnsCount).toBe(15);
+      expect(totalAriaBusyCount).toBe(3);
+      expect(busyCpuBtnCount).toBe(1);
+      expect(busyCudaBtnCount).toBe(1);
+      expect(busyDownloadBtnCount).toBe(1);
+      expect(cancelConfirmBtnCount).toBe(3);
+      expect(staleResetEffectOk).toBe(true);
+      expect(focusRestoreEffectOk).toBe(true);
+      expect(escapeRevertOk).toBe(true);
+    }
+
+    // 8. QueueView: useId() requiredHintId aria-describedby + aria-invalid on output input, progressbar aria-valuetext + label, atomic live status regions
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QueueView.tsx"), "utf-8");
+      const sf = ts.createSourceFile("QueueView.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const comp = findComponentFn(sf, "QueueView");
+      expect(comp, "Missing QueueView function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "requiredHintId")).toBe(true);
+      let totalRequiredIds = 0;
+      let requiredSpanCount = 0;
+      let outputInputCount = 0;
+      let progressbarCount = 0;
+      let statusCount = 0;
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.get("id") === "{requiredHintId}") totalRequiredIds += 1;
+          if (tag === "span" && attrs.get("id") === "{requiredHintId}") {
+            requiredSpanCount += 1;
+            expect(hasDirectOpenGuard(n, sf, "outputRequiredNow")).toBe(true);
+          }
+          if (tag === "input" && normalizeStringAttr(attrs.get("id")) === "queue-output-dir") {
+            outputInputCount += 1;
+            expect(attrs.get("aria-describedby")).toBe("{outputRequiredNow ? requiredHintId : undefined}");
+            expect(attrs.get("aria-invalid")).toBe("{outputRequiredNow || undefined}");
+          }
+          if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
+            progressbarCount += 1;
+            expect(attrs.get("aria-label")).toBe("{`${item.title} progress`}");
+            expect(attrs.get("aria-valuemin")).toBe("{0}");
+            expect(attrs.get("aria-valuemax")).toBe("{100}");
+            expect(attrs.get("aria-valuenow")).toBe("{progressPct}");
+            expect(attrs.get("aria-valuetext")).toBe("{`${progressPct}%`}");
+          }
+          if (normalizeStringAttr(attrs.get("role")) === "status") {
+            statusCount += 1;
+            expect(normalizeStringAttr(attrs.get("aria-live"))).toBe("polite");
+            expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
+            expect(attrs.has("aria-busy")).toBe(false);
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(comp!);
+      expect(totalRequiredIds).toBe(1);
+      expect(requiredSpanCount).toBe(1);
+      expect(outputInputCount).toBe(1);
+      expect(progressbarCount).toBe(1);
+      expect(statusCount).toBe(2);
+    }
   });
 });

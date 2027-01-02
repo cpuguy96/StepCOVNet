@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { ChartPayload, QueueItem, QueueSnapshot, RunMode } from "../types";
 
 export interface QueueViewProps {
@@ -56,6 +56,7 @@ export function QueueView({
   onOpenChart,
   onDropPaths,
 }: QueueViewProps) {
+  const requiredHintId = useId();
   const [dragOver, setDragOver] = useState(false);
   const outputMissing = outputDir.trim().length === 0;
   const offlineBlocked = !offlineEngineInstalled || runMode === "online";
@@ -148,7 +149,12 @@ export function QueueView({
               Output Folder
             </label>
             {outputRequiredNow && (
-              <span className="text-xs sc-mono text-[#FBBF24]">Required</span>
+              <span
+                id={requiredHintId}
+                className="text-xs sc-mono text-[#FBBF24]"
+              >
+                Required
+              </span>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -159,6 +165,8 @@ export function QueueView({
               onChange={(e) => onOutputDirChange(e.target.value)}
               placeholder="Choose destination folder…"
               aria-label="Batch output folder"
+              aria-describedby={outputRequiredNow ? requiredHintId : undefined}
+              aria-invalid={outputRequiredNow || undefined}
               title={outputDir || undefined}
               className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs sc-mono bg-[#06080C] text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 outputRequiredNow ? "border-[#F59E0B]/45" : "border-white/[0.12]"
@@ -310,6 +318,8 @@ export function QueueView({
                       {item.status === "running" && item.message && (
                         <div
                           role="status"
+                          aria-live="polite"
+                          aria-atomic="true"
                           title={item.message}
                           className="text-xs text-[#94A3B8] truncate"
                         >
@@ -322,6 +332,7 @@ export function QueueView({
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={progressPct}
+                        aria-valuetext={`${progressPct}%`}
                         className="h-1 rounded-full bg-white/[0.07] overflow-hidden"
                       >
                         <div
@@ -419,6 +430,7 @@ export function QueueView({
         <div
           role="status"
           aria-live="polite"
+          aria-atomic="true"
           className="text-xs text-[#94A3B8] min-w-0 tabular-nums"
         >
           {isRunning ? (

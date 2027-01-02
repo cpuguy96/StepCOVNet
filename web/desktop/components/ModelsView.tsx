@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../api";
 import type {
   AccelerationBackend,
@@ -55,8 +55,16 @@ export function ModelsView({
   onClearCache,
 }: ModelsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
-  const [confirmRemoveAll, setConfirmRemoveAll] = useState(false);
+  const [confirmRemoveScope, setConfirmRemoveScope] = useState<
+    "encoders" | "all" | null
+  >(null);
   const [confirmRemovePreset, setConfirmRemovePreset] = useState<string | null>(null);
+  const cancelConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const presetRemoveBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const removeAllBtnRef = useRef<HTMLButtonElement | null>(null);
+  const clearCacheBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreTriggerOnCancelRef = useRef(false);
+  const prevConfirmKeyRef = useRef<string | null>(null);
 
   const disk = models?.disk;
   const hw = models?.hardware ?? null;
@@ -65,11 +73,133 @@ export function ModelsView({
   const accelRunning =
     acceleration !== null &&
     (acceleration.status === "running" || acceleration.status === "relaunching");
+  const accelCpuRunning = accelRunning && acceleration?.backend === "offline_cpu";
+  const accelCudaRunning = accelRunning && acceleration?.backend === "offline_cuda";
   const presets = (models?.presets ?? []).filter(
     (p) => p.key !== "custom" && p.key !== "default",
   );
   const anyDownloading = download !== null && download.status === "running";
   const anyPresetMissing = presets.some((p) => !p.ready);
+
+  const clampBytes = (v: number | undefined): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+  const encodersBytes = clampBytes(disk?.encoders_bytes);
+  const modelsBytes = clampBytes(disk?.models_bytes);
+  const presetsBytes =
+    disk?.presets_bytes !== undefined
+      ? clampBytes(disk.presets_bytes)
+      : Math.max(0, modelsBytes - encodersBytes);
+  const externalPresetsBytes = clampBytes(disk?.external_presets_bytes);
+  const cacheBytes = clampBytes(disk?.cache_bytes);
+  const hasLocalModels = modelsBytes > 0;
+  const hasLocalPresets = presetsBytes > 0;
+  const hasExternalPresets = externalPresetsBytes > 0;
+  const hasLocalEncoders = encodersBytes > 0;
+  const hasLocalCache = cacheBytes > 0;
+  const onlyLocalEncoders = !hasLocalPresets && hasLocalEncoders;
+  const currentRemoveScope: "encoders" | "all" | null = hasLocalModels
+    ? onlyLocalEncoders
+      ? "encoders"
+      : "all"
+    : null;
+
+  const activeConfirmPreset =
+    confirmRemovePreset !== null &&
+    presets.some(
+      (p) =>
+        p.key === confirmRemovePreset &&
+        (p.key === "fast" || p.key === "champion") &&
+        !p.shared_only &&
+        (p.removable_bytes !== undefined ? p.removable_bytes > 0 : p.ready) &&
+        (p.ready || !anyDownloading),
+    )
+      ? confirmRemovePreset
+      : null;
+  const activeConfirmRemoveScope =
+    confirmRemoveScope !== null && confirmRemoveScope === currentRemoveScope
+      ? confirmRemoveScope
+      : null;
+  const activeConfirmKey: string | null = activeConfirmPreset
+    ? `preset:${activeConfirmPreset}`
+    : activeConfirmRemoveScope !== null
+      ? `remove-${activeConfirmRemoveScope}`
+      : confirmClear && hasLocalCache
+        ? "clear-cache"
+        : null;
+
+  useEffect(() => {
+    if (confirmRemovePreset !== null && activeConfirmPreset === null) {
+      setConfirmRemovePreset(null);
+    }
+    if (confirmRemoveScope !== null && activeConfirmRemoveScope === null) {
+      setConfirmRemoveScope(null);
+    }
+    if (confirmClear && !hasLocalCache) {
+      setConfirmClear(false);
+    }
+  }, [
+    confirmRemovePreset,
+    activeConfirmPreset,
+    confirmRemoveScope,
+    activeConfirmRemoveScope,
+    confirmClear,
+    hasLocalCache,
+  ]);
+
+  useEffect(() => {
+    const prev = prevConfirmKeyRef.current;
+    prevConfirmKeyRef.current = activeConfirmKey;
+    if (prev === activeConfirmKey) return;
+    if (activeConfirmKey !== null) {
+      cancelConfirmRef.current?.focus();
+      return;
+    }
+    if (prev !== null && restoreTriggerOnCancelRef.current) {
+      restoreTriggerOnCancelRef.current = false;
+      const target = prev.startsWith("preset:")
+        ? presetRemoveBtnRefs.current[prev.slice("preset:".length)]
+        : prev.startsWith("remove-")
+          ? removeAllBtnRef.current
+          : prev === "clear-cache"
+            ? clearCacheBtnRef.current
+            : null;
+      if (target && !target.disabled) {
+        target.focus();
+      }
+      return;
+    }
+    restoreTriggerOnCancelRef.current = false;
+  }, [activeConfirmKey]);
+
+  useEffect(() => {
+    if (!activeConfirmKey || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        // Yield to any open tooltip, dialog, modal, menu, or listbox overlay.
+        if (
+          typeof document !== "undefined" &&
+          Array.from(
+            document.querySelectorAll(
+              '[role="tooltip"], [aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"]',
+            ),
+          ).some((el) => el.getClientRects().length > 0)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        restoreTriggerOnCancelRef.current = true;
+        setConfirmRemovePreset(null);
+        setConfirmRemoveScope(null);
+        setConfirmClear(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [activeConfirmKey]);
 
   return (
     <div
@@ -116,6 +246,7 @@ export function ModelsView({
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={accelPct}
+                  aria-valuetext={`${accelPct}%`}
                   className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
                 >
                   <div
@@ -128,6 +259,7 @@ export function ModelsView({
                 <div
                   role="status"
                   aria-live="polite"
+                  aria-atomic="true"
                   className="text-xs sc-mono text-[#94A3B8]"
                 >
                   {acceleration.message}
@@ -143,10 +275,11 @@ export function ModelsView({
                   <button
                     type="button"
                     disabled={busy || accelRunning}
+                    aria-busy={accelCpuRunning || undefined}
                     onClick={() => onInstallOfflineEngine("offline_cpu")}
-                    className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
+                    className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                   >
-                    {accelRunning
+                    {accelCpuRunning
                       ? "Installing Offline Engine…"
                       : "Install Offline Engine (CPU)"}
                   </button>
@@ -154,10 +287,13 @@ export function ModelsView({
                     <button
                       type="button"
                       disabled={busy || accelRunning}
+                      aria-busy={accelCudaRunning || undefined}
                       onClick={() => onInstallOfflineEngine("offline_cuda")}
-                      className="h-8 px-3.5 rounded-lg border border-white/[0.16] bg-[#131927] hover:border-white/[0.3] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-45 inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="h-8 px-3.5 rounded-lg border border-white/[0.16] bg-[#131927] hover:border-white/[0.3] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
-                      Install with NVIDIA GPU ({hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})
+                      {accelCudaRunning
+                        ? "Installing GPU Engine…"
+                        : `Install with NVIDIA GPU (${hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})`}
                     </button>
                   )}
                 </>
@@ -183,7 +319,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onImportFolder}
-                  className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Import offline folder
                 </button>
@@ -271,6 +407,7 @@ export function ModelsView({
                           aria-valuemin={0}
                           aria-valuemax={100}
                           aria-valuenow={dlPct}
+                          aria-valuetext={`${dlPct}%`}
                           className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
                         >
                           <div
@@ -281,6 +418,7 @@ export function ModelsView({
                         <div
                           role="status"
                           aria-live="polite"
+                          aria-atomic="true"
                           className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums gap-2"
                         >
                           <span className="truncate">
@@ -306,14 +444,18 @@ export function ModelsView({
                           : preset.ready);
                       const isConfirmingRemove =
                         removablePreset !== null &&
-                        confirmRemovePreset === removablePreset;
+                        activeConfirmPreset === removablePreset;
 
                       if (isConfirmingRemove && removablePreset) {
                         return (
                           <div className="flex items-center justify-end gap-2">
                             <button
+                              ref={cancelConfirmRef}
                               type="button"
-                              onClick={() => setConfirmRemovePreset(null)}
+                              onClick={() => {
+                                restoreTriggerOnCancelRef.current = true;
+                                setConfirmRemovePreset(null);
+                              }}
                               className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               Cancel
@@ -322,10 +464,11 @@ export function ModelsView({
                               type="button"
                               disabled={busy || anyDownloading}
                               onClick={() => {
+                                restoreTriggerOnCancelRef.current = false;
                                 setConfirmRemovePreset(null);
                                 onRemovePreset(removablePreset);
                               }}
-                              className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                              className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               Confirm Remove
                             </button>
@@ -369,14 +512,20 @@ export function ModelsView({
                               content="Delete this preset's downloaded files to free disk space."
                             >
                               <button
+                                ref={(el) => {
+                                  if (removablePreset) {
+                                    presetRemoveBtnRefs.current[removablePreset] = el;
+                                  }
+                                }}
                                 type="button"
                                 disabled={busy || anyDownloading}
                                 onClick={() => {
-                                  setConfirmRemoveAll(false);
+                                  restoreTriggerOnCancelRef.current = false;
+                                  setConfirmRemoveScope(null);
                                   setConfirmClear(false);
                                   setConfirmRemovePreset(removablePreset);
                                 }}
-                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                               >
                                 Remove
                               </button>
@@ -404,6 +553,7 @@ export function ModelsView({
                           <button
                             type="button"
                             disabled={busy || isDownloading || accelRunning}
+                            aria-busy={isDownloading || undefined}
                             onClick={() => {
                               if (
                                 installWithModel &&
@@ -431,14 +581,20 @@ export function ModelsView({
                               content="Delete partial download files for this preset."
                             >
                               <button
+                                ref={(el) => {
+                                  if (removablePreset) {
+                                    presetRemoveBtnRefs.current[removablePreset] = el;
+                                  }
+                                }}
                                 type="button"
                                 disabled={busy}
                                 onClick={() => {
-                                  setConfirmRemoveAll(false);
+                                  restoreTriggerOnCancelRef.current = false;
+                                  setConfirmRemoveScope(null);
                                   setConfirmClear(false);
                                   setConfirmRemovePreset(removablePreset);
                                 }}
-                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                               >
                                 Remove
                               </button>
@@ -471,7 +627,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onPickCustomOnset}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Browse
                 </button>
@@ -482,7 +638,7 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom onset model"
                       onClick={onClearCustomOnset}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="13"
@@ -516,7 +672,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onPickCustomArrow}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Browse
                 </button>
@@ -527,7 +683,7 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom arrow model"
                       onClick={onClearCustomArrow}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="13"
@@ -553,27 +709,11 @@ export function ModelsView({
 
         {/* Storage Footprint */}
         {(() => {
-          const clampBytes = (v: number | undefined): number =>
-            typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
-          const encodersBytes = clampBytes(disk?.encoders_bytes);
-          const modelsBytes = clampBytes(disk?.models_bytes);
-          const presetsBytes =
-            disk?.presets_bytes !== undefined
-              ? clampBytes(disk.presets_bytes)
-              : Math.max(0, modelsBytes - encodersBytes);
-          const externalPresetsBytes = clampBytes(disk?.external_presets_bytes);
-          const cacheBytes = clampBytes(disk?.cache_bytes);
-          const hasLocalModels = modelsBytes > 0;
-          const hasLocalPresets = presetsBytes > 0;
-          const hasExternalPresets = externalPresetsBytes > 0;
-          const hasLocalEncoders = encodersBytes > 0;
-          const hasLocalCache = cacheBytes > 0;
           const hasExternalReady =
             hasExternalPresets ||
             presets.some(
               (p) => p.ready && (p.removable_bytes ?? 0) === 0 && !p.shared_only,
             );
-          const onlyLocalEncoders = !hasLocalPresets && hasLocalEncoders;
           const presetsDisplay = hasLocalPresets
             ? hasExternalPresets
               ? `${formatBytes(presetsBytes)} (+${formatBytes(externalPresetsBytes)} outside app)`
@@ -665,11 +805,15 @@ export function ModelsView({
                 ) : (
                   <>
                     {hasLocalModels &&
-                      (confirmRemoveAll ? (
+                      (activeConfirmRemoveScope !== null ? (
                         <div className="flex items-center gap-2">
                           <button
+                            ref={cancelConfirmRef}
                             type="button"
-                            onClick={() => setConfirmRemoveAll(false)}
+                            onClick={() => {
+                              restoreTriggerOnCancelRef.current = true;
+                              setConfirmRemoveScope(null);
+                            }}
                             className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Cancel
@@ -678,12 +822,14 @@ export function ModelsView({
                             type="button"
                             disabled={busy || anyDownloading}
                             onClick={() => {
-                              setConfirmRemoveAll(false);
-                              onRemovePreset(onlyLocalEncoders ? "encoders" : "all");
+                              const scopeToRemove = activeConfirmRemoveScope;
+                              restoreTriggerOnCancelRef.current = false;
+                              setConfirmRemoveScope(null);
+                              onRemovePreset(scopeToRemove);
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
-                            {onlyLocalEncoders
+                            {activeConfirmRemoveScope === "encoders"
                               ? "Confirm Remove Encoders"
                               : "Confirm Remove All"}
                           </button>
@@ -691,14 +837,16 @@ export function ModelsView({
                       ) : (
                         <Tooltip side="top" content={removeLocalTooltip}>
                           <button
+                            ref={removeAllBtnRef}
                             type="button"
                             disabled={busy || anyDownloading}
                             onClick={() => {
+                              restoreTriggerOnCancelRef.current = false;
                               setConfirmClear(false);
                               setConfirmRemovePreset(null);
-                              setConfirmRemoveAll(true);
+                              setConfirmRemoveScope(currentRemoveScope);
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             {onlyLocalEncoders ? "Remove Encoders" : "Remove Models"}
                           </button>
@@ -709,8 +857,12 @@ export function ModelsView({
                       (confirmClear ? (
                         <div className="flex items-center gap-2">
                           <button
+                            ref={cancelConfirmRef}
                             type="button"
-                            onClick={() => setConfirmClear(false)}
+                            onClick={() => {
+                              restoreTriggerOnCancelRef.current = true;
+                              setConfirmClear(false);
+                            }}
                             className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Cancel
@@ -719,10 +871,11 @@ export function ModelsView({
                             type="button"
                             disabled={busy}
                             onClick={() => {
+                              restoreTriggerOnCancelRef.current = false;
                               setConfirmClear(false);
                               onClearCache();
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Confirm Clear
                           </button>
@@ -733,14 +886,16 @@ export function ModelsView({
                           content="Clear temporary song caches and previews without deleting downloaded models."
                         >
                           <button
+                            ref={clearCacheBtnRef}
                             type="button"
                             disabled={busy}
                             onClick={() => {
-                              setConfirmRemoveAll(false);
+                              restoreTriggerOnCancelRef.current = false;
+                              setConfirmRemoveScope(null);
                               setConfirmRemovePreset(null);
                               setConfirmClear(true);
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Clear Cache
                           </button>
