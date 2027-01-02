@@ -347,6 +347,26 @@ describe("Customer-facing website copy hygiene", () => {
     expect(downloadSrc).toContain('if (msStoreBtn && detected.order[0] !== "windows")');
     expect(downloadSrc).not.toContain("Standalone .exe");
     expect(downloadSrc).not.toContain("/api/download/windows?format=exe");
+    // Prevent orphan border-l bars on wrapped feature rows and mid-flag CLI splits
+    expect(downloadSrc).not.toContain("sm:border-l");
+    for (const flag of ["--audio_path", "--output_dir", "--all_difficulties"]) {
+      expect(downloadSrc).toMatch(
+        new RegExp(`whitespace-nowrap[^>]*>${flag}</span>`),
+      );
+    }
+    expect(downloadSrc).toContain('id="desktop-alt-divider"');
+    expect(downloadSrc).toMatch(/if\s*\(detected\.isMobile\)[\s\S]*?altDivider[\s\S]*?classList\.add\("hidden"\)/);
+    // Keep emerald Copied border visible while pointer stays hovered over #copy-cli-btn
+    expect(downloadSrc).toContain('btn.classList.toggle("hover:border-white/25", !ok)');
+  });
+
+  it("repaints ChartPreviewer canvas immediately after syncCanvasMetrics so desktop idle never renders blank black", () => {
+    const previewerSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
+      "utf-8",
+    );
+    expect(previewerSrc).toMatch(/syncCanvasMetrics\(\);\s+renderFrameRef\.current\(\);/);
+    expect(previewerSrc).toMatch(/canvas\.width\s*!==\s*expectedW\s*\|\|\s*canvas\.height\s*!==\s*expectedH/);
   });
 
   it("bans opposing independent absolute left/right corner overlays that collide at narrow widths", () => {

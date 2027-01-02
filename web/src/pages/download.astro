@@ -22,23 +22,23 @@ const msStorePageUrl = msStoreId
   description="Download the latest StepCOVNet Windows installer or macOS and Linux desktop app, run free in Google Colab, or install the open-source CLI."
   activeNav="download"
 >
-  <div class="max-w-4xl mx-auto space-y-10">
+  <div class="max-w-4xl mx-auto space-y-7">
     <!-- Header -->
-    <section class="space-y-3 pt-2">
-      <h1 class="sc-display text-3xl sm:text-[42px] font-bold tracking-[-0.035em] leading-[1.08] text-[#F8FAFC] text-balance">
+    <section class="space-y-2.5">
+      <h1 class="sc-display text-3xl sm:text-[40px] font-bold tracking-[-0.035em] leading-[1.08] text-[#F8FAFC] text-balance">
         Download StepCOVNet
       </h1>
       <p class="text-[15px] sm:text-base text-[#94A3B8] max-w-xl leading-relaxed">
-        Download the latest desktop app directly, generate tracks on a free cloud GPU in Google Colab, or install the open-source CLI locally.
+        Install the desktop app for offline charting, run on a free cloud GPU in Google Colab, or use the open-source CLI.
       </p>
     </section>
 
     <!-- Flagship Direct Desktop App Download (always streams the latest release directly from stepcov.net) -->
     <section>
-      <div class="sc-instrument rounded-2xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div class="space-y-3 max-w-xl">
-          <div class="flex items-center gap-3">
-            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+      <div class="sc-instrument rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div class="space-y-3.5 max-w-xl">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="w-8 h-8 rounded-lg bg-[#0F1625] border border-white/[0.12] flex items-center justify-center shrink-0">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="2" y="3" width="20" height="14" rx="2" />
                 <line x1="8" y1="21" x2="16" y2="21" />
@@ -54,21 +54,32 @@ const msStorePageUrl = msStoreId
           </div>
           <p class="text-sm text-[#94A3B8] leading-relaxed">
             {msStoreId
-              ? "Microsoft-signed Windows installer via the Microsoft Store, native macOS (.dmg), and self-contained offline Linux (.AppImage) packages. Runs 100% locally with optional GPU acceleration."
-              : "Direct native desktop packages for Windows (.exe installer), macOS (.dmg app bundle), and self-contained offline Linux (.AppImage). Runs 100% locally with CPU or optional NVIDIA CUDA / Apple Silicon acceleration."}
+              ? "Native desktop studio with drag-and-drop charting, batch folder packs, live preview playback, and instant ZIP export. Runs 100% locally on CPU or optional GPU acceleration."
+              : "Native desktop studio for Windows, macOS, and Linux with drag-and-drop charting, batch packs, and live playback. Runs 100% locally with CPU or optional NVIDIA CUDA / Apple Silicon acceleration."}
           </p>
-          <ul class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
-            <li>No Python setup required</li>
-            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
-              Unlimited offline songs
+          <ul class="flex flex-wrap items-center gap-x-5 gap-y-2 pt-0.5 text-xs sm:text-sm text-[#CBD5E1]">
+            <li class="inline-flex items-center gap-2">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>No Python setup</span>
             </li>
-            <li class="sm:border-l sm:border-white/[0.12] sm:pl-3">
-              Apache 2.0 code &middot; Non-commercial weights
+            <li class="inline-flex items-center gap-2">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>Unlimited offline charts</span>
+            </li>
+            <li class="inline-flex items-center gap-2">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>CPU &amp; GPU ready</span>
             </li>
           </ul>
         </div>
 
-        <div class="shrink-0 flex flex-col gap-2.5 w-full md:w-[272px]">
+        <div class="shrink-0 flex flex-col gap-2.5 w-full md:w-[276px]">
           <p
             id="desktop-mobile-note"
             class="hidden text-xs text-[#CBD5E1] bg-[#38BDF8]/[0.08] border border-[#38BDF8]/25 rounded-xl px-3 py-2 leading-relaxed"
@@ -77,12 +88,12 @@ const msStorePageUrl = msStoreId
             <a href="#colab-card" class="text-[#7DD3FC] font-semibold underline underline-offset-2">
               Google Colab below
             </a>{" "}
-            on mobile, or download a desktop installer.
+            on mobile, or grab an installer for your computer.
           </p>
           <a
             id="desktop-primary-dl"
             href="/api/download/windows"
-            class="btn-accent px-5 py-3 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full"
+            class="btn-accent min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 w-full"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -97,9 +108,9 @@ const msStorePageUrl = msStoreId
               href={msStorePageUrl}
               target="_blank"
               rel="noopener noreferrer"
-              class="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0B101B] border border-white/[0.16] hover:bg-white/[0.08] hover:border-[#38BDF8]/55 transition flex items-center justify-center gap-2.5 w-full"
+              class="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0B101B] border border-white/[0.15] hover:bg-[#121A2B] hover:border-white/[0.28] transition flex items-center justify-center gap-2.5 w-full"
             >
-              <svg width="16" height="16" viewBox="0 0 21 21" aria-hidden="true" class="shrink-0">
+              <svg width="15" height="15" viewBox="0 0 21 21" aria-hidden="true" class="shrink-0">
                 <rect x="1" y="1" width="9" height="9" rx="1" fill="#F25022" />
                 <rect x="11" y="1" width="9" height="9" rx="1" fill="#7FBA00" />
                 <rect x="1" y="11" width="9" height="9" rx="1" fill="#00A4EF" />
@@ -108,11 +119,16 @@ const msStorePageUrl = msStoreId
               <span class="text-[13px] font-semibold text-[#F8FAFC]">Get it from Microsoft Store</span>
             </a>
           )}
+          <div id="desktop-alt-divider" class="flex items-center gap-2 pt-0.5 text-xs text-[#94A3B8]">
+            <span class="h-px flex-1 bg-white/[0.08]" aria-hidden="true"></span>
+            <span>Other platforms</span>
+            <span class="h-px flex-1 bg-white/[0.08]" aria-hidden="true"></span>
+          </div>
           <div id="desktop-alt-grid" class="grid grid-cols-2 gap-2 w-full">
             <a
               id="desktop-alt-0"
               href="/api/download/windows"
-              class="hidden px-1.5 sm:px-2.5 py-2 rounded-xl bg-white/[0.04] border border-white/[0.12] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 transition flex-col items-center justify-center text-center leading-tight min-w-0"
+              class="hidden min-h-[48px] px-1.5 sm:px-2.5 py-2 rounded-xl bg-[#0B101B]/80 border border-white/[0.1] hover:bg-[#131B2D] hover:border-[#38BDF8]/50 transition flex-col items-center justify-center text-center leading-tight min-w-0"
             >
               <span class="text-xs sm:text-[13px] font-semibold text-[#F1F5F9]">Windows</span>
               <span class="text-xs text-[#94A3B8] mt-0.5">x64</span>
@@ -120,7 +136,7 @@ const msStorePageUrl = msStoreId
             <a
               id="desktop-alt-1"
               href="/api/download/macos"
-              class="px-1.5 sm:px-2.5 py-2 rounded-xl bg-white/[0.04] border border-white/[0.12] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 transition flex flex-col items-center justify-center text-center leading-tight min-w-0"
+              class="min-h-[48px] px-1.5 sm:px-2.5 py-2 rounded-xl bg-[#0B101B]/80 border border-white/[0.1] hover:bg-[#131B2D] hover:border-[#38BDF8]/50 transition flex flex-col items-center justify-center text-center leading-tight min-w-0"
             >
               <span id="desktop-alt-1-name" class="text-xs sm:text-[13px] font-semibold text-[#F1F5F9]">macOS</span>
               <span id="desktop-alt-1-arch" class="text-xs text-[#94A3B8] mt-0.5">Apple Silicon</span>
@@ -128,7 +144,7 @@ const msStorePageUrl = msStoreId
             <a
               id="desktop-alt-2"
               href="/api/download/linux"
-              class="px-1.5 sm:px-2.5 py-2 rounded-xl bg-white/[0.04] border border-white/[0.12] hover:bg-white/[0.09] hover:border-[#38BDF8]/55 transition flex flex-col items-center justify-center text-center leading-tight min-w-0"
+              class="min-h-[48px] px-1.5 sm:px-2.5 py-2 rounded-xl bg-[#0B101B]/80 border border-white/[0.1] hover:bg-[#131B2D] hover:border-[#38BDF8]/50 transition flex flex-col items-center justify-center text-center leading-tight min-w-0"
             >
               <span id="desktop-alt-2-name" class="text-xs sm:text-[13px] font-semibold text-[#F1F5F9]">Linux</span>
               <span id="desktop-alt-2-arch" class="text-xs text-[#94A3B8] mt-0.5">x64</span>
@@ -141,10 +157,10 @@ const msStorePageUrl = msStoreId
     <!-- Alternative Ways to Run: Cloud GPU & Command Line -->
     <section class="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
       <!-- Google Colab (5 cols) -->
-      <div id="colab-card" class="md:col-span-5 sc-card rounded-2xl p-6 flex flex-col justify-between gap-6 scroll-mt-20">
+      <div id="colab-card" class="md:col-span-5 sc-card rounded-2xl p-5 sm:p-6 flex flex-col justify-between gap-5 scroll-mt-20">
         <div class="space-y-3">
           <div class="flex items-center gap-2.5">
-            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+            <span class="w-8 h-8 rounded-lg bg-[#0F1625] border border-white/[0.1] flex items-center justify-center shrink-0">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
               </svg>
@@ -154,16 +170,20 @@ const msStorePageUrl = msStoreId
             </h2>
           </div>
           <p class="text-sm text-[#94A3B8] leading-relaxed">
-            Upload any song in your browser and generate a downloadable StepMania pack on a free cloud GPU with zero local install.
+            Upload any song in your browser and export a playable StepMania song folder on a free cloud GPU with zero local setup.
           </p>
-          <ul class="space-y-1.5 text-xs sm:text-sm text-[#CBD5E1] pt-1">
+          <ul class="space-y-2 text-xs sm:text-sm text-[#CBD5E1] pt-0.5">
             <li class="flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
               <span>Free cloud GPU in your browser</span>
             </li>
             <li class="flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0" aria-hidden="true"></span>
-              <span>Exports full song folder ZIP</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>Downloads ready-to-play ZIP pack</span>
             </li>
           </ul>
         </div>
@@ -172,9 +192,14 @@ const msStorePageUrl = msStoreId
           href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
           target="_blank"
           rel="noopener noreferrer"
-          class="block w-full text-center py-3 sm:py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.1] hover:border-[#38BDF8]/60 text-sm font-semibold transition"
+          class="min-h-[44px] w-full px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.1] hover:border-[#38BDF8]/55 text-sm font-semibold transition inline-flex items-center justify-center gap-2"
         >
-          Open in Google Colab
+          <span>Open in Google Colab</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0 opacity-80">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
         </a>
       </div>
 
@@ -182,7 +207,7 @@ const msStorePageUrl = msStoreId
       <div class="md:col-span-7 sc-card rounded-2xl overflow-hidden flex flex-col justify-between">
         <div class="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.1] flex items-center justify-center shrink-0">
+            <span class="w-8 h-8 rounded-lg bg-[#0F1625] border border-white/[0.1] flex items-center justify-center shrink-0">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="4 17 10 11 4 5" />
                 <line x1="12" y1="19" x2="20" y2="19" />
@@ -200,44 +225,66 @@ const msStorePageUrl = msStoreId
           <button
             id="copy-cli-btn"
             type="button"
-            class="w-20 min-h-[44px] sm:min-h-0 text-center whitespace-nowrap px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.1] hover:border-white/25 transition cursor-pointer shrink-0"
+            class="min-w-[92px] min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.1] hover:border-white/25 transition cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            Copy
+            <svg id="copy-cli-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <svg id="copy-cli-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="hidden shrink-0">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+            <span id="copy-cli-label" aria-live="polite">Copy</span>
           </button>
         </div>
         <div
           id="cli-block"
           data-copy={cliSnippet}
-          class="p-5 flex-1 flex flex-col justify-center bg-[#080B13] overflow-x-auto"
+          class="p-5 flex-1 flex flex-col justify-center bg-[#070A12] overflow-x-auto"
         >
-          <div class="sc-mono text-xs sm:text-[13px] text-[#CBD5E1] leading-relaxed space-y-2">
-            {cliCommands.map((cmd) => (
-              <div class="flex gap-2.5">
-                <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
-                <code class="whitespace-pre-wrap break-words text-[#CBD5E1]">{cmd}</code>
-              </div>
-            ))}
+          <div class="sc-mono text-xs sm:text-[13px] leading-relaxed space-y-2.5">
+            <div class="flex gap-2.5">
+              <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
+              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">git</span> clone https://github.com/cpuguy96/StepCOVNet.git</code>
+            </div>
+            <div class="flex gap-2.5">
+              <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
+              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">cd</span> StepCOVNet &amp;&amp; <span class="text-[#F8FAFC]">pip</span> install <span class="text-[#7DD3FC]">".[omar-rq]"</span></code>
+            </div>
+            <div class="flex gap-2.5">
+              <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
+              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">stepcovnet-generate</span> <span class="whitespace-nowrap text-[#7DD3FC]">--audio_path</span> song.mp3 <span class="whitespace-nowrap text-[#7DD3FC]">--output_dir</span> out <span class="whitespace-nowrap text-[#7DD3FC]">--all_difficulties</span></code>
+            </div>
           </div>
-          <p class="mt-4 pt-3 border-t border-white/[0.07] text-xs text-[#94A3B8] leading-relaxed">
-            Code is Apache 2.0; optional{" "}
-            <span class="sc-mono text-[#CBD5E1]">.[omar-rq]</span> installs the AGPL-3.0 audio extractor required by current presets (non-commercial weights). See{" "}
-            <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/LICENSE-WEIGHTS" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">LICENSE-WEIGHTS</a>{" "}
-            and{" "}
-            <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/THIRD_PARTY_LICENSES.md" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">THIRD_PARTY_LICENSES.md</a>.
-          </p>
+        </div>
+        <div class="px-5 py-3 border-t border-white/[0.07] bg-white/[0.015] text-xs text-[#94A3B8] leading-relaxed">
+          Apache 2.0 code; <span class="sc-mono text-[#CBD5E1]">.[omar-rq]</span> installs the AGPL-3.0 audio extractor for presets (non-commercial weights). See{" "}
+          <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/LICENSE-WEIGHTS" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">LICENSE-WEIGHTS</a>{" "}
+          and{" "}
+          <a href="https://github.com/cpuguy96/StepCOVNet/blob/master/THIRD_PARTY_LICENSES.md" target="_blank" rel="noopener noreferrer" class="text-[#CBD5E1] hover:text-white underline underline-offset-2 transition">THIRD_PARTY_LICENSES.md</a>.
         </div>
       </div>
     </section>
 
-    <!-- Where Generated Charts Go -->
-    <section class="border-t border-white/[0.08] pt-6 text-sm text-[#94A3B8] leading-relaxed">
-      <p>
-        Copy any generated song folder into your{" "}
-        <span class="sc-mono text-[#F1F5F9]">Songs/</span> directory in{" "}
-        <span class="text-[#F1F5F9] font-medium">StepMania 5</span>,{" "}
-        <span class="text-[#F1F5F9] font-medium">ITGmania</span>, or{" "}
-        <span class="text-[#F1F5F9] font-medium">Project OutFox</span>.
-      </p>
+    <!-- Where Generated Charts Go (frameless 3-step guide) -->
+    <section class="border-t border-white/[0.08] pt-6 space-y-3" aria-label="How to play exported charts">
+      <h2 class="sc-display text-sm font-semibold text-[#F8FAFC]">
+        Playing exported charts on your dance pad
+      </h2>
+      <ol class="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 text-sm text-[#94A3B8] leading-relaxed">
+        <li class="flex items-start gap-2.5">
+          <span class="sc-mono text-xs text-[#7DD3FC] font-semibold mt-0.5 shrink-0">01</span>
+          <span>Generate a song folder or export a <span class="sc-mono text-[#CBD5E1]">.zip</span> pack from the app or Live Studio.</span>
+        </li>
+        <li class="flex items-start gap-2.5">
+          <span class="sc-mono text-xs text-[#7DD3FC] font-semibold mt-0.5 shrink-0">02</span>
+          <span>Unzip if needed and drop the song folder into your <span class="sc-mono text-[#F1F5F9]">Songs/</span> directory.</span>
+        </li>
+        <li class="flex items-start gap-2.5">
+          <span class="sc-mono text-xs text-[#7DD3FC] font-semibold mt-0.5 shrink-0">03</span>
+          <span>Launch <span class="text-[#F1F5F9] font-medium">StepMania 5</span>, <span class="text-[#F1F5F9] font-medium">ITGmania</span>, or <span class="text-[#F1F5F9] font-medium">Project OutFox</span> and play.</span>
+        </li>
+      </ol>
     </section>
   </div>
 
@@ -246,15 +293,29 @@ const msStorePageUrl = msStoreId
     import { detectDownloadPlatform } from "../lib/platform";
 
     const btn = document.getElementById("copy-cli-btn");
+    const copyIcon = document.getElementById("copy-cli-icon");
+    const copyCheck = document.getElementById("copy-cli-check");
+    const copyLabel = document.getElementById("copy-cli-label");
     const block = document.getElementById("cli-block");
     let copyTimer: number | undefined;
     btn?.addEventListener("click", async () => {
       const ok = await copyTextWithFallback(block?.dataset.copy ?? "");
-      if (btn) {
+      if (btn && copyLabel) {
         window.clearTimeout(copyTimer);
-        btn.textContent = ok ? "Copied" : "Failed";
+        copyLabel.textContent = ok ? "Copied" : "Failed";
+        copyIcon?.classList.toggle("hidden", ok);
+        copyCheck?.classList.toggle("hidden", !ok);
+        btn.classList.toggle("border-[#10B981]/50", ok);
+        btn.classList.toggle("text-[#34D399]", ok);
+        btn.classList.toggle("border-white/[0.12]", !ok);
+        btn.classList.toggle("hover:border-white/25", !ok);
+        btn.classList.toggle("text-[#E2E8F0]", !ok);
         copyTimer = window.setTimeout(() => {
-          btn.textContent = "Copy";
+          copyLabel.textContent = "Copy";
+          copyIcon?.classList.remove("hidden");
+          copyCheck?.classList.add("hidden");
+          btn.classList.remove("border-[#10B981]/50", "text-[#34D399]");
+          btn.classList.add("border-white/[0.12]", "hover:border-white/25", "text-[#E2E8F0]");
         }, 2000);
       }
     });
@@ -264,6 +325,7 @@ const msStorePageUrl = msStoreId
     const primaryLink = document.getElementById("desktop-primary-dl") as HTMLAnchorElement | null;
     const primaryLabel = document.getElementById("desktop-primary-label");
     const mobileNote = document.getElementById("desktop-mobile-note");
+    const altDivider = document.getElementById("desktop-alt-divider");
     const altGrid = document.getElementById("desktop-alt-grid");
     const alt0 = document.getElementById("desktop-alt-0") as HTMLAnchorElement | null;
     const alt1 = document.getElementById("desktop-alt-1") as HTMLAnchorElement | null;
@@ -300,6 +362,10 @@ const msStorePageUrl = msStoreId
         primaryLink.classList.add("hidden");
         primaryLink.hidden = true;
         mobileNote?.classList.remove("hidden");
+        if (altDivider) {
+          altDivider.classList.remove("flex");
+          altDivider.classList.add("hidden");
+        }
         if (msStoreBtn) {
           msStoreBtn.classList.remove("flex");
           msStoreBtn.classList.add("hidden");
@@ -321,7 +387,7 @@ const msStorePageUrl = msStoreId
         alt2Arch.textContent = "x64";
         if (colabCta) {
           colabCta.className =
-            "btn-accent block w-full text-center py-3 sm:py-2.5 rounded-xl text-sm font-semibold transition";
+            "btn-accent min-h-[44px] w-full px-4 py-2.5 rounded-xl text-sm font-semibold transition inline-flex items-center justify-center gap-2";
         }
       } else {
         const targets = {

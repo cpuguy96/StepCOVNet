@@ -1861,6 +1861,7 @@ export default function ChartPreviewer({
     };
 
     syncCanvasMetrics();
+    renderFrameRef.current();
 
     let resizeRaf = 0;
     const scheduleResizeRender = () => {
@@ -2032,6 +2033,12 @@ export default function ChartPreviewer({
       }
 
       const { width: W, height: H, dpr } = canvasMetricsRef.current;
+      const expectedW = Math.max(1, Math.floor(W * dpr));
+      const expectedH = Math.max(1, Math.floor(H * dpr));
+      if (canvas.width !== expectedW || canvas.height !== expectedH) {
+        canvas.width = expectedW;
+        canvas.height = expectedH;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawChartCanvas({
         ctx,
@@ -3537,7 +3544,7 @@ export default function ChartPreviewer({
                 mode === "watch" ? "bottom-14" : "bottom-2"
               } z-10 ${
                 compactMobileWeb && mode === "watch" ? "hidden sm:flex" : "flex"
-              } items-center justify-center px-3`}
+              } items-center justify-center px-3 bg-[radial-gradient(closest-side,rgba(6,8,12,0.58),transparent_85%)]`}
             >
               <button
                 type="button"
