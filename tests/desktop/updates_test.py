@@ -59,6 +59,12 @@ class AppUpdateCheckTest(unittest.TestCase):
             "https://github.com/cpuguy96/StepCOVNet/../../other/repo",
             "https://github.com/cpuguy96/StepCOVNet/%2e%2e/%2e%2e/other/repo",
             "https://apps.microsoft.com/detail/9PM43QZT7GFHextra",
+            "https://apps.microsoft.com/detail/9PM43QZT7GFH;x=1",
+            "https://github.com/cpuguy96/StepCOVNet;x=1",
+            "https://stepcov.net:/download",
+            "https://stepcov.net/download\nX-Injected: 1",
+            "https://stepcov.net/download\x7f",
+            "",
             "javascript:alert(1)",
             "file:///etc/passwd",
         ):
@@ -98,6 +104,18 @@ class AppUpdateCheckTest(unittest.TestCase):
                 )
                 (bad_root / "app" / "bundle_manifest.json").write_text(
                     "{corrupt", encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
+                (bad_root / "app" / "bundle_manifest.json").write_text(
+                    '["not-a-dict"]', encoding="utf-8"
+                )
+                self.assertEqual(
+                    desktop_updates.get_installed_version(bad_root), "2.9.9"
+                )
+                (bad_root / "app" / "bundle_manifest.json").write_text(
+                    '{"version":123}', encoding="utf-8"
                 )
                 self.assertEqual(
                     desktop_updates.get_installed_version(bad_root), "2.9.9"
@@ -230,6 +248,67 @@ class AppUpdateCheckTest(unittest.TestCase):
                     self.assertTrue(res2["update_available"])
                     self.assertEqual(state["hits"], 1)
 
+                    # 2b. Tampered cached URLs/types are re-validated & recomputed,
+                    # and invalid/unchecked/non-finite/overflowing/future/expired cache bypasses disk.
+                    cache_file = cache_dir / desktop_updates.UPDATE_CACHE_FILENAME
+                    cached_obj = json.loads(cache_file.read_text(encoding="utf-8"))
+                    cached_obj["release_url"] = "https://evil.example/phish"
+                    cached_obj["download_url"] = "https://evil.example/malware.exe"
+                    cached_obj["latest_version"] = 12345
+                    cached_obj["update_available"] = True
+                    cached_obj["release_notes"] = ["not-a-str"]
+                    cache_file.write_text(json.dumps(cached_obj), encoding="utf-8")
+                    res_sanitized = desktop_updates.check_for_app_update(
+                        app_root=app_root, cache_dir=cache_dir
+                    )
+                    self.assertTrue(res_sanitized["cached"])
+                    self.assertEqual(res_sanitized["latest_version"], "2.1.1")
+                    self.assertFalse(res_sanitized["update_available"])
+                    self.assertEqual(res_sanitized["release_notes"], "")
+                    self.assertEqual(
+                        res_sanitized["release_url"],
+                        desktop_updates.DEFAULT_DOWNLOAD_PAGE_URL,
+                    )
+                    self.assertEqual(
+                        res_sanitized["download_url"],
+                        desktop_updates.DEFAULT_DOWNLOAD_PAGE_URL,
+                    )
+                    self.assertEqual(state["hits"], 1)
+
+                    for raw_bad_cache in (
+                        "[]",
+                        json.dumps({**cached_obj, "checked": False}),
+                        json.dumps({**cached_obj, "checked": "false"}),
+                        json.dumps({**cached_obj, "checked_at": True}),
+                        '{"checked":true,"current_version":"2.1.1","channel":"direct","checked_at":Infinity}',
+                        '{"checked":true,"current_version":"2.1.1","channel":"direct","checked_at":NaN}',
+                        '{"checked":true,"current_version":"2.1.1","channel":"direct","checked_at":1'
+                        + ("0" * 400)
+                        + "}",
+                        json.dumps(
+                            {
+                                **cached_obj,
+                                "checked_at": float(cached_obj["checked_at"]) + 3600.0,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                **cached_obj,
+                                "checked_at": float(cached_obj["checked_at"])
+                                - desktop_updates.UPDATE_CACHE_TTL_SEC
+                                - 1.0,
+                            }
+                        ),
+                    ):
+                        hits_before_bad = state["hits"]
+                        cache_file.write_text(raw_bad_cache, encoding="utf-8")
+                        res_refreshed = desktop_updates.check_for_app_update(
+                            app_root=app_root, cache_dir=cache_dir
+                        )
+                        self.assertFalse(res_refreshed["cached"])
+                        self.assertEqual(state["hits"], hits_before_bad + 1)
+                    hits_after_poison = state["hits"]
+
                     # 3. Force check bypasses cache; prerelease is ignored.
                     state["payload"] = {
                         "tag_name": "v2.2.0-rc1",
@@ -241,7 +320,7 @@ class AppUpdateCheckTest(unittest.TestCase):
                     )
                     self.assertTrue(res3["checked"])
                     self.assertFalse(res3["update_available"])
-                    self.assertEqual(state["hits"], 2)
+                    self.assertEqual(state["hits"], hits_after_poison + 1)
 
                     # 4. MSIX channel routes download_url to Microsoft Store listing.
                     state["payload"] = {"tag_name": "v2.1.3", "draft": False}

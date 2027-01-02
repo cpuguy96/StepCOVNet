@@ -385,11 +385,7 @@ def summarize_sm_difficulties(sm_text: str) -> list[dict[str, typing.Any]]:
         ``chaos``).
     """
     bpms = parse_sm_bpms(read_sm_tag(sm_text, "BPMS"))
-    raw_offset = read_sm_tag(sm_text, "OFFSET")
-    try:
-        offset_sec = float(raw_offset) if raw_offset else 0.0
-    except ValueError:
-        offset_sec = 0.0
+    offset_sec = read_sm_float_tag(sm_text, "OFFSET", 0.0)
 
     summaries: list[dict[str, typing.Any]] = []
     for _, header_end, end_excl in _iter_notes_block_spans(sm_text):

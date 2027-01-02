@@ -77,6 +77,15 @@ class DesktopSmParseTest(unittest.TestCase):
 
         summaries = desktop_sm.summarize_sm_difficulties(_SAMPLE_SM)
         self.assertEqual(len(summaries), 1)
+        zero_offset_sm = _SAMPLE_SM.replace("#OFFSET:-0.100000;", "#OFFSET:0.0;")
+        self.assertNotEqual(zero_offset_sm, _SAMPLE_SM)
+        expected_zero = desktop_sm.summarize_sm_difficulties(zero_offset_sm)
+        for bad_offset in ("NaN", "Infinity", "-Infinity"):
+            bad_sm = _SAMPLE_SM.replace("#OFFSET:-0.100000;", f"#OFFSET:{bad_offset};")
+            self.assertNotEqual(bad_sm, _SAMPLE_SM)
+            self.assertEqual(
+                desktop_sm.summarize_sm_difficulties(bad_sm), expected_zero
+            )
         diff = summaries[0]
         self.assertEqual(diff["name"], "Hard")
         self.assertEqual(diff["meter"], 8)

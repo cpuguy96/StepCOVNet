@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import importlib.metadata
 import json
+import math
 import os
 import pathlib
 import re
@@ -237,7 +238,8 @@ def get_installed_version(app_root: str | pathlib.Path | None = None) -> str:
         if manifest.is_file():
             try:
                 data = json.loads(manifest.read_text(encoding="utf-8"))
-                ver = str(data.get("version") or "").strip()
+                raw_ver = data.get("version") if isinstance(data, dict) else None
+                ver = raw_ver.strip() if isinstance(raw_ver, str) else ""
                 if ver:
                     return ver
             except (OSError, ValueError):
@@ -301,6 +303,8 @@ def detect_install_channel() -> str:
 def validate_external_update_url(url: str) -> str:
     """Validate that an external update link targets an allowlisted StepCOVNet host."""
     clean = str(url or "").strip()
+    if not clean or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise ValueError("Unsupported external URL.")
     parsed = urllib.parse.urlparse(clean)
     if (
         parsed.scheme != "https"
@@ -310,6 +314,8 @@ def validate_external_update_url(url: str) -> str:
     ):
         raise ValueError("Unsupported external URL.")
     host = (parsed.hostname or "").lower()
+    if not host or parsed.netloc.lower() != host or parsed.params:
+        raise ValueError("Unsupported external URL.")
     raw_path = parsed.path or "/"
     unquoted = urllib.parse.unquote(raw_path)
     if "\\" in raw_path or "\\" in unquoted:
@@ -361,6 +367,80 @@ def _extract_release_summary(body: object) -> str:
         if cleaned:
             return cleaned[:180]
     return ""
+
+
+def _sanitize_cached_update(
+    cached_data: object,
+    *,
+    current_ver: str,
+    channel: str,
+    now: float,
+    default_dl: str,
+    fallback: dict[str, typing.Any],
+) -> dict[str, typing.Any] | None:
+    """Validate a disk-cached update status dict, returning ``None`` if stale/invalid.
+
+    Args:
+        cached_data: Decoded JSON object loaded from ``update_check.json``.
+        current_ver: Currently installed app version string.
+        channel: Active installation channel (``"direct"`` or ``"msix"``).
+        now: Current UNIX timestamp in seconds.
+        default_dl: Safe fallback download URL for ``channel``.
+        fallback: Base fallback update payload dictionary.
+
+    Returns:
+        Sanitized cached payload dictionary with allowlisted URLs, or ``None``.
+    """
+    if not isinstance(cached_data, dict):
+        return None
+    if (
+        cached_data.get("checked") is not True
+        or cached_data.get("current_version") != current_ver
+        or cached_data.get("channel") != channel
+    ):
+        return None
+    raw_checked_at = cached_data.get("checked_at")
+    if isinstance(raw_checked_at, bool) or not isinstance(raw_checked_at, (int, float)):
+        return None
+    try:
+        checked_at = float(raw_checked_at)
+    except OverflowError:
+        return None
+    if not math.isfinite(checked_at) or not (
+        0.0 <= now - checked_at < UPDATE_CACHE_TTL_SEC
+    ):
+        return None
+    raw_latest = cached_data.get("latest_version")
+    latest_ver = (
+        raw_latest.strip()
+        if isinstance(raw_latest, str) and raw_latest.strip()
+        else current_ver
+    )
+    raw_rel = cached_data.get("release_url")
+    try:
+        release_url = validate_external_update_url(
+            raw_rel.strip() if isinstance(raw_rel, str) else ""
+        )
+    except ValueError:
+        release_url = DEFAULT_DOWNLOAD_PAGE_URL
+    raw_dl = cached_data.get("download_url")
+    try:
+        download_url = validate_external_update_url(
+            raw_dl.strip() if isinstance(raw_dl, str) else ""
+        )
+    except ValueError:
+        download_url = default_dl
+    return {
+        **fallback,
+        "checked": True,
+        "latest_version": latest_ver,
+        "update_available": is_newer_version(latest_ver, current_ver),
+        "release_url": release_url,
+        "download_url": download_url,
+        "release_notes": _extract_release_summary(cached_data.get("release_notes")),
+        "checked_at": checked_at,
+        "cached": True,
+    }
 
 
 def check_for_app_update(
@@ -417,19 +497,18 @@ def check_for_app_update(
     if not force and cache_file.is_file():
         try:
             cached_data = json.loads(cache_file.read_text(encoding="utf-8"))
-            if (
-                isinstance(cached_data, dict)
-                and cached_data.get("current_version") == current_ver
-                and cached_data.get("channel") == channel
-                and isinstance(cached_data.get("checked_at"), (int, float))
-                and now - float(cached_data["checked_at"]) < UPDATE_CACHE_TTL_SEC
-            ):
-                out = dict(fallback)
-                out.update(cached_data)
-                out["cached"] = True
-                return out
         except (OSError, ValueError):
-            pass
+            cached_data = None
+        sanitized = _sanitize_cached_update(
+            cached_data,
+            current_ver=current_ver,
+            channel=channel,
+            now=now,
+            default_dl=default_dl,
+            fallback=fallback,
+        )
+        if sanitized is not None:
+            return sanitized
 
     api_url_raw = (
         os.environ.get(UPDATE_CHECK_URL_ENV_VAR, "").strip() or DEFAULT_RELEASES_API_URL
