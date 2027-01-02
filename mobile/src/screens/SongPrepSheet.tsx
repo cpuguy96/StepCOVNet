@@ -7,7 +7,7 @@ import {
   formatSignedOffsetMs,
   formatSpeed,
 } from "@chart/chartConstants";
-import { parseSm, type DifficultyName } from "@chart/SmParser";
+import { type DifficultyName } from "@chart/SmParser";
 import {
   BackIcon,
   EditIcon,
@@ -15,6 +15,12 @@ import {
   PlayIcon,
   ShareIcon,
 } from "../components/Icons";
+import { SongSamplePreviewButton } from "../components/SongSamplePreviewButton";
+import {
+  buildPrepDifficultyOptions,
+  pickInitialPrepDifficulty,
+  useSongSamplePreview,
+} from "../hooks/useSongSamplePreview";
 import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 import { personalBestKey } from "../services/libraryStore";
 import {
@@ -52,28 +58,10 @@ export interface SongPrepSheetProps {
   onPlay: (song: LibrarySong, config: PlayLaunchConfig) => void;
 }
 
-interface PrepDifficultyOption {
-  difficulty: DifficultyName;
-  meter: number;
-  noteCount: number | null;
-}
-
-function pickInitialDifficulty(
-  options: readonly PrepDifficultyOption[],
-  preferred?: DifficultyName,
-): DifficultyName {
-  if (preferred && options.some((o) => o.difficulty === preferred)) {
-    return preferred;
-  }
-  if (options.some((o) => o.difficulty === "Hard")) return "Hard";
-  if (options.some((o) => o.difficulty === "Medium")) return "Medium";
-  return options[options.length - 1]?.difficulty ?? "Hard";
-}
-
 /**
  * Calm, unified Mobile App song-prep screen (Ready Card):
  * - Silent DifficultyStepper (0px shift, separated Difficulty + mono Lv N, +5 pips)
- * - 48px #2563EB Play CTA (never repeats difficulty name)
+ * - Instant chorus preview (`#SAMPLESTART`) + 48px #2563EB Play CTA
  * - 44px Options summary row opening Before -> Options modal (live controls only;
  *   never duplicates parent Difficulty or floats orphan Playback headers).
  */
@@ -95,27 +83,13 @@ export function SongPrepSheet({
   onBack,
   onPlay,
 }: SongPrepSheetProps) {
-  const options = useMemo<PrepDifficultyOption[]>(() => {
-    const parsed = song.smText ? parseSm(song.smText) : null;
-    if (parsed && parsed.charts.length > 0) {
-      return parsed.charts.map((c) => ({
-        difficulty: c.difficulty,
-        meter: c.meter,
-        noteCount: c.notes.filter((n) => n.kind !== "mine").length,
-      }));
-    }
-    if (song.difficulties.length > 0) {
-      return song.difficulties.map((d) => ({
-        difficulty: d.difficulty,
-        meter: d.meter,
-        noteCount: null,
-      }));
-    }
-    return [{ difficulty: "Hard", meter: 1, noteCount: null }];
-  }, [song.difficulties, song.smText]);
+  const options = useMemo(
+    () => buildPrepDifficultyOptions(song),
+    [song],
+  );
 
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>(() =>
-    pickInitialDifficulty(options, initialDifficulty),
+    pickInitialPrepDifficulty(options, initialDifficulty),
   );
   const [scrollSpeed, setScrollSpeed] = useState<number>(() =>
     clampScrollSpeed(defaultScrollSpeed),
@@ -129,6 +103,19 @@ export function SongPrepSheet({
   const [autoplay, setAutoplay] = useState<boolean>(initialAutoplay);
   const [optionsOpen, setOptionsOpen] = useState<boolean>(false);
 
+  const {
+    previewState,
+    previewProgress,
+    previewError,
+    togglePreview,
+    stopPreview,
+  } = useSongSamplePreview({
+    audioUrl: song.audioUrl,
+    smText: song.smText,
+    durationSec: song.durationSec,
+    disabled: optionsOpen || isOccluded,
+  });
+
   // Android back swipe & Escape: dismiss Before -> Options first, then return to Library.
   useBackHandler(
     BACK_PRIORITY.MODAL,
@@ -139,6 +126,7 @@ export function SongPrepSheet({
     optionsOpen,
   );
   useBackHandler(BACK_PRIORITY.SONG_PREP, () => {
+    stopPreview();
     onBack();
     return true;
   });
@@ -177,6 +165,7 @@ export function SongPrepSheet({
   useDialogFocus(optionsOpen, optionsDialogRef, { active: !isOccluded });
 
   const handleLaunch = () => {
+    stopPreview();
     onPlay(song, {
       difficulty: activeOption.difficulty,
       scrollSpeed,
@@ -220,7 +209,10 @@ export function SongPrepSheet({
       <header className="relative z-20 px-4 pt-safe-top pb-2 [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.25rem)] [@media(max-height:500px)]:pb-1.5 bg-[#06080C]/88 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => {
+            stopPreview();
+            onBack();
+          }}
           aria-label="Back to library"
           className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
@@ -231,7 +223,10 @@ export function SongPrepSheet({
         {!song.isStarter && onEditSong ? (
           <button
             type="button"
-            onClick={() => onEditSong(song)}
+            onClick={() => {
+              stopPreview();
+              onEditSong(song);
+            }}
             aria-label={`Edit ${song.title}`}
             className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
@@ -261,10 +256,10 @@ export function SongPrepSheet({
 
       {/* Vertically balanced calm Ready Card body */}
       <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
-        <div className="my-auto w-full max-w-md [@media(max-height:500px)]:max-w-lg mx-auto pt-2 pb-4 space-y-5 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-2">
+        <div className="my-auto w-full max-w-md [@media(max-height:500px)]:max-w-lg mx-auto pt-2 pb-4 space-y-5 [@media(min-height:501px)_and_(max-height:600px)]:pb-2 [@media(min-height:501px)_and_(max-height:600px)]:space-y-3.5 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-2">
           {/* Song identity (compact horizontal row in landscape so Play + Options sit cleanly above 390px) */}
-          <section className="flex flex-col items-center text-center gap-3 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:items-center [@media(max-height:500px)]:text-left [@media(max-height:500px)]:gap-3.5">
-            <div className="w-32 h-32 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16 rounded-2xl [@media(max-height:500px)]:rounded-xl overflow-hidden bg-[#131927] ring-1 ring-white/[0.14] shadow-[0_18px_40px_rgba(0,0,0,0.65)] shrink-0">
+          <section className="flex flex-col items-center text-center gap-3 [@media(min-height:501px)_and_(max-height:600px)]:gap-2 [@media(max-height:500px)_and_(min-width:420px)]:flex-row [@media(max-height:500px)_and_(min-width:420px)]:items-center [@media(max-height:500px)_and_(min-width:420px)]:text-left [@media(max-height:500px)_and_(min-width:420px)]:gap-3.5">
+            <div className="w-32 h-32 [@media(min-height:501px)_and_(max-height:600px)]:w-24 [@media(min-height:501px)_and_(max-height:600px)]:h-24 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16 rounded-2xl [@media(max-height:500px)]:rounded-xl overflow-hidden bg-[#131927] ring-1 ring-white/[0.14] shadow-[0_18px_40px_rgba(0,0,0,0.65)] shrink-0">
               {artUrl ? (
                 <img
                   src={artUrl}
@@ -280,17 +275,17 @@ export function SongPrepSheet({
               )}
             </div>
 
-            <div className="space-y-1 [@media(max-height:500px)]:space-y-0.5 max-w-full min-w-0 flex-1 px-2 [@media(max-height:500px)]:px-0">
+            <div className="space-y-1 [@media(max-height:500px)]:space-y-0.5 max-w-full min-w-0 flex-1 px-2 [@media(max-height:500px)_and_(min-width:420px)]:px-0">
               <h1 className="text-[22px] [@media(max-height:500px)]:text-[18px] font-semibold tracking-tight text-[#F8FAFC] leading-snug break-words [@media(max-height:500px)]:line-clamp-2">
                 {song.title}
               </h1>
-              <div className="flex flex-col items-center [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:flex-wrap [@media(max-height:500px)]:items-center [@media(max-height:500px)]:gap-x-2">
+              <div className="flex flex-col items-center [@media(max-height:500px)_and_(min-width:420px)]:flex-row [@media(max-height:500px)_and_(min-width:420px)]:flex-wrap [@media(max-height:500px)_and_(min-width:420px)]:items-center [@media(max-height:500px)_and_(min-width:420px)]:gap-x-2">
                 {song.subtitle && (
                   <div className="text-[13px] text-[#CBD5E1] break-words">
                     {song.subtitle}
                   </div>
                 )}
-                <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center justify-center [@media(max-height:500px)]:justify-start gap-2 pt-0.5 [@media(max-height:500px)]:pt-0">
+                <div className="text-[12px] text-[#94A3B8] sc-mono tabular-nums flex items-center justify-center [@media(max-height:500px)_and_(min-width:420px)]:justify-start gap-2 pt-0.5 [@media(max-height:500px)_and_(min-width:420px)]:pt-0">
                   <span>{Math.round(song.bpm)} BPM</span>
                   {song.durationSec > 0 && (
                     <>
@@ -301,7 +296,27 @@ export function SongPrepSheet({
                 </div>
               </div>
             </div>
+
+            {song.audioUrl && (
+              <SongSamplePreviewButton
+                audioUrl={song.audioUrl}
+                previewState={previewState}
+                previewProgress={previewProgress}
+                onToggle={togglePreview}
+              />
+            )}
           </section>
+
+          {previewError && (
+            <p
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="rounded-xl border border-white/[0.1] bg-[#0B0F17] px-3 py-2 text-[12px] text-[#CBD5E1] text-center"
+            >
+              {previewError}
+            </p>
+          )}
 
           {/* Silent Difficulty Stepper + live note count / PB */}
           <section aria-label="Difficulty" className="space-y-2.5">

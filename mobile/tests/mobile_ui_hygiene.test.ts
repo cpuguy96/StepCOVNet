@@ -453,8 +453,10 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const prepSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongPrepSheet.tsx"), "utf-8"),
     );
-    expect(prepSrc).toContain("w-32 h-32 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16");
-    expect(prepSrc).toContain("[@media(max-height:500px)]:flex-row");
+    expect(prepSrc).toContain(
+      "w-32 h-32 [@media(min-height:501px)_and_(max-height:600px)]:w-24 [@media(min-height:501px)_and_(max-height:600px)]:h-24 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16",
+    );
+    expect(prepSrc).toContain("[@media(max-height:500px)_and_(min-width:420px)]:flex-row");
     expect(prepSrc).toContain("[@media(max-height:500px)]:line-clamp-2");
     expect(prepSrc).toContain("[@media(max-height:500px)]:space-y-1.5");
     const prepButtons = extractMatchingJsxTags(prepSrc, /<button\b/g);

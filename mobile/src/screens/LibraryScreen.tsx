@@ -10,9 +10,47 @@ import {
   PlayIcon,
   PlusIcon,
   SearchIcon,
+  SortIcon,
 } from "../components/Icons";
 
 type LibraryFilter = "all" | "user" | "starters";
+export type LibrarySort = "recent" | "title" | "bpm";
+
+const SORT_ORDER: readonly LibrarySort[] = ["recent", "title", "bpm"];
+
+const SORT_LABELS: Record<LibrarySort, string> = {
+  recent: "Recent",
+  title: "A–Z",
+  bpm: "BPM",
+};
+
+export function nextLibrarySort(current: LibrarySort): LibrarySort {
+  const idx = SORT_ORDER.indexOf(current);
+  return SORT_ORDER[(idx + 1) % SORT_ORDER.length];
+}
+
+export function sortLibrarySongs(
+  songs: readonly LibrarySong[],
+  sortMode: LibrarySort,
+): LibrarySong[] {
+  if (sortMode === "recent" || songs.length <= 1) {
+    return songs.slice();
+  }
+  const copy = songs.slice();
+  if (sortMode === "title") {
+    copy.sort((a, b) =>
+      a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+    );
+    return copy;
+  }
+  copy.sort((a, b) => {
+    const aBpm = Number.isFinite(a.bpm) && a.bpm > 0 ? a.bpm : -1;
+    const bBpm = Number.isFinite(b.bpm) && b.bpm > 0 ? b.bpm : -1;
+    if (bBpm !== aBpm) return bBpm - aBpm;
+    return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+  });
+  return copy;
+}
 
 export interface LibraryScreenProps {
   songs: LibrarySong[];
@@ -65,6 +103,8 @@ export function LibraryScreen({
   onGoToGenerate,
 }: LibraryScreenProps) {
   const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [sortMode, setSortMode] = useState<LibrarySort>("recent");
+  const [sortAnnouncement, setSortAnnouncement] = useState<string>("");
   const [query, setQuery] = useState<string>("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -89,22 +129,24 @@ export function LibraryScreen({
   );
 
   const filteredUserSongs = useMemo(
-    () => userSongs.filter(matchesQuery),
-    [matchesQuery, userSongs],
+    () => sortLibrarySongs(userSongs.filter(matchesQuery), sortMode),
+    [matchesQuery, sortMode, userSongs],
   );
   const filteredStarterSongs = useMemo(
-    () => starterSongs.filter(matchesQuery),
-    [matchesQuery, starterSongs],
+    () => sortLibrarySongs(starterSongs.filter(matchesQuery), sortMode),
+    [matchesQuery, sortMode, starterSongs],
   );
 
   const showSearch = songs.length > 3;
 
-  // Clear hidden search query if songs are deleted down to <= 3 so it can never filter invisibly
+  // Clear hidden search query and reset sort if songs shrink back to <= 3
   useEffect(() => {
-    if (!showSearch && query.length > 0) {
-      setQuery("");
+    if (!showSearch) {
+      if (query.length > 0) setQuery("");
+      if (sortMode !== "recent") setSortMode("recent");
+      if (sortAnnouncement) setSortAnnouncement("");
     }
-  }, [query.length, showSearch]);
+  }, [query.length, showSearch, sortAnnouncement, sortMode]);
 
   // Swiping back (or Escape) clears an active visible Library search filter before leaving the app
   useBackHandler(
@@ -328,31 +370,56 @@ export function LibraryScreen({
         })}
       </div>
 
-      {/* Clean search bar when library has more than 3 songs */}
+      {/* Clean search + sort bar when library has more than 3 songs */}
       {showSearch && (
-        <div className="relative flex items-center">
-          <span className="absolute left-3.5 text-[#94A3B8] pointer-events-none">
-            <SearchIcon />
+        <div className="flex items-center gap-2">
+          <div className="relative flex items-center flex-1 min-w-0">
+            <span className="absolute left-3.5 text-[#94A3B8] pointer-events-none">
+              <SearchIcon />
+            </span>
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search songs"
+              aria-label="Search songs"
+              className={`w-full min-h-[44px] pl-10 ${
+                query ? "pr-11" : "pr-3"
+              } rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition`}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label="Clear search"
+                className="absolute right-0 w-11 h-11 rounded-xl inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              >
+                <CloseIcon />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = nextLibrarySort(sortMode);
+              setSortMode(next);
+              setSortAnnouncement(`Sorted by ${SORT_LABELS[next]}`);
+            }}
+            aria-label={`Sort: ${SORT_LABELS[sortMode]}`}
+            className="min-w-[92px] min-h-[44px] px-3 rounded-xl bg-[#0B0F17] border border-white/[0.09] hover:border-white/[0.2] text-[13px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+          >
+            <SortIcon />
+            <span>{SORT_LABELS[sortMode]}</span>
+          </button>
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="sr-only"
+          >
+            {sortAnnouncement}
           </span>
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search songs or artists"
-            aria-label="Search songs"
-            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={handleClearSearch}
-              aria-label="Clear search"
-              className="absolute right-0 w-11 h-11 rounded-xl inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-            >
-              <CloseIcon />
-            </button>
-          )}
         </div>
       )}
 
@@ -410,7 +477,10 @@ export function LibraryScreen({
                 ? filteredUserSongs
                 : filter === "starters"
                   ? filteredStarterSongs
-                  : [...filteredUserSongs, ...filteredStarterSongs]
+                  : sortLibrarySongs(
+                      [...filteredUserSongs, ...filteredStarterSongs],
+                      sortMode,
+                    )
               ).map(renderSongRow)}
             </section>
           ) : normalizedQuery ? (
