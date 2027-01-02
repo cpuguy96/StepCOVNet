@@ -7,6 +7,7 @@ import {
   createElement,
   lazy,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -171,7 +172,16 @@ export function useDialogFocus(
       if (!target) return;
       const restore = () => {
         restoreRafRef.current = null;
-        if (!target.isConnected || target.closest("[inert]")) return;
+        if (
+          !target.isConnected ||
+          target.closest("[inert]") ||
+          target.hasAttribute("disabled") ||
+          target.matches?.(":disabled") ||
+          target.getAttribute("aria-disabled") === "true" ||
+          target.getClientRects().length === 0
+        ) {
+          return;
+        }
         const cur = document.activeElement;
         const focusIsUnassignedOrDialogShell =
           !cur ||
@@ -199,7 +209,16 @@ export function useDialogFocus(
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !dialogRef.current) return;
+      if (
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.key !== "Tab" ||
+        !dialogRef.current
+      ) {
+        return;
+      }
       const root = dialogRef.current;
       const focusables = Array.from(
         root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
@@ -220,11 +239,11 @@ export function useDialogFocus(
           !root.contains(currentEl)
         ) {
           e.preventDefault();
-          last.focus();
+          last.focus({ preventScroll: true });
         }
       } else if (!currentEl || currentEl === last || !root.contains(currentEl)) {
         e.preventDefault();
-        first.focus();
+        first.focus({ preventScroll: true });
       }
     };
 
@@ -246,6 +265,8 @@ function ErrorAlertDialog({
   onRetry,
   onDismiss,
 }: ErrorAlertDialogProps) {
+  const titleId = useId();
+  const descId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef);
   useBackHandler(
@@ -265,15 +286,16 @@ function ErrorAlertDialog({
       tabIndex={-1}
       role="alertdialog"
       aria-modal="true"
-      aria-label="Screen load error"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
       className="absolute inset-0 z-50 bg-[#06080C]/95 backdrop-blur-md flex items-center justify-center p-6 focus:outline-none"
     >
       <div className="w-full max-w-[340px] rounded-2xl border border-white/[0.12] bg-[#0C1019] p-5 text-center space-y-4 shadow-2xl">
         <div className="space-y-1.5">
-          <h2 className="text-[16px] font-semibold text-[#F8FAFC]">
+          <h2 id={titleId} className="text-[16px] font-semibold text-[#F8FAFC]">
             Could not load view
           </h2>
-          <p className="text-[13px] text-[#94A3B8] leading-relaxed">
+          <p id={descId} className="text-[13px] text-[#94A3B8] leading-relaxed">
             Check your connection and try again.
           </p>
         </div>

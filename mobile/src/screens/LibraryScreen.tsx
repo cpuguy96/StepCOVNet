@@ -70,7 +70,7 @@ export function LibraryScreen({
 
   const handleClearSearch = useCallback(() => {
     setQuery("");
-    searchInputRef.current?.focus();
+    searchInputRef.current?.focus({ preventScroll: true });
   }, []);
 
   const userSongs = useMemo(() => songs.filter((s) => !s.isStarter), [songs]);

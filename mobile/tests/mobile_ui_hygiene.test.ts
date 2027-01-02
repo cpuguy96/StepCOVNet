@@ -2397,7 +2397,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           (s) =>
             ts.isExpressionStatement(s) &&
             ts.isCallExpression(s.expression) &&
-            s.expression.getText(libSf) === "searchInputRef.current?.focus()",
+            s.expression.getText(libSf) ===
+              "searchInputRef.current?.focus({ preventScroll: true })",
         );
         libClearFocusesInput = setQueryIdx >= 0 && focusIdx > setQueryIdx;
       }
@@ -2872,5 +2873,162 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       new Set(['"Rewind preview (−10s)"', '"Skip preview forward (+10s)"']),
     );
     expect(genStatusCount).toBe(3);
+
+    // 5. Repo-wide mobile/src/ AST zero-bare-.focus() invariant + ChunkErrorBoundary AST restore/Tab-trap/alertdialog locks
+    for (const file of collectSourceFiles(MOBILE_SRC, "src", /\.(?:tsx|ts)$/)) {
+      const fileSf = ts.createSourceFile(
+        file.relPath,
+        file.content,
+        ts.ScriptTarget.Latest,
+        true,
+        file.relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const checkFocusCalls = (node: ts.Node): void => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === "focus"
+        ) {
+          const arg0 = node.arguments[0];
+          const hasPreventScrollTrue =
+            node.arguments.length === 1 &&
+            Boolean(arg0) &&
+            ts.isObjectLiteralExpression(arg0) &&
+            arg0.properties.some(
+              (p) =>
+                ts.isPropertyAssignment(p) &&
+                p.name.getText(fileSf) === "preventScroll" &&
+                p.initializer.kind === ts.SyntaxKind.TrueKeyword,
+            );
+          expect(
+            hasPreventScrollTrue,
+            `${file.relPath} .focus() call must pass { preventScroll: true }: ${node.getText(fileSf)}`,
+          ).toBe(true);
+        }
+        ts.forEachChild(node, checkFocusCalls);
+      };
+      checkFocusCalls(fileSf);
+    }
+
+    const cebRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "components", "ChunkErrorBoundary.tsx"),
+      "utf-8",
+    );
+    const cebSf = ts.createSourceFile(
+      "ChunkErrorBoundary.tsx",
+      cebRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let cebRestoreGuarded = false;
+    let cebTabTrapGuarded = false;
+    let cebTitleUseId = false;
+    let cebDescUseId = false;
+    let cebAlertDialog = 0;
+    let cebH2Wired = 0;
+    let cebDescWired = 0;
+    const walkCeb = (node: ts.Node, scope: "root" | "useDialogFocus" | "ErrorAlertDialog", inAlertDialog: boolean): void => {
+      let nextScope = scope;
+      let nextInAlert = inAlertDialog;
+      if (ts.isFunctionDeclaration(node) && node.name?.text === "useDialogFocus") {
+        nextScope = "useDialogFocus";
+      } else if (ts.isFunctionDeclaration(node) && node.name?.text === "ErrorAlertDialog") {
+        nextScope = "ErrorAlertDialog";
+      }
+      if (
+        nextScope === "useDialogFocus" &&
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer &&
+        ts.isArrowFunction(node.initializer) &&
+        ts.isBlock(node.initializer.body)
+      ) {
+        const stmts = node.initializer.body.statements;
+        if (node.name.text === "restore") {
+          const guardStmt = stmts.find(
+            (s): s is ts.IfStatement =>
+              ts.isIfStatement(s) &&
+              (ts.isReturnStatement(s.thenStatement) ||
+                (ts.isBlock(s.thenStatement) &&
+                  s.thenStatement.statements.some(ts.isReturnStatement))),
+          );
+          expect(guardStmt, "useDialogFocus restore missing early-return guard").toBeDefined();
+          const terms = flattenOrTerms(guardStmt!.expression, cebSf);
+          for (const req of [
+            "!target.isConnected",
+            'target.closest("[inert]")',
+            'target.hasAttribute("disabled")',
+            'target.matches?.(":disabled")',
+            'target.getAttribute("aria-disabled") === "true"',
+            "target.getClientRects().length === 0",
+          ]) {
+            expect(terms, `useDialogFocus restore guard missing ${req}`).toContain(req);
+          }
+          cebRestoreGuarded = true;
+        }
+        if (node.name.text === "onKeyDown") {
+          const guardStmt = stmts.find(
+            (s): s is ts.IfStatement =>
+              ts.isIfStatement(s) &&
+              (ts.isReturnStatement(s.thenStatement) ||
+                (ts.isBlock(s.thenStatement) &&
+                  s.thenStatement.statements.some(ts.isReturnStatement))),
+          );
+          expect(guardStmt, "useDialogFocus Tab trap missing early-return guard").toBeDefined();
+          const terms = flattenOrTerms(guardStmt!.expression, cebSf);
+          for (const req of [
+            "e.defaultPrevented",
+            "e.metaKey",
+            "e.ctrlKey",
+            "e.altKey",
+            'e.key !== "Tab"',
+            "!dialogRef.current",
+          ]) {
+            expect(terms, `useDialogFocus Tab trap guard missing ${req}`).toContain(req);
+          }
+          cebTabTrapGuarded = true;
+        }
+      }
+      if (
+        nextScope === "ErrorAlertDialog" &&
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer &&
+        ts.isCallExpression(node.initializer) &&
+        node.initializer.expression.getText(cebSf) === "useId"
+      ) {
+        if (node.name.text === "titleId") cebTitleUseId = true;
+        if (node.name.text === "descId") cebDescUseId = true;
+      }
+      if (nextScope === "ErrorAlertDialog" && (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node))) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(cebSf);
+        const attrs = getAttrMap(open.attributes, cebSf);
+        if (attrs.get("role") === '"alertdialog"') {
+          cebAlertDialog += 1;
+          expect(attrs.get("aria-modal")).toBe('"true"');
+          expect(attrs.get("aria-labelledby")).toBe("{titleId}");
+          expect(attrs.get("aria-describedby")).toBe("{descId}");
+          expect(attrs.has("aria-label")).toBe(false);
+          nextInAlert = true;
+        }
+        if (inAlertDialog && tag === "h2" && attrs.get("id") === "{titleId}") {
+          cebH2Wired += 1;
+        }
+        if (inAlertDialog && tag === "p" && attrs.get("id") === "{descId}") {
+          cebDescWired += 1;
+        }
+      }
+      ts.forEachChild(node, (c) => walkCeb(c, nextScope, nextInAlert));
+    };
+    walkCeb(cebSf, "root", false);
+    expect(cebRestoreGuarded).toBe(true);
+    expect(cebTabTrapGuarded).toBe(true);
+    expect(cebTitleUseId).toBe(true);
+    expect(cebDescUseId).toBe(true);
+    expect(cebAlertDialog).toBe(1);
+    expect(cebH2Wired).toBe(1);
+    expect(cebDescWired).toBe(1);
   });
 });
