@@ -598,7 +598,7 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(recentSrc).toContain("border-white/[0.16] bg-[#1E293B]");
     expect(recentSrc).toContain("bg-[#34D399]");
     expect(recentSrc).toContain('aria-current={isActive ? "true" : undefined}');
-    expect(recentSrc).toContain("triggerRef.current?.focus()");
+    expect(recentSrc).toContain("triggerRef.current?.focus({ preventScroll: true })");
     expect(recentSrc).toContain("!e.currentTarget.contains(e.relatedTarget)");
     expect(recentSrc).toContain('[role="tooltip"]');
     expect(recentSrc).toContain("e.defaultPrevented || e.repeat");
@@ -1325,16 +1325,18 @@ describe("Desktop Studio UI copy hygiene", () => {
 
     expect(hwSrc).toContain("onBlur={(e) => {");
     expect(hwSrc).toContain('[role="tooltip"]');
-    expect(hwSrc).toContain("triggerRef.current?.focus()");
+    expect(hwSrc).toContain("triggerRef.current?.focus({ preventScroll: true })");
     expect(hwSrc).toContain("prevConfirmGpuRef");
-    expect(hwSrc).toContain("cancelGpuBtnRef.current?.focus()");
+    expect(hwSrc).toContain("cancelGpuBtnRef.current?.focus({ preventScroll: true })");
     expect(hwSrc).toContain("!enableGpuBtnRef.current.disabled");
-    expect(hwSrc).toContain("enableGpuBtnRef.current.focus()");
-    expect(hwSrc).toContain("panelRef.current?.focus()");
+    expect(hwSrc).toContain("enableGpuBtnRef.current.focus({ preventScroll: true })");
+    expect(hwSrc).toContain("panelRef.current?.focus({ preventScroll: true })");
     expect(hwSrc).toContain("tabIndex={-1}");
     expect(hwSrc).toContain('key={acceleration.status === "error" ? "error" : "status"}');
     expect(hwSrc).toContain('role={acceleration.status === "error" ? "alert" : "status"}');
     expect(hwSrc).toContain('aria-live={acceleration.status === "error" ? undefined : "polite"}');
+    expect(hwSrc).toContain('aria-atomic="true"');
+    expect(hwSrc).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
     expect(hwSrc).toContain("text-[#FF8FA3]");
 
     // Lock Wave 37B QueueView/ModelsView/ConsoleLogsDrawer/RecentChartsMenu craft & AAA contrast
@@ -1342,8 +1344,10 @@ describe("Desktop Studio UI copy hygiene", () => {
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QueueView.tsx"), "utf-8"),
     );
     expect(queueViewSrc).toContain("e.currentTarget.contains(e.relatedTarget as Node | null)");
-    expect(queueViewSrc).toContain('htmlFor="queue-output-dir"');
-    expect(queueViewSrc).toContain('id="queue-output-dir"');
+    expect(queueViewSrc).toContain("htmlFor={outputDirId}");
+    expect(queueViewSrc).toContain("id={outputDirId}");
+    expect(queueViewSrc).not.toContain("queue-output-dir");
+    expect(queueViewSrc).not.toContain('aria-label="Batch output folder"');
     expect(queueViewSrc).toContain("Number.isFinite(item.progress)");
     expect(queueViewSrc).toContain("Math.max(0, Math.min(100, Math.round(item.progress * 100)))");
     const queueProgressBar = extractJsxTags(queueViewSrc, "div").find((t) =>
@@ -1648,22 +1652,32 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(copyLiveCount).toBe(1);
     }
 
-    // 2. RecentChartsMenu: component-scoped useId() panelId, active-only aria-controls paired with unique open-gated dialog, disabled:cursor-not-allowed without pointer-events-none
+    // 2. RecentChartsMenu: component-scoped useId() panelId + headingId, active-only aria-controls paired with unique open-gated dialog, focus({ preventScroll: true }) + Clear focus handoff, disabled:cursor-not-allowed without pointer-events-none
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8");
+      const cleanRaw = stripComments(raw);
+      expect(cleanRaw).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
+      expect(cleanRaw).toContain("fallback?.focus({ preventScroll: true })");
+      expect(cleanRaw).toContain("nextFocus.focus({ preventScroll: true })");
       const sf = ts.createSourceFile("RecentChartsMenu.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const comp = findComponentFn(sf, "RecentChartsMenu");
       expect(comp, "Missing RecentChartsMenu function").not.toBeNull();
       expect(hasUseIdVar(comp!, sf, "panelId")).toBe(true);
+      expect(hasUseIdVar(comp!, sf, "headingId")).toBe(true);
       let triggerCount = 0;
       let panelCount = 0;
+      let headingInDialogCount = 0;
+      let totalHeadingIds = 0;
+      let clearFocusBeforeClear = false;
       let totalPanelIds = 0;
-      const walk = (n: ts.Node): void => {
+      const walk = (n: ts.Node, inDialog: boolean): void => {
+        let nextInDialog = inDialog;
         if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
           if (attrs.get("id") === "{panelId}") totalPanelIds += 1;
+          if (attrs.get("id") === "{headingId}") totalHeadingIds += 1;
           if (tag === "button" && normalizeStringAttr(attrs.get("aria-haspopup")) === "dialog") {
             triggerCount += 1;
             expect(attrs.get("aria-controls")).toBe("{open ? panelId : undefined}");
@@ -1677,14 +1691,31 @@ describe("Desktop Studio UI copy hygiene", () => {
             normalizeStringAttr(attrs.get("role")) === "dialog"
           ) {
             panelCount += 1;
+            expect(attrs.get("aria-labelledby")).toBe("{headingId}");
+            expect(attrs.has("aria-label")).toBe(false);
             expect(hasDirectOpenGuard(n, sf, "open")).toBe(true);
+            nextInDialog = true;
+          }
+          if (tag === "h2" && attrs.get("id") === "{headingId}" && inDialog) {
+            headingInDialogCount += 1;
+          }
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Clear recent charts") {
+            const onClickText = attrs.get("onClick") ?? "";
+            const focusIdx = onClickText.indexOf("focusSiblingFallback()");
+            const clearIdx = onClickText.indexOf("onClear()");
+            expect(focusIdx, "Clear recent charts button missing focusSiblingFallback()").toBeGreaterThan(-1);
+            expect(clearIdx, "Clear recent charts button missing onClear()").toBeGreaterThan(focusIdx);
+            clearFocusBeforeClear = true;
           }
         }
-        ts.forEachChild(n, walk);
+        ts.forEachChild(n, (c) => walk(c, nextInDialog));
       };
-      walk(comp!);
+      walk(comp!, false);
       expect(triggerCount).toBe(1);
       expect(panelCount).toBe(1);
+      expect(headingInDialogCount).toBe(1);
+      expect(totalHeadingIds).toBe(1);
+      expect(clearFocusBeforeClear).toBe(true);
       expect(totalPanelIds).toBe(1);
     }
 
@@ -1925,6 +1956,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       let panelCount = 0;
       let totalPanelIds = 0;
       let progressbarCount = 0;
+      let accelLiveRegionCount = 0;
       let busyEnableBtnCount = 0;
       let totalConfirmGpuRefWrites = 0;
       let topLevelConfirmGpuRefSynced = false;
@@ -2008,6 +2040,16 @@ describe("Desktop Studio UI copy hygiene", () => {
             expect(attrs.has("aria-valuenow")).toBe(true);
             expect(attrs.has("aria-valuetext")).toBe(true);
             expect(normalizeStringAttr(attrs.get("aria-label"))).toBeTruthy();
+          }
+          if (
+            tag === "div" &&
+            attrs.get("role") === '{acceleration.status === "error" ? "alert" : "status"}'
+          ) {
+            expect(attrs.get("aria-live")).toBe(
+              '{acceleration.status === "error" ? undefined : "polite"}',
+            );
+            expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
+            accelLiveRegionCount += 1;
           }
           if (tag === "button" && attrs.get("ref") === "{enableGpuBtnRef}") {
             busyEnableBtnCount += 1;
@@ -2103,6 +2145,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(panelCount).toBe(1);
       expect(totalPanelIds).toBe(1);
       expect(progressbarCount).toBe(2);
+      expect(accelLiveRegionCount).toBe(1);
       expect(busyEnableBtnCount).toBe(1);
       expect(totalConfirmGpuRefWrites).toBe(1);
       expect(topLevelConfirmGpuRefSynced).toBe(true);
@@ -2154,12 +2197,54 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(disabledBtnsChecked).toBe(2);
     }
 
-    // 6. OnlineVerifyModal: useId() titleId aria-labelledby paired with unique <h2>, aria-hidden + tabIndex=-1 when !visible, defaultPrevented/modifier/repeat-guarded bound Escape listener
+    // 6. OnlineVerifyModal: useId() titleId aria-labelledby paired with unique <h2>, aria-hidden + tabIndex=-1 when !visible, non-stealing focus restore, defaultPrevented/modifier/repeat-guarded bound Escape listener
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "OnlineVerifyModal.tsx"), "utf-8");
+      const cleanVerify = stripComments(raw);
+      expect(cleanVerify).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
       const sf = ts.createSourceFile("OnlineVerifyModal.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const comp = findComponentFn(sf, "OnlineVerifyModal");
       expect(comp, "Missing OnlineVerifyModal function").not.toBeNull();
+      // AST-verify focus-restore effect cleanup contains full non-stealing guards before prev.focus({ preventScroll: true })
+      let verifyFocusRestoreOk = false;
+      const walkVerifyEffects = (n: ts.Node): void => {
+        if (
+          ts.isCallExpression(n) &&
+          n.expression.getText(sf) === "useEffect" &&
+          n.arguments.length === 2 &&
+          n.arguments[1].getText(sf).replace(/\s+/g, "") === "[visible]"
+        ) {
+          const effText = n.arguments[0].getText(sf);
+          if (effText.includes("const dialogEl = dialogRef.current") && effText.includes("prev.focus({ preventScroll: true })")) {
+            const retIdx = effText.indexOf("return () => {");
+            expect(retIdx, "OnlineVerifyModal focus effect missing cleanup").toBeGreaterThan(-1);
+            const cleanup = effText.slice(retIdx);
+            const focusIdx = cleanup.indexOf("prev.focus({ preventScroll: true })");
+            for (const guard of [
+              "!prev || !prev.isConnected",
+              'prev.closest("[inert]")',
+              'prev.hasAttribute("disabled")',
+              'prev.matches?.(":disabled")',
+              'prev.getAttribute("aria-disabled") === "true"',
+              "prev.getClientRects().length === 0",
+              "const cur = document.activeElement",
+              "cur === null",
+              "cur === document.body",
+              "cur === document.documentElement",
+              "Boolean(dialogEl?.contains(cur))",
+              "if (focusInsideOrLost)",
+            ]) {
+              const gIdx = cleanup.indexOf(guard);
+              expect(gIdx, `OnlineVerifyModal focus cleanup missing ${guard}`).toBeGreaterThan(-1);
+              expect(gIdx, `OnlineVerifyModal guard ${guard} must precede prev.focus`).toBeLessThan(focusIdx);
+            }
+            verifyFocusRestoreOk = true;
+          }
+        }
+        ts.forEachChild(n, walkVerifyEffects);
+      };
+      walkVerifyEffects(comp!);
+      expect(verifyFocusRestoreOk, "Missing OnlineVerifyModal visible focus-restore effect").toBe(true);
       expect(hasUseIdVar(comp!, sf, "titleId")).toBe(true);
       const verifyKeydownFn = getBoundKeydownListener(comp!, sf, "visible");
       expect(verifyKeydownFn, "OnlineVerifyModal missing bound keydown listener").not.toBeNull();
@@ -2572,16 +2657,28 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(escapeRevertOk).toBe(true);
     }
 
-    // 8. QueueView: useId() requiredHintId aria-describedby + aria-invalid on output input, progressbar aria-valuetext + label, atomic live status regions
+    // 8. QueueView: useId() outputDirId/requiredHintId/packSetupHeadingId/trackQueueHeadingId, sr-only <h1> + named <section> landmarks, native <label htmlFor> without overriding aria-label, disambiguated Browse/Clear, progressbar aria-valuetext + label, atomic live status regions
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QueueView.tsx"), "utf-8");
       const sf = ts.createSourceFile("QueueView.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const comp = findComponentFn(sf, "QueueView");
       expect(comp, "Missing QueueView function").not.toBeNull();
+      expect(hasUseIdVar(comp!, sf, "outputDirId")).toBe(true);
       expect(hasUseIdVar(comp!, sf, "requiredHintId")).toBe(true);
+      expect(hasUseIdVar(comp!, sf, "packSetupHeadingId")).toBe(true);
+      expect(hasUseIdVar(comp!, sf, "trackQueueHeadingId")).toBe(true);
+      let h1Count = 0;
+      let totalOutputDirIds = 0;
+      let outputLabelCount = 0;
       let totalRequiredIds = 0;
       let requiredSpanCount = 0;
       let outputInputCount = 0;
+      let packSectionCount = 0;
+      let packHeadingCount = 0;
+      let trackSectionCount = 0;
+      let trackHeadingCount = 0;
+      let browseBtnLabeled = 0;
+      let clearBtnLabeled = 0;
       let progressbarCount = 0;
       let statusCount = 0;
       const walk = (n: ts.Node): void => {
@@ -2589,15 +2686,56 @@ describe("Desktop Studio UI copy hygiene", () => {
           const open = ts.isJsxElement(n) ? n.openingElement : n;
           const tag = open.tagName.getText(sf);
           const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.get("id") === "{outputDirId}") totalOutputDirIds += 1;
           if (attrs.get("id") === "{requiredHintId}") totalRequiredIds += 1;
+          if (
+            tag === "h1" &&
+            (normalizeStringAttr(attrs.get("className")) ?? "").split(/\s+/).includes("sr-only") &&
+            ts.isJsxElement(n) &&
+            n.getText(sf).includes("Batch Queue")
+          ) {
+            h1Count += 1;
+          }
+          if (tag === "section" && attrs.get("aria-labelledby") === "{packSetupHeadingId}") {
+            packSectionCount += 1;
+          }
+          if (tag === "h2" && attrs.get("id") === "{packSetupHeadingId}") {
+            packHeadingCount += 1;
+          }
+          if (tag === "section" && attrs.get("aria-labelledby") === "{trackQueueHeadingId}") {
+            trackSectionCount += 1;
+          }
+          if (tag === "h2" && attrs.get("id") === "{trackQueueHeadingId}") {
+            trackHeadingCount += 1;
+          }
+          if (tag === "label" && attrs.get("htmlFor") === "{outputDirId}") {
+            outputLabelCount += 1;
+          }
           if (tag === "span" && attrs.get("id") === "{requiredHintId}") {
             requiredSpanCount += 1;
             expect(hasDirectOpenGuard(n, sf, "outputRequiredNow")).toBe(true);
           }
-          if (tag === "input" && normalizeStringAttr(attrs.get("id")) === "queue-output-dir") {
+          if (tag === "input" && attrs.get("id") === "{outputDirId}") {
             outputInputCount += 1;
+            expect(attrs.has("aria-label")).toBe(false);
             expect(attrs.get("aria-describedby")).toBe("{outputRequiredNow ? requiredHintId : undefined}");
             expect(attrs.get("aria-invalid")).toBe("{outputRequiredNow || undefined}");
+          }
+          if (
+            tag === "button" &&
+            normalizeStringAttr(attrs.get("aria-label")) === "Browse output folder" &&
+            ts.isJsxElement(n) &&
+            n.getText(sf).includes("Browse")
+          ) {
+            browseBtnLabeled += 1;
+          }
+          if (
+            tag === "button" &&
+            normalizeStringAttr(attrs.get("aria-label")) === "Clear track queue" &&
+            ts.isJsxElement(n) &&
+            n.getText(sf).includes("Clear")
+          ) {
+            clearBtnLabeled += 1;
           }
           if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
             progressbarCount += 1;
@@ -2617,6 +2755,15 @@ describe("Desktop Studio UI copy hygiene", () => {
         ts.forEachChild(n, walk);
       };
       walk(comp!);
+      expect(h1Count).toBe(1);
+      expect(totalOutputDirIds).toBe(1);
+      expect(outputLabelCount).toBe(1);
+      expect(packSectionCount).toBe(1);
+      expect(packHeadingCount).toBe(1);
+      expect(trackSectionCount).toBe(1);
+      expect(trackHeadingCount).toBe(1);
+      expect(browseBtnLabeled).toBe(1);
+      expect(clearBtnLabeled).toBe(1);
       expect(totalRequiredIds).toBe(1);
       expect(requiredSpanCount).toBe(1);
       expect(outputInputCount).toBe(1);

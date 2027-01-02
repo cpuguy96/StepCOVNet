@@ -1537,6 +1537,36 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       hwInfinityHtml.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
     expect(infBarTag).toContain('aria-valuenow="0"');
     expect(infBarTag).toContain('aria-valuetext="0%"');
+    expect(hwInfinityHtml).toMatch(
+      /<div\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>Preparing…<\/div>/,
+    );
+
+    const hwAccelErrHtml = renderToStaticMarkup(
+      createElement(HardwareMenu, {
+        open: true,
+        models: modelsFixture,
+        settings: DEFAULT_SETTINGS,
+        acceleration: {
+          op_id: "op-err",
+          backend: "cuda",
+          status: "error",
+          progress: 0,
+          message: "",
+          error: "GPU install failed",
+          restart_required: false,
+          relaunching: false,
+        },
+        busy: false,
+        onToggle: () => {},
+        onClose: () => {},
+        onUnload: () => {},
+        onToggleForceCpu: () => {},
+        onEnableGpu: () => {},
+      }),
+    );
+    expect(hwAccelErrHtml).toMatch(
+      /<div\b(?=[^>]*\brole="alert")(?=[^>]*\baria-atomic="true")(?![^>]*\baria-live=)[^>]*>GPU install failed<\/div>/,
+    );
 
     const hwPopoverWarmHtml = renderToStaticMarkup(
       createElement(HardwareMenu, {
@@ -2540,15 +2570,24 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(recentControlsId, "Open RecentChartsMenu trigger missing aria-controls").toBeTruthy();
     const escRecentId = recentControlsId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     expect(menuHtml.match(new RegExp(`\\sid="${escRecentId}"`, "g"))).toHaveLength(1);
+    const recentDialogTag =
+      menuHtml.match(
+        new RegExp(`<div\\b(?=[^>]*\\bid="${escRecentId}")(?=[^>]*\\brole="dialog")[^>]*>`),
+      )?.[0] ?? "";
+    expect(recentDialogTag, "Missing open RecentChartsMenu dialog").toBeTruthy();
+    expect(recentDialogTag).not.toContain('aria-label="Recent charts"');
+    const recentHeadingId = recentDialogTag.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(recentHeadingId, "Open RecentChartsMenu dialog missing aria-labelledby").toBeTruthy();
+    const escRecentHeadingId = recentHeadingId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(menuHtml.match(new RegExp(`\\sid="${escRecentHeadingId}"`, "g"))).toHaveLength(1);
     expect(menuHtml).toMatch(
-      new RegExp(`<div\\b(?=[^>]*\\bid="${escRecentId}")(?=[^>]*\\brole="dialog")[^>]*>`),
+      new RegExp(`<h2\\b[^>]*id="${escRecentHeadingId}"[^>]*>Recent Charts \\(2\\)</h2>`),
     );
-    expect(menuHtml).toContain("Recent Charts (2)");
     expect(menuHtml).toContain("Alpha Track");
     expect(menuHtml).toContain("Beta Track");
     expect((menuHtml.match(/>Unsaved</g) ?? []).length).toBe(1);
     expect(menuHtml).toContain('aria-label="Remove Alpha Track from recent"');
-    expect(menuHtml).toContain("Clear");
+    expect(menuHtml).toMatch(/<button\b[^>]*aria-label="Clear recent charts"[^>]*>Clear<\/button>/);
 
     const dualRecentHtml = renderToStaticMarkup(
       createElement(
@@ -2580,6 +2619,12 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     );
     expect(dualRecentIds).toHaveLength(2);
     expect(new Set(dualRecentIds).size).toBe(2);
+    const dualRecentHeadingIds = Array.from(
+      dualRecentHtml.matchAll(/aria-labelledby="([^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(dualRecentHeadingIds).toHaveLength(2);
+    expect(new Set(dualRecentHeadingIds).size).toBe(2);
 
     const closedMenuHtml = renderToStaticMarkup(
       createElement(RecentChartsMenu, {
@@ -3496,11 +3541,16 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(pausedNoDirHtml).not.toContain(">Required<");
     expect(pausedNoDirHtml).not.toContain("aria-describedby=");
     expect(pausedNoDirHtml).not.toContain("aria-invalid=");
+    const pausedDirFor =
+      pausedNoDirHtml.match(/<label\b[^>]*for="([^"]+)"[^>]*>Output Folder<\/label>/)?.[1] ?? "";
+    expect(pausedDirFor, "Paused QueueView missing Output Folder label for attribute").toBeTruthy();
+    const escPausedDirFor = pausedDirFor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(pausedNoDirHtml.match(new RegExp(`\\sid="${escPausedDirFor}"`, "g"))).toHaveLength(1);
     expect(pausedNoDirHtml).toMatch(
-      /aria-label="Batch output folder"[^>]*border-white\/\[0\.12\]/,
+      new RegExp(`<input\\b[^>]*id="${escPausedDirFor}"[^>]*border-white\\/\\[0\\.12\\]`),
     );
 
-    // Output-required state wires useId() aria-describedby + aria-invalid to unique Required hint;
+    // Output-required state wires useId() outputDirId + aria-describedby + aria-invalid to unique Required hint;
     // running items expose aria-valuetext + atomic status live region
     const reqDirHtml = renderToStaticMarkup(
       createElement(QueueView, {
@@ -3515,8 +3565,32 @@ describe("Waveform peaks and USB dance pad mapping", () => {
         ...queueHandlers,
       }),
     );
+    expect(reqDirHtml).not.toContain('id="queue-output-dir"');
+    expect(reqDirHtml).not.toContain('aria-label="Batch output folder"');
+    expect(reqDirHtml).toContain('<h1 class="sr-only">Batch Queue</h1>');
+    expect(reqDirHtml).toMatch(/<button\b[^>]*aria-label="Browse output folder"[^>]*>Browse<\/button>/);
+    expect(reqDirHtml).toMatch(/<button\b[^>]*aria-label="Clear track queue"[^>]*>Clear<\/button>/);
+    const queueSectionIds = Array.from(
+      reqDirHtml.matchAll(/<section\b[^>]*aria-labelledby="([^"]+)"[^>]*>/g),
+      (m) => m[1],
+    );
+    expect(queueSectionIds).toHaveLength(2);
+    expect(new Set(queueSectionIds).size).toBe(2);
+    for (const [secId, headingText] of [
+      [queueSectionIds[0], "Pack destination"],
+      [queueSectionIds[1], "Track Queue"],
+    ] as const) {
+      const escSecId = secId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      expect(reqDirHtml.match(new RegExp(`\\sid="${escSecId}"`, "g"))).toHaveLength(1);
+      expect(reqDirHtml).toMatch(new RegExp(`<h2\\b[^>]*id="${escSecId}"[^>]*>${headingText}</h2>`));
+    }
+    const reqDirFor =
+      reqDirHtml.match(/<label\b[^>]*for="([^"]+)"[^>]*>Output Folder<\/label>/)?.[1] ?? "";
+    expect(reqDirFor, "Required QueueView missing Output Folder label for attribute").toBeTruthy();
+    const escReqDirFor = reqDirFor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(reqDirHtml.match(new RegExp(`\\sid="${escReqDirFor}"`, "g"))).toHaveLength(1);
     const queueDirInputTag =
-      reqDirHtml.match(/<input\b[^>]*id="queue-output-dir"[^>]*>/)?.[0] ?? "";
+      reqDirHtml.match(new RegExp(`<input\\b[^>]*id="${escReqDirFor}"[^>]*>`))?.[0] ?? "";
     const reqHintId = queueDirInputTag.match(/aria-describedby="([^"]+)"/)?.[1];
     expect(reqHintId, "Required QueueView output input missing aria-describedby").toBeTruthy();
     expect(queueDirInputTag).toContain('aria-invalid="true"');
@@ -3548,6 +3622,18 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     );
     expect(dualReqIds).toHaveLength(2);
     expect(new Set(dualReqIds).size).toBe(2);
+    const dualOutputDirIds = Array.from(
+      dualReqDirHtml.matchAll(/<label\b[^>]*for="([^"]+)"[^>]*>Output Folder<\/label>/g),
+      (m) => m[1],
+    );
+    expect(dualOutputDirIds).toHaveLength(2);
+    expect(new Set(dualOutputDirIds).size).toBe(2);
+    const dualSectionHeadingIds = Array.from(
+      dualReqDirHtml.matchAll(/<section\b[^>]*aria-labelledby="([^"]+)"[^>]*>/g),
+      (m) => m[1],
+    );
+    expect(dualSectionHeadingIds).toHaveLength(4);
+    expect(new Set(dualSectionHeadingIds).size).toBe(4);
 
     const runningQueueHtml = renderToStaticMarkup(
       createElement(QueueView, {

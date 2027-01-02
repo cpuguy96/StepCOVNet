@@ -151,9 +151,26 @@ export function OnlineVerifyModal({
   useEffect(() => {
     if (!visible || typeof document === "undefined") return;
     const prev = document.activeElement as HTMLElement | null;
-    dialogRef.current?.focus({ preventScroll: true });
+    const dialogEl = dialogRef.current;
+    dialogEl?.focus({ preventScroll: true });
     return () => {
-      if (prev && prev.isConnected) {
+      if (!prev || !prev.isConnected) return;
+      if (
+        prev.closest("[inert]") ||
+        prev.hasAttribute("disabled") ||
+        prev.matches?.(":disabled") ||
+        prev.getAttribute("aria-disabled") === "true" ||
+        prev.getClientRects().length === 0
+      ) {
+        return;
+      }
+      const cur = document.activeElement;
+      const focusInsideOrLost =
+        cur === null ||
+        cur === document.body ||
+        cur === document.documentElement ||
+        Boolean(dialogEl?.contains(cur));
+      if (focusInsideOrLost) {
         prev.focus({ preventScroll: true });
       }
     };

@@ -56,7 +56,10 @@ export function QueueView({
   onOpenChart,
   onDropPaths,
 }: QueueViewProps) {
+  const outputDirId = useId();
   const requiredHintId = useId();
+  const packSetupHeadingId = useId();
+  const trackQueueHeadingId = useId();
   const [dragOver, setDragOver] = useState(false);
   const outputMissing = outputDir.trim().length === 0;
   const offlineBlocked = !offlineEngineInstalled || runMode === "online";
@@ -99,6 +102,7 @@ export function QueueView({
       }`}
     >
       <div className="flex-1 min-h-0 w-full max-w-5xl mx-auto flex flex-col gap-4">
+      <h1 className="sr-only">Batch Queue</h1>
       {offlineBlocked && (
         <div className="rounded-2xl border border-[#38BDF8]/35 bg-[#0A1120] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 space-y-0.5">
@@ -128,7 +132,13 @@ export function QueueView({
       )}
 
       {/* Step 1: Pack Destination Setup */}
-      <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end shrink-0">
+      <section
+        aria-labelledby={packSetupHeadingId}
+        className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end shrink-0"
+      >
+        <h2 id={packSetupHeadingId} className="sr-only">
+          Pack destination
+        </h2>
         <label className="flex flex-col gap-1.5 min-w-0 md:col-span-5">
           <span className="text-xs font-medium text-[#94A3B8]">Pack Name</span>
           <input
@@ -143,7 +153,7 @@ export function QueueView({
         <div className="flex flex-col gap-1.5 min-w-0 md:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <label
-              htmlFor="queue-output-dir"
+              htmlFor={outputDirId}
               className="text-xs font-medium text-[#94A3B8]"
             >
               Output Folder
@@ -159,12 +169,11 @@ export function QueueView({
           </div>
           <div className="flex items-center gap-2">
             <input
-              id="queue-output-dir"
+              id={outputDirId}
               type="text"
               value={outputDir}
               onChange={(e) => onOutputDirChange(e.target.value)}
               placeholder="Choose destination folder…"
-              aria-label="Batch output folder"
               aria-describedby={outputRequiredNow ? requiredHintId : undefined}
               aria-invalid={outputRequiredNow || undefined}
               title={outputDir || undefined}
@@ -174,6 +183,7 @@ export function QueueView({
             />
             <button
               type="button"
+              aria-label="Browse output folder"
               onClick={onPickOutputDir}
               className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
@@ -184,10 +194,18 @@ export function QueueView({
       </section>
 
       {/* Step 2: Track Queue Workspace */}
-      <section className="flex-1 min-h-0 flex flex-col rounded-2xl border border-white/[0.08] bg-[#0C1019]/75 overflow-hidden">
+      <section
+        aria-labelledby={trackQueueHeadingId}
+        className="flex-1 min-h-0 flex flex-col rounded-2xl border border-white/[0.08] bg-[#0C1019]/75 overflow-hidden"
+      >
         <div className="px-4 py-2.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-semibold text-[#E2E8F0]">Track Queue</span>
+            <h2
+              id={trackQueueHeadingId}
+              className="text-xs font-semibold text-[#E2E8F0]"
+            >
+              Track Queue
+            </h2>
             {queue.items.length > 0 && (
               <span className="px-2 py-0.5 rounded-md border border-white/[0.1] bg-[#06080C]/80 text-xs sc-mono text-[#94A3B8] tabular-nums">
                 {isRunning
@@ -216,6 +234,7 @@ export function QueueView({
               {!isRunning && (
                 <button
                   type="button"
+                  aria-label="Clear track queue"
                   onClick={onClear}
                   className="h-8 px-2.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >

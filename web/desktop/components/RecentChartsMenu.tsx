@@ -29,6 +29,16 @@ export function RecentChartsMenu({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelId = useId();
+  const headingId = useId();
+
+  const focusSiblingFallback = () => {
+    const fallback = Array.from(
+      containerRef.current?.parentElement?.querySelectorAll<HTMLButtonElement>(
+        "button:not(:disabled)",
+      ) ?? [],
+    ).find((btn) => !containerRef.current?.contains(btn));
+    fallback?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -56,7 +66,7 @@ export function RecentChartsMenu({
         e.preventDefault();
         e.stopPropagation();
         onClose();
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -123,13 +133,16 @@ export function RecentChartsMenu({
         <div
           id={panelId}
           role="dialog"
-          aria-label="Recent charts"
+          aria-labelledby={headingId}
           className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-white/[0.14] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl overflow-hidden"
         >
           <div className="px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">
+            <h2
+              id={headingId}
+              className="text-xs font-medium text-[#94A3B8]"
+            >
               Recent Charts ({recent.length})
-            </span>
+            </h2>
             {onClear && (
               <Tooltip
                 side="top"
@@ -137,7 +150,9 @@ export function RecentChartsMenu({
               >
                 <button
                   type="button"
+                  aria-label="Clear recent charts"
                   onClick={() => {
+                    focusSiblingFallback();
                     onClear();
                     onClose();
                   }}
@@ -223,14 +238,9 @@ export function RecentChartsMenu({
                           );
                           const nextFocus = selects[idx + 1] ?? selects[idx - 1];
                           if (nextFocus) {
-                            nextFocus.focus();
+                            nextFocus.focus({ preventScroll: true });
                           } else {
-                            const fallback = Array.from(
-                              containerRef.current?.parentElement?.querySelectorAll<HTMLButtonElement>(
-                                "button:not(:disabled)",
-                              ) ?? [],
-                            ).find((btn) => !containerRef.current?.contains(btn));
-                            fallback?.focus();
+                            focusSiblingFallback();
                           }
                           onRemove(item.id);
                         }}

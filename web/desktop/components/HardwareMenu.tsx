@@ -67,11 +67,11 @@ export function HardwareMenu({
     prevConfirmGpuRef.current = confirmGpu;
     if (!open || prev === confirmGpu) return;
     if (confirmGpu) {
-      cancelGpuBtnRef.current?.focus();
+      cancelGpuBtnRef.current?.focus({ preventScroll: true });
     } else if (enableGpuBtnRef.current && !enableGpuBtnRef.current.disabled) {
-      enableGpuBtnRef.current.focus();
+      enableGpuBtnRef.current.focus({ preventScroll: true });
     } else {
-      panelRef.current?.focus();
+      panelRef.current?.focus({ preventScroll: true });
     }
   }, [confirmGpu, open]);
 
@@ -111,7 +111,7 @@ export function HardwareMenu({
           return;
         }
         onClose();
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -372,6 +372,7 @@ export function HardwareMenu({
                 key={acceleration.status === "error" ? "error" : "status"}
                 role={acceleration.status === "error" ? "alert" : "status"}
                 aria-live={acceleration.status === "error" ? undefined : "polite"}
+                aria-atomic="true"
                 className={`text-xs sc-mono ${
                   acceleration.status === "error"
                     ? "text-[#FF8FA3]"
