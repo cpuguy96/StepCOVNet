@@ -108,7 +108,11 @@ function makeFakePreviewAudio(
     },
     pause() {
       pauseCalls += 1;
+      const wasPlaying = !paused;
       paused = true;
+      if (wasPlaying) {
+        emit("pause");
+      }
     },
     load() {
       loadCalls += 1;
@@ -429,6 +433,62 @@ describe("SongPrepSheet chorus sample preview helpers & runtime runner", () => {
     await flushMicrotasks();
     expect(syncStates.at(-1)).toBe("playing");
     rSync.destroy();
+
+    // Non-format play() rejection (e.g., NotAllowedError) also maps to SongPrepSheet-accurate copy
+    const fakeDenied = makeFakePreviewAudio({
+      playImpl: () => Promise.reject(Object.assign(new Error("denied"), { name: "NotAllowedError" })),
+    });
+    const deniedErrors: Array<string | null> = [];
+    const rDenied = createSongSamplePreviewRunner({
+      audioUrl: "./samples/denied.mp3",
+      smText: "",
+      initialDurationSec: 30,
+      createAudio: () => fakeDenied.audio,
+      configureSession: () => {},
+      onStateChange: () => {},
+      onProgressChange: () => {},
+      onError: (e) => deniedErrors.push(e),
+    });
+    rDenied.toggle();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(deniedErrors.at(-1)).toBe(SONG_PREP_PREVIEW_ERROR);
+    rDenied.destroy();
+
+    // Synchronous error during initial seek() aborts before toggle() so error is NOT wiped
+    const fakeSeekErr = makeFakePreviewAudio();
+    let seekTriggeredErr = false;
+    fakeSeekErr.setMeta(48, 4);
+    const origSeekProp = Object.getOwnPropertyDescriptor(fakeSeekErr.audio, "currentTime");
+    Object.defineProperty(fakeSeekErr.audio, "currentTime", {
+      configurable: true,
+      get: () => origSeekProp?.get?.call(fakeSeekErr.audio) ?? 0,
+      set: (v: number) => {
+        if (!seekTriggeredErr && v > 0) {
+          seekTriggeredErr = true;
+          fakeSeekErr.emit("error");
+          return;
+        }
+        origSeekProp?.set?.call(fakeSeekErr.audio, v);
+      },
+    });
+    const seekErrors: Array<string | null> = [];
+    const rSeekErr = createSongSamplePreviewRunner({
+      audioUrl: "./samples/seekerr.mp3",
+      smText: "#SAMPLESTART:12;#SAMPLELENGTH:10;",
+      initialDurationSec: 48,
+      createAudio: () => fakeSeekErr.audio,
+      configureSession: () => {},
+      onStateChange: () => {},
+      onProgressChange: () => {},
+      onError: (e) => seekErrors.push(e),
+    });
+    rSeekErr.toggle();
+    await flushMicrotasks();
+    expect(seekTriggeredErr).toBe(true);
+    expect(seekErrors.at(-1)).toBe(SONG_PREP_PREVIEW_ERROR);
+    expect(fakeSeekErr.stats().paused).toBe(true);
+    rSeekErr.destroy();
   });
 
   it("builds prep difficulty options, renders SongSamplePreviewButton states, and sorts LibraryScreen cleanly", () => {

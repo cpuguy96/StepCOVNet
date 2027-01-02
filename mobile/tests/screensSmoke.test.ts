@@ -332,6 +332,47 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("encoder delay");
     expect(html).not.toContain("chart file");
 
+    // Expanded Song Timing panel shows live beat-synced Listen toggle + 4-beat bar + −5/Reset/+5 steppers
+    const openTimingHtml = renderToStaticMarkup(
+      createElement(SongEditSheet, {
+        song: SAMPLE_SONGS[1],
+        personalBests: {},
+        audioOffsetMs: 30,
+        initialTimingOpen: true,
+        onClose: () => {},
+        onSave: () => {},
+        onExportSong: () => {},
+        onResetScores: () => {},
+        onDeleteSong: () => {},
+      }),
+    );
+    expect(openTimingHtml).toContain('aria-expanded="true"');
+    const openCtrlMatch = openTimingHtml.match(/aria-controls="([^"]+)"/);
+    expect(openCtrlMatch, "Expanded Song Timing missing aria-controls").not.toBeNull();
+    expect(openTimingHtml).toContain(`id="${openCtrlMatch![1]}"`);
+    expect(openTimingHtml).toContain('aria-label="Listen to song timing"');
+    expect(openTimingHtml).toContain(">Listen<");
+    expect(openTimingHtml).toContain('role="status" aria-live="polite" aria-atomic="true"');
+    expect(openTimingHtml).toContain("−5 ms");
+    expect(openTimingHtml).toContain("+5 ms");
+    expect(openTimingHtml).not.toContain("encoder delay");
+
+    // When audioUrl is absent, Listen hides cleanly while manual timing steppers remain usable
+    const noAudioTimingHtml = renderToStaticMarkup(
+      createElement(SongEditSheet, {
+        song: { ...SAMPLE_SONGS[1], audioUrl: "" },
+        personalBests: {},
+        initialTimingOpen: true,
+        onClose: () => {},
+        onSave: () => {},
+        onExportSong: () => {},
+        onResetScores: () => {},
+        onDeleteSong: () => {},
+      }),
+    );
+    expect(noAudioTimingHtml).not.toContain("Listen to song timing");
+    expect(noAudioTimingHtml).toContain("−5 ms");
+
     // Busy saving & exporting states expose element-scoped disabled="", aria-busy="true", and disabled:cursor-not-allowed
     const busyEditHtml = renderToStaticMarkup(
       createElement(SongEditSheet, {

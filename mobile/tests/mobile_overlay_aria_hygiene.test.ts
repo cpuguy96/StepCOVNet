@@ -69,10 +69,10 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
     };
     const hasExactToken = (branch: string, token: string): boolean =>
       branch.trim().split(/\s+/).includes(token);
-    const parseScreen = (fileName: string) => {
-      const raw = fs.readFileSync(path.join(MOBILE_SRC, "screens", fileName), "utf-8");
+    const parseSource = (relPath: string) => {
+      const raw = fs.readFileSync(path.join(MOBILE_SRC, relPath), "utf-8");
       const sf = ts.createSourceFile(
-        fileName,
+        relPath,
         raw,
         ts.ScriptTarget.Latest,
         true,
@@ -80,6 +80,7 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
       );
       return { raw, sf };
     };
+    const parseScreen = (fileName: string) => parseSource(path.join("screens", fileName));
     const hasUseIdVar = (sf: ts.SourceFile, varName: string): boolean => {
       let found = false;
       const walk = (n: ts.Node): void => {
@@ -134,16 +135,17 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
       return false;
     };
 
-    // 1. Every disabled non-backdrop <button> across all 3 overlay screens must include exact token
+    // 1. Every disabled non-backdrop <button> across all overlay screens & extracted panels must include exact token
     // disabled:cursor-not-allowed on EVERY className branch, with zero nested aria-live inside <button>
     // and aria-atomic="true" on every aria-live element.
     const minDisabledCounts: Record<string, number> = {
-      "SongPrepSheet.tsx": 5,
-      "PlayResultsView.tsx": 1,
-      "SongEditSheet.tsx": 14,
+      "screens/SongPrepSheet.tsx": 5,
+      "screens/PlayResultsView.tsx": 1,
+      "screens/SongEditSheet.tsx": 10,
+      "components/SongTimingPanel.tsx": 5,
     };
-    for (const [fileName, minCount] of Object.entries(minDisabledCounts)) {
-      const { sf } = parseScreen(fileName);
+    for (const [relPath, minCount] of Object.entries(minDisabledCounts)) {
+      const { sf } = parseSource(relPath);
       let disabledBtnCount = 0;
       const walkControls = (node: ts.Node, insideButton: boolean): void => {
         const isJsx = ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
@@ -155,11 +157,11 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
           if (attrs.has("aria-live")) {
             expect(
               insideButton,
-              `${fileName}: aria-live must not be nested inside <button>`,
+              `${relPath}: aria-live must not be nested inside <button>`,
             ).toBe(false);
             expect(
               attrs.get("aria-atomic"),
-              `${fileName}: every aria-live region must set aria-atomic="true"`,
+              `${relPath}: every aria-live region must set aria-atomic="true"`,
             ).toBe('"true"');
           }
           if (tag === "button") {
@@ -177,11 +179,11 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
               for (const b of branches) {
                 expect(
                   hasExactToken(b, "disabled:cursor-not-allowed"),
-                  `${fileName} disabled button branch missing disabled:cursor-not-allowed: ${b}`,
+                  `${relPath} disabled button branch missing disabled:cursor-not-allowed: ${b}`,
                 ).toBe(true);
                 expect(
                   b,
-                  `${fileName} disabled button overrides cursor-not-allowed: ${b}`,
+                  `${relPath} disabled button overrides cursor-not-allowed: ${b}`,
                 ).not.toMatch(/\bdisabled:cursor-(?!not-allowed\b)\S+/);
               }
             }
@@ -190,7 +192,7 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
         ts.forEachChild(node, (child) => walkControls(child, nextInsideButton));
       };
       walkControls(sf, false);
-      expect(disabledBtnCount, `${fileName} disabled button count`).toBeGreaterThanOrEqual(minCount);
+      expect(disabledBtnCount, `${relPath} disabled button count`).toBeGreaterThanOrEqual(minCount);
     }
 
     // 2. SongPrepSheet: useId() optionsTitleId, Options dialog aria-labelledby + unique nested h2, Export ternary & aria-busy, 2 live steppers
@@ -308,12 +310,16 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
       expect(timingPanelCount).toBe(1);
     }
 
-    // 4. SongEditSheet: useId() timingPanelId, aria-busy on Cover/Save/Export, active-only gated Timing panel,
-    // scoped timing stepper labels, sr-only atomic live timing readout outside <button>, and AAA #FF8FA3 on all 3 delete elements (case-insensitive #ff6b84 ban)
+    // 4. SongEditSheet (+ extracted SongTimingPanel): useId() timingPanelId, aria-busy on Cover/Save/Export/Listen,
+    // active-only gated Timing panel, scoped timing stepper labels, sr-only atomic live timing readout outside <button>,
+    // and AAA #FF8FA3 on all 3 delete elements (case-insensitive #ff6b84 ban)
     {
       const { raw, sf } = parseScreen("SongEditSheet.tsx");
+      const { raw: panelRaw, sf: panelSf } = parseSource("components/SongTimingPanel.tsx");
       expect(raw).not.toMatch(/#ff6b84/i);
+      expect(panelRaw).not.toMatch(/#ff6b84/i);
       expect(raw).not.toMatch(/(?:id|htmlFor)="sc-/);
+      expect(panelRaw).not.toMatch(/(?:id|htmlFor)="sc-/);
       expect(hasUseIdVar(sf, "formId")).toBe(true);
       expect(hasUseIdVar(sf, "titleInputId")).toBe(true);
       expect(hasUseIdVar(sf, "artistInputId")).toBe(true);
@@ -326,16 +332,18 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
       let foundCoverBusy = false;
       let foundSaveBusy = false;
       let foundExportBusy = false;
+      let foundTimingPanelUse = false;
+      let foundListenBusy = false;
       let timingBtnCount = 0;
       let timingPanelCount = 0;
       let timingGroupCount = 0;
       let liveOffsetCount = 0;
+      let previewErrorStatusCount = 0;
       const scopedTimingLabels = new Set<string>();
       let deletePromptAaa = false;
       let deleteConfirmAaa = false;
       let deleteActionAaa = false;
-      const walkEdit = (node: ts.Node, inTimingGroup: boolean): void => {
-        let nextInTimingGroup = inTimingGroup;
+      const walkEdit = (node: ts.Node): void => {
         if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
           const open = ts.isJsxElement(node) ? node.openingElement : node;
           const tag = open.tagName.getText(sf);
@@ -356,6 +364,9 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
           if (tag === "input" && attrs.get("id") === "{artistInputId}") {
             foundArtistInput = true;
           }
+          if (tag === "SongTimingPanel" && attrs.get("panelId") === "{timingPanelId}") {
+            foundTimingPanelUse = true;
+          }
           if (tag === "button" && attrs.get("disabled") === "{pickingCover || saving}") {
             foundCoverBusy = true;
             expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
@@ -369,13 +380,40 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
             foundExportBusy = true;
             expect(attrs.get("aria-busy")).toBe("{exporting || undefined}");
           }
-          if (tag === "button" && attrs.get("aria-expanded") === "{timingOpen}") {
-            timingBtnCount += 1;
-            expect(attrs.get("aria-controls")).toBe("{timingOpen ? timingPanelId : undefined}");
+          if (ts.isJsxElement(node)) {
+            const text = node.getText(sf);
+            if (tag === "span" && text.includes("Delete saved song?")) {
+              deletePromptAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
+            if (tag === "button" && attrs.get("onClick")?.includes("onDeleteSong(song)")) {
+              deleteConfirmAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
+            if (tag === "button" && text.includes("Delete Song")) {
+              deleteActionAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
           }
-          if (tag === "div" && attrs.get("id") === "{timingPanelId}") {
+        }
+        ts.forEachChild(node, walkEdit);
+      };
+      walkEdit(sf);
+
+      const walkPanel = (node: ts.Node, inTimingGroup: boolean): void => {
+        let nextInTimingGroup = inTimingGroup;
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(panelSf);
+          const attrs = getAttrMap(open.attributes, panelSf);
+          if (tag === "button" && attrs.get("aria-expanded") === "{open}") {
+            timingBtnCount += 1;
+            expect(attrs.get("aria-controls")).toBe("{open ? panelId : undefined}");
+          }
+          if (tag === "button" && attrs.get("onClick") === "{onTogglePreview}") {
+            foundListenBusy = true;
+            expect(attrs.get("aria-busy")).toBe("{isLoading || undefined}");
+          }
+          if (tag === "div" && attrs.get("id") === "{panelId}") {
             timingPanelCount += 1;
-            expect(hasConditionalParent(node, sf, "timingOpen")).toBe(true);
+            expect(hasConditionalParent(node, panelSf, "open")).toBe(true);
           }
           if (
             tag === "div" &&
@@ -394,26 +432,25 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
             attrs.get("role") === '"status"' &&
             attrs.get("aria-live") === '"polite"' &&
             attrs.get("aria-atomic") === '"true"' &&
-            node.getText(sf).includes("{formatSignedOffsetMs(effectiveOffsetMs)}")
+            node.getText(panelSf).includes("{formatSignedOffsetMs(effectiveOffsetMs)}")
           ) {
             liveOffsetCount += 1;
           }
-          if (ts.isJsxElement(node)) {
-            const text = node.getText(sf);
-            if (tag === "span" && text.includes("Delete saved song?")) {
-              deletePromptAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
-            }
-            if (tag === "button" && attrs.get("onClick")?.includes("onDeleteSong(song)")) {
-              deleteConfirmAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
-            }
-            if (tag === "button" && text.includes("Delete Song")) {
-              deleteActionAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
-            }
+          if (
+            ts.isJsxElement(node) &&
+            tag === "div" &&
+            attrs.get("role") === '"status"' &&
+            attrs.get("aria-live") === '"polite"' &&
+            attrs.get("aria-atomic") === '"true"' &&
+            node.getText(panelSf).includes("{previewError")
+          ) {
+            previewErrorStatusCount += 1;
           }
         }
-        ts.forEachChild(node, (c) => walkEdit(c, nextInTimingGroup));
+        ts.forEachChild(node, (c) => walkPanel(c, nextInTimingGroup));
       };
-      walkEdit(sf, false);
+      walkPanel(panelSf, false);
+
       expect(foundFormId).toBe(true);
       expect(foundTitleLabel).toBe(true);
       expect(foundTitleInput).toBe(true);
@@ -422,10 +459,13 @@ describe("Mobile overlay and play-along ARIA hygiene", () => {
       expect(foundCoverBusy).toBe(true);
       expect(foundSaveBusy).toBe(true);
       expect(foundExportBusy).toBe(true);
+      expect(foundTimingPanelUse).toBe(true);
+      expect(foundListenBusy).toBe(true);
       expect(timingBtnCount).toBe(1);
       expect(timingPanelCount).toBe(1);
       expect(timingGroupCount).toBe(1);
       expect(liveOffsetCount).toBe(1);
+      expect(previewErrorStatusCount).toBe(1);
       expect(scopedTimingLabels).toEqual(
         new Set([
           '"Decrease song timing (−5 ms)"',

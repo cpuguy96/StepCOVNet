@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { parseSm, type DifficultyName } from "@chart/SmParser";
 import {
   createPreviewAudioController,
-  PREVIEW_FORMAT_ERROR,
   type PreviewAudioController,
   type PreviewAudioLike,
   type PreviewPlaybackState,
@@ -285,12 +284,15 @@ export function createSongSamplePreviewRunner(
       },
       onError: (msg) => {
         if (destroyed || sessionId !== mySession) return;
-        if (msg && activeCtrl !== ctrl) {
+        if (msg) {
           endedSynchronously = true;
+          if (activeCtrl === ctrl) {
+            activeCtrl = null;
+          }
+          options.onError(SONG_PREP_PREVIEW_ERROR);
+          return;
         }
-        options.onError(
-          msg === PREVIEW_FORMAT_ERROR ? SONG_PREP_PREVIEW_ERROR : msg,
-        );
+        options.onError(null);
       },
     });
 
@@ -305,6 +307,10 @@ export function createSongSamplePreviewRunner(
       pendingInitialSeek = true;
       ctrl.seek(activeWindow.startSec);
       pendingInitialSeek = false;
+      if (endedSynchronously || destroyed || sessionId !== mySession || activeCtrl !== ctrl) {
+        scheduleDestroy(ctrl);
+        return;
+      }
     }
     ctrl.toggle();
   };

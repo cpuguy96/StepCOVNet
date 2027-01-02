@@ -453,6 +453,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const prepSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongPrepSheet.tsx"), "utf-8"),
     );
+    expect(prepSrc).not.toContain("[@media(max-height:600px)]:");
     expect(prepSrc).toContain(
       "w-32 h-32 [@media(min-height:501px)_and_(max-height:600px)]:w-24 [@media(min-height:501px)_and_(max-height:600px)]:h-24 [@media(max-height:500px)]:w-16 [@media(max-height:500px)]:h-16",
     );
@@ -651,20 +652,24 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       }
     }
 
-    // Lock SongEditSheet WCAG AA destructive contrast, sole #2563EB Save CTA, canonical #0C1019 surface,
-    // monochrome BPM fallback, landscape compaction, input focus polish, and focus-visible rings on all buttons
+    // Lock SongEditSheet (+ extracted SongTimingPanel) WCAG AA destructive contrast, sole #2563EB Save CTA,
+    // canonical #0C1019 surface, monochrome BPM fallback, landscape compaction, input focus polish, and focus-visible rings on all buttons
     const editSheetSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
     );
+    const timingPanelSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "components", "SongTimingPanel.tsx"), "utf-8"),
+    );
+    const editCombinedSrc = `${editSheetSrc}\n${timingPanelSrc}`;
     expect(editSheetSrc).not.toContain("pb-safe-nav");
     expect(editSheetSrc).toContain("var(--sc-safe-bottom)");
     expect(editSheetSrc).toContain("[@media(max-height:500px)]:py-1");
     expect(editSheetSrc).toContain('<span aria-hidden="true">·</span>');
     expect(editSheetSrc.replace(/<span aria-hidden="true">·<\/span>/g, "")).not.toContain("·");
-    expect(editSheetSrc).not.toMatch(/\bbg-\[#FF3B5C\](?!\/\d)/);
-    expect(editSheetSrc).not.toContain("bg-[#2563EB]");
-    expect(editSheetSrc).not.toContain("#101624");
-    expect(editSheetSrc).not.toContain("text-[#38BDF8]");
+    expect(editCombinedSrc).not.toMatch(/\bbg-\[#FF3B5C\](?!\/\d)/);
+    expect(editCombinedSrc).not.toContain("bg-[#2563EB]");
+    expect(editCombinedSrc).not.toContain("#101624");
+    expect(editCombinedSrc).not.toContain("text-[#38BDF8]");
     expect(editSheetSrc).toContain("bg-[#FF3B5C]/15 border border-[#FF3B5C]/45");
     expect(editSheetSrc).toContain("text-[#FF8FA3]");
     expect(editSheetSrc).toContain("bg-[#F59E0B]/15 border border-[#F59E0B]/40");
@@ -680,14 +685,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `SongEditSheet input missing focus border: ${inputTag.slice(0, 140)}`,
       ).toContain("focus:border-[#38BDF8] focus:outline-none");
     }
-    const editSheetButtons = extractMatchingJsxTags(editSheetSrc, /<button\b/g).filter(
+    const editSheetButtons = extractMatchingJsxTags(editCombinedSrc, /<button\b/g).filter(
       (tag) => !/\binset-0\b/.test(tag),
     );
-    expect(editSheetButtons.length).toBeGreaterThanOrEqual(12);
+    expect(editSheetButtons.length).toBeGreaterThanOrEqual(13);
     for (const tag of editSheetButtons) {
       expect(
         tag,
-        `SongEditSheet button missing focus-visible ring: ${tag.slice(0, 140)}`,
+        `SongEditSheet/SongTimingPanel button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
     }
 

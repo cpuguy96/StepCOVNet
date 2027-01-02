@@ -84,8 +84,8 @@ export function SongPrepSheet({
   onPlay,
 }: SongPrepSheetProps) {
   const options = useMemo(
-    () => buildPrepDifficultyOptions(song),
-    [song],
+    () => buildPrepDifficultyOptions({ difficulties: song.difficulties, smText: song.smText }),
+    [song.difficulties, song.smText],
   );
 
   const [selectedDiff, setSelectedDiff] = useState<DifficultyName>(() =>

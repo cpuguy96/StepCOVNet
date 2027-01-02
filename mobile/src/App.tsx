@@ -403,6 +403,7 @@ export default function App() {
               key={editSong.id}
               song={editSong}
               personalBests={lib.personalBests}
+              audioOffsetMs={lib.settings.audioOffsetMs}
               exporting={lib.exportingSongId === editSong.id}
               saving={lib.savingEdit}
               onClose={() => setEditSong(null)}

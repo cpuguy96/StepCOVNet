@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "../components/ChunkErrorBoundary";
-import { formatSec, formatSignedOffsetMs } from "@chart/chartConstants";
+import { SongTimingPanel } from "../components/SongTimingPanel";
+import { formatSec } from "@chart/chartConstants";
 import {
   CloseIcon,
   ImageIcon,
@@ -30,6 +31,10 @@ export interface SongEditPatch {
 export interface SongEditSheetProps {
   song: LibrarySong;
   personalBests: Record<string, PersonalBest>;
+  /** Saved device audio sync offset (ms) so Song Timing audition matches PlayAlongScreen 1:1. */
+  audioOffsetMs?: number;
+  /** Initial expanded state of the Song Timing panel (defaults to false). */
+  initialTimingOpen?: boolean;
   exporting?: boolean;
   saving?: boolean;
   onClose: () => void;
@@ -78,6 +83,8 @@ export function resolveSongEditBackAction(state: {
 export function SongEditSheet({
   song,
   personalBests,
+  audioOffsetMs = 0,
+  initialTimingOpen = false,
   exporting = false,
   saving = false,
   onClose,
@@ -108,7 +115,7 @@ export function SongEditSheet({
   const [title, setTitle] = useState<string>(song.title);
   const [artist, setArtist] = useState<string>(initialArtist);
   const [offsetDeltaMs, setOffsetDeltaMs] = useState<number>(0);
-  const [timingOpen, setTimingOpen] = useState<boolean>(false);
+  const [timingOpen, setTimingOpen] = useState<boolean>(initialTimingOpen);
   const [pickedCover, setPickedCover] = useState<PickedCoverImage | null>(null);
   const [coverError, setCoverError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState<boolean>(false);
@@ -121,6 +128,10 @@ export function SongEditSheet({
   const coverUrlRef = useRef<string | undefined>(undefined);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef);
+
+  const effectiveOffsetMs = baseOffsetMs + offsetDeltaMs;
+  const timingPreviewDisabled =
+    exporting || pickingCover || confirmReset || confirmDelete;
 
   useEffect(() => {
     const prev = coverUrlRef.current;
@@ -169,7 +180,6 @@ export function SongEditSheet({
       currentArtUrl.includes("-bg.png"),
   );
 
-  const effectiveOffsetMs = baseOffsetMs + offsetDeltaMs;
   const canSave = !saving && title.trim().length > 0;
 
   const handlePickCover = async () => {
@@ -385,93 +395,26 @@ export function SongEditSheet({
                 />
               </div>
 
-              {/* Collapsed per-song timing adjustment */}
-              <div className="rounded-2xl bg-[#0C1019] border border-white/[0.08] overflow-hidden">
-                <button
-                  type="button"
-                  disabled={saving}
-                  aria-expanded={timingOpen}
-                  aria-controls={timingOpen ? timingPanelId : undefined}
-                  onClick={() => setTimingOpen((v) => !v)}
-                  className={`w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
-                    timingOpen ? "rounded-t-2xl" : "rounded-2xl"
-                  }`}
-                >
-                  <span className="text-[14px] font-medium text-[#E2E8F0]">
-                    Song Timing
-                  </span>
-                  <span className="inline-flex items-center gap-2">
-                    <span className="text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
-                      {formatSignedOffsetMs(effectiveOffsetMs)}
-                    </span>
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className={`text-[#94A3B8] transition-transform ${
-                        timingOpen ? "rotate-180" : ""
-                      }`}
-                    >
-                      <polyline points="6 9 12 15 18 9" />
-                    </svg>
-                  </span>
-                </button>
-                <span
-                  className="sr-only"
-                  role="status"
-                  aria-live="polite"
-                  aria-atomic="true"
-                >
-                  Song timing {formatSignedOffsetMs(effectiveOffsetMs)}
-                </span>
-
-                {timingOpen && (
-                  <div
-                    id={timingPanelId}
-                    className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.07] space-y-3"
-                  >
-                    <div
-                      role="group"
-                      aria-label="Song timing"
-                      className="grid grid-cols-3 gap-2"
-                    >
-                      <button
-                        type="button"
-                        aria-label="Decrease song timing (−5 ms)"
-                        disabled={saving || offsetDeltaMs <= MIN_DELTA_MS}
-                        onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                      >
-                        −5 ms
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Reset song timing"
-                        disabled={saving || offsetDeltaMs === 0}
-                        onClick={() => setOffsetDeltaMs(0)}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                      >
-                        Reset
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Increase song timing (+5 ms)"
-                        disabled={saving || offsetDeltaMs >= MAX_DELTA_MS}
-                        onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                      >
-                        +5 ms
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {/* Collapsed per-song timing adjustment with live beat-synced audition */}
+              <SongTimingPanel
+                open={timingOpen}
+                panelId={timingPanelId}
+                audioUrl={song.audioUrl}
+                smText={song.smText}
+                durationSec={song.durationSec}
+                effectiveOffsetMs={effectiveOffsetMs}
+                globalAudioOffsetMs={audioOffsetMs}
+                offsetDeltaMs={offsetDeltaMs}
+                minDeltaMs={MIN_DELTA_MS}
+                maxDeltaMs={MAX_DELTA_MS}
+                disabled={saving}
+                previewDisabled={timingPreviewDisabled}
+                onToggleOpen={() => setTimingOpen((v) => !v)}
+                onStepDelta={(deltaMs) =>
+                  setOffsetDeltaMs((d) => clampDeltaMs(d + deltaMs))
+                }
+                onResetDelta={() => setOffsetDeltaMs(0)}
+              />
 
               <button
                 type="submit"
