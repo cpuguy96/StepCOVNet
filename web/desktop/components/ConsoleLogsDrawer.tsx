@@ -71,6 +71,9 @@ export function ConsoleLogsDrawer({
   openRef.current = open;
   const mountedRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -115,6 +118,15 @@ export function ConsoleLogsDrawer({
         }
         // Never dismiss the persistent console drawer behind a visible modal, menu, popover, tooltip, or active inline play surface.
         if (hasVisibleHigherEscapeSurface(e.target)) {
+          return;
+        }
+        if (
+          e.target === filterInputRef.current &&
+          queryRef.current.length > 0
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          setQuery("");
           return;
         }
         e.preventDefault();
@@ -208,14 +220,43 @@ export function ConsoleLogsDrawer({
             })}
           </div>
 
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter logs"
-            aria-label="Filter console logs"
-            className="w-32 sm:w-44 h-7 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-          />
+          <div className="relative flex items-center">
+            <input
+              ref={filterInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter logs"
+              aria-label="Filter console logs"
+              className="w-32 sm:w-44 h-7 pl-2.5 pr-7 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                aria-label="Clear log filter"
+                onClick={() => {
+                  setQuery("");
+                  filterInputRef.current?.focus();
+                }}
+                className="absolute right-0.5 w-6 h-6 rounded text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.08] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            )}
+          </div>
 
           <Tooltip side="top" content="Copy visible log lines to clipboard.">
             <button
@@ -292,7 +333,7 @@ export function ConsoleLogsDrawer({
               {visibleEntries.map((entry) => {
                 const textColor =
                   entry.level === "error"
-                    ? "text-[#FF5C77]"
+                    ? "text-[#FF8FA3]"
                     : entry.level === "warning"
                       ? "text-[#FBBF24]"
                       : entry.stream === "system"

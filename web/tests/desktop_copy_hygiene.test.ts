@@ -1255,5 +1255,104 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(hwSrc).toContain('role={acceleration.status === "error" ? "alert" : "status"}');
     expect(hwSrc).toContain('aria-live={acceleration.status === "error" ? undefined : "polite"}');
     expect(hwSrc).toContain("text-[#FF8FA3]");
+
+    // Lock Wave 37B QueueView/ModelsView/ConsoleLogsDrawer/RecentChartsMenu craft & AAA contrast
+    const queueViewSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QueueView.tsx"), "utf-8"),
+    );
+    expect(queueViewSrc).toContain("e.currentTarget.contains(e.relatedTarget as Node | null)");
+    expect(queueViewSrc).toContain('htmlFor="queue-output-dir"');
+    expect(queueViewSrc).toContain('id="queue-output-dir"');
+    expect(queueViewSrc).toContain("Number.isFinite(item.progress)");
+    expect(queueViewSrc).toContain("Math.max(0, Math.min(100, Math.round(item.progress * 100)))");
+    const queueProgressBar = extractJsxTags(queueViewSrc, "div").find((t) =>
+      t.includes('role="progressbar"'),
+    );
+    expect(queueProgressBar, "Missing QueueView progressbar").toBeDefined();
+    expect(queueProgressBar).toContain('aria-label={`${item.title} progress`}');
+    expect(queueProgressBar).toContain("aria-valuemin={0}");
+    expect(queueProgressBar).toContain("aria-valuemax={100}");
+    expect(queueProgressBar).toContain("aria-valuenow={progressPct}");
+    const queueAlertDiv = extractJsxTags(queueViewSrc, "div").find((t) =>
+      t.includes('role="alert"'),
+    );
+    expect(queueAlertDiv, "Missing QueueView error alert").toBeDefined();
+    expect(queueAlertDiv).toContain("title={item.error}");
+    expect(queueAlertDiv).toContain("line-clamp-2 break-words");
+    const queueStatusDiv = extractJsxTags(queueViewSrc, "div").find(
+      (t) => t.includes('role="status"') && t.includes('aria-live="polite"'),
+    );
+    expect(queueStatusDiv, "Missing QueueView live status region").toBeDefined();
+    const queueRetryBtn = extractJsxTags(queueViewSrc, "button").find((t) =>
+      t.includes('aria-label={`Retry ${item.title}`}'),
+    );
+    expect(queueRetryBtn, "Missing QueueView Retry button").toBeDefined();
+    expect(queueViewSrc).toContain('"track" : "tracks"}…');
+
+    const modelsViewSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8"),
+    );
+    expect(modelsViewSrc).toContain("Number.isFinite(acceleration.progress)");
+    expect(modelsViewSrc).toContain(
+      "Math.max(0, Math.min(100, Math.round(acceleration.progress * 100)))",
+    );
+    expect(modelsViewSrc).toContain("Number.isFinite(download.progress)");
+    expect(modelsViewSrc).toMatch(
+      /Math\.max\(\s*0,\s*Math\.min\(100,\s*Math\.round\(download\.progress \* 100\)\),\s*\)/,
+    );
+    const modelsProgressBars = extractJsxTags(modelsViewSrc, "div").filter((t) =>
+      t.includes('role="progressbar"'),
+    );
+    expect(modelsProgressBars).toHaveLength(2);
+    expect(modelsProgressBars[0]).toContain('aria-label="Offline engine setup progress"');
+    expect(modelsProgressBars[0]).toContain("aria-valuemin={0}");
+    expect(modelsProgressBars[0]).toContain("aria-valuemax={100}");
+    expect(modelsProgressBars[0]).toContain("aria-valuenow={accelPct}");
+    expect(modelsProgressBars[1]).toContain('aria-label={`${preset.label} download progress`}');
+    expect(modelsProgressBars[1]).toContain("aria-valuemin={0}");
+    expect(modelsProgressBars[1]).toContain("aria-valuemax={100}");
+    expect(modelsProgressBars[1]).toContain("aria-valuenow={dlPct}");
+    const modelsStatusDivs = extractJsxTags(modelsViewSrc, "div").filter(
+      (t) => t.includes('role="status"') && t.includes('aria-live="polite"'),
+    );
+    expect(modelsStatusDivs).toHaveLength(2);
+    expect(modelsViewSrc).toContain("title={settings.onset_model_path || undefined}");
+    expect(modelsViewSrc).toContain("title={settings.arrow_model_path || undefined}");
+
+    const consoleDrawerSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8"),
+    );
+    expect(consoleDrawerSrc).not.toContain("#FF5C77");
+    expect(consoleDrawerSrc).not.toContain("#FF6B84");
+    expect(consoleDrawerSrc).toMatch(/entry\.level === "error"\s*\?\s*"text-\[#FF8FA3\]"/);
+    const consoleFilterInput = extractJsxTags(consoleDrawerSrc, "input").find((t) =>
+      t.includes('aria-label="Filter console logs"'),
+    );
+    expect(consoleFilterInput, "Missing ConsoleLogsDrawer filter input").toBeDefined();
+    expect(consoleFilterInput).toContain("ref={filterInputRef}");
+    expect(consoleFilterInput).toContain("pl-2.5 pr-7");
+    expect(consoleDrawerSrc).toContain("query.length > 0 && (");
+    expect(consoleDrawerSrc).toContain('window.addEventListener("keydown", onKeyDown, true)');
+    expect(consoleDrawerSrc).toMatch(
+      /e\.target === filterInputRef\.current &&\s*queryRef\.current\.length > 0[\s\S]*?setQuery\(""\);\s*return;[\s\S]*?onClose\(\);/,
+    );
+    const clearFilterBtn = extractJsxTags(consoleDrawerSrc, "button").find((t) =>
+      t.includes('aria-label="Clear log filter"'),
+    );
+    expect(clearFilterBtn, "Missing Clear log filter button").toBeDefined();
+    expect(clearFilterBtn).toContain("right-0.5 w-6 h-6");
+    expect(clearFilterBtn).toContain("focus-visible:ring-2");
+    expect(consoleDrawerSrc).toContain("filterInputRef.current?.focus()");
+
+    const recentChartsSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8"),
+    );
+    expect(recentChartsSrc).not.toContain("#FF6B84");
+    expect(recentChartsSrc).not.toContain("#FF5C77");
+    const recentRemoveBtn = extractJsxTags(recentChartsSrc, "button").find((t) =>
+      t.includes('aria-label={`Remove ${item.title} from recent`}'),
+    );
+    expect(recentRemoveBtn, "Missing RecentChartsMenu remove button").toBeDefined();
+    expect(recentRemoveBtn).toContain("hover:text-[#FF8FA3]");
   });
 });

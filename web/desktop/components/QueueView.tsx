@@ -82,7 +82,10 @@ export function QueueView({
         e.preventDefault();
         setDragOver(true);
       }}
-      onDragLeave={() => setDragOver(false)}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDragOver(false);
+      }}
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
@@ -138,13 +141,19 @@ export function QueueView({
 
         <div className="flex flex-col gap-1.5 min-w-0 md:col-span-7">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#94A3B8]">Output Folder</span>
+            <label
+              htmlFor="queue-output-dir"
+              className="text-xs font-medium text-[#94A3B8]"
+            >
+              Output Folder
+            </label>
             {outputRequiredNow && (
               <span className="text-xs sc-mono text-[#FBBF24]">Required</span>
             )}
           </div>
           <div className="flex items-center gap-2">
             <input
+              id="queue-output-dir"
               type="text"
               value={outputDir}
               onChange={(e) => onOutputDirChange(e.target.value)}
@@ -266,6 +275,12 @@ export function QueueView({
             <ul className="divide-y divide-white/[0.06]">
               {queue.items.map((item) => {
                 const clickable = item.status === "done" && item.chart !== null;
+                const progressPct =
+                  item.status === "done"
+                    ? 100
+                    : Number.isFinite(item.progress)
+                      ? Math.max(0, Math.min(100, Math.round(item.progress * 100)))
+                      : 0;
                 return (
                   <li
                     key={item.id}
@@ -301,7 +316,14 @@ export function QueueView({
                           {item.message}
                         </div>
                       )}
-                      <div className="h-1 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        role="progressbar"
+                        aria-label={`${item.title} progress`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={progressPct}
+                        className="h-1 rounded-full bg-white/[0.07] overflow-hidden"
+                      >
                         <div
                           className={`h-full rounded-full transition-all duration-150 ${
                             item.status === "done"
@@ -311,16 +333,16 @@ export function QueueView({
                                 : "bg-[#38BDF8]"
                           }`}
                           style={{
-                            width: `${
-                              item.status === "done"
-                                ? 100
-                                : Math.max(0, Math.min(100, Math.round(item.progress * 100)))
-                            }%`,
+                            width: `${progressPct}%`,
                           }}
                         />
                       </div>
                       {item.error && (
-                        <div className="text-xs text-[#FF8FA3] truncate">
+                        <div
+                          role="alert"
+                          title={item.error}
+                          className="text-xs text-[#FF8FA3] line-clamp-2 break-words"
+                        >
                           {item.error}
                         </div>
                       )}
@@ -350,6 +372,7 @@ export function QueueView({
                         {(item.status === "error" || item.status === "cancelled") && (
                           <button
                             type="button"
+                            aria-label={`Retry ${item.title}`}
                             onClick={() => onRetryItem(item.id)}
                             className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
@@ -411,7 +434,7 @@ export function QueueView({
               <span>
                 {queue.status === "paused"
                   ? `Paused (${doneCount} of ${queue.items.length} done)`
-                  : `Processing ${doneCount} of ${queue.items.length} ${queue.items.length === 1 ? "track" : "tracks"}`}
+                  : `Processing ${doneCount} of ${queue.items.length} ${queue.items.length === 1 ? "track" : "tracks"}…`}
               </span>
             </span>
           ) : queue.items.length === 0 ? (

@@ -231,7 +231,7 @@ export function RecentChartsMenu({
                           }
                           onRemove(item.id);
                         }}
-                        className="mr-1.5 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        className="mr-1.5 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF8FA3] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         <svg
                           width="13"

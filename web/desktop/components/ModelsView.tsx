@@ -104,21 +104,37 @@ export function ModelsView({
             </span>
           </div>
 
-          {accelRunning && acceleration && (
-            <div className="space-y-1.5">
-              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+          {accelRunning && acceleration && (() => {
+            const accelPct = Number.isFinite(acceleration.progress)
+              ? Math.max(0, Math.min(100, Math.round(acceleration.progress * 100)))
+              : 0;
+            return (
+              <div className="space-y-1.5">
                 <div
-                  className="h-full bg-[#38BDF8] rounded-full animate-pulse transition-all duration-150"
-                  style={{
-                    width: `${Math.max(15, Math.round(acceleration.progress * 100))}%`,
-                  }}
-                />
+                  role="progressbar"
+                  aria-label="Offline engine setup progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={accelPct}
+                  className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                >
+                  <div
+                    className="h-full bg-[#38BDF8] rounded-full animate-pulse transition-all duration-150"
+                    style={{
+                      width: `${Math.max(15, accelPct)}%`,
+                    }}
+                  />
+                </div>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs sc-mono text-[#94A3B8]"
+                >
+                  {acceleration.message}
+                </div>
               </div>
-              <div className="text-xs sc-mono text-[#94A3B8]">
-                {acceleration.message}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {!offlineEngineInstalled && (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -240,24 +256,41 @@ export function ModelsView({
                     </div>
                   )}
 
-                  {isDownloading && download && (
-                    <div className="space-y-1.5">
-                      <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                  {isDownloading && download && (() => {
+                    const dlPct = Number.isFinite(download.progress)
+                      ? Math.max(
+                          0,
+                          Math.min(100, Math.round(download.progress * 100)),
+                        )
+                      : 0;
+                    return (
+                      <div className="space-y-1.5">
                         <div
-                          className="h-full bg-[#38BDF8] rounded-full transition-all duration-150"
-                          style={{ width: `${Math.round(download.progress * 100)}%` }}
-                        />
+                          role="progressbar"
+                          aria-label={`${preset.label} download progress`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={dlPct}
+                          className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                        >
+                          <div
+                            className="h-full bg-[#38BDF8] rounded-full transition-all duration-150"
+                            style={{ width: `${dlPct}%` }}
+                          />
+                        </div>
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums gap-2"
+                        >
+                          <span className="truncate">
+                            {download.message || download.current_file}
+                          </span>
+                          <span className="shrink-0">{dlPct}%</span>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between text-xs sc-mono text-[#94A3B8] tabular-nums gap-2">
-                        <span className="truncate">
-                          {download.message || download.current_file}
-                        </span>
-                        <span className="shrink-0">
-                          {Math.round(download.progress * 100)}%
-                        </span>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="mt-auto pt-1">
                     {(() => {
@@ -428,7 +461,10 @@ export function ModelsView({
             <div className="space-y-1 min-w-0">
               <div className="text-xs text-[#94A3B8]">Onset (.pt)</div>
               <div className="flex items-center gap-1.5">
-                <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
+                <div
+                  title={settings.onset_model_path || undefined}
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate"
+                >
                   <span className="truncate">{settings.onset_model_path || "None"}</span>
                 </div>
                 <button
@@ -470,7 +506,10 @@ export function ModelsView({
             <div className="space-y-1 min-w-0">
               <div className="text-xs text-[#94A3B8]">Arrow (.pt)</div>
               <div className="flex items-center gap-1.5">
-                <div className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate">
+                <div
+                  title={settings.arrow_model_path || undefined}
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.1] text-xs sc-mono text-[#CBD5E1] flex items-center truncate"
+                >
                   <span className="truncate">{settings.arrow_model_path || "None"}</span>
                 </div>
                 <button
