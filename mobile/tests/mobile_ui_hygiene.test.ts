@@ -1816,6 +1816,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       let optionsDialogCount = 0;
       let optionsHeadingTotal = 0;
       let optionsHeadingInsideDialog = 0;
+      let foundSpeedGroup = false;
+      let foundSyncGroup = false;
+      let foundHiddenAutoplayTrack = false;
       const liveExprs: string[] = [];
       const walkPrep = (node: ts.Node, inOptionsDialog: boolean): void => {
         let nextInDialog = inOptionsDialog;
@@ -1841,7 +1844,33 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
             optionsHeadingTotal += 1;
             if (inOptionsDialog) optionsHeadingInsideDialog += 1;
           }
-          if (ts.isJsxElement(node) && tag === "span" && attrs.get("aria-live") === '"polite"') {
+          if (inOptionsDialog && tag === "div" && attrs.get("role") === '"group"') {
+            if (attrs.get("aria-label") === '"Scroll speed"') foundSpeedGroup = true;
+            if (attrs.get("aria-label") === '"Audio sync"') foundSyncGroup = true;
+          }
+          if (
+            inOptionsDialog &&
+            ts.isJsxElement(node) &&
+            tag === "button" &&
+            attrs.get("role") === '"switch"' &&
+            attrs.get("aria-label") === '"Toggle autoplay"'
+          ) {
+            for (const child of node.children) {
+              if (ts.isJsxElement(child) && child.openingElement.tagName.getText(sf) === "span") {
+                const trackAttrs = getAttrMap(child.openingElement.attributes, sf);
+                if (trackAttrs.get("aria-hidden") === '"true"') {
+                  foundHiddenAutoplayTrack = true;
+                }
+              }
+            }
+          }
+          if (
+            ts.isJsxElement(node) &&
+            tag === "span" &&
+            attrs.get("role") === '"status"' &&
+            attrs.get("aria-live") === '"polite"' &&
+            attrs.get("aria-atomic") === '"true"'
+          ) {
             liveExprs.push(node.getText(sf));
           }
         }
@@ -1852,6 +1881,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       expect(optionsDialogCount).toBe(1);
       expect(optionsHeadingTotal).toBe(1);
       expect(optionsHeadingInsideDialog).toBe(1);
+      expect(foundSpeedGroup, "SongPrepSheet Options missing Scroll speed group").toBe(true);
+      expect(foundSyncGroup, "SongPrepSheet Options missing Audio sync group").toBe(true);
+      expect(foundHiddenAutoplayTrack, "SongPrepSheet Autoplay switch track missing aria-hidden='true'").toBe(true);
       expect(liveExprs.some((t) => t.includes("{formatSpeed(scrollSpeed)}"))).toBe(true);
       expect(liveExprs.some((t) => t.includes("{formatSignedOffsetMs(audioOffsetMs)}"))).toBe(true);
       expect(liveExprs).toHaveLength(2);

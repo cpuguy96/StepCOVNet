@@ -1489,11 +1489,15 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("pt-safe-top");
     expect(html).not.toContain('type="range"');
     expect(html).not.toContain("aria-busy=");
+    expect(html).toContain('role="group" aria-label="Scroll speed"');
     expect(html).toMatch(
-      /<span\b(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>1\.5x<\/span>/,
+      /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>1\.5x<\/span>/,
     );
     expect(html).toMatch(
-      /<p\b(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>\+35 ms<\/p>/,
+      /<p\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>\+35 ms<\/p>/,
+    );
+    expect(html).toMatch(
+      /<button\b[^>]*role="switch"[^>]*aria-label="Toggle vibration"[^>]*><span aria-hidden="true"/,
     );
     expect(html).not.toMatch(/0\.25x steps|receptors|Daily Free Quota|Positive values|temporary export/i);
 
@@ -1696,6 +1700,25 @@ describe("mobile screen smoke renders", () => {
     expect(optionsHtml).toContain(
       '<div class="text-[12px] leading-snug text-[#FBBF24] font-medium">Restarts song</div>',
     );
+    const speedGroupBlock =
+      optionsHtml.match(
+        /<div\b[^>]*role="group"[^>]*aria-label="Scroll speed"[^>]*>[\s\S]*?<\/div>/,
+      )?.[0] ?? "";
+    expect(speedGroupBlock).toMatch(
+      /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>0\.5x<\/span>/,
+    );
+    const syncGroupBlock =
+      optionsHtml.match(
+        /<div\b[^>]*role="group"[^>]*aria-label="Audio sync"[^>]*>[\s\S]*?<\/div>/,
+      )?.[0] ?? "";
+    expect(syncGroupBlock).toMatch(
+      /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>\+250 ms<\/span>/,
+    );
+    expect(
+      optionsHtml.match(
+        /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>[^<]+<\/span>/g,
+      )?.length,
+    ).toBe(2);
     expect(optionsHtml).toContain("<span>Cancel</span>");
     expect(optionsHtml).toContain("Apply &amp; restart");
 

@@ -178,7 +178,11 @@ export function PlayPauseOverlay({
               <span className="text-[14px] font-medium text-[#E2E8F0]">
                 Scroll Speed
               </span>
-              <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+              <div
+                role="group"
+                aria-label="Scroll speed"
+                className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden"
+              >
                 <button
                   type="button"
                   aria-label="Decrease scroll speed"
@@ -189,7 +193,9 @@ export function PlayPauseOverlay({
                   −
                 </button>
                 <span
+                  role="status"
                   aria-live="polite"
+                  aria-atomic="true"
                   className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
                 >
                   {formatSpeed(scrollSpeed)}
@@ -243,7 +249,11 @@ export function PlayPauseOverlay({
               <span className="text-[14px] font-medium text-[#E2E8F0]">
                 Audio Sync
               </span>
-              <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+              <div
+                role="group"
+                aria-label="Audio sync"
+                className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden"
+              >
                 <button
                   type="button"
                   aria-label="Decrease audio sync"
@@ -254,7 +264,9 @@ export function PlayPauseOverlay({
                   −5
                 </button>
                 <span
+                  role="status"
                   aria-live="polite"
+                  aria-atomic="true"
                   className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
                 >
                   {formatSignedOffsetMs(audioOffsetMs)}

@@ -134,7 +134,11 @@ export function SettingsScreen({
           <span className="text-[14px] font-medium text-[#E2E8F0]">
             Scroll Speed
           </span>
-          <div className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#0B0F17] overflow-hidden">
+          <div
+            role="group"
+            aria-label="Scroll speed"
+            className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#0B0F17] overflow-hidden"
+          >
             <button
               type="button"
               aria-label="Decrease scroll speed"
@@ -147,6 +151,7 @@ export function SettingsScreen({
               −
             </button>
             <span
+              role="status"
               aria-live="polite"
               aria-atomic="true"
               className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
@@ -180,6 +185,7 @@ export function SettingsScreen({
             className="relative w-14 min-h-[44px] rounded-xl inline-flex items-center justify-end shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span
+              aria-hidden="true"
               className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
                 settings.hapticsEnabled
                   ? "bg-[#2563EB] border-[#38BDF8]/60 justify-end"
@@ -200,6 +206,7 @@ export function SettingsScreen({
               Audio Sync
             </h2>
             <p
+              role="status"
               aria-live="polite"
               aria-atomic="true"
               className="text-[13px] sc-mono tabular-nums text-[#94A3B8] mt-0.5"
