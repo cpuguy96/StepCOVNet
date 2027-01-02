@@ -1357,6 +1357,125 @@ describe("onExportZip custom export routing", () => {
     );
     expect(transportDesktopOnlyExportHtml).toContain("hidden sm:inline-flex");
     expect(transportDesktopOnlyExportHtml).toContain("Export Chart");
+    const seekTag = transportDesktopOnlyExportHtml.match(
+      /<input\b[^>]*aria-label="Song playback position"[^>]*>/,
+    )?.[0];
+    expect(seekTag).toBeDefined();
+    expect(seekTag).toContain('aria-valuetext="0:00 of 0:48"');
+    const unmuteBtnTag = transportDesktopOnlyExportHtml.match(
+      /<button\b[^>]*aria-label="Unmute audio"[^>]*>/,
+    )?.[0];
+    expect(unmuteBtnTag).toBeDefined();
+    expect(unmuteBtnTag).not.toContain("aria-pressed");
+
+    // ChartTransportRail guards NaN/+Infinity in Play mode and marks busy Export Chart cleanly
+    const transportNanAndBusyHtml = renderToStaticMarkup(
+      createElement(ChartTransportRail, {
+        mode: "play",
+        isPlaying: true,
+        isMuted: false,
+        volume: Number.NaN,
+        volumeAdjustable: true,
+        currentTime: Number.NaN,
+        totalSec: Number.POSITIVE_INFINITY,
+        downloading: true,
+        hideDesktopExport: false,
+        hideMobileExport: false,
+        onTogglePlayback: () => {},
+        onSeek: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(transportNanAndBusyHtml).not.toContain("NaN");
+    expect(transportNanAndBusyHtml).not.toContain("Infinity");
+    const progressTag = transportNanAndBusyHtml.match(
+      /<div\b[^>]*role="progressbar"[^>]*>/,
+    )?.[0];
+    expect(progressTag).toBeDefined();
+    expect(progressTag).toContain('aria-valuemin="0"');
+    expect(progressTag).toContain('aria-valuemax="1"');
+    expect(progressTag).toContain('aria-valuenow="0"');
+    expect(progressTag).toContain('aria-valuetext="0:00 of 0:00"');
+    const muteBtnTag = transportNanAndBusyHtml.match(
+      /<button\b[^>]*aria-label="Mute audio"[^>]*>/,
+    )?.[0];
+    expect(muteBtnTag).toBeDefined();
+    expect(muteBtnTag).not.toContain("aria-pressed");
+    const volNanTag = transportNanAndBusyHtml.match(
+      /<input\b[^>]*aria-label="Audio volume"[^>]*>/,
+    )?.[0];
+    expect(volNanTag).toBeDefined();
+    expect(volNanTag).toContain('aria-valuetext="100%"');
+    const exportBusyMatch = transportNanAndBusyHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Exporting…(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(exportBusyMatch).not.toBeNull();
+    expect(exportBusyMatch![0]).toContain('disabled=""');
+    expect(exportBusyMatch![0]).toContain('aria-busy="true"');
+    expect(exportBusyMatch![0]).toContain("disabled:cursor-not-allowed");
+
+    // Watch mode clamps negative/-Infinity total & volume to 0 and caps currentTime <= totalSec
+    const transportWatchNegInfHtml = renderToStaticMarkup(
+      createElement(ChartTransportRail, {
+        mode: "watch",
+        isPlaying: false,
+        isMuted: false,
+        volume: Number.NEGATIVE_INFINITY,
+        volumeAdjustable: true,
+        currentTime: 5,
+        totalSec: Number.NEGATIVE_INFINITY,
+        downloading: false,
+        hideDesktopExport: true,
+        hideMobileExport: true,
+        onTogglePlayback: () => {},
+        onSeek: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    expect(transportWatchNegInfHtml).not.toContain("NaN");
+    expect(transportWatchNegInfHtml).not.toContain("Infinity");
+    const negSeekTag = transportWatchNegInfHtml.match(
+      /<input\b[^>]*aria-label="Song playback position"[^>]*>/,
+    )?.[0];
+    expect(negSeekTag).toContain('max="1"');
+    expect(negSeekTag).toContain('aria-valuetext="0:00 of 0:00"');
+    const negVolTag = transportWatchNegInfHtml.match(
+      /<input\b[^>]*aria-label="Audio volume"[^>]*>/,
+    )?.[0];
+    expect(negVolTag).toContain('aria-valuetext="0%"');
+
+    const transportWatchOverHtml = renderToStaticMarkup(
+      createElement(ChartTransportRail, {
+        mode: "watch",
+        isPlaying: false,
+        isMuted: false,
+        volume: 1.8,
+        volumeAdjustable: true,
+        currentTime: 50,
+        totalSec: 48,
+        downloading: false,
+        hideDesktopExport: true,
+        hideMobileExport: true,
+        onTogglePlayback: () => {},
+        onSeek: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onDownloadZip: () => {},
+      }),
+    );
+    const overSeekTag = transportWatchOverHtml.match(
+      /<input\b[^>]*aria-label="Song playback position"[^>]*>/,
+    )?.[0];
+    expect(overSeekTag).toContain('max="48"');
+    expect(overSeekTag).toContain('aria-valuetext="0:48 of 0:48"');
+    const overVolTag = transportWatchOverHtml.match(
+      /<input\b[^>]*aria-label="Audio volume"[^>]*>/,
+    )?.[0];
+    expect(overVolTag).toContain('aria-valuetext="100%"');
 
     // ChartTransportRail supports sole 48px Play CTA with hideMobileExport while preserving standalone Export
     const transportWebHtml = renderToStaticMarkup(

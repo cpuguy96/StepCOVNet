@@ -2119,6 +2119,128 @@ describe("Customer-facing website copy hygiene", () => {
       ),
       "Missing order-independent <p id='verify-status' role='status' aria-live='polite'> in desktop-verify.astro",
     ).toBe(true);
+
+    // Lock Wave 46A ChartTransportRail & ChartControlsBar keyboard/a11y parity (AST):
+    const hasJsxAttr = (attrs: ts.JsxAttributes, sf: ts.SourceFile, name: string): boolean =>
+      attrs.properties.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === name);
+    const transportRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartTransportRail.tsx"),
+      "utf-8",
+    );
+    const transportSf = ts.createSourceFile(
+      "ChartTransportRail.tsx",
+      transportRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let foundSeekValuetext = false;
+    let foundProgressValuetext = false;
+    let foundMuteBtn = false;
+    let muteHasAriaPressed = false;
+    let foundExportBtn = false;
+    const visitTransport = (n: ts.Node): void => {
+      if (ts.isJsxSelfClosingElement(n) && n.tagName.getText(transportSf) === "input") {
+        if (getJsxAttrText(n.attributes, transportSf, "aria-label") === '"Song playback position"') {
+          if (getJsxAttrText(n.attributes, transportSf, "aria-valuetext") === "{timeValueText}") {
+            foundSeekValuetext = true;
+          }
+        }
+      }
+      if (ts.isJsxElement(n) && n.openingElement.tagName.getText(transportSf) === "div") {
+        const open = n.openingElement;
+        if (
+          getJsxAttrText(open.attributes, transportSf, "role") === '"progressbar"' &&
+          getJsxAttrText(open.attributes, transportSf, "aria-valuetext") === "{timeValueText}"
+        ) {
+          foundProgressValuetext = true;
+        }
+      }
+      if (ts.isJsxElement(n) && n.openingElement.tagName.getText(transportSf) === "button") {
+        const open = n.openingElement;
+        const lbl = getJsxAttrText(open.attributes, transportSf, "aria-label") ?? "";
+        if (lbl.includes("Unmute audio") && lbl.includes("Mute audio")) {
+          foundMuteBtn = true;
+          if (hasJsxAttr(open.attributes, transportSf, "aria-pressed")) {
+            muteHasAriaPressed = true;
+          }
+        }
+        if (getJsxAttrText(open.attributes, transportSf, "disabled") === "{downloading}") {
+          foundExportBtn = true;
+          expect(getJsxAttrText(open.attributes, transportSf, "aria-busy")).toBe("{downloading || undefined}");
+          const clsList = getClassBranches(open.attributes, transportSf);
+          expect(clsList).toHaveLength(3);
+          for (const cls of clsList) {
+            expect(hasAllTokens(cls, ["disabled:opacity-60", "disabled:cursor-not-allowed"])).toBe(true);
+          }
+        }
+      }
+      ts.forEachChild(n, visitTransport);
+    };
+    visitTransport(transportSf);
+    expect(foundSeekValuetext, "Missing aria-valuetext={timeValueText} on Watch seek slider").toBe(true);
+    expect(foundProgressValuetext, "Missing aria-valuetext={timeValueText} on Play progressbar").toBe(true);
+    expect(foundMuteBtn, "Missing Mute/Unmute button in ChartTransportRail").toBe(true);
+    expect(muteHasAriaPressed, "Dynamic Mute/Unmute button must not carry contradictory aria-pressed").toBe(false);
+    expect(foundExportBtn, "Missing disabled={downloading} Export button in ChartTransportRail").toBe(true);
+
+    const controlsBarRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "ChartControlsBar.tsx"),
+      "utf-8",
+    );
+    const controlsBarSf = ts.createSourceFile(
+      "ChartControlsBar.tsx",
+      controlsBarRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let scrollDirBtnCount = 0;
+    const visitControlsBar = (n: ts.Node): void => {
+      if (ts.isJsxElement(n) && n.openingElement.tagName.getText(controlsBarSf) === "button") {
+        const onClickAttr = n.openingElement.attributes.properties.find(
+          (p): p is ts.JsxAttribute =>
+            ts.isJsxAttribute(p) && p.name.getText(controlsBarSf) === "onClick",
+        );
+        if (
+          onClickAttr?.initializer &&
+          ts.isJsxExpression(onClickAttr.initializer) &&
+          onClickAttr.initializer.expression
+        ) {
+          const handlerExpr = onClickAttr.initializer.expression;
+          if (handlerExpr.getText(controlsBarSf).includes("onToggleScrollDirection()")) {
+            scrollDirBtnCount += 1;
+            let blurCalls = 0;
+            let unguardedBlurCalls = 0;
+            const walkHandler = (hn: ts.Node, guardedByDetail: boolean): void => {
+              if (
+                ts.isIfStatement(hn) &&
+                hn.expression.getText(controlsBarSf).replace(/\s+/g, " ") === "e.detail > 0"
+              ) {
+                walkHandler(hn.thenStatement, true);
+                if (hn.elseStatement) walkHandler(hn.elseStatement, guardedByDetail);
+                return;
+              }
+              if (
+                ts.isCallExpression(hn) &&
+                ts.isPropertyAccessExpression(hn.expression) &&
+                hn.expression.name.text === "blur"
+              ) {
+                blurCalls += 1;
+                if (!guardedByDetail) unguardedBlurCalls += 1;
+              }
+              ts.forEachChild(hn, (child) => walkHandler(child, guardedByDetail));
+            };
+            walkHandler(handlerExpr, false);
+            expect(blurCalls).toBe(1);
+            expect(unguardedBlurCalls).toBe(0);
+          }
+        }
+      }
+      ts.forEachChild(n, visitControlsBar);
+    };
+    visitControlsBar(controlsBarSf);
+    expect(scrollDirBtnCount).toBe(1);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

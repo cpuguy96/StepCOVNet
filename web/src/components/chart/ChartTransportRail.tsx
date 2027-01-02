@@ -48,10 +48,19 @@ export function ChartTransportRail({
   onVolumeChange,
   onDownloadZip,
 }: ChartTransportRailProps) {
-  const maxSec = Math.max(1, Math.round(totalSec));
-  const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
-  const displayedVolume = isMuted ? 0 : volume;
+  const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 0;
+  const rawNow = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
+  const safeNow = Math.min(safeTotal, rawNow);
+  const safeVol = Number.isFinite(volume)
+    ? Math.max(0, Math.min(1, volume))
+    : volume === Number.NEGATIVE_INFINITY
+      ? 0
+      : 1;
+  const maxSec = Math.max(1, Math.round(safeTotal));
+  const clampedNow = Math.min(maxSec, Math.max(0, Math.round(safeNow)));
+  const displayedVolume = isMuted ? 0 : safeVol;
   const volumePct = Math.round(displayedVolume * 100);
+  const timeValueText = `${formatSec(safeNow)} of ${formatSec(safeTotal)}`;
 
   return (
     <div className="space-y-1.5">
@@ -93,7 +102,7 @@ export function ChartTransportRail({
 
         <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
           <span className="w-9 text-right text-xs sc-mono tabular-nums text-[#CBD5E1] shrink-0">
-            {formatSec(currentTime)}
+            {formatSec(safeNow)}
           </span>
           {mode === "play" ? (
             <div className="flex-1 min-w-0 h-11 sm:h-7 flex items-center">
@@ -103,7 +112,7 @@ export function ChartTransportRail({
                 aria-valuemin={0}
                 aria-valuemax={maxSec}
                 aria-valuenow={clampedNow}
-                aria-valuetext={`${formatSec(currentTime)} of ${formatSec(totalSec)}`}
+                aria-valuetext={timeValueText}
                 className="w-full h-1.5 rounded-full bg-white/[0.12] overflow-hidden pointer-events-none"
               >
                 <div
@@ -127,7 +136,7 @@ export function ChartTransportRail({
                 ref={seekInputRef}
                 type="range"
                 min={0}
-                max={Math.max(1, totalSec)}
+                max={Math.max(1, safeTotal)}
                 step="any"
                 defaultValue={0}
                 onPointerDown={(e) => {
@@ -142,12 +151,13 @@ export function ChartTransportRail({
                 onPointerCancel={() => onSeekEnd?.()}
                 onBlur={() => onSeekEnd?.()}
                 aria-label="Song playback position"
+                aria-valuetext={timeValueText}
                 className="sc-seek-range absolute inset-0 w-full min-w-0 h-full m-0 cursor-pointer"
               />
             </div>
           )}
           <span className="w-9 text-left text-xs sc-mono tabular-nums text-[#94A3B8] shrink-0">
-            {formatSec(totalSec)}
+            {formatSec(safeTotal)}
           </span>
         </div>
 
@@ -164,7 +174,6 @@ export function ChartTransportRail({
               onToggleMute();
             }}
             aria-label={isMuted ? "Unmute audio" : "Mute audio"}
-            aria-pressed={isMuted}
             aria-keyshortcuts="Shift+M"
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
@@ -275,6 +284,7 @@ export function ChartTransportRail({
         <button
           type="button"
           disabled={downloading}
+          aria-busy={downloading || undefined}
           onClick={(e) => {
             if (e.detail > 0) e.currentTarget.blur();
             onDownloadZip();
@@ -282,10 +292,10 @@ export function ChartTransportRail({
           title="Export this song & chart folder (.zip) for StepMania"
           className={
             hideDesktopExport
-              ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               : hideMobileExport
-                ? "hidden sm:inline-flex w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-                : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                ? "hidden sm:inline-flex w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           }
         >
           <svg

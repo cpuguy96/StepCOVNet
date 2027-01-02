@@ -229,7 +229,7 @@ export function ChartControlsBar({
                 : `${scrollDirLabel}. Click for Downscroll`
             }
             onClick={(e) => {
-              e.currentTarget.blur();
+              if (e.detail > 0) e.currentTarget.blur();
               onToggleScrollDirection();
             }}
             className="w-[74px] sm:w-[64px] h-11 sm:h-8 min-h-[44px] sm:min-h-[32px] rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
