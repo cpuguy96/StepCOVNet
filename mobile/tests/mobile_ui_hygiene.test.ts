@@ -499,8 +499,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       "src/screens",
       /\.tsx$/,
     );
+    const componentFiles = collectSourceFiles(
+      path.join(MOBILE_SRC, "components"),
+      "src/components",
+      /\.tsx$/,
+    );
+    const uiFiles = [...screenFiles, ...componentFiles];
     expect(screenFiles.length).toBeGreaterThanOrEqual(5);
-    for (const { relPath, content } of screenFiles) {
+    for (const { relPath, content } of uiFiles) {
       const cleaned = stripComments(content);
       expect(
         cleaned,
@@ -529,15 +535,19 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const genSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"), "utf-8"),
     );
+    const audioPreviewSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "components", "AudioPreviewCard.tsx"), "utf-8"),
+    );
+    const genCombinedSrc = `${genSrc}\n${audioPreviewSrc}`;
     expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
     expect(
       extractMatchingJsxTags(genSrc, /<ul\b/g).some((t) =>
         t.includes('aria-label="Supported audio formats"'),
       ),
     ).toBe(true);
-    expect(genSrc).not.toContain("<dl");
-    // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens
-    for (const { relPath, content } of screenFiles) {
+    expect(genCombinedSrc).not.toContain("<dl");
+    // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens & components
+    for (const { relPath, content } of uiFiles) {
       const cleaned = stripComments(content);
       expect(cleaned, `Marketing strip copy found in ${relPath}`).not.toMatch(
         /\b(?:Beat-synced|5 levels|5 difficulties)\b/i,
@@ -768,11 +778,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(privacyLink).toContain("rounded-lg");
     expect(privacyLink).toContain("focus-visible:ring-");
 
-    // Lock GenerateScreen monochrome idle icons, obsidian preview Play (sole #2563EB Generate Chart CTA),
+    // Lock GenerateScreen (+ AudioPreviewCard) monochrome idle icons, obsidian preview Play (sole #2563EB Generate Chart CTA),
     // input focus borders, and focus-visible rings on all buttons
-    expect(genSrc).not.toContain("text-[#38BDF8]");
-    expect(genSrc).not.toContain("bg-[#2563EB]/25");
-    const genButtons = extractMatchingJsxTags(genSrc, /<button\b/g);
+    expect(genCombinedSrc).not.toContain("text-[#38BDF8]");
+    expect(genCombinedSrc).not.toContain("bg-[#2563EB]/25");
+    const genButtons = extractMatchingJsxTags(genCombinedSrc, /<button\b/g);
     expect(genButtons.length).toBeGreaterThanOrEqual(9);
     for (const tag of genButtons) {
       expect(
@@ -780,7 +790,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `GenerateScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
     }
-    const genTextInputs = extractMatchingJsxTags(genSrc, /<input\b/g).filter((t) =>
+    const genTextInputs = extractMatchingJsxTags(genCombinedSrc, /<input\b/g).filter((t) =>
       t.includes('type="text"'),
     );
     expect(genTextInputs.length).toBe(2);
@@ -1212,11 +1222,12 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(genFormTags[0]).toMatch(
       /onSubmit=\{\(e\) => \{\s*e\.preventDefault\(\);\s*if \(customTitle\.trim\(\)\.length === 0\) return;\s*stopPreviewNow\(\);\s*onStartGenerate\(\);\s*\}\}/,
     );
+    expect(genFormBlock).toContain("<AudioPreviewCard");
     expect(genFormBlock).toContain('id="sc-gen-title"');
     expect(genFormBlock).toContain('id="sc-gen-artist"');
     expect(genFormBlock).toMatch(/<button[^>]*type="submit"[^>]*>\s*Generate Chart\s*<\/button>/);
 
-    const genBtnTags = extractAllJsxOpeningTags(genSrc).filter((t) =>
+    const genBtnTags = extractAllJsxOpeningTags(genCombinedSrc).filter((t) =>
       /^<button\b/.test(t),
     );
     const genSubmitBtns = genBtnTags.filter((t) => t.includes('type="submit"'));
@@ -1233,25 +1244,27 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `Disabled GenerateScreen button missing disabled:cursor-not-allowed: ${disabledBtn.slice(0, 120)}`,
       ).toContain("disabled:cursor-not-allowed");
     }
-    const genRangeInput = extractAllJsxOpeningTags(genSrc).find(
+    const genRangeInputs = extractAllJsxOpeningTags(genCombinedSrc).filter(
       (t) => /^<input\b/.test(t) && t.includes('type="range"'),
     );
-    expect(genRangeInput, "Missing GenerateScreen preview range input").toBeDefined();
-    expect(genRangeInput).toContain("disabled:cursor-not-allowed");
+    expect(genRangeInputs.length).toBeGreaterThanOrEqual(1);
+    for (const genRangeInput of genRangeInputs) {
+      expect(genRangeInput).toContain("disabled:cursor-not-allowed");
+    }
 
     const genPlayBtn = genBtnTags.find((t) =>
       t.includes('previewActive ? "Pause audio preview" : "Play audio preview"'),
     );
-    expect(genPlayBtn, "Missing GenerateScreen preview Play/Pause button").toBeDefined();
+    expect(genPlayBtn, "Missing AudioPreviewCard preview Play/Pause button").toBeDefined();
     expect(genPlayBtn).not.toContain("aria-pressed");
-    expect(genFormBlock).toMatch(
-      /<div[^>]*title=\{selectedAudio\.filename\}[^>]*truncate[^>]*>\s*\{selectedAudio\.filename\}\s*<\/div>/,
+    expect(audioPreviewSrc).toMatch(
+      /<div[^>]*title=\{filename\}[^>]*truncate[^>]*>\s*\{filename\}\s*<\/div>/,
     );
     expect(genSrc).toMatch(
       /<div[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>(?:(?!<\/div>)[\s\S])*?Chart ready to resume/,
     );
-    expect(genFormBlock).toMatch(
-      /<p[^>]*role="status"[^>]*aria-live="polite"[^>]*>\s*\{previewError\}\s*<\/p>/,
+    expect(audioPreviewSrc).toMatch(
+      /<p[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>\s*\{previewError\}\s*<\/p>/,
     );
 
     expect(settingsSrc).toMatch(
@@ -2570,88 +2583,125 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(setCalibrateRefBtn).toBe(1);
     expect(setCalibrateFocusRestoreOk).toBe(true);
 
-    // 4. GenerateScreen: zero live regions inside aria-busy="true", wrapping <button>, or referencing elapsedSec;
-    // busy pipeline aria-busy container + progressbar aria-valuetext + active step aria-current="step",
-    // required #sc-gen-title, previewLoading & BOTH handlePickCover buttons aria-busy, and pickingCover-disabled Remove cover
-    const genRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"), "utf-8");
-    const genSf = ts.createSourceFile("GenerateScreen.tsx", genRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    // 4. GenerateScreen (+ AudioPreviewCard): zero live regions inside aria-busy="true", wrapping <button>, or referencing elapsedSec;
+    // busy pipeline aria-busy container + progressbar aria-valuetext + active step aria-current="step" + aria-hidden step badges,
+    // required #sc-gen-title, previewLoading & BOTH handlePickCover buttons aria-busy, WCAG 2.5.3 Change/Choose disambiguation, and pickingCover-disabled Remove cover
+    const genFiles: readonly string[] = [
+      path.join(MOBILE_SRC, "screens", "GenerateScreen.tsx"),
+      path.join(MOBILE_SRC, "components", "AudioPreviewCard.tsx"),
+    ];
     let genBusyPipelineContainer = 0;
     let genProgressbarChecked = 0;
     let genStepLiChecked = 0;
+    let genStepBadgeHidden = 0;
+    let genStepCompletedSrOnly = 0;
     let genTitleRequiredChecked = 0;
     let genPreviewBusyBtn = 0;
     let genCoverBusyBtn = 0;
     let genRemoveCoverDisabledBtn = 0;
+    let genChangeAudioLabeled = 0;
+    let genCoverActionLabeled = 0;
     let genStatusCount = 0;
-    const walkGen = (node: ts.Node, inLive: boolean, inBusy: boolean): void => {
-      let nextInLive = inLive;
-      let nextInBusy = inBusy;
-      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
-        const open = ts.isJsxElement(node) ? node.openingElement : node;
-        const tag = open.tagName.getText(genSf);
-        const attrs = getAttrMap(open.attributes, genSf);
-        const role = attrs.get("role");
-        const isLiveRole = role === '"status"' || role === '"alert"' || role === '"log"';
-        const isLiveRegion = attrs.has("aria-live") || isLiveRole;
-        const isBusyAttr = attrs.get("aria-busy") === '"true"';
-        if (isLiveRegion) {
-          expect(attrs.has("aria-busy"), "GenerateScreen live region must not carry aria-busy").toBe(false);
-          expect(inBusy, "GenerateScreen live region must not be inside aria-busy='true'").toBe(false);
-          nextInLive = true;
-          if (role === '"status"') genStatusCount += 1;
+    for (const filePath of genFiles) {
+      const genRaw = fs.readFileSync(filePath, "utf-8");
+      const genSf = ts.createSourceFile(path.basename(filePath), genRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const walkGen = (node: ts.Node, inLive: boolean, inBusy: boolean): void => {
+        let nextInLive = inLive;
+        let nextInBusy = inBusy;
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(genSf);
+          const attrs = getAttrMap(open.attributes, genSf);
+          const role = attrs.get("role");
+          const isLiveRole = role === '"status"' || role === '"alert"' || role === '"log"';
+          const isLiveRegion = attrs.has("aria-live") || isLiveRole;
+          const isBusyAttr = attrs.get("aria-busy") === '"true"';
+          if (isLiveRegion) {
+            expect(attrs.has("aria-busy"), `${path.basename(filePath)} live region must not carry aria-busy`).toBe(false);
+            expect(inBusy, `${path.basename(filePath)} live region must not be inside aria-busy='true'`).toBe(false);
+            nextInLive = true;
+            if (role === '"status"') {
+              expect(attrs.get("aria-atomic"), `${path.basename(filePath)} status region missing aria-atomic="true"`).toBe('"true"');
+              genStatusCount += 1;
+            }
+          }
+          if (isBusyAttr) nextInBusy = true;
+          if (tag === "button") {
+            expect(inLive, `${path.basename(filePath)} <button> must not be nested inside a live region`).toBe(false);
+          }
+          if (tag === "div" && isBusyAttr && !attrs.has("role") && !attrs.has("aria-live")) {
+            genBusyPipelineContainer += 1;
+          }
+          if (role === '"progressbar"') {
+            expect(attrs.has("aria-valuetext")).toBe(true);
+            expect(attrs.get("aria-valuemin")).toBe("{0}");
+            expect(attrs.get("aria-valuemax")).toBe("{100}");
+            genProgressbarChecked += 1;
+          }
+          if (tag === "li" && attrs.get("aria-current") === '{active ? "step" : undefined}') {
+            genStepLiChecked += 1;
+            if (ts.isJsxElement(node)) {
+              const liText = node.getText(genSf);
+              if (liText.includes('aria-hidden="true"') && liText.includes("<CheckIcon />")) {
+                genStepBadgeHidden += 1;
+              }
+              if (liText.includes('className="sr-only"') && liText.includes("(completed)")) {
+                genStepCompletedSrOnly += 1;
+              }
+            }
+          }
+          if (tag === "input" && attrs.get("id") === '"sc-gen-title"') {
+            expect(attrs.has("required")).toBe(true);
+            expect(attrs.get("aria-required")).toBe('"true"');
+            genTitleRequiredChecked += 1;
+          }
+          if (tag === "button" && attrs.get("onClick") === "{onTogglePreview}") {
+            expect(attrs.get("aria-busy")).toBe("{previewLoading || undefined}");
+            genPreviewBusyBtn += 1;
+          }
+          if (
+            tag === "button" &&
+            (attrs.get("onClick") ?? "").includes("handlePickCover")
+          ) {
+            expect(attrs.get("disabled")).toBe("{pickingCover}");
+            expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
+            genCoverBusyBtn += 1;
+            const lbl = attrs.get("aria-label") ?? "";
+            if (
+              lbl.includes("Opening… cover image") &&
+              lbl.includes("Change cover image") &&
+              lbl.includes("Choose cover image")
+            ) {
+              genCoverActionLabeled += 1;
+            }
+          }
+          if (tag === "button" && attrs.get("aria-label") === '"Remove custom cover"') {
+            expect(attrs.get("disabled")).toBe("{pickingCover}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            genRemoveCoverDisabledBtn += 1;
+          }
+          if (tag === "button" && attrs.get("aria-label") === '"Change audio file"') {
+            genChangeAudioLabeled += 1;
+          }
         }
-        if (isBusyAttr) nextInBusy = true;
-        if (tag === "button") {
-          expect(inLive, "GenerateScreen <button> must not be nested inside a live region").toBe(false);
+        if (inLive && ts.isIdentifier(node) && node.text === "elapsedSec") {
+          expect(inLive, "GenerateScreen 1s ticking elapsedSec must not appear inside a live region").toBe(false);
         }
-        if (tag === "div" && isBusyAttr && !attrs.has("role") && !attrs.has("aria-live")) {
-          genBusyPipelineContainer += 1;
-        }
-        if (role === '"progressbar"') {
-          expect(attrs.has("aria-valuetext")).toBe(true);
-          expect(attrs.get("aria-valuemin")).toBe("{0}");
-          expect(attrs.get("aria-valuemax")).toBe("{100}");
-          genProgressbarChecked += 1;
-        }
-        if (tag === "li" && attrs.get("aria-current") === '{active ? "step" : undefined}') {
-          genStepLiChecked += 1;
-        }
-        if (tag === "input" && attrs.get("id") === '"sc-gen-title"') {
-          expect(attrs.has("required")).toBe(true);
-          expect(attrs.get("aria-required")).toBe('"true"');
-          genTitleRequiredChecked += 1;
-        }
-        if (tag === "button" && attrs.get("onClick") === "{handleTogglePreview}") {
-          expect(attrs.get("aria-busy")).toBe("{previewLoading || undefined}");
-          genPreviewBusyBtn += 1;
-        }
-        if (
-          tag === "button" &&
-          (attrs.get("onClick") ?? "").includes("handlePickCover")
-        ) {
-          expect(attrs.get("disabled")).toBe("{pickingCover}");
-          expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
-          genCoverBusyBtn += 1;
-        }
-        if (tag === "button" && attrs.get("aria-label") === '"Remove custom cover"') {
-          expect(attrs.get("disabled")).toBe("{pickingCover}");
-          expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-          genRemoveCoverDisabledBtn += 1;
-        }
-      }
-      if (inLive && ts.isIdentifier(node) && node.text === "elapsedSec") {
-        expect(inLive, "GenerateScreen 1s ticking elapsedSec must not appear inside a live region").toBe(false);
-      }
-      ts.forEachChild(node, (c) => walkGen(c, nextInLive, nextInBusy));
-    };
-    walkGen(genSf, false, false);
+        ts.forEachChild(node, (c) => walkGen(c, nextInLive, nextInBusy));
+      };
+      walkGen(genSf, false, false);
+    }
     expect(genBusyPipelineContainer).toBe(1);
     expect(genProgressbarChecked).toBe(1);
     expect(genStepLiChecked).toBe(1);
+    expect(genStepBadgeHidden).toBe(1);
+    expect(genStepCompletedSrOnly).toBe(1);
     expect(genTitleRequiredChecked).toBe(1);
     expect(genPreviewBusyBtn).toBe(1);
     expect(genCoverBusyBtn).toBe(2);
     expect(genRemoveCoverDisabledBtn).toBe(1);
+    expect(genCoverActionLabeled).toBe(1);
+    expect(genChangeAudioLabeled).toBe(1);
     expect(genStatusCount).toBe(3);
   });
 });

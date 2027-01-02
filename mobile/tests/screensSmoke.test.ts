@@ -3,6 +3,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { AudioPreviewCard } from "../src/components/AudioPreviewCard";
 import { BottomNav } from "../src/components/BottomNav";
 import {
   OverlayLoadingFallback,
@@ -1163,7 +1164,68 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Artist (optional)");
     expect(html).toContain("Cover art");
     expect(html).toContain("Default");
+    expect(html).toContain('role="region" aria-label="Audio preview"');
     expect(html).toContain('aria-label="Choose custom cover image"');
+    expect(html).toContain('aria-label="Choose cover image"');
+    expect(html).toContain('aria-label="Change audio file"');
+
+    // Direct AudioPreviewCard SSR check for atomic previewError status
+    const previewErrHtml = renderToStaticMarkup(
+      createElement(AudioPreviewCard, {
+        filename: "clip.ogg",
+        sizeBytes: 512_000,
+        previewState: "idle",
+        previewTime: 0,
+        previewDuration: 0,
+        fallbackDurationSec: 0,
+        previewError: "Preview could not play this format.",
+        onTogglePreview: () => {},
+        onSeekPreview: () => {},
+        onStepPreview: () => {},
+      }),
+    );
+    expect(previewErrHtml).toMatch(
+      /<p\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>Preview could not play this format\.<\/p>/,
+    );
+
+    // Custom cover set exposes disambiguating "Change cover image" label alongside "Change audio file"
+    const customCoverHtml = renderToStaticMarkup(
+      createElement(GenerateScreen, {
+        phase: "idle",
+        selectedAudio: {
+          filename: "my-song.mp3",
+          title: "my song",
+          mimeType: "audio/mpeg",
+          ext: "mp3",
+          sizeBytes: 2_500_000,
+          durationSec: 95,
+          blob: new Blob(["abc"], { type: "audio/mpeg" }),
+        },
+        customTitle: "My Song",
+        customArtist: "",
+        customCover: {
+          filename: "cover.png",
+          mimeType: "image/png",
+          bytes: new Uint8Array([1, 2, 3]),
+          previewUrl: "blob:cover",
+        },
+        elapsedSec: 0,
+        statusHint: "Ready",
+        errorMsg: null,
+        pendingJob: null,
+        onChangeTitle: () => {},
+        onChangeArtist: () => {},
+        onChangeCover: () => {},
+        onPickAudio: () => {},
+        onStartGenerate: () => {},
+        onClearSelected: () => {},
+        onResumePending: () => {},
+        onDiscardPending: () => {},
+      }),
+    );
+    expect(customCoverHtml).toContain('aria-label="Change cover image"');
+    expect(customCoverHtml).toContain('aria-label="Change audio file"');
+    expect(customCoverHtml).toContain('aria-label="Remove custom cover"');
     expect(html).not.toContain("—");
     expect(html).not.toContain("pt-safe-top");
     expect(html).toContain("Generate Chart");
@@ -1329,7 +1391,8 @@ describe("mobile screen smoke renders", () => {
     const genProgressTag = html.match(/<div\b[^>]*role="progressbar"[^>]*>/)?.[0] ?? "";
     expect(genProgressTag).toContain('aria-valuetext="Creating charts"');
     expect(html).toContain('aria-busy="true"');
-    expect(html).toMatch(/<li\b[^>]*aria-current="step"[^>]*>[\s\S]*?Creating charts<\/span><\/li>/);
+    expect(html).toMatch(/<li\b[^>]*>[\s\S]*?<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span><span>Uploading audio<\/span><span class="sr-only"> \(completed\)<\/span><\/li>/);
+    expect(html).toMatch(/<li\b[^>]*aria-current="step"[^>]*>[\s\S]*?<span\b[^>]*aria-hidden="true"[^>]*>2<\/span><span>Creating charts<\/span><\/li>/);
     const genStatusSpan = html.match(/<span\b[^>]*role="status"[^>]*>[\s\S]*?<\/span>/)?.[0] ?? "";
     expect(genStatusSpan).toContain('aria-live="polite"');
     expect(genStatusSpan).toContain('aria-atomic="true"');
