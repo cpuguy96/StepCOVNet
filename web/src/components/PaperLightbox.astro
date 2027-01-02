@@ -21,7 +21,7 @@ const { items, initialSrc } = Astro.props;
   aria-labelledby="lightbox-title"
   aria-describedby="lightbox-caption"
   data-items={JSON.stringify(items)}
-  class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
+  class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl max-h-[90vh] w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
 >
   <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
     <div class="shrink-0 px-3.5 sm:px-5 py-2.5 sm:py-3.5 [@media(max-height:480px)]:py-2 border-b border-white/[0.08] bg-[#080B13] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 sm:gap-4">

@@ -118,7 +118,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
         <div
           role="tablist"
           aria-label="Paper figures"
-          className="grid grid-cols-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sc-scroll items-center gap-1.5 sm:gap-1 shrink-0"
+          className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap xl:overflow-x-auto sc-scroll items-center gap-1.5 lg:gap-1 shrink-0"
         >
           {figures.map((fig, idx) => {
             const selected = idx === activeIdx;
@@ -139,7 +139,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 aria-label={`Figure ${idx + 1}: ${fig.shortLabel}`}
                 onClick={() => selectFigure(idx)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`min-h-[44px] sm:min-h-0 px-2 min-[360px]:px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                className={`min-h-[44px] lg:min-h-0 px-2 min-[360px]:px-2.5 lg:px-2 py-2 lg:py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 lg:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   spanLastOdd ? "col-span-2 sm:col-span-1" : ""
                 } ${
                   selected

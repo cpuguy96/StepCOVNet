@@ -252,8 +252,19 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     );
     const copyCliBtnTag = downloadSrc.match(/<button\b[^>]*id="copy-cli-btn"[^>]*>/)?.[0] ?? "";
     expect(copyCliBtnTag).toContain("w-full min-[420px]:w-auto");
+    expect(copyCliBtnTag).toContain("min-h-[44px] lg:min-h-0");
+    expect(copyCliBtnTag).toContain("py-2 lg:py-1.5");
+    expect(copyCliBtnTag).not.toContain("sm:min-h-0");
+    expect(copyCliBtnTag).not.toContain("sm:py-1.5");
     expect(downloadSrc).toMatch(/<section\b[^>]*aria-labelledby="playing-charts-heading"/);
     expect(downloadSrc).toMatch(/<h2\b[^>]*id="playing-charts-heading"/);
+    const notFoundPageSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "404.astro"), "utf-8"),
+    );
+    expect(notFoundPageSrc).toContain('href="/paper"');
+    expect(notFoundPageSrc).not.toContain('href="/paper/"');
+    expect(notFoundPageSrc).not.toContain("sm:min-h-0");
+    expect(notFoundPageSrc.match(/<a\b[^>]*min-h-\[44px\][^>]*>/g)).toHaveLength(2);
     const pauseOverlaySrc = stripCodeComments(
       fs.readFileSync(
         path.join(WEB_SRC, "components", "chart", "MobilePauseOptionsOverlay.tsx"),
@@ -334,6 +345,7 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
       ts.ScriptKind.TSX,
     );
     let foundPaperBar = false;
+    let foundPaperTablist = false;
     let foundPaperTab = false;
     let foundPaperNumeral = false;
     let foundPaperPanel = false;
@@ -345,11 +357,49 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
         if (tag === "div" && node.getText(paperFigsSf).includes('aria-label="Paper figures"') && clsList.some((c) => hasAllTokens(c, ["px-2.5", "min-[360px]:px-3.5"]))) {
           foundPaperBar = true;
         }
+        if (
+          tag === "div" &&
+          getJsxAttrText(open.attributes, paperFigsSf, "role") === '"tablist"' &&
+          getJsxAttrText(open.attributes, paperFigsSf, "aria-label") === '"Paper figures"'
+        ) {
+          foundPaperTablist = true;
+          expect(clsList).toHaveLength(1);
+          expect(
+            hasAllTokens(clsList[0], [
+              "grid",
+              "grid-cols-2",
+              "sm:flex",
+              "sm:flex-wrap",
+              "xl:flex-nowrap",
+              "xl:overflow-x-auto",
+              "gap-1.5",
+              "lg:gap-1",
+            ]),
+          ).toBe(true);
+          expect(clsList[0]).not.toContain("sm:flex-nowrap");
+          expect(clsList[0]).not.toContain("sm:overflow-x-auto");
+        }
         if (tag === "button" && getJsxAttrText(open.attributes, paperFigsSf, "role") === '"tab"') {
           foundPaperTab = true;
           expect(clsList.length).toBeGreaterThan(0);
           for (const cls of clsList) {
-            expect(hasAllTokens(cls, ["min-h-[44px]", "sm:min-h-0", "px-2", "min-[360px]:px-2.5", "sm:px-2"])).toBe(true);
+            expect(
+              hasAllTokens(cls, [
+                "min-h-[44px]",
+                "lg:min-h-0",
+                "px-2",
+                "min-[360px]:px-2.5",
+                "lg:px-2",
+                "py-2",
+                "lg:py-1.5",
+                "gap-1.5",
+                "lg:gap-1",
+              ]),
+            ).toBe(true);
+            expect(cls).not.toContain("sm:min-h-0");
+            expect(cls).not.toContain("sm:px-2");
+            expect(cls).not.toContain("sm:py-1.5");
+            expect(cls).not.toContain("sm:gap-1");
           }
         }
         if (tag === "span" && getJsxAttrText(open.attributes, paperFigsSf, "aria-hidden") === '"true"' && node.getText(paperFigsSf).includes("0{idx + 1}")) {
@@ -374,6 +424,7 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
       "tabRefs.current[target]?.focus({ preventScroll: true })",
     );
     expect(foundPaperBar, "Missing PaperFigures <360px selector bar wrapper").toBe(true);
+    expect(foundPaperTablist, "Missing PaperFigures tablet-wrapping tablist").toBe(true);
     expect(foundPaperTab, "Missing PaperFigures tab button").toBe(true);
     expect(foundPaperNumeral, "Missing PaperFigures hidden <360px numeral span").toBe(true);
     expect(foundPaperPanel, "Missing PaperFigures aria-busy panel").toBe(true);
@@ -814,6 +865,8 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(paperLightboxClean).toContain('<p role="alert">Could not load this figure preview.</p>');
     expect(paperLightboxClean).toMatch(/<h2\b[^>]*id="lightbox-title"/);
     expect(paperLightboxClean).not.toMatch(/<h3\b[^>]*id="lightbox-title"/);
+    const lightboxDialogTag = paperLightboxClean.match(/<dialog\b[^>]*id="figure-lightbox"[^>]*>/)?.[0] ?? "";
+    expect(lightboxDialogTag).toContain("max-h-[90vh]");
     expect(paperLightboxClean).toContain("contents sm:flex sm:items-center sm:gap-3 sm:min-w-0");
     expect(paperLightboxClean).toContain("order-1 sm:order-none");
     expect(paperLightboxClean).toContain("order-2 sm:order-none");
