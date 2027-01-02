@@ -23,12 +23,26 @@ import argparse
 import ast
 import dataclasses
 import json
+import os
 import pathlib
+import re
 import sys
+import unicodedata
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_BASELINE_REL = pathlib.PurePosixPath("configs/ci/mock_hygiene_baseline.json")
-_PREFILTER_TOKENS = ("patch", "setattr", "Mock(", "MagicMock(", "AsyncMock(")
+_PREFILTER_PATCH_OR_MOCK_RE = re.compile(r"\bpatch\b|\b(?:Magic|Async)?Mock\b")
+_PREFILTER_MONKEYPATCH_RE = re.compile(r"\bmonkeypatch\b")
+_PREFILTER_SETATTR_RE = re.compile(r"\bsetattr\b")
+_LEAF_AST_TYPES = (
+    ast.Name,
+    ast.Constant,
+    ast.expr_context,
+    ast.operator,
+    ast.unaryop,
+    ast.cmpop,
+    ast.boolop,
+)
 _SPECCED_KWARGS = frozenset({"autospec", "spec_set"})
 _SPEC_KWARGS = frozenset({"spec", "spec_set"})
 _DEFAULT_NAMES = frozenset({"DEFAULT"})
@@ -112,20 +126,56 @@ def _kwarg_node(call: ast.Call, name: str) -> ast.AST | None:
     return None
 
 
-def _collect_mock_aliases(tree: ast.AST) -> frozenset[str]:
+def _needs_ast_scan(source: str) -> bool:
+    hay = source if source.isascii() else unicodedata.normalize("NFKC", source)
+    if _PREFILTER_PATCH_OR_MOCK_RE.search(hay) is not None:
+        return True
+    return (
+        _PREFILTER_MONKEYPATCH_RE.search(hay) is not None
+        and _PREFILTER_SETATTR_RE.search(hay) is not None
+    )
+
+
+def _collect_aliases_and_calls(
+    tree: ast.Module,
+) -> tuple[frozenset[str], list[ast.Call]]:
+    """Collect mock module aliases and ``ast.Call`` nodes in a single stack pass."""
     aliases = set(_DEFAULT_MOCK_ALIASES)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+    calls: list[ast.Call] = []
+    stack: list[ast.AST] = list(tree.body)
+    append = stack.append
+    pop = stack.pop
+    call_append = calls.append
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type is ast.Call:
+            call_append(node)  # type: ignore[arg-type]
+        elif node_type is ast.Import:
             aliases.update(
                 a.asname
-                for a in node.names
+                for a in node.names  # type: ignore[attr-defined]
                 if a.name in ("unittest.mock", "mock") and a.asname
             )
-        elif isinstance(node, ast.ImportFrom) and node.module == "unittest":
-            aliases.update(
-                a.asname for a in node.names if a.name == "mock" and a.asname
-            )
-    return frozenset(aliases)
+            continue
+        elif node_type is ast.ImportFrom:
+            if node.module == "unittest":  # type: ignore[attr-defined]
+                aliases.update(
+                    a.asname
+                    for a in node.names  # type: ignore[attr-defined]
+                    if a.name == "mock" and a.asname
+                )
+            continue
+        for val in node.__dict__.values():
+            if type(val) is list:
+                for item in val:
+                    if isinstance(item, ast.AST) and not isinstance(
+                        item, _LEAF_AST_TYPES
+                    ):
+                        append(item)
+            elif isinstance(val, ast.AST) and not isinstance(val, _LEAF_AST_TYPES):
+                append(val)
+    return frozenset(aliases), calls
 
 
 def _is_falsy_constant(node: ast.AST) -> bool:
@@ -255,11 +305,10 @@ def _patch_findings(
 
 def scan_source(source: str, rel_posix: str) -> list[MockFinding]:
     """AST-scan Python test source text for mock-hygiene anti-patterns."""
-    if not any(tok in source for tok in _PREFILTER_TOKENS):
+    if not _needs_ast_scan(source):
         return []
     tree = ast.parse(source, filename=rel_posix)
-    aliases = _collect_mock_aliases(tree)
-    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    aliases, calls = _collect_aliases_and_calls(tree)
     findings: list[MockFinding] = []
     skip_mock_ids: set[int] = set()
     for node in calls:
@@ -328,14 +377,18 @@ def iter_test_files(repo_root: pathlib.Path) -> list[pathlib.Path]:
     tests_dir = repo_root / "tests"
     if not tests_dir.is_dir():
         return []
-    return sorted(
-        {
-            p
-            for pat in ("*_test.py", "test_*.py")
-            for p in tests_dir.rglob(pat)
-            if p.is_file()
-        }
-    )
+    found: list[pathlib.Path] = []
+    for root, _, filenames in os.walk(tests_dir):
+        root_path = pathlib.Path(root)
+        for name in filenames:
+            if name.endswith("_test.py") or (
+                name.startswith("test_") and name.endswith(".py")
+            ):
+                candidate = root_path / name
+                if candidate.is_file():
+                    found.append(candidate)
+    found.sort()
+    return found
 
 
 def load_baseline(baseline_path: pathlib.Path) -> dict[str, FileMockCounts]:
@@ -386,8 +439,9 @@ def audit_repo(
     for path in test_files:
         rel = path.relative_to(repo_root).as_posix()
         source = path.read_text(encoding="utf-8")
-        if any(tok in source for tok in _PREFILTER_TOKENS):
-            scanned_files += 1
+        if not _needs_ast_scan(source):
+            continue
+        scanned_files += 1
         findings = scan_source(source, rel)
         if findings:
             priv = sum(1 for f in findings if f.kind == "private_patches")
