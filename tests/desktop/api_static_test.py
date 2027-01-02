@@ -269,6 +269,169 @@ class ApiStaticTest(unittest.TestCase):
             send_json=send_json,
         )
 
+    def test_serve_static_symlinked_dist_and_toctou_oserror_return_404(self) -> None:
+        errors: list[tuple[int, dict[str, typing.Any]]] = []
+
+        def send_json(status: int, payload: dict[str, typing.Any]) -> None:
+            errors.append((status, payload))
+
+        # Symlinked ui_dist_dir (unresolved) resolves cleanly instead of raising 403.
+        link_dist = self.root / "dist_link"
+        link_dist.symlink_to(self.dist, target_is_directory=True)
+        sym_server = _StubServer(ui_dist_dir=self.dist, studio_state=self.state)
+        sym_server.ui_dist_dir = link_dist
+        h_sym = _StubHandler(sym_server)
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, h_sym),
+            "/",
+            send_json=send_json,
+        )
+        self.assertEqual(h_sym.status_code, 200)
+        self.assertEqual(errors, [])
+
+        # Direct symlink escape, SPA fallback symlink escape, and symlink loop all return 403.
+        secret_file = self.root / "outside_secret.txt"
+        secret_file.write_text("TOP_SECRET_DATA", encoding="utf-8")
+        escaped_asset = self.dist / "escape.js"
+        escaped_asset.symlink_to(secret_file)
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, _StubHandler(self.server)),
+            "/escape.js",
+            send_json=send_json,
+        )
+        self.assertEqual(errors[-1][0], 403)
+        escaped_asset.unlink()
+
+        loop_a = self.dist / "loop_a.js"
+        loop_b = self.dist / "loop_b.js"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, _StubHandler(self.server)),
+            "/loop_a.js",
+            send_json=send_json,
+        )
+        self.assertEqual(errors[-1][0], 403)
+        loop_a.unlink()
+        loop_b.unlink()
+
+        spa_dist = self.root / "spa_escape_dist"
+        spa_dist.mkdir()
+        (spa_dist / "index.html").symlink_to(secret_file)
+        spa_server = _StubServer(ui_dist_dir=spa_dist, studio_state=self.state)
+        h_spa_esc = _StubHandler(spa_server)
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, h_spa_esc),
+            "/studio/queue",
+            send_json=send_json,
+        )
+        self.assertEqual(errors[-1][0], 403)
+        self.assertEqual(h_spa_esc.wfile.getvalue(), b"")
+
+        # index.html disappearing/unreadable between is_file() and read_text() yields 404.
+        with mock.patch.object(
+            pathlib.Path,
+            "read_text",
+            side_effect=OSError("unreadable"),
+            autospec=True,
+        ):
+            api_static.serve_static(
+                typing.cast(
+                    http.server.BaseHTTPRequestHandler, _StubHandler(self.server)
+                ),
+                "/",
+                send_json=send_json,
+            )
+        self.assertEqual(errors[-1][0], 404)
+
+        # Static asset stat() or read_bytes() OSError yields 404.
+        js_file = self.dist / "app.js"
+        js_file.write_bytes(b"1;")
+        real_stat = pathlib.Path.stat
+
+        def _stat_fail_second(
+            self_p: pathlib.Path, *args: typing.Any, **kwargs: typing.Any
+        ) -> typing.Any:
+            if self_p.name == "app.js":
+                raise FileNotFoundError("vanished")
+            return real_stat(self_p, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path, "stat", side_effect=_stat_fail_second, autospec=True
+            ),
+        ):
+            api_static.serve_static(
+                typing.cast(
+                    http.server.BaseHTTPRequestHandler, _StubHandler(self.server)
+                ),
+                "/app.js",
+                send_json=send_json,
+            )
+        self.assertEqual(errors[-1][0], 404)
+
+        with mock.patch.object(
+            pathlib.Path,
+            "read_bytes",
+            side_effect=OSError("io error"),
+            autospec=True,
+        ):
+            api_static.serve_static(
+                typing.cast(
+                    http.server.BaseHTTPRequestHandler, _StubHandler(self.server)
+                ),
+                "/app.js",
+                send_json=send_json,
+            )
+        self.assertEqual(errors[-1][0], 404)
+
+        # Media file removed between media.resolve() and path.stat() yields 404.
+        media_file = self.root / "vanishing.wav"
+        media_file.write_bytes(b"RIFF")
+        media_id = self.state.media.register(media_file)
+        media_stat_calls = {"n": 0}
+
+        def _stat_fail_media(
+            self_p: pathlib.Path, *args: typing.Any, **kwargs: typing.Any
+        ) -> typing.Any:
+            if self_p.name == "vanishing.wav":
+                media_stat_calls["n"] += 1
+                if media_stat_calls["n"] >= 2:
+                    raise FileNotFoundError("vanished")
+            return real_stat(self_p, *args, **kwargs)
+
+        errors.clear()
+        with mock.patch.object(
+            pathlib.Path, "stat", side_effect=_stat_fail_media, autospec=True
+        ):
+            api_static.serve_media(
+                typing.cast(
+                    http.server.BaseHTTPRequestHandler, _StubHandler(self.server)
+                ),
+                media_id,
+                send_json=send_json,
+            )
+        self.assertEqual([code for code, _ in errors], [404])
+
+        # Range stream hitting early EOF (file truncated mid-read) exits cleanly.
+        trunc_file = self.root / "shrunk.wav"
+        trunc_file.write_bytes(b"0123456789ABCDEF")
+        trunc_id = self.state.media.register(trunc_file)
+        h_trunc = _StubHandler(self.server, headers={"Range": "bytes=0-7"})
+        with mock.patch.object(
+            pathlib.Path, "open", return_value=io.BytesIO(b"AB"), autospec=True
+        ):
+            api_static.serve_media(
+                typing.cast(http.server.BaseHTTPRequestHandler, h_trunc),
+                trunc_id,
+                send_json=send_json,
+            )
+        self.assertEqual(h_trunc.status_code, 206)
+        self.assertEqual(h_trunc.wfile.getvalue(), b"AB")
+
 
 if __name__ == "__main__":
     unittest.main()

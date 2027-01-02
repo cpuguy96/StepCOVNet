@@ -67,7 +67,11 @@ class DesktopSmParseTest(unittest.TestCase):
     def test_parse_sm_bpms_and_summarize_difficulties(self) -> None:
         self.assertEqual(desktop_sm.parse_sm_bpms(""), [(0.0, 120.0)])
         self.assertEqual(
-            desktop_sm.parse_sm_bpms("4=140,bad=item,0=120,notpair"),
+            desktop_sm.parse_sm_bpms("0=Infinity,4=NaN,NaN=140,-Infinity=120"),
+            [(0.0, 120.0)],
+        )
+        self.assertEqual(
+            desktop_sm.parse_sm_bpms("4=140,bad=item,0=120,notpair,8=inf"),
             [(0.0, 120.0), (4.0, 140.0)],
         )
 

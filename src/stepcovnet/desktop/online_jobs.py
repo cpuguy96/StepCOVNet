@@ -13,6 +13,7 @@ import collections.abc
 import datetime
 import http.client
 import json
+import math
 import mimetypes
 import os
 import pathlib
@@ -97,6 +98,24 @@ def resolve_cloud_api_url(override: str | None = None) -> str:
     )
 
 
+def _parse_positive_finite_bpm(raw_bpm: object) -> float | None:
+    """Return a positive finite BPM float, or ``None`` for invalid/overflowing values.
+
+    Args:
+        raw_bpm: Raw BPM value decoded from JSON or parsed from ``#BPMS``.
+
+    Returns:
+        Positive finite BPM as ``float``, or ``None``.
+    """
+    if isinstance(raw_bpm, bool) or not isinstance(raw_bpm, (int, float)):
+        return None
+    try:
+        val = float(raw_bpm)
+    except OverflowError:
+        return None
+    return val if math.isfinite(val) and val > 0.0 else None
+
+
 def _guess_audio_mime(audio_path: pathlib.Path) -> str:
     ext = audio_path.suffix.lower()
     if ext in _AUDIO_MIME_BY_EXT:
@@ -115,6 +134,8 @@ def _read_http_error_message(exc: urllib.error.HTTPError) -> str:
             detail = str(parsed.get("error") or parsed.get("detail") or "").strip()
     except Exception:  # noqa: BLE001
         detail = ""
+    finally:
+        exc.close()
     if detail:
         return detail
     if exc.code == 403:
@@ -340,6 +361,7 @@ def execute_online_generation(
                 )
                 if transient_errors >= ONLINE_MAX_TRANSIENT_POLL_ERRORS:
                     raise RuntimeError(_read_http_error_message(exc)) from exc
+                exc.close()
                 continue
             raise RuntimeError(_read_http_error_message(exc)) from exc
         except (
@@ -379,14 +401,8 @@ def execute_online_generation(
         stage_id, stage_prog, stage_msg = _MODAL_STAGE_MAP.get(
             stage_num, ("beats", 0.25, "Running on cloud GPU")
         )
-        raw_bpm = status_payload.get("bpm")
-        bpm_val = (
-            round(float(raw_bpm), 2)
-            if isinstance(raw_bpm, (int, float))
-            and not isinstance(raw_bpm, bool)
-            and float(raw_bpm) > 0
-            else None
-        )
+        parsed_poll_bpm = _parse_positive_finite_bpm(status_payload.get("bpm"))
+        bpm_val = round(parsed_poll_bpm, 2) if parsed_poll_bpm is not None else None
         on_stage(stage_id, stage_prog, stage_msg, bpm_val)
 
     _check_cancel()
@@ -411,13 +427,9 @@ def execute_online_generation(
             raw_sm_text = filtered_sm
 
     final_title = str(completed.get("title") or "").strip() or resolved_title
-    raw_bpm = completed.get("bpm")
-    if (
-        isinstance(raw_bpm, (int, float))
-        and not isinstance(raw_bpm, bool)
-        and float(raw_bpm) > 0
-    ):
-        detected_bpm = float(raw_bpm)
+    parsed_completed_bpm = _parse_positive_finite_bpm(completed.get("bpm"))
+    if parsed_completed_bpm is not None:
+        detected_bpm = parsed_completed_bpm
     else:
         parsed_bpms = desktop_sm.parse_sm_bpms(
             desktop_sm.read_sm_tag(raw_sm_text, "BPMS")

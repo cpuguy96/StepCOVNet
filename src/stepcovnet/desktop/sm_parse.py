@@ -111,9 +111,12 @@ def parse_sm_bpms(bpms_raw: str) -> list[tuple[float, float]]:
         left, right = item.split("=", 1)
         try:
             beat = float(left.strip())
-            bpm = max(float(right.strip()), groove_radar.MIN_BPM)
+            raw_bpm = float(right.strip())
         except ValueError:
             continue
+        if not (math.isfinite(beat) and math.isfinite(raw_bpm)):
+            continue
+        bpm = max(raw_bpm, groove_radar.MIN_BPM)
         pairs.append((beat, bpm))
     if not pairs:
         return [(0.0, 120.0)]

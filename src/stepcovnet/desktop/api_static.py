@@ -43,6 +43,26 @@ STATIC_MIME_TYPES: dict[str, str] = {
 }
 
 
+def _resolve_under_dist(
+    dist: pathlib.Path, target: pathlib.Path
+) -> pathlib.Path | None:
+    """Resolve ``target`` and verify it stays strictly within ``dist``.
+
+    Args:
+        dist: Resolved static UI distribution root directory.
+        target: Candidate file path beneath ``dist``.
+
+    Returns:
+        Resolved path inside ``dist``, or ``None`` on traversal, escape, or loop.
+    """
+    try:
+        resolved = target.resolve()
+        resolved.relative_to(dist)
+    except (ValueError, OSError, RuntimeError):
+        return None
+    return resolved
+
+
 def serve_static(
     handler: http.server.BaseHTTPRequestHandler,
     rel_path: str,
@@ -57,29 +77,35 @@ def serve_static(
         send_json: JSON error response callback.
     """
     server = typing.cast("_StaticServer", handler.server)
-    dist: pathlib.Path = server.ui_dist_dir
+    dist: pathlib.Path = server.ui_dist_dir.resolve()
     cleaned = rel_path.lstrip("/")
     if not cleaned:
         cleaned = "index.html"
     if "\x00" in cleaned:
         send_json(400, {"error": "Invalid path."})
         return
-    candidate = (dist / cleaned).resolve()
-    try:
-        candidate.relative_to(dist)
-    except ValueError:
+    candidate = _resolve_under_dist(dist, dist / cleaned)
+    if candidate is None:
         send_json(403, {"error": "Forbidden."})
         return
     if not candidate.is_file():
         # SPA fallback for client routes without file extensions.
         if "." not in pathlib.PurePosixPath(cleaned).name:
-            candidate = dist / "index.html"
+            spa_candidate = _resolve_under_dist(dist, dist / "index.html")
+            if spa_candidate is None:
+                send_json(403, {"error": "Forbidden."})
+                return
+            candidate = spa_candidate
         if not candidate.is_file():
             send_json(404, {"error": "Frontend build not found."})
             return
 
     if candidate.name == "index.html":
-        html = candidate.read_text(encoding="utf-8")
+        try:
+            html = candidate.read_text(encoding="utf-8")
+        except OSError:
+            send_json(404, {"error": "Frontend build not found."})
+            return
         dev_reload = os.environ.get("STEPCOVNET_DESKTOP_DEV_RELOAD") == "1"
         bootstrap = server.studio_state.bootstrap_payload(
             token=server.auth_token,
@@ -101,14 +127,22 @@ def serve_static(
         handler.wfile.write(body)
         return
 
-    st = candidate.stat()
+    try:
+        st = candidate.stat()
+    except OSError:
+        send_json(404, {"error": "Frontend build not found."})
+        return
     cache_sig = (int(st.st_mtime_ns), int(st.st_size))
     with server.static_cache_lock:
         cached_entry = server.static_cache.get(candidate)
     if cached_entry is not None and cached_entry[:2] == cache_sig:
         data, mime = cached_entry[2], cached_entry[3]
     else:
-        data = candidate.read_bytes()
+        try:
+            data = candidate.read_bytes()
+        except OSError:
+            send_json(404, {"error": "Frontend build not found."})
+            return
         mime = STATIC_MIME_TYPES.get(candidate.suffix.lower())
         if not mime:
             mime, _ = mimetypes.guess_type(candidate.name)
@@ -150,7 +184,11 @@ def serve_media(
     if path is None:
         send_json(404, {"error": "Media not found."})
         return
-    total_size = int(path.stat().st_size)
+    try:
+        total_size = int(path.stat().st_size)
+    except OSError:
+        send_json(404, {"error": "Media not found."})
+        return
     mime = server.studio_state.media.guess_mime_type(path)
     range_header = handler.headers.get("Range")
     if range_header:
