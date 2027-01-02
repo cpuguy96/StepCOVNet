@@ -1189,9 +1189,12 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(modelsHtml).not.toContain(">Import Folder<");
     expect(modelsHtml).not.toContain("Import offline folder");
     expect(modelsHtml).not.toMatch(/<button[^>]*disabled[^>]*>Included with Best</);
+    expect(modelsHtml).toContain('aria-label="Remove Best preset"');
     expect(modelsHtml).toContain(">Remove<");
     expect(modelsHtml).toContain(">Remove Models<");
+    expect(modelsHtml).toContain('aria-label="Browse custom onset model"');
     expect(modelsHtml).toContain('aria-label="Clear custom onset model"');
+    expect(modelsHtml).toContain('aria-label="Browse custom arrow model"');
     expect(modelsHtml).toContain('aria-label="Clear custom arrow model"');
 
     // HardwareMenu moves GPU/VRAM, Force CPU, Enable GPU, and Unload into the top-right popover.
@@ -3711,6 +3714,7 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       modelsAccelRunningHtml.match(/<button\b[^>]*>Installing Engine…<\/button>/)?.[0] ?? "";
     expect(fastInstallEngineBtn).toContain('disabled=""');
     expect(fastInstallEngineBtn).not.toContain("aria-busy=");
+    expect(fastInstallEngineBtn).toContain('aria-label="Installing Engine… Fast"');
 
     const modelsCudaAccelHtml = renderToStaticMarkup(
       createElement(ModelsView, {
@@ -3815,10 +3819,26 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       modelsDownloadingHtml.match(/<button\b[^>]*>Downloading…<\/button>/)?.[0] ?? "";
     expect(dlBtn).toContain('disabled=""');
     expect(dlBtn).toContain('aria-busy="true"');
+    expect(dlBtn).toContain('aria-label="Downloading… Fast"');
     expect(dlBtn).toContain("disabled:cursor-not-allowed");
     const otherPresetBtn =
       modelsDownloadingHtml.match(/<button\b[^>]*>Download<\/button>/)?.[0] ?? "";
     expect(otherPresetBtn).not.toContain("aria-busy=");
+    expect(otherPresetBtn).toContain('aria-label="Download Best"');
+    // Wave 57A: semantic headings (h1 -> h2 -> h3), named landmarks, and WCAG 2.5.3 disambiguating aria-labels
+    expect(modelsDownloadingHtml).toMatch(/<h1\b[^>]*class="sr-only"[^>]*>Models<\/h1>/);
+    for (const heading of ["Offline AI Engine", "Presets", "Custom Models"]) {
+      const m = modelsDownloadingHtml.match(
+        new RegExp(`<h2\\b[^>]*id="([^"]+)"[^>]*>${heading}</h2>`),
+      );
+      expect(m, `Missing <h2 id="..."> for ${heading}`).not.toBeNull();
+      expect(modelsDownloadingHtml).toContain(`aria-labelledby="${m![1]}"`);
+    }
+    expect(modelsDownloadingHtml).toMatch(/<h3\b[^>]*>Fast<\/h3>/);
+    expect(modelsDownloadingHtml).toMatch(/<h3\b[^>]*>Best<\/h3>/);
+    expect(modelsDownloadingHtml).toContain('aria-label="Storage footprint"');
+    expect(modelsDownloadingHtml).toContain('aria-label="Browse custom onset model"');
+    expect(modelsDownloadingHtml).toContain('aria-label="Browse custom arrow model"');
 
     // Non-finite/negative progress in ModelsView clamps cleanly to 0%
     const modelsNanProgHtml = renderToStaticMarkup(

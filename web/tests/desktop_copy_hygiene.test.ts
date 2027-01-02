@@ -335,10 +335,23 @@ describe("Desktop Studio UI copy hygiene", () => {
       /aria-expanded=\{advancedOpen\}[\s\S]{0,180}min-h-\[32px\]/,
     );
 
-    const modelsSrc = stripComments(
+    const modelsRootSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8"),
     );
-    // Inspect EVERY <button> tag via brace-aware extraction (never truncated by onClick={() => ...}).
+    const modelsModuleFiles = [
+      "ModelsView.tsx",
+      "ModelsEngineCard.tsx",
+      "ModelsPresetsSection.tsx",
+      "ModelsStorageCard.tsx",
+    ] as const;
+    const modelsSrc = modelsModuleFiles
+      .map((file) =>
+        stripComments(
+          fs.readFileSync(path.resolve(DESKTOP_DIR, "components", file), "utf-8"),
+        ),
+      )
+      .join("\n");
+    // Inspect EVERY <button> tag across ModelsView + extracted cards via brace-aware extraction.
     const modelsButtons = extractJsxTags(modelsSrc, "button");
     expect(modelsButtons.length).toBeGreaterThanOrEqual(15);
     for (const btnTag of modelsButtons) {
@@ -774,14 +787,14 @@ describe("Desktop Studio UI copy hygiene", () => {
     }
 
     expect(
-      extractJsxTags(modelsSrc, "div").some(
+      extractJsxTags(modelsRootSrc, "div").some(
         (t) =>
           t.includes('role="tabpanel"') &&
           t.includes('id="workspace-panel-models"') &&
           t.includes('aria-labelledby="workspace-tab-models"'),
       ),
     ).toBe(true);
-    expect(modelsSrc).toContain("<main");
+    expect(modelsRootSrc).toContain("<main");
     expect(modelsSrc).not.toMatch(/<main[^>]*role=/);
     expect(modelsSrc).not.toContain("hover:border-[#38BDF8]");
     expect(modelsSrc).not.toContain("text-[#FF6B84]");
@@ -1188,8 +1201,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(filterInput).toContain("focus-visible:ring-2");
     expect(filterInput).toContain("focus-visible:ring-[#38BDF8]/70");
 
-    // Lock player-first preset descriptions in StudioView & ModelsView (zero ML ensemble jargon)
-    for (const file of ["StudioView.tsx", "ModelsView.tsx"]) {
+    // Lock player-first preset descriptions in StudioView & ModelsView modules (zero ML ensemble jargon)
+    for (const file of ["StudioView.tsx", ...modelsModuleFiles]) {
       const src = stripComments(
         fs.readFileSync(path.resolve(DESKTOP_DIR, "components", file), "utf-8"),
       );
@@ -1343,16 +1356,14 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(queueRetryBtn, "Missing QueueView Retry button").toBeDefined();
     expect(queueViewSrc).toContain('"track" : "tracks"}…');
 
-    const modelsViewSrc = stripComments(
-      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8"),
-    );
+    const modelsViewSrc = modelsSrc;
     expect(modelsViewSrc).toContain("Number.isFinite(acceleration.progress)");
     expect(modelsViewSrc).toContain(
       "Math.max(0, Math.min(100, Math.round(acceleration.progress * 100)))",
     );
     expect(modelsViewSrc).toContain("Number.isFinite(download.progress)");
     expect(modelsViewSrc).toMatch(
-      /Math\.max\(\s*0,\s*Math\.min\(100,\s*Math\.round\(download\.progress \* 100\)\),\s*\)/,
+      /Math\.max\(\s*0,\s*Math\.min\(100,\s*Math\.round\(download\.progress \* 100\)\)\s*,?\s*\)/,
     );
     const modelsProgressBars = extractJsxTags(modelsViewSrc, "div").filter((t) =>
       t.includes('role="progressbar"'),
@@ -2176,14 +2187,22 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(escapeModGuardOk).toBe(true);
     }
 
-    // 7. ModelsView: zero disabled:pointer-events-none, disabled:cursor-not-allowed on all 15 disabled buttons, progressbar aria-valuetext + atomic status, backend/preset-scoped aria-busy, overlay-aware capture-phase Escape confirmation revert + scope-safe stale-confirm reset + cancelConfirmRef focus
+    // 7. ModelsView (+ extracted ModelsEngineCard / ModelsPresetsSection / ModelsStorageCard):
+    // zero disabled:pointer-events-none, disabled:cursor-not-allowed on all 15 disabled buttons,
+    // progressbar aria-valuetext + atomic status, backend/preset-scoped aria-busy, semantic headings & named sections,
+    // WCAG 2.5.3 disambiguating aria-labels, overlay-aware capture-phase Escape confirmation revert + scope-safe stale-confirm reset + cancelConfirmRef focus
     {
-      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8");
-      expect(raw).not.toContain("disabled:pointer-events-none");
-      const sf = ts.createSourceFile("ModelsView.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-      const comp = findComponentFn(sf, "ModelsView");
-      expect(comp, "Missing ModelsView function").not.toBeNull();
-      const modelsKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      const modelsFiles: readonly [string, string][] = [
+        ["ModelsView.tsx", "ModelsView"],
+        ["ModelsEngineCard.tsx", "ModelsEngineCard"],
+        ["ModelsPresetsSection.tsx", "ModelsPresetsSection"],
+        ["ModelsStorageCard.tsx", "ModelsStorageCard"],
+      ];
+      const rootRaw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ModelsView.tsx"), "utf-8");
+      const rootSf = ts.createSourceFile("ModelsView.tsx", rootRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const rootComp = findComponentFn(rootSf, "ModelsView");
+      expect(rootComp, "Missing ModelsView function").not.toBeNull();
+      const modelsKeydownFn = getBoundKeydownListener(rootComp!, rootSf, "true");
       expect(modelsKeydownFn, "ModelsView missing capture-phase Escape listener").not.toBeNull();
       let progressbarCount = 0;
       let statusCount = 0;
@@ -2193,12 +2212,23 @@ describe("Desktop Studio UI copy hygiene", () => {
       let busyDownloadBtnCount = 0;
       let totalAriaBusyCount = 0;
       let cancelConfirmBtnCount = 0;
+      let namedSectionsCount = 0;
+      let h1Count = 0;
+      let h2Count = 0;
+      let h3Count = 0;
+      let browseOnsetLabeled = false;
+      let browseArrowLabeled = false;
+      let presetRemoveLabeledCount = 0;
+      let confirmRemovePresetLabeled = false;
+      let presetActionLabeled = false;
+      let cancelLabelMatchesCount = 0;
       let staleResetEffectOk = false;
       let focusRestoreEffectOk = false;
       const callsSetterWithArg = (
         stmt: ts.Statement,
         fnName: string,
         expectedKind: ts.SyntaxKind,
+        sf: ts.SourceFile = rootSf,
       ): boolean => {
         const bodyStmts = ts.isBlock(stmt) ? stmt.statements : [stmt];
         return bodyStmts.some(
@@ -2210,38 +2240,38 @@ describe("Desktop Studio UI copy hygiene", () => {
             st.expression.arguments[0].kind === expectedKind,
         );
       };
-      if (ts.isFunctionDeclaration(comp!) && comp.body) {
-        for (const stmt of comp.body.statements) {
+      if (ts.isFunctionDeclaration(rootComp!) && rootComp.body) {
+        for (const stmt of rootComp.body.statements) {
           if (
             ts.isExpressionStatement(stmt) &&
             ts.isCallExpression(stmt.expression) &&
-            stmt.expression.expression.getText(sf) === "useEffect" &&
+            stmt.expression.expression.getText(rootSf) === "useEffect" &&
             stmt.expression.arguments.length >= 2 &&
             ts.isArrowFunction(stmt.expression.arguments[0]) &&
             ts.isBlock(stmt.expression.arguments[0].body) &&
             ts.isArrayLiteralExpression(stmt.expression.arguments[1])
           ) {
             const stmts = stmt.expression.arguments[0].body.statements;
-            const deps = stmt.expression.arguments[1].elements.map((e) => e.getText(sf));
+            const deps = stmt.expression.arguments[1].elements.map((e) => e.getText(rootSf));
             const clearsPreset = stmts.some(
               (s) =>
                 ts.isIfStatement(s) &&
-                flattenAndTerms(s.expression, sf).includes("confirmRemovePreset !== null") &&
-                flattenAndTerms(s.expression, sf).includes("activeConfirmPreset === null") &&
+                flattenAndTerms(s.expression, rootSf).includes("confirmRemovePreset !== null") &&
+                flattenAndTerms(s.expression, rootSf).includes("activeConfirmPreset === null") &&
                 callsSetterWithArg(s.thenStatement, "setConfirmRemovePreset", ts.SyntaxKind.NullKeyword),
             );
             const clearsScope = stmts.some(
               (s) =>
                 ts.isIfStatement(s) &&
-                flattenAndTerms(s.expression, sf).includes("confirmRemoveScope !== null") &&
-                flattenAndTerms(s.expression, sf).includes("activeConfirmRemoveScope === null") &&
+                flattenAndTerms(s.expression, rootSf).includes("confirmRemoveScope !== null") &&
+                flattenAndTerms(s.expression, rootSf).includes("activeConfirmRemoveScope === null") &&
                 callsSetterWithArg(s.thenStatement, "setConfirmRemoveScope", ts.SyntaxKind.NullKeyword),
             );
             const clearsCache = stmts.some(
               (s) =>
                 ts.isIfStatement(s) &&
-                flattenAndTerms(s.expression, sf).includes("confirmClear") &&
-                flattenAndTerms(s.expression, sf).includes("!hasLocalCache") &&
+                flattenAndTerms(s.expression, rootSf).includes("confirmClear") &&
+                flattenAndTerms(s.expression, rootSf).includes("!hasLocalCache") &&
                 callsSetterWithArg(s.thenStatement, "setConfirmClear", ts.SyntaxKind.FalseKeyword),
             );
             if (
@@ -2259,86 +2289,145 @@ describe("Desktop Studio UI copy hygiene", () => {
             ) {
               staleResetEffectOk = true;
             }
-            const effectBodyText = stmt.expression.arguments[0].body.getText(sf);
+            const effectBodyText = stmt.expression.arguments[0].body.getText(rootSf);
             if (
               deps.length === 1 &&
               deps[0] === "activeConfirmKey" &&
-              effectBodyText.includes("cancelConfirmRef.current?.focus()") &&
+              effectBodyText.includes("cancelConfirmRef.current?.focus({ preventScroll: true })") &&
               effectBodyText.includes("restoreTriggerOnCancelRef.current") &&
+              effectBodyText.includes("target.isConnected") &&
               effectBodyText.includes("!target.disabled") &&
-              effectBodyText.includes("target.focus()")
+              effectBodyText.includes("target.focus({ preventScroll: true })")
             ) {
               focusRestoreEffectOk = true;
             }
           }
         }
       }
-      const walk = (n: ts.Node): void => {
-        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
-          const open = ts.isJsxElement(n) ? n.openingElement : n;
-          const tag = open.tagName.getText(sf);
-          const attrs = getAttrMap(open.attributes, sf);
-          if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
-            progressbarCount += 1;
-            expect(attrs.get("aria-valuemin")).toBe("{0}");
-            expect(attrs.get("aria-valuemax")).toBe("{100}");
-            expect(attrs.has("aria-label")).toBe(true);
-            const vNow = attrs.get("aria-valuenow");
-            const vText = attrs.get("aria-valuetext");
-            expect(
-              (vNow === "{accelPct}" && vText === "{`${accelPct}%`}") ||
-                (vNow === "{dlPct}" && vText === "{`${dlPct}%`}"),
-            ).toBe(true);
+      for (const [fileName, compName] of modelsFiles) {
+        const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", fileName), "utf-8");
+        expect(raw, `${fileName} must not use disabled:pointer-events-none`).not.toContain(
+          "disabled:pointer-events-none",
+        );
+        const sf = ts.createSourceFile(fileName, raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+        const comp = findComponentFn(sf, compName);
+        expect(comp, `Missing ${compName} function in ${fileName}`).not.toBeNull();
+        const sectionLabelledBy = new Set<string>();
+        const h2Ids = new Set<string>();
+        const walk = (n: ts.Node): void => {
+          if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+            const open = ts.isJsxElement(n) ? n.openingElement : n;
+            const tag = open.tagName.getText(sf);
+            const attrs = getAttrMap(open.attributes, sf);
+            if (tag === "section") {
+              expect(
+                attrs.has("aria-labelledby") || attrs.has("aria-label"),
+                `<section> in ${fileName} must have aria-labelledby or aria-label`,
+              ).toBe(true);
+              const labelledBy = attrs.get("aria-labelledby");
+              if (labelledBy) sectionLabelledBy.add(labelledBy);
+              namedSectionsCount += 1;
+            }
+            if (tag === "h1") h1Count += 1;
+            if (tag === "h2") {
+              h2Count += 1;
+              const idVal = attrs.get("id");
+              if (idVal) h2Ids.add(idVal);
+            }
+            if (tag === "h3") h3Count += 1;
+            if (normalizeStringAttr(attrs.get("role")) === "progressbar") {
+              progressbarCount += 1;
+              expect(attrs.get("aria-valuemin")).toBe("{0}");
+              expect(attrs.get("aria-valuemax")).toBe("{100}");
+              expect(attrs.has("aria-label")).toBe(true);
+              const vNow = attrs.get("aria-valuenow");
+              const vText = attrs.get("aria-valuetext");
+              expect(
+                (vNow === "{accelPct}" && vText === "{`${accelPct}%`}") ||
+                  (vNow === "{dlPct}" && vText === "{`${dlPct}%`}"),
+              ).toBe(true);
+            }
+            if (normalizeStringAttr(attrs.get("role")) === "status") {
+              statusCount += 1;
+              expect(normalizeStringAttr(attrs.get("aria-live"))).toBe("polite");
+              expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
+              expect(attrs.has("aria-busy")).toBe(false);
+            }
+            if (tag === "button" && attrs.has("disabled")) {
+              disabledBtnsCount += 1;
+              expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            }
+            if (tag === "button") {
+              const ariaLabelRaw = attrs.get("aria-label") ?? "";
+              const ariaLabel = normalizeStringAttr(attrs.get("aria-label"));
+              if (ariaLabel === "Browse custom onset model") browseOnsetLabeled = true;
+              if (ariaLabel === "Browse custom arrow model") browseArrowLabeled = true;
+              if (
+                ariaLabelRaw === "{`Remove ${preset.label} preset`}" ||
+                ariaLabelRaw === "{`Remove partial ${preset.label} files`}"
+              ) {
+                presetRemoveLabeledCount += 1;
+              }
+              if (ariaLabelRaw === "{`Confirm Remove ${preset.label} preset`}") {
+                confirmRemovePresetLabeled = true;
+              }
+              if (ariaLabelRaw === "{actionAriaLabel}") {
+                presetActionLabeled = true;
+              }
+            }
+            if (attrs.has("aria-busy")) {
+              totalAriaBusyCount += 1;
+            }
+            if (tag === "button" && attrs.get("aria-busy") === "{accelCpuRunning || undefined}") {
+              busyCpuBtnCount += 1;
+            }
+            if (tag === "button" && attrs.get("aria-busy") === "{accelCudaRunning || undefined}") {
+              busyCudaBtnCount += 1;
+            }
+            if (tag === "button" && attrs.get("aria-busy") === "{isDownloading || undefined}") {
+              busyDownloadBtnCount += 1;
+            }
+            if (tag === "button" && attrs.get("ref") === "{cancelConfirmRef}") {
+              cancelConfirmBtnCount += 1;
+              const cancelLabel = attrs.get("aria-label") ?? "";
+              if (
+                cancelLabel.includes("Cancel removing") ||
+                cancelLabel.includes("Cancel clearing cache")
+              ) {
+                cancelLabelMatchesCount += 1;
+              }
+            }
           }
-          if (normalizeStringAttr(attrs.get("role")) === "status") {
-            statusCount += 1;
-            expect(normalizeStringAttr(attrs.get("aria-live"))).toBe("polite");
-            expect(normalizeStringAttr(attrs.get("aria-atomic"))).toBe("true");
-            expect(attrs.has("aria-busy")).toBe(false);
-          }
-          if (tag === "button" && attrs.has("disabled")) {
-            disabledBtnsCount += 1;
-            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
-          }
-          if (attrs.has("aria-busy")) {
-            totalAriaBusyCount += 1;
-          }
-          if (tag === "button" && attrs.get("aria-busy") === "{accelCpuRunning || undefined}") {
-            busyCpuBtnCount += 1;
-          }
-          if (tag === "button" && attrs.get("aria-busy") === "{accelCudaRunning || undefined}") {
-            busyCudaBtnCount += 1;
-          }
-          if (tag === "button" && attrs.get("aria-busy") === "{isDownloading || undefined}") {
-            busyDownloadBtnCount += 1;
-          }
-          if (tag === "button" && attrs.get("ref") === "{cancelConfirmRef}") {
-            cancelConfirmBtnCount += 1;
-          }
+          ts.forEachChild(n, walk);
+        };
+        walk(comp!);
+        for (const idRef of sectionLabelledBy) {
+          expect(
+            h2Ids.has(idRef),
+            `<section aria-labelledby=${idRef}> in ${fileName} missing matching <h2 id=${idRef}>`,
+          ).toBe(true);
         }
-        ts.forEachChild(n, walk);
-      };
-      walk(comp!);
+      }
       let escapeRevertOk = false;
       if (modelsKeydownFn?.body && ts.isBlock(modelsKeydownFn.body)) {
         for (const topStmt of modelsKeydownFn.body.statements) {
           if (
             ts.isIfStatement(topStmt) &&
-            flattenOrTerms(topStmt.expression, sf).includes('e.key === "Escape"') &&
-            flattenOrTerms(topStmt.expression, sf).includes('e.code === "Escape"') &&
+            flattenOrTerms(topStmt.expression, rootSf).includes('e.key === "Escape"') &&
+            flattenOrTerms(topStmt.expression, rootSf).includes('e.code === "Escape"') &&
             ts.isBlock(topStmt.thenStatement)
           ) {
             const stmts = topStmt.thenStatement.statements;
             const modIdx = stmts.findIndex((s) => {
               if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
-              const terms = flattenOrTerms(s.expression, sf);
+              const terms = flattenOrTerms(s.expression, rootSf);
               return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"].every((t) =>
                 terms.includes(t),
               );
             });
             const overlayIdx = stmts.findIndex((s) => {
               if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
-              const exprText = s.expression.getText(sf);
+              const exprText = s.expression.getText(rootSf);
               return (
                 exprText.includes("document.querySelectorAll") &&
                 exprText.includes('[role="tooltip"]') &&
@@ -2353,20 +2442,20 @@ describe("Desktop Studio UI copy hygiene", () => {
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isCallExpression(s.expression) &&
-                s.expression.expression.getText(sf) === "e.preventDefault",
+                s.expression.expression.getText(rootSf) === "e.preventDefault",
             );
             const stopIdx = stmts.findIndex(
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isCallExpression(s.expression) &&
-                s.expression.expression.getText(sf) === "e.stopPropagation",
+                s.expression.expression.getText(rootSf) === "e.stopPropagation",
             );
             const restoreFlagIdx = stmts.findIndex(
               (s) =>
                 ts.isExpressionStatement(s) &&
                 ts.isBinaryExpression(s.expression) &&
                 s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-                s.expression.left.getText(sf) === "restoreTriggerOnCancelRef.current" &&
+                s.expression.left.getText(rootSf) === "restoreTriggerOnCancelRef.current" &&
                 s.expression.right.kind === ts.SyntaxKind.TrueKeyword,
             );
             const resetPresetIdx = stmts.findIndex((s) =>
@@ -2393,6 +2482,16 @@ describe("Desktop Studio UI copy hygiene", () => {
           }
         }
       }
+      expect(namedSectionsCount).toBe(4);
+      expect(h1Count).toBe(1);
+      expect(h2Count).toBe(3);
+      expect(h3Count).toBe(1);
+      expect(browseOnsetLabeled).toBe(true);
+      expect(browseArrowLabeled).toBe(true);
+      expect(presetRemoveLabeledCount).toBe(2);
+      expect(confirmRemovePresetLabeled).toBe(true);
+      expect(presetActionLabeled).toBe(true);
+      expect(cancelLabelMatchesCount).toBe(3);
       expect(progressbarCount).toBe(2);
       expect(statusCount).toBe(2);
       expect(disabledBtnsCount).toBe(15);
