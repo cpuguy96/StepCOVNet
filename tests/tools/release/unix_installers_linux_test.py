@@ -131,7 +131,7 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 '  mkdir -p "$2/bin"\n'
                 '  cat > "$2/bin/python" <<EOF\n'
                 "#!/usr/bin/env bash\n"
-                f'printf "VENV:%s\\n" "$*" >> "{launch_log}"\n'
+                f'printf "VENV:%s\\n" "\\$*" >> "{launch_log}"\n'
                 "EOF\n"
                 '  chmod +x "$2/bin/python"\n'
                 "fi\n"
@@ -141,6 +141,8 @@ class UnixInstallersLinuxTest(unittest.TestCase):
             uv_stub.chmod(0o755)
 
             env = dict(os.environ)
+            env.pop("DISPLAY", None)
+            env.pop("WAYLAND_DISPLAY", None)
             env["APPDIR"] = str(appdir)
             env["STEPCOVNET_APP_ROOT"] = str(data_dir)
             env["PYTHONHOME"] = "/should/be/unset"
@@ -153,6 +155,7 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=15.0,
                 check=False,
             )
             self.assertEqual(res_fast.returncode, 0, msg=res_fast.stderr)
@@ -162,7 +165,7 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 launch_log.read_text(encoding="utf-8"),
             )
 
-            # 2. --gpu creates overlay venv and prunes uv_cache
+            # 2. --gpu creates overlay venv, runs uv with auto backend, prunes uv_cache
             (data_dir / "cache" / "uv_cache").mkdir(parents=True, exist_ok=True)
             res_gpu = subprocess.run(
                 [bash_bin, str(apprun), "--gpu"],
@@ -170,10 +173,15 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=15.0,
                 check=False,
             )
             self.assertEqual(res_gpu.returncode, 0, msg=res_gpu.stderr)
-            self.assertIn("VENV:", launch_log.read_text(encoding="utf-8"))
+            self.assertIn(
+                f"VENV:-m stepcovnet.desktop.launch --app-root {data_dir}",
+                launch_log.read_text(encoding="utf-8"),
+            )
+            self.assertIn("--torch-backend auto", uv_log.read_text(encoding="utf-8"))
             self.assertFalse((data_dir / "cache" / "uv_cache").exists())
 
             # 3. --cpu --reinstall returns to bundled Python and removes overlay venv
@@ -183,17 +191,26 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=15.0,
                 check=False,
             )
             self.assertEqual(res_re.returncode, 0, msg=res_re.stderr)
             self.assertFalse((data_dir / ".venv").exists())
+            bundled_lines = [
+                line
+                for line in launch_log.read_text(encoding="utf-8").splitlines()
+                if line.startswith("BUNDLED:")
+            ]
+            self.assertEqual(len(bundled_lines), 2)
 
-            # 4. Headless GUI zenity failure propagates uv exit code without hanging
+            # 4. Headless GUI zenity failure logs --progress & --error and exits 7
             stub_bin = tmp_p / "stub_bin"
             stub_bin.mkdir()
+            zenity_log = tmp_p / "zenity.log"
             zenity = stub_bin / "zenity"
             zenity.write_text(
                 "#!/usr/bin/env bash\n"
+                f'printf "ZENITY:%s\\n" "$*" >> "{zenity_log}"\n'
                 'if [[ "${1:-}" == "--progress" ]]; then cat > /dev/null; fi\n'
                 "exit 0\n",
                 encoding="utf-8",
@@ -213,6 +230,10 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_err.returncode, 7)
+            zenity_calls = zenity_log.read_text(encoding="utf-8")
+            self.assertIn("--progress", zenity_calls)
+            self.assertIn("--error", zenity_calls)
+            self.assertIn("exit 7", zenity_calls)
 
 
 if __name__ == "__main__":

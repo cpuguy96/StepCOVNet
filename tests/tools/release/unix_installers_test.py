@@ -272,6 +272,7 @@ class UnixTemplatesAndIcnsTest(unittest.TestCase):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=15.0,
                 check=False,
             )
             self.assertEqual(res_fail.returncode, 7, res_fail.stderr)
