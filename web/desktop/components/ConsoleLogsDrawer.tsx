@@ -269,9 +269,12 @@ export function ConsoleLogsDrawer({
                   : "border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-[#E2E8F0]"
               }`}
             >
-              <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+              <span>{copied ? "Copied" : "Copy"}</span>
             </button>
           </Tooltip>
+          <span className="sr-only" aria-live="polite" aria-atomic="true">
+            {copied ? "Copied logs to clipboard" : ""}
+          </span>
 
           <Tooltip side="top" content="Clear buffered console output.">
             <button

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { withTokenQuery } from "../api";
 import type { ChartPayload } from "../types";
 import { Tooltip } from "./Tooltip";
@@ -28,6 +28,7 @@ export function RecentChartsMenu({
 }: RecentChartsMenuProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = useId();
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -94,9 +95,10 @@ export function RecentChartsMenu({
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         aria-label="Recent charts"
         onClick={onToggle}
-        className={`h-7 px-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+        className={`h-7 px-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open
             ? "border-white/[0.14] bg-[#1E293B] text-[#F8FAFC]"
             : "border-transparent bg-transparent hover:bg-white/[0.06] text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -119,6 +121,7 @@ export function RecentChartsMenu({
 
       {open && (
         <div
+          id={panelId}
           role="dialog"
           aria-label="Recent charts"
           className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-white/[0.14] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl overflow-hidden"

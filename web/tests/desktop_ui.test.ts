@@ -721,6 +721,14 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(drawerHtml).toContain("Traceback: failed");
     expect(drawerHtml).toContain(">Copy<");
     expect(drawerHtml).toContain(">Clear<");
+    const copyBtnMatch = drawerHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?>Copy<(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(copyBtnMatch, "Missing Copy button in ConsoleLogsDrawer").not.toBeNull();
+    expect(copyBtnMatch![0]).not.toContain("aria-live=");
+    expect(drawerHtml).toMatch(
+      /<span\b[^>]*class="sr-only"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*><\/span>/,
+    );
   });
 
   it("renders QuickPolish with inline offset edit, Edit Info modal, and full metadata/artwork slots", () => {
@@ -779,11 +787,47 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(modalHtml).toContain('role="dialog"');
-    expect(modalHtml).toContain('aria-label="Edit chart info"');
+    const editDialogTag = modalHtml.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const editTitleId = editDialogTag.match(/aria-labelledby="([^"]+)"/)?.[1];
+    const editDescId = editDialogTag.match(/aria-describedby="([^"]+)"/)?.[1];
+    expect(editTitleId, "EditChartModal dialog missing aria-labelledby").toBeTruthy();
+    expect(editDescId, "EditChartModal dialog missing aria-describedby").toBeTruthy();
+    expect(editDialogTag).not.toContain("aria-label=");
+    const escTitleId = editTitleId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escDescId = editDescId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(modalHtml.match(new RegExp(`\\sid="${escTitleId}"`, "g"))).toHaveLength(1);
+    expect(modalHtml.match(new RegExp(`\\sid="${escDescId}"`, "g"))).toHaveLength(1);
+    expect(modalHtml).toMatch(new RegExp(`<h2\\b[^>]*id="${escTitleId}"[^>]*>Edit Chart Info</h2>`));
+    expect(modalHtml).toMatch(new RegExp(`<p\\b[^>]*id="${escDescId}"[^>]*>`));
+    expect(modalHtml).not.toMatch(/#ff6b84/i);
+    expect(modalHtml).not.toContain("aria-busy=");
     expect(modalHtml).toMatch(/<form\b[^>]*\bnoValidate(?:="")?/i);
     expect(modalHtml).toContain('type="submit"');
     expect(modalHtml).not.toContain("#OFFSET");
     expect(modalHtml).toContain('aria-label="Chart genre"');
+
+    // Busy saving state exposes aria-busy="true" on Save Changes and disables inputs & steppers
+    const busyModalHtml = renderToStaticMarkup(
+      createElement(EditChartModal, {
+        open: true,
+        chart: chartFixture,
+        busy: true,
+        onClose: () => {},
+        onSave: async () => {},
+      }),
+    );
+    const busySubmitBtn = busyModalHtml.match(
+      /<button\b[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*?Saving…(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busySubmitBtn, "Missing busy Save Changes button").not.toBeNull();
+    expect(busySubmitBtn![0]).toContain('disabled=""');
+    expect(busySubmitBtn![0]).toContain('aria-busy="true"');
+    const busyDecOffsetBtn = busyModalHtml.match(
+      /<button\b[^>]*aria-label="Decrease offset by 5 ms"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyDecOffsetBtn?.[0]).toContain('disabled=""');
+    const busyTitleInput = busyModalHtml.match(/<input\b[^>]*aria-label="Chart title"[^>]*>/)?.[0] ?? "";
+    expect(busyTitleInput).toContain('disabled=""');
 
     // WaveformPlayer: empty audioUrl disables Play & omits <audio>; duration=0 uses (unknown duration); no contradictory aria-pressed
     const emptyWaveHtml = renderToStaticMarkup(
@@ -2065,12 +2109,32 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(menuHtml).toContain('aria-label="Recent charts"');
+    const recentTriggerTag = menuHtml.match(/<button\b[^>]*aria-haspopup="dialog"[^>]*>/)?.[0] ?? "";
+    const recentControlsId = recentTriggerTag.match(/aria-controls="([^"]+)"/)?.[1];
+    expect(recentControlsId, "Open RecentChartsMenu trigger missing aria-controls").toBeTruthy();
+    const escRecentId = recentControlsId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(menuHtml.match(new RegExp(`\\sid="${escRecentId}"`, "g"))).toHaveLength(1);
+    expect(menuHtml).toMatch(new RegExp(`<div\\b[^>]*id="${escRecentId}"[^>]*role="dialog"`));
     expect(menuHtml).toContain("Recent Charts (2)");
     expect(menuHtml).toContain("Alpha Track");
     expect(menuHtml).toContain("Beta Track");
     expect((menuHtml.match(/>Unsaved</g) ?? []).length).toBe(1);
     expect(menuHtml).toContain('aria-label="Remove Alpha Track from recent"');
     expect(menuHtml).toContain("Clear");
+
+    const closedMenuHtml = renderToStaticMarkup(
+      createElement(RecentChartsMenu, {
+        open: false,
+        recent: recentFixtures,
+        activeChartId: "r1",
+        disabled: true,
+        onToggle: () => {},
+        onClose: () => {},
+        onSelect: () => {},
+      }),
+    );
+    expect(closedMenuHtml).not.toContain("aria-controls=");
+    expect(closedMenuHtml).toContain("disabled:cursor-not-allowed");
 
     // Empty Studio stage shows inline Recent cards with per-card remove + Clear (no duplicate left-rail toggle).
     const emptyStudioHtml = renderToStaticMarkup(

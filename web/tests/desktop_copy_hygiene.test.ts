@@ -1409,4 +1409,226 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(recentRemoveBtn, "Missing RecentChartsMenu remove button").toBeDefined();
     expect(recentRemoveBtn).toContain("hover:text-[#FF8FA3]");
   });
+
+  it("enforces Wave 50B Desktop ARIA, live-region, active-only aria-controls, tooltip-aware Escape, and mid-save guards", () => {
+    const getAttrMap = (attrs: ts.JsxAttributes, sf: ts.SourceFile): Map<string, string> => {
+      const m = new Map<string, string>();
+      for (const p of attrs.properties) {
+        if (ts.isJsxAttribute(p)) {
+          m.set(p.name.getText(sf), p.initializer ? p.initializer.getText(sf) : "true");
+        }
+      }
+      return m;
+    };
+    const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenOrTerms(expr.expression, sf);
+      if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+        return [...flattenOrTerms(expr.left, sf), ...flattenOrTerms(expr.right, sf)];
+      }
+      return [expr.getText(sf).replace(/\s+/g, " ")];
+    };
+    const hasUseIdVar = (sf: ts.SourceFile, varName: string): boolean => {
+      let found = false;
+      const walk = (n: ts.Node): void => {
+        if (
+          ts.isVariableDeclaration(n) &&
+          ts.isIdentifier(n.name) &&
+          n.name.text === varName &&
+          n.initializer &&
+          ts.isCallExpression(n.initializer) &&
+          n.initializer.expression.getText(sf) === "useId"
+        ) {
+          found = true;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      return found;
+    };
+    const hasConditionalParent = (node: ts.Node, sf: ts.SourceFile, guardIdent: string): boolean => {
+      let cur: ts.Node | undefined = node.parent;
+      while (cur) {
+        if (
+          ts.isBinaryExpression(cur) &&
+          cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          cur.left.getText(sf) === guardIdent
+        ) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+    const hasIdentifierRef = (root: ts.Node, ident: string): boolean => {
+      let hit = false;
+      const walk = (n: ts.Node): void => {
+        if (hit) return;
+        if (ts.isIdentifier(n) && n.text === ident) hit = true;
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return hit;
+    };
+
+    // 1. ConsoleLogsDrawer: zero aria-live / live roles nested inside <button>; outside-button sr-only atomic live region for copied
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8");
+      const sf = ts.createSourceFile("ConsoleLogsDrawer.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      let copyLiveCount = 0;
+      const walk = (n: ts.Node, inButton: boolean): void => {
+        let nextInBtn = inButton;
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          const role = attrs.get("role");
+          const isLiveRole = role === '"status"' || role === '"alert"' || role === '"log"';
+          if (attrs.has("aria-live") || isLiveRole) {
+            expect(inButton, "ConsoleLogsDrawer live region must not be nested inside <button>").toBe(false);
+          }
+          if (tag === "button") nextInBtn = true;
+          if (
+            ts.isJsxElement(n) &&
+            tag === "span" &&
+            attrs.get("aria-live") === '"polite"' &&
+            attrs.get("aria-atomic") === '"true"' &&
+            (attrs.get("className") ?? "").includes("sr-only") &&
+            hasIdentifierRef(n, "copied")
+          ) {
+            copyLiveCount += 1;
+          }
+        }
+        ts.forEachChild(n, (c) => walk(c, nextInBtn));
+      };
+      walk(sf, false);
+      expect(copyLiveCount).toBe(1);
+    }
+
+    // 2. RecentChartsMenu: useId() panelId, active-only aria-controls paired with unique open-gated dialog, disabled:cursor-not-allowed
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8");
+      const sf = ts.createSourceFile("RecentChartsMenu.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      expect(hasUseIdVar(sf, "panelId")).toBe(true);
+      let triggerCount = 0;
+      let panelCount = 0;
+      const walk = (n: ts.Node): void => {
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (tag === "button" && attrs.get("aria-haspopup") === '"dialog"') {
+            triggerCount += 1;
+            expect(attrs.get("aria-controls")).toBe("{open ? panelId : undefined}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+          if (tag === "div" && attrs.get("id") === "{panelId}" && attrs.get("role") === '"dialog"') {
+            panelCount += 1;
+            expect(hasConditionalParent(n, sf, "open")).toBe(true);
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      expect(triggerCount).toBe(1);
+      expect(panelCount).toBe(1);
+    }
+
+    // 3. EditChartModal: useId() titleId/descId aria-labelledby/describedby, tooltip-aware Escape AST, mid-save disabled inputs/steppers/Undo, aria-busy submit, zero #ff6b84
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "EditChartModal.tsx"), "utf-8");
+      expect(raw).not.toMatch(/#ff6b84/i);
+      const sf = ts.createSourceFile("EditChartModal.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      expect(hasUseIdVar(sf, "titleId")).toBe(true);
+      expect(hasUseIdVar(sf, "descId")).toBe(true);
+      let totalDialogs = 0;
+      let h2InDialog = 0;
+      let pInDialog = 0;
+      let inputsChecked = 0;
+      let submitChecked = false;
+      let offsetSteppersDisabled = 0;
+      let undoDisabled = false;
+      let escapeTooltipGuardOk = false;
+      const walk = (n: ts.Node, inDialog: boolean): void => {
+        let nextInDialog = inDialog;
+        if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+          const open = ts.isJsxElement(n) ? n.openingElement : n;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.get("role") === '"dialog"') {
+            totalDialogs += 1;
+            expect(attrs.get("aria-labelledby")).toBe("{titleId}");
+            expect(attrs.get("aria-describedby")).toBe("{descId}");
+            expect(attrs.has("aria-label")).toBe(false);
+            nextInDialog = true;
+          }
+          if (tag === "h2" && attrs.get("id") === "{titleId}" && inDialog) h2InDialog += 1;
+          if (tag === "p" && attrs.get("id") === "{descId}" && inDialog) pInDialog += 1;
+          if (tag === "input") {
+            inputsChecked += 1;
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+          if (tag === "button" && attrs.get("type") === '"submit"') {
+            submitChecked = true;
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("aria-busy")).toBe("{busy || undefined}");
+          }
+          if (
+            tag === "button" &&
+            (attrs.get("aria-label") === '"Decrease offset by 5 ms"' ||
+              attrs.get("aria-label") === '"Increase offset by 5 ms"')
+          ) {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            offsetSteppersDisabled += 1;
+          }
+          if (tag === "button" && attrs.get("aria-label") === "{`Revert ${slot.label}`}") {
+            expect(attrs.get("disabled")).toBe("{busy}");
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+            undoDisabled = true;
+          }
+        }
+        if (
+          ts.isIfStatement(n) &&
+          flattenOrTerms(n.expression, sf).includes('e.key === "Escape"') &&
+          flattenOrTerms(n.expression, sf).includes('e.code === "Escape"') &&
+          ts.isBlock(n.thenStatement)
+        ) {
+          const stmts = n.thenStatement.statements;
+          const modIdx = stmts.findIndex((s) => {
+            if (!ts.isIfStatement(s)) return false;
+            const terms = flattenOrTerms(s.expression, sf);
+            return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey", "busy"].every((t) =>
+              terms.includes(t),
+            );
+          });
+          const tipIdx = stmts.findIndex(
+            (s) =>
+              ts.isIfStatement(s) &&
+              s.expression.getText(sf).includes('[role="tooltip"]') &&
+              s.expression.getText(sf).includes("getClientRects().length > 0"),
+          );
+          const closeIdx = stmts.findIndex(
+            (s) =>
+              ts.isExpressionStatement(s) &&
+              ts.isCallExpression(s.expression) &&
+              s.expression.expression.getText(sf) === "onClose",
+          );
+          if (modIdx >= 0 && tipIdx > modIdx && closeIdx > tipIdx) {
+            escapeTooltipGuardOk = true;
+          }
+        }
+        ts.forEachChild(n, (c) => walk(c, nextInDialog));
+      };
+      walk(sf, false);
+      expect(totalDialogs).toBe(1);
+      expect(h2InDialog).toBe(1);
+      expect(pInDialog).toBe(1);
+      expect(inputsChecked).toBe(7);
+      expect(submitChecked).toBe(true);
+      expect(offsetSteppersDisabled).toBe(2);
+      expect(undoDisabled).toBe(true);
+      expect(escapeTooltipGuardOk).toBe(true);
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   basename,
@@ -61,6 +61,8 @@ export function EditChartModal({
   const [bg, setBg] = useState<ArtSlotState>(EMPTY_ART);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
+  const descId = useId();
   const isOpenRef = useRef(false);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const restoreRafRef = useRef<number>(0);
@@ -194,7 +196,25 @@ export function EditChartModal({
   useEffect(() => {
     if (!open || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (
+          e.defaultPrevented ||
+          e.repeat ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey ||
+          busy
+        ) {
+          return;
+        }
+        // Let a visible tooltip inside the modal dismiss before closing the modal.
+        if (
+          Array.from(document.querySelectorAll('[role="tooltip"]')).some(
+            (el) => el.getClientRects().length > 0,
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -367,15 +387,18 @@ export function EditChartModal({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Edit chart info"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         tabIndex={-1}
         className="w-full max-w-xl max-h-full flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden focus:outline-none"
       >
         {/* Header */}
         <div className="px-4 sm:px-5 py-2.5 sm:py-3 [@media(max-height:700px)]:py-2 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
-            <p className="text-xs text-[#94A3B8]">
+            <h2 id={titleId} className="text-sm font-semibold text-[#F8FAFC]">
+              Edit Chart Info
+            </h2>
+            <p id={descId} className="text-xs text-[#94A3B8]">
               Updates the chart metadata, timing offset, and artwork in place.
             </p>
           </div>
@@ -421,44 +444,48 @@ export function EditChartModal({
                 <span className="text-xs text-[#94A3B8]">Title</span>
                 <input
                   type="text"
+                  disabled={busy}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Title"
                   aria-label="Chart title"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-xs text-[#94A3B8]">Artist</span>
                 <input
                   type="text"
+                  disabled={busy}
                   value={artist}
                   onChange={(e) => setArtist(e.target.value)}
                   placeholder="Artist"
                   aria-label="Chart artist"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-xs text-[#94A3B8]">Subtitle</span>
                 <input
                   type="text"
+                  disabled={busy}
                   value={subtitle}
                   onChange={(e) => setSubtitle(e.target.value)}
                   placeholder="Subtitle (optional)"
                   aria-label="Chart subtitle"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-xs text-[#94A3B8]">Genre</span>
                 <input
                   type="text"
+                  disabled={busy}
                   value={genre}
                   onChange={(e) => setGenre(e.target.value)}
                   placeholder="Genre (optional)"
                   aria-label="Chart genre"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
             </div>
@@ -481,27 +508,30 @@ export function EditChartModal({
                 <div className="flex items-center rounded-lg border border-white/[0.12] focus-within:border-[#38BDF8] bg-[#06080C] overflow-hidden h-8 transition">
                   <button
                     type="button"
+                    disabled={busy}
                     aria-label="Decrease offset by 5 ms"
                     onClick={() => nudgeOffset(-5)}
-                    className="px-2 h-full rounded-l-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="px-2 h-full rounded-l-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     −5
                   </button>
                   <input
                     id="edit-chart-offset"
                     type="number"
+                    disabled={busy}
                     step="1"
                     value={offsetMs}
                     placeholder="0"
                     onChange={(e) => setOffsetMs(e.target.value)}
                     aria-label="Timing offset in milliseconds"
-                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   />
                   <button
                     type="button"
+                    disabled={busy}
                     aria-label="Increase offset by 5 ms"
                     onClick={() => nudgeOffset(5)}
-                    className="px-2 h-full rounded-r-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="px-2 h-full rounded-r-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +5
                   </button>
@@ -512,12 +542,13 @@ export function EditChartModal({
                 <span className="text-xs text-[#94A3B8]">Preview Start (s)</span>
                 <input
                   type="number"
+                  disabled={busy}
                   min="0"
                   step="0.5"
                   value={sampleStart}
                   onChange={(e) => setSampleStart(e.target.value)}
                   aria-label="Song preview start seconds"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
 
@@ -525,12 +556,13 @@ export function EditChartModal({
                 <span className="text-xs text-[#94A3B8]">Preview Length (s)</span>
                 <input
                   type="number"
+                  disabled={busy}
                   min="1"
                   step="1"
                   value={sampleLength}
                   onChange={(e) => setSampleLength(e.target.value)}
                   aria-label="Song preview length seconds"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#06080C] border border-white/[0.12] text-xs sc-mono text-[#F8FAFC] tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 />
               </label>
             </div>
@@ -626,11 +658,12 @@ export function EditChartModal({
                         <Tooltip side="top" content={`Revert ${slot.label.toLowerCase()} change`}>
                           <button
                             type="button"
+                            disabled={busy}
                             aria-label={`Revert ${slot.label}`}
                             onClick={() =>
                               resetArtSlot(slot.key, slot.setter, EMPTY_ART)
                             }
-                            className="h-7 px-2 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="h-7 px-2 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Undo
                           </button>
@@ -648,7 +681,7 @@ export function EditChartModal({
                                 cleared: true,
                               })
                             }
-                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             <svg
                               width="13"
@@ -688,6 +721,7 @@ export function EditChartModal({
           <button
             type="submit"
             disabled={busy}
+            aria-busy={busy || undefined}
             className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#090D16]"
           >
             {busy ? "Saving…" : "Save Changes"}
