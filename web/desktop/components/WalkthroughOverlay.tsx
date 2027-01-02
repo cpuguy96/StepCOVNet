@@ -532,23 +532,23 @@ export function WalkthroughOverlay({
         aria-modal="false"
         aria-label="Get started walkthrough"
         tabIndex={-1}
-        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-[#38BDF8]/55 shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
+        className="fixed z-50 w-[316px] max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-white/[0.14] shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
         style={{ top: placement.top, left: placement.left }}
       >
         {computedArrowStyle && (
           <span
             aria-hidden="true"
-            className={`absolute w-3 h-3 rotate-45 bg-[#0C1019] border-[#38BDF8]/55 ${arrowBorderClass}`}
+            className={`absolute w-3 h-3 rotate-45 bg-[#0C1019] border-white/[0.14] ${arrowBorderClass}`}
             style={computedArrowStyle}
           />
         )}
 
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="sc-mono text-xs font-semibold text-[#7DD3FC] px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/35 tabular-nums">
+          <div className="flex items-center gap-2.5">
+            <span className="sc-mono text-xs font-medium text-[#94A3B8] tabular-nums">
               {safeStep + 1} / {WALKTHROUGH_STEPS.length}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
               {WALKTHROUGH_STEPS.map((item) => {
                 const done = item.id < safeStep || (item.id === 0 && hasTrack);
                 const current = item.id === safeStep;
@@ -563,14 +563,19 @@ export function WalkthroughOverlay({
                     aria-label={`Step ${item.id + 1}: ${itemCopy.title}`}
                     aria-current={current ? "step" : undefined}
                     onClick={() => onStepChange(item.id)}
-                    className={
-                      current
-                        ? "h-1.5 w-6 rounded-full bg-[#38BDF8] transition-all cursor-pointer"
-                        : done
-                          ? "h-1.5 w-3 rounded-full bg-[#10B981] transition-all cursor-pointer"
-                          : "h-1.5 w-3 rounded-full bg-white/15 hover:bg-white/30 transition-all cursor-pointer"
-                    }
-                  />
+                    className="min-w-[24px] h-7 px-1 inline-flex items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 group"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={
+                        current
+                          ? "h-1.5 w-6 rounded-full bg-[#F8FAFC] transition-all"
+                          : done
+                            ? "h-1.5 w-3 rounded-full bg-[#10B981]/85 group-hover:bg-[#10B981] transition-all"
+                            : "h-1.5 w-3 rounded-full bg-white/20 group-hover:bg-white/40 transition-all"
+                      }
+                    />
+                  </button>
                 );
               })}
             </div>
@@ -579,9 +584,22 @@ export function WalkthroughOverlay({
             type="button"
             aria-label="Close walkthrough"
             onClick={onComplete}
-            className="w-6 h-6 rounded-md text-[#94A3B8] hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center text-sm leading-none cursor-pointer transition"
+            className="w-7 h-7 -mr-1 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.08] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
-            ×
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
           </button>
         </div>
 
@@ -590,11 +608,11 @@ export function WalkthroughOverlay({
           <div className="text-xs leading-relaxed text-[#CBD5E1]">{copy.hint}</div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-2 pt-1">
           <button
             type="button"
             onClick={onComplete}
-            className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] px-2 py-1.5 rounded-lg cursor-pointer transition"
+            className="h-8 px-2.5 -ml-1 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Skip
           </button>
@@ -603,7 +621,7 @@ export function WalkthroughOverlay({
               <button
                 type="button"
                 onClick={() => onStepChange(resolvePreviousWalkthroughStep(safeStep))}
-                className="text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] px-3 py-1.5 rounded-lg cursor-pointer transition"
+                className="h-8 px-3 rounded-lg text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Back
               </button>
@@ -617,7 +635,7 @@ export function WalkthroughOverlay({
                   onStepChange((safeStep + 1) as WalkthroughStep);
                 }
               }}
-              className="btn-accent text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
+              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               {isLast ? "Done" : "Next"}
             </button>

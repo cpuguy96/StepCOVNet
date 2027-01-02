@@ -315,9 +315,9 @@ export function ChartResultsOverlay({
         ))}
 
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-2 text-[#94A3B8]">
+          <span className="flex items-center gap-2 text-[#CBD5E1]">
             <span
-              className="w-1.5 h-1.5 rounded-full shrink-0 border border-[#94A3B8]/60"
+              className="w-1.5 h-1.5 rounded-full shrink-0 border border-[#94A3B8]/80"
               aria-hidden="true"
             />
             <span>{holdTotal > 0 ? "Holds" : "Notes Hit"}</span>
@@ -893,15 +893,16 @@ export function ChartResultsOverlay({
           </div>
 
           {/* Clean 2-col Hero: Accuracy + Max Combo (never raw -15 ms in hero) */}
-          <div className="grid grid-cols-2">
+          <div className="grid grid-cols-2 py-3 border-y border-white/[0.08]">
             <div className="pr-4">
-              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
+              <div className="text-xs font-medium text-[#94A3B8]">Accuracy</div>
+              <div className="mt-0.5 text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC]">
                 {clampedAcc.toFixed(1)}%
               </div>
-              <div className="text-xs text-[#94A3B8]">Accuracy</div>
             </div>
             <div className="pl-4 border-l border-white/[0.08]">
-              <div className="text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
+              <div className="text-xs font-medium text-[#94A3B8]">Max Combo</div>
+              <div className="mt-0.5 text-2xl font-extrabold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
                 {resultsSummary.maxCombo}
                 {breakdown.totalNotes > 0 && (
                   <span className="text-xs font-normal text-[#94A3B8]">
@@ -910,12 +911,11 @@ export function ChartResultsOverlay({
                   </span>
                 )}
               </div>
-              <div className="text-xs text-[#94A3B8]">Max Combo</div>
             </div>
           </div>
 
           {/* Monotonic Judgments + Expandable plain-English Timing details */}
-          <div className="pt-4 border-t border-white/[0.08] space-y-3">
+          <div className="space-y-3">
             {judgmentBlock}
 
             <div className="pt-2 border-t border-white/[0.06]">
@@ -971,35 +971,33 @@ export function ChartResultsOverlay({
             <button
               type="button"
               onClick={handleLaunch}
-              className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer"
+              className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               {isSameAsPlayed ? "Play again" : "Play"}
             </button>
 
             {showNextTrack && onSelectNextTrack && (
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={onSelectNextTrack}
-                  aria-label={`Next song: ${nextTrackTitle}`}
-                  className="min-h-[44px] px-4 rounded-xl text-xs font-medium text-[#CBD5E1] inline-flex items-center gap-1 cursor-pointer"
+              <button
+                type="button"
+                onClick={onSelectNextTrack}
+                aria-label={`Next song: ${nextTrackTitle}`}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              >
+                <span>Next song</span>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  <span>Next song</span>
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                </button>
-              </div>
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </button>
             )}
           </div>
         </div>

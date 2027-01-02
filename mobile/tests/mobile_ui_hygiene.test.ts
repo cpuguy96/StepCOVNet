@@ -392,5 +392,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(genSrc).toContain("Beat-synced");
     expect(genSrc).toContain("5 levels");
     expect(genSrc).not.toContain("<dl");
+
+    const resultsSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayResultsView.tsx"), "utf-8"),
+    );
+    expect(resultsSrc).toContain('role="img"');
+    expect(resultsSrc).toContain("percent accuracy");
   });
 });

@@ -422,5 +422,42 @@ describe("Desktop Studio UI copy hygiene", () => {
       "utf-8",
     );
     expect(desktopCss).toContain('@source "../src/lib";');
+
+    // Lock WalkthroughOverlay calm obsidian card, 28px step-dot hit targets, SVG close button, and uniform h-8 footer
+    const walkthroughSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WalkthroughOverlay.tsx"), "utf-8"),
+    );
+    expect(walkthroughSrc).not.toContain("border-[#38BDF8]");
+    expect(walkthroughSrc).toContain("min-w-[24px] h-7 px-1 inline-flex items-center");
+    expect(walkthroughSrc).toContain("w-7 h-7");
+    expect(walkthroughSrc).toContain("h-8 px-2.5");
+    expect(walkthroughSrc).toContain("h-8 px-3.5");
+
+    // Lock HelpMenu monochrome static icons and guarded ArrowDown/ArrowUp roving keyboard navigation
+    const helpSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "HelpMenu.tsx"), "utf-8"),
+    );
+    expect(helpSrc).not.toContain("text-[#38BDF8]");
+    expect(helpSrc).toContain('e.key === "ArrowDown"');
+    expect(helpSrc).toContain('e.key === "ArrowUp"');
+    expect(helpSrc).toContain("!e.metaKey &&");
+    expect(helpSrc).toContain("target.isContentEditable");
+    expect(helpSrc).toContain("!containerRef.current.contains(target)");
+
+    // Lock HardwareMenu unified header status dot (no invisible slate-600), tactile Force CPU switch, and calm obsidian buttons
+    expect(hwSrc).not.toContain("#475569");
+    expect(hwSrc).not.toContain("border-[#38BDF8]");
+    expect(hwSrc).toContain("peer sr-only");
+    expect(hwSrc).toContain('role="switch"');
+
+    // Lock ChartResultsOverlay tactile mobile Next song button and uniform Holds/Notes Hit label contrast
+    const resultsSrc = stripComments(
+      fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "..", "src", "components", "chart", "ChartResultsOverlay.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(resultsSrc).toContain("bg-[#0B0F18] border border-white/[0.1]");
+    expect(resultsSrc).toContain("grid grid-cols-2 py-3 border-y border-white/[0.08]");
   });
 });

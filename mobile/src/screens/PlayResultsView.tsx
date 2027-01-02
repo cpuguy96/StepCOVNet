@@ -276,7 +276,11 @@ export function PlayResultsView({
               </div>
             </div>
 
-            <div className="relative w-[68px] h-[68px] shrink-0 flex items-center justify-center">
+            <div
+              role="img"
+              aria-label={`Grade ${summary.grade}, ${clampedAcc.toFixed(1)} percent accuracy`}
+              className="relative w-[68px] h-[68px] shrink-0 flex items-center justify-center"
+            >
               <svg
                 width="68"
                 height="68"
@@ -305,6 +309,7 @@ export function PlayResultsView({
                 />
               </svg>
               <span
+                aria-hidden="true"
                 className={`absolute text-[26px] font-black leading-none ${theme.text}`}
               >
                 {summary.grade}
@@ -423,7 +428,7 @@ export function PlayResultsView({
                 type="button"
                 aria-expanded={timingOpen}
                 onClick={() => setTimingOpen((v) => !v)}
-                className="w-full min-h-[44px] flex items-center justify-between gap-3 text-left cursor-pointer"
+                className="w-full min-h-[44px] rounded-lg flex items-center justify-between gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <span className="text-[14px] font-medium text-[#CBD5E1]">
                   Timing details
