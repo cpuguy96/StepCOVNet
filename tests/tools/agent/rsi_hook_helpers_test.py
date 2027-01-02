@@ -314,3 +314,27 @@ def test_detect_anomalies_flags_nan_or_inf_loss_and_ignores_benign_tokens() -> N
         "loss=nan-safe loss=inf/s val_loss=infinite",
     ):
         assert "NAN_OR_INF_LOSS" not in rh.detect_anomalies_in_text(clean), clean
+
+
+def test_rsi_hook_helpers_submodule_facade_parity() -> None:
+    from tools.agent import rsi_hook_anomalies, rsi_hook_turns
+
+    assert rh.detect_anomalies_in_text is rsi_hook_anomalies.detect_anomalies_in_text
+    assert rh.is_anomaly_scannable_row is rsi_hook_anomalies.is_anomaly_scannable_row
+    assert rh.is_command_or_task_output is rsi_hook_anomalies.is_command_or_task_output
+    assert rh.is_user_input_row is rsi_hook_anomalies.is_user_input_row
+    assert rh.current_turn_rows is rsi_hook_turns.current_turn_rows
+    assert rh.extract_turn_user_text is rsi_hook_turns.extract_turn_user_text
+    assert (
+        rh.is_whats_next_orientation_turn
+        is rsi_hook_turns.is_whats_next_orientation_turn
+    )
+    assert (
+        rh.is_read_only_diagnostic_turn is rsi_hook_turns.is_read_only_diagnostic_turn
+    )
+    assert rh.turn_has_steering_critique is rsi_hook_turns.turn_has_steering_critique
+    assert rh.turn_promoted_steering_jrn is rsi_hook_turns.turn_promoted_steering_jrn
+    assert rh.turn_had_code_edit is rsi_hook_turns.turn_had_code_edit
+    assert rh.turn_had_non_doc_code_edit is rsi_hook_turns.turn_had_non_doc_code_edit
+    assert rh.unquote_arg is rsi_hook_turns.unquote_arg
+    assert rh.unquote_cmd_arg is rsi_hook_turns.unquote_cmd_arg
