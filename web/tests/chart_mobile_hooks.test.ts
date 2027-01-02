@@ -834,6 +834,7 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     const desktopTitleId = desktopPauseDialog.match(/aria-labelledby="([^"]+)"/)?.[1];
     expect(desktopTitleId, "DesktopFullPauseOverlay missing aria-labelledby").toBeTruthy();
     expect(fullPauseHtml).toContain(`<h2 id="${desktopTitleId}"`);
+    expect(fullPauseHtml).toContain('role="group" aria-label="Scroll speed"');
     expect(fullPauseHtml).toContain('role="group" aria-label="Direction"');
     expect(fullPauseHtml).toContain('aria-pressed="false" aria-label="Mute audio" aria-keyshortcuts="Shift+M"');
     expect(fullPauseHtml).toContain('aria-label="Audio volume" aria-valuetext="85%"');

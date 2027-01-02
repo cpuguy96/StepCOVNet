@@ -564,6 +564,7 @@ describe("Customer-facing website copy hygiene", () => {
       "DesktopInlinePauseCard.tsx",
       "DesktopPauseSongPicker.tsx",
       "DesktopFullPauseOverlay.tsx",
+      "DesktopFullPauseLiveControls.tsx",
     ];
     const pauseOverlaySrc = pauseOverlayFiles
       .map((f) => fs.readFileSync(path.join(WEB_SRC, "components", "chart", f), "utf-8"))
@@ -784,6 +785,7 @@ describe("Customer-facing website copy hygiene", () => {
       "DesktopInlinePauseCard.tsx",
       "DesktopPauseSongPicker.tsx",
       "DesktopFullPauseOverlay.tsx",
+      "DesktopFullPauseLiveControls.tsx",
     ]
       .map((f) => fs.readFileSync(path.join(chartDir, f), "utf8"))
       .join("\n");
@@ -807,6 +809,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(pauseSrc).toContain("e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat");
     expect(pauseSrc).toContain("!el.contains(backdropRef.current)");
     expect(pauseSrc).toContain("active === dialogRef.current");
+    expect(pauseSrc).toContain("focusables.length === 0");
     expect(pauseSrc).toContain("last.focus({ preventScroll: true })");
     expect(pauseSrc).toContain("first.focus({ preventScroll: true })");
     const modalFocusSrc = fs.readFileSync(
@@ -863,6 +866,7 @@ describe("Customer-facing website copy hygiene", () => {
         "DesktopInlinePauseCard.tsx",
         "DesktopPauseSongPicker.tsx",
         "DesktopFullPauseOverlay.tsx",
+        "DesktopFullPauseLiveControls.tsx",
       ]
         .map((f) =>
           fs.readFileSync(path.join(WEB_SRC, "components", "chart", f), "utf-8"),
@@ -2146,8 +2150,28 @@ describe("Customer-facing website copy hygiene", () => {
     };
     const mobilePauseStats = auditPauseOverlayFn("MobilePauseOptionsOverlay.tsx", "MobilePauseOptionsOverlay");
     expect(mobilePauseStats).toEqual({ speedLive: 1, songLive: 2, decBtns: 1, incBtns: 1 });
-    const desktopPauseStats = auditPauseOverlayFn("DesktopFullPauseOverlay.tsx", "DesktopFullPauseOverlay");
+    const desktopOverlayStats = auditPauseOverlayFn(
+      "DesktopFullPauseOverlay.tsx",
+      "DesktopFullPauseOverlay",
+    );
+    expect(desktopOverlayStats).toEqual({ speedLive: 0, songLive: 0, decBtns: 0, incBtns: 0 });
+    expect(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "DesktopFullPauseOverlay.tsx"),
+        "utf-8",
+      ),
+    ).toContain("<DesktopFullPauseLiveControls");
+    const desktopPauseStats = auditPauseOverlayFn(
+      "DesktopFullPauseLiveControls.tsx",
+      "DesktopFullPauseLiveControls",
+    );
     expect(desktopPauseStats).toEqual({ speedLive: 1, songLive: 0, decBtns: 1, incBtns: 1 });
+    const desktopLiveRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "chart", "DesktopFullPauseLiveControls.tsx"),
+      "utf-8",
+    );
+    expect(desktopLiveRaw).toMatch(/<div\b[^>]*role="group"\s+aria-label="Scroll speed"/);
+    expect(desktopLiveRaw).toMatch(/<div\b[^>]*role="group"\s+aria-label="Direction"/);
 
     const desktopVerifyMarkup = desktopVerifyClean
       .replace(/<script\b[\s\S]*?<\/script>/gi, "")
