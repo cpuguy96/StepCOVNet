@@ -10,11 +10,14 @@ from typing import Any
 
 from tools.campaign import (
     campaign_ratchet_io,
+    campaign_ratchet_meta_actions,
     campaign_ratchet_self_improve,
     campaign_ratchet_spec,
 )
 
 build_meta_history_entry = campaign_ratchet_self_improve.build_meta_history_entry
+compute_next_actions = campaign_ratchet_meta_actions.compute_next_actions
+detect_broken_ceilings = campaign_ratchet_meta_actions.detect_broken_ceilings
 evaluate_meta_harness_health = (
     campaign_ratchet_self_improve.evaluate_meta_harness_health
 )
@@ -55,6 +58,16 @@ def _merge_immutable_anchors(
     base: campaign_ratchet_spec.ImmutableAnchorsSpec,
     extra: campaign_ratchet_spec.ImmutableAnchorsSpec | None,
 ) -> campaign_ratchet_spec.ImmutableAnchorsSpec:
+    """Merge default Goedel anchors with optional stricter spec overrides.
+
+    Args:
+        base: Baseline immutable anchor specification.
+        extra: Optional additional anchor overrides from a spec file.
+
+    Returns:
+        Combined :class:`campaign_ratchet_spec.ImmutableAnchorsSpec` preserving
+        all baseline floors and strictest bounds.
+    """
     if extra is None:
         return base
     req_axes = tuple(dict.fromkeys((*base.required_axes, *extra.required_axes)))
@@ -144,142 +157,6 @@ def verify_harness_integrity(
     ]
 
 
-def compute_next_actions(
-    axes: collections.abc.Sequence[campaign_ratchet_io.RatchetAxisSummary],
-    *,
-    spec: campaign_ratchet_spec.HarnessSpec,
-    owners: collections.abc.Mapping[str, str],
-    noise_tol: float,
-) -> list[dict[str, Any]]:
-    """Rank active non-target, non-ceiling axes by ROI priority score.
-
-    Args:
-        axes: Computed ratchet axis summaries.
-        spec: Resolved :class:`campaign_ratchet_spec.HarnessSpec`.
-        owners: Mapping of axis name to assigned owner worker.
-        noise_tol: Default metric noise tolerance.
-
-    Returns:
-        List of actionable dispatch items sorted descending by ``roi_score``.
-    """
-    actions: list[dict[str, Any]] = []
-    for ax in axes:
-        if ax.at_target or ax.ceiling_info is not None:
-            continue
-        target = (
-            ax.ratchet_target if ax.ratchet_target is not None else ax.roofline_floor
-        )
-        if target is None:
-            continue
-        m_spec, _ = spec.find_metric(ax.axis)
-        tol = max(
-            float(
-                m_spec.noise_tol
-                if m_spec is not None and m_spec.noise_tol is not None
-                else noise_tol
-            ),
-            1e-9,
-        )
-        if ax.direction == "max":
-            gap = float(target) - float(ax.latest)
-            raw_hr = gap / max(abs(float(target) - float(ax.baseline)), tol)
-        else:
-            gap = float(ax.latest) - float(target)
-            raw_hr = gap / max(abs(float(ax.latest)), tol)
-        norm_hr = min(1.50, max(0.05, raw_hr))
-        weight = m_spec.weight_for_cohort(ax.cohort) if m_spec is not None else 1.0
-        owner = owners.get(ax.axis) or None
-        staleness_mult = 1.0 + 0.5 * min(int(ax.runs_since_improvement), 6)
-        roi_score = round(
-            weight * norm_hr * staleness_mult * (0.60 if owner else 1.25), 4
-        )
-        base_lever = m_spec.recommended_lever if m_spec is not None else ""
-        if (
-            spec.meta_invariants.plateau_pivot_runs > 0
-            and int(ax.runs_since_improvement)
-            >= spec.meta_invariants.plateau_pivot_runs
-        ):
-            eff_lever = (
-                "PARADIGM PIVOT (Tier-C/Lit): halt repeat KD/tuning; "
-                f"attack root bottleneck via arch/loss/exposure-bias/data ({base_lever})"
-                if base_lever
-                else "PARADIGM PIVOT (Tier-C/Lit): halt repeat KD/tuning; "
-                "attack root bottleneck via arch/loss/exposure-bias/data"
-            )
-        else:
-            eff_lever = base_lever
-        actions.append(
-            {
-                "axis": ax.axis,
-                "label": ax.label,
-                "cohort": ax.cohort,
-                "roi_score": roi_score,
-                "gap": round(gap, 6),
-                "unit": ax.unit,
-                "latest": ax.latest,
-                "ratchet_target": target,
-                "runs_since_improvement": ax.runs_since_improvement,
-                "escalation_tag": ax.escalation_tag,
-                "owner": owner,
-                "recommended_lever": eff_lever,
-            }
-        )
-    actions.sort(key=lambda item: (-float(item["roi_score"]), str(item["axis"])))
-    return actions
-
-
-def detect_broken_ceilings(
-    axes: collections.abc.Sequence[campaign_ratchet_io.RatchetAxisSummary],
-    *,
-    spec: campaign_ratchet_spec.HarnessSpec,
-    noise_tol: float,
-) -> list[dict[str, Any]]:
-    """Detect ``[CEILING-BROKEN]`` when a new run beats a logged ceiling wall.
-
-    Args:
-        axes: Computed ratchet axis summaries.
-        spec: Resolved :class:`campaign_ratchet_spec.HarnessSpec`.
-        noise_tol: Default metric noise tolerance.
-
-    Returns:
-        List of broken-ceiling alert dictionaries.
-    """
-    broken: list[dict[str, Any]] = []
-    for ax in axes:
-        if ax.ceiling_info is None:
-            continue
-        m_spec, _ = spec.find_metric(ax.axis)
-        tol = float(
-            m_spec.noise_tol
-            if m_spec is not None and m_spec.noise_tol is not None
-            else noise_tol
-        )
-        wall_val = ax.ceiling_info.get("wall_value")
-        is_broken = False
-        if isinstance(wall_val, (int, float)):
-            is_broken = (
-                float(ax.best_ever) > float(wall_val) + tol
-                if ax.direction == "max"
-                else float(ax.best_ever) < float(wall_val) - tol
-            )
-        elif (ax.n_runs >= 3 and ax.runs_since_improvement == 0) or ax.at_target:
-            is_broken = True
-        if is_broken:
-            broken.append(
-                {
-                    "axis": ax.axis,
-                    "tag": "[CEILING-BROKEN]",
-                    "latest": ax.latest,
-                    "best_ever": ax.best_ever,
-                    "best_run": ax.best_run,
-                    "unit": ax.unit,
-                    "wall": ax.ceiling_info.get("wall") or "",
-                    "break_lever": ax.ceiling_info.get("break_lever") or "",
-                }
-            )
-    return broken
-
-
 def _check_ood_staleness(
     e2e_grouped: collections.abc.Mapping[
         str, collections.abc.Sequence[campaign_ratchet_io.E2eRunRecord]
@@ -287,6 +164,16 @@ def _check_ood_staleness(
     now_utc: datetime.datetime,
     max_age_hours: float,
 ) -> tuple[MetaWarning | None, float | None]:
+    """Check whether Blind OOD E2E runs lag behind ID E2E runs.
+
+    Args:
+        e2e_grouped: Cohort-grouped E2E records (``"allpad"`` and ``"ood"``).
+        now_utc: Reference UTC timestamp.
+        max_age_hours: Maximum allowed OOD age in hours before warning.
+
+    Returns:
+        ``(warning, ood_age_hours)`` tuple.
+    """
     allpad_runs = e2e_grouped.get("allpad") or ()
     ood_runs = e2e_grouped.get("ood") or ()
     if not allpad_runs:
@@ -344,6 +231,18 @@ def _check_train_log_staleness(
     now_utc: datetime.datetime,
     max_age_hours: float,
 ) -> tuple[MetaWarning | None, float | None]:
+    """Check whether scanned ``train.log`` records lag behind newest E2E runs.
+
+    Args:
+        train_runs: Optional scanned training log perf records.
+        e2e_grouped: Cohort-grouped E2E records.
+        colab_roots: Optional scanned training log root paths for diagnostics.
+        now_utc: Reference UTC timestamp.
+        max_age_hours: Maximum allowed lag in hours before warning.
+
+    Returns:
+        ``(warning, train_age_hours)`` tuple.
+    """
     if max_age_hours <= 0.0 or train_runs is None:
         return None, None
     all_e2e = [*(e2e_grouped.get("allpad") or ()), *(e2e_grouped.get("ood") or ())]
@@ -640,7 +539,9 @@ def audit_meta_invariants(
             )
         )
 
-    ceiling_broken = detect_broken_ceilings(axes, spec=spec, noise_tol=noise_tol)
+    ceiling_broken = campaign_ratchet_meta_actions.detect_broken_ceilings(
+        axes, spec=spec, noise_tol=noise_tol
+    )
     return {
         "meta_warnings": [w.as_dict() for w in warnings],
         "ceiling_broken": ceiling_broken,
