@@ -555,10 +555,16 @@ describe("Customer-facing website copy hygiene", () => {
       path.join(WEB_SRC, "components", "chart", "ChartPreviewer.tsx"),
       "utf-8",
     );
-    const pauseOverlaySrc = fs.readFileSync(
-      path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
-      "utf-8",
-    );
+    const pauseOverlayFiles = [
+      "MobileBeforeOverlay.tsx",
+      "MobilePauseOptionsOverlay.tsx",
+      "DesktopInlinePauseCard.tsx",
+      "DesktopPauseSongPicker.tsx",
+      "DesktopFullPauseOverlay.tsx",
+    ];
+    const pauseOverlaySrc = pauseOverlayFiles
+      .map((f) => fs.readFileSync(path.join(WEB_SRC, "components", "chart", f), "utf-8"))
+      .join("\n");
     const trackMenuSrc = fs.readFileSync(
       path.join(WEB_SRC, "components", "chart", "TrackSwitcherMenu.tsx"),
       "utf-8",
@@ -769,10 +775,15 @@ describe("Customer-facing website copy hygiene", () => {
       const src = fs.readFileSync(path.join(chartDir, file), "utf8");
       expect(src, `Native <select> found in ${file}`).not.toMatch(/<select[\s>]/);
     }
-    const pauseSrc = fs.readFileSync(
-      path.join(chartDir, "ChartPauseOverlay.tsx"),
-      "utf8",
-    );
+    const pauseSrc = [
+      "MobileBeforeOverlay.tsx",
+      "MobilePauseOptionsOverlay.tsx",
+      "DesktopInlinePauseCard.tsx",
+      "DesktopPauseSongPicker.tsx",
+      "DesktopFullPauseOverlay.tsx",
+    ]
+      .map((f) => fs.readFileSync(path.join(chartDir, f), "utf8"))
+      .join("\n");
     expect(pauseSrc).not.toMatch(/<kbd[^>]*>\s*Shift\+R\s*<\/kbd>/);
     expect(pauseSrc).toContain('role="listbox"');
     expect(pauseSrc).toContain('aria-keyshortcuts="Shift+R"');
@@ -827,10 +838,17 @@ describe("Customer-facing website copy hygiene", () => {
     }
 
     const pauseSrc = stripCodeComments(
-      fs.readFileSync(
-        path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
-        "utf-8",
-      ),
+      [
+        "MobileBeforeOverlay.tsx",
+        "MobilePauseOptionsOverlay.tsx",
+        "DesktopInlinePauseCard.tsx",
+        "DesktopPauseSongPicker.tsx",
+        "DesktopFullPauseOverlay.tsx",
+      ]
+        .map((f) =>
+          fs.readFileSync(path.join(WEB_SRC, "components", "chart", f), "utf-8"),
+        )
+        .join("\n"),
     );
     expect(pauseSrc).not.toContain("grid-cols-2 p-0.5 rounded-lg h-11");
     expect(pauseSrc).toContain("min-h-[44px] h-11 text-xs");
@@ -1726,7 +1744,10 @@ describe("Customer-facing website copy hygiene", () => {
     expect(cliSlice.match(/<code class="min-w-0 flex-1 whitespace-pre-wrap/g)).toHaveLength(3);
     expect(cliSlice).toContain("min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words");
     const pauseOverlaySrc = stripCodeComments(
-      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"), "utf-8"),
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "MobilePauseOptionsOverlay.tsx"),
+        "utf-8",
+      ),
     );
     expect(pauseOverlaySrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
     expect(pauseOverlaySrc).toContain('className="w-full min-[360px]:w-[180px]"');
@@ -2038,25 +2059,25 @@ describe("Customer-facing website copy hygiene", () => {
     const fullDiffReturns = diffFnBody!.statements.filter(ts.isReturnStatement);
     expect(fullDiffReturns.reduce((acc, r) => acc + countDiffLiveReadouts(r), 0)).toBe(1);
 
-    const pauseOverlayRaw = fs.readFileSync(
-      path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"),
-      "utf-8",
-    );
-    const pauseOverlaySf = ts.createSourceFile(
-      "ChartPauseOverlay.tsx",
-      pauseOverlayRaw,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
-    const auditPauseOverlayFn = (fnName: string) => {
+    const auditPauseOverlayFn = (fileName: string, fnName: string) => {
+      const pauseOverlayRaw = fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", fileName),
+        "utf-8",
+      );
+      const pauseOverlaySf = ts.createSourceFile(
+        fileName,
+        pauseOverlayRaw,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      );
       let fnNode: ts.FunctionDeclaration | null = null;
       const findFn = (n: ts.Node): void => {
         if (ts.isFunctionDeclaration(n) && n.name?.text === fnName) fnNode = n;
         ts.forEachChild(n, findFn);
       };
       findFn(pauseOverlaySf);
-      expect(fnNode, `Missing ${fnName} in ChartPauseOverlay.tsx`).not.toBeNull();
+      expect(fnNode, `Missing ${fnName} in ${fileName}`).not.toBeNull();
       let speedLive = 0;
       let songLive = 0;
       let decBtns = 0;
@@ -2087,9 +2108,9 @@ describe("Customer-facing website copy hygiene", () => {
       walk(fnNode!);
       return { speedLive, songLive, decBtns, incBtns };
     };
-    const mobilePauseStats = auditPauseOverlayFn("MobilePauseOptionsOverlay");
+    const mobilePauseStats = auditPauseOverlayFn("MobilePauseOptionsOverlay.tsx", "MobilePauseOptionsOverlay");
     expect(mobilePauseStats).toEqual({ speedLive: 1, songLive: 2, decBtns: 1, incBtns: 1 });
-    const desktopPauseStats = auditPauseOverlayFn("DesktopFullPauseOverlay");
+    const desktopPauseStats = auditPauseOverlayFn("DesktopFullPauseOverlay.tsx", "DesktopFullPauseOverlay");
     expect(desktopPauseStats).toEqual({ speedLive: 1, songLive: 0, decBtns: 1, incBtns: 1 });
 
     const desktopVerifyMarkup = desktopVerifyClean
