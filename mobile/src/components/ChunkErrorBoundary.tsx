@@ -8,6 +8,7 @@ import {
   lazy,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { BACK_PRIORITY, useBackHandler } from "../services/backNavigation";
 
@@ -362,22 +363,48 @@ export class ChunkErrorBoundary extends Component<
   }
 }
 
+export const OVERLAY_CANCEL_DELAY_MS = 2000;
+
 export interface OverlayLoadingFallbackProps {
   label?: string;
   backPriority?: number;
   onCancel?: () => void;
+  /** Render the escape Cancel button immediately (used by tests; defaults to delayed reveal). */
+  initialShowCancel?: boolean;
 }
 
 /**
  * Non-null obsidian fallback shown while a lazy overlay chunk resolves.
  * Captures Back / Escape at the target priority so back gestures never leak
- * underneath while the chunk loads.
+ * underneath while the chunk loads, and reveals a delayed Cancel control so
+ * iOS users without a hardware Back button can escape a stalled chunk load.
  */
 export function OverlayLoadingFallback({
   label = "Loading…",
   backPriority = BACK_PRIORITY.MODAL,
   onCancel,
+  initialShowCancel = false,
 }: OverlayLoadingFallbackProps) {
+  const hasCancel = Boolean(onCancel);
+  const [showCancel, setShowCancel] = useState(
+    hasCancel && initialShowCancel,
+  );
+
+  useEffect(() => {
+    if (!hasCancel) {
+      setShowCancel(false);
+      return;
+    }
+    if (initialShowCancel) {
+      setShowCancel(true);
+      return;
+    }
+    setShowCancel(false);
+    if (typeof window === "undefined") return;
+    const id = window.setTimeout(() => setShowCancel(true), OVERLAY_CANCEL_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [hasCancel, initialShowCancel]);
+
   useBackHandler(
     backPriority,
     () => {
@@ -393,13 +420,23 @@ export function OverlayLoadingFallback({
     <div
       role="status"
       aria-live="polite"
+      aria-busy="true"
       aria-label={label}
-      className="absolute inset-0 z-50 bg-[#06080C] flex items-center justify-center"
+      className="absolute inset-0 z-50 bg-[#06080C] flex flex-col items-center justify-center gap-4 px-6"
     >
       <span
         aria-hidden="true"
         className="w-7 h-7 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
       />
+      {onCancel && showCancel && (
+        <button
+          type="button"
+          onClick={onCancel}
+          className="min-h-[44px] px-5 rounded-xl bg-[#0C1019] border border-white/[0.12] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Cancel
+        </button>
+      )}
     </div>
   );
 }

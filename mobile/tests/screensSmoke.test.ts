@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
+import { OverlayLoadingFallback } from "../src/components/ChunkErrorBoundary";
 import {
   GenerateScreen,
   clampPreviewTime,
@@ -116,7 +117,62 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Add Song");
     expect(html).toContain("Settings");
     expect(html).toContain('aria-current="page"');
-    expect(html).toContain("Generation in progress");
+    // Visual dot must be aria-hidden; accessible pending status lives in sr-only text inside the Add Song <button>.
+    expect(html).not.toMatch(/<span\b[^>]*aria-label=/);
+    const addSongBtnMatch = html.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Add Song(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(addSongBtnMatch, "Missing Add Song <button> in BottomNav").not.toBeNull();
+    expect(addSongBtnMatch![0]).toContain(
+      '<span aria-hidden="true" class="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-[#38BDF8] ring-2 ring-[#080C14]"></span>',
+    );
+    expect(addSongBtnMatch![0]).toContain(
+      '<span class="sr-only"> (Generation in progress)</span>',
+    );
+
+    // Without a pending job, neither visual dot nor sr-only indicator is rendered.
+    const idleHtml = renderToStaticMarkup(
+      createElement(BottomNav, {
+        activeTab: "library",
+        hasPendingJob: false,
+        onSelectTab: () => {},
+      }),
+    );
+    expect(idleHtml).not.toContain("Generation in progress");
+    expect(idleHtml).not.toContain("bg-[#38BDF8]");
+
+    // OverlayLoadingFallback renders role="status" + aria-busy="true" on the same element without flashing Cancel initially.
+    const loadingInitHtml = renderToStaticMarkup(
+      createElement(OverlayLoadingFallback, {
+        label: "Loading song info",
+        onCancel: () => {},
+      }),
+    );
+    expect(loadingInitHtml).toMatch(
+      /<div\b[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-busy="true"[^>]*>/,
+    );
+    expect(loadingInitHtml).not.toContain(">Cancel<");
+
+    // When onCancel is omitted, even initialShowCancel: true must not render a dead Cancel button.
+    const loadingNoCancelHtml = renderToStaticMarkup(
+      createElement(OverlayLoadingFallback, {
+        label: "Loading song info",
+        initialShowCancel: true,
+      }),
+    );
+    expect(loadingNoCancelHtml).not.toContain(">Cancel<");
+
+    // When onCancel is provided and delayed reveal fires, Cancel renders as an accessible >=44px button.
+    const loadingCancelHtml = renderToStaticMarkup(
+      createElement(OverlayLoadingFallback, {
+        label: "Loading song info",
+        onCancel: () => {},
+        initialShowCancel: true,
+      }),
+    );
+    expect(loadingCancelHtml).toMatch(
+      /<button\b[^>]*type="button"[^>]*min-h-\[44px\][^>]*focus-visible:ring-2[^>]*>Cancel<\/button>/,
+    );
   });
 
   it("renders LibraryScreen with filter pills, tap-anywhere rows, jacket priority, and personal best", () => {

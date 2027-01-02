@@ -1441,5 +1441,171 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(ts.isStringLiteral(toastCond.whenFalse) && toastCond.whenFalse.text === "sr-only").toBe(true);
     const toastChildExprs = toastNode!.children.filter(ts.isJsxExpression);
     expect(toastChildExprs.some((c) => c.expression?.getText(appSf) === 'toast ?? ""')).toBe(true);
+
+    // Lock Wave 44A via TypeScript AST: BottomNav sr-only pending indicator (zero aria-label on <span>),
+    // inactive-only hover/focus/touch tab chunk preloading wired in App.tsx, and OverlayLoadingFallback
+    // aria-busy + 2000ms delayed Cancel keyed on boolean hasCancel (immune to parent re-render churn)
+    const navRaw = fs.readFileSync(path.join(MOBILE_SRC, "components", "BottomNav.tsx"), "utf-8");
+    const navSf = ts.createSourceFile("BottomNav.tsx", navRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let navSpanHasAriaLabel = false;
+    let navPreloadGuarded = false;
+    let navBtnHasPreloadHandlers = false;
+    const walkNav = (node: ts.Node): void => {
+      if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
+        const tag = node.tagName.getText(navSf);
+        if (tag === "span") {
+          for (const p of node.attributes.properties) {
+            if (ts.isJsxAttribute(p) && p.name.getText(navSf) === "aria-label") {
+              navSpanHasAriaLabel = true;
+            }
+          }
+        }
+        if (tag === "button") {
+          const attrs = new Map<string, string>();
+          for (const p of node.attributes.properties) {
+            if (ts.isJsxAttribute(p) && p.initializer) {
+              attrs.set(p.name.getText(navSf), p.initializer.getText(navSf));
+            }
+          }
+          if (
+            attrs.get("onMouseEnter") === "{preload}" &&
+            attrs.get("onFocus") === "{preload}" &&
+            attrs.get("onTouchStart") === "{preload}"
+          ) {
+            navBtnHasPreloadHandlers = true;
+          }
+        }
+      }
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "preload" &&
+        node.initializer &&
+        ts.isConditionalExpression(node.initializer)
+      ) {
+        const condText = node.initializer.condition.getText(navSf).replace(/\s+/g, " ");
+        if (condText === "!active && onPreloadTab") {
+          navPreloadGuarded = true;
+        }
+      }
+      ts.forEachChild(node, walkNav);
+    };
+    walkNav(navSf);
+    expect(navSpanHasAriaLabel, "BottomNav must not put aria-label on a generic <span>").toBe(false);
+    expect(navPreloadGuarded, "BottomNav preload must be guarded by !active && onPreloadTab").toBe(true);
+    expect(navBtnHasPreloadHandlers, "BottomNav tab button missing preload mouse/focus/touch handlers").toBe(true);
+
+    // App.tsx <BottomNav onPreloadTab={...} /> must warm lazyGenerateScreen & lazySettingsScreen per tab
+    let appPreloadBody: ts.Node | null = null;
+    const findAppBottomNav = (node: ts.Node): void => {
+      if (appPreloadBody) return;
+      if (
+        (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+        node.tagName.getText(appSf) === "BottomNav"
+      ) {
+        for (const p of node.attributes.properties) {
+          if (
+            ts.isJsxAttribute(p) &&
+            p.name.getText(appSf) === "onPreloadTab" &&
+            p.initializer &&
+            ts.isJsxExpression(p.initializer) &&
+            p.initializer.expression
+          ) {
+            appPreloadBody = p.initializer.expression;
+            return;
+          }
+        }
+      }
+      ts.forEachChild(node, findAppBottomNav);
+    };
+    findAppBottomNav(appSf);
+    expect(appPreloadBody, "Missing onPreloadTab prop on <BottomNav /> in App.tsx").not.toBeNull();
+    const appPreloadText = appPreloadBody!.getText(appSf);
+    expect(appPreloadText).toMatch(/tab === "generate"[\s\S]*?lazyGenerateScreen\.load\(\)\.catch\(\(\) => \{\}\)/);
+    expect(appPreloadText).toMatch(/tab === "settings"[\s\S]*?lazySettingsScreen\.load\(\)\.catch\(\(\) => \{\}\)/);
+
+    // ChunkErrorBoundary.tsx OverlayLoadingFallback AST locks:
+    const boundaryRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "components", "ChunkErrorBoundary.tsx"),
+      "utf-8",
+    );
+    const boundarySf = ts.createSourceFile(
+      "ChunkErrorBoundary.tsx",
+      boundaryRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let delayVal = "";
+    let overlayFn: ts.FunctionDeclaration | null = null;
+    const walkBoundaryTop = (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "OVERLAY_CANCEL_DELAY_MS" &&
+        node.initializer
+      ) {
+        delayVal = node.initializer.getText(boundarySf);
+      }
+      if (ts.isFunctionDeclaration(node) && node.name?.text === "OverlayLoadingFallback") {
+        overlayFn = node;
+      }
+      ts.forEachChild(node, walkBoundaryTop);
+    };
+    walkBoundaryTop(boundarySf);
+    expect(delayVal).toBe("2000");
+    expect(overlayFn, "Missing OverlayLoadingFallback function").not.toBeNull();
+    let overlayHasStatusBusy = false;
+    let overlayHasClearTimeout = false;
+    let overlayDepsMatchHasCancel = false;
+    let overlayHasCancelBtn = false;
+    const walkOverlay = (node: ts.Node): void => {
+      if (ts.isJsxOpeningElement(node)) {
+        const tag = node.tagName.getText(boundarySf);
+        const attrs = new Map<string, string>();
+        for (const p of node.attributes.properties) {
+          if (ts.isJsxAttribute(p) && p.initializer) {
+            attrs.set(p.name.getText(boundarySf), p.initializer.getText(boundarySf));
+          }
+        }
+        if (
+          tag === "div" &&
+          attrs.get("role") === '"status"' &&
+          attrs.get("aria-live") === '"polite"' &&
+          attrs.get("aria-busy") === '"true"'
+        ) {
+          overlayHasStatusBusy = true;
+        }
+        if (
+          tag === "button" &&
+          attrs.get("type") === '"button"' &&
+          attrs.get("onClick") === "{onCancel}" &&
+          (attrs.get("className") ?? "").includes("min-h-[44px]") &&
+          (attrs.get("className") ?? "").includes("focus-visible:ring-2")
+        ) {
+          overlayHasCancelBtn = true;
+        }
+      }
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "useEffect" &&
+        node.arguments.length === 2
+      ) {
+        const depsText = node.arguments[1].getText(boundarySf).replace(/\s+/g, " ");
+        if (depsText === "[hasCancel, initialShowCancel]") {
+          overlayDepsMatchHasCancel = true;
+          if (node.arguments[0].getText(boundarySf).includes("clearTimeout")) {
+            overlayHasClearTimeout = true;
+          }
+        }
+      }
+      ts.forEachChild(node, walkOverlay);
+    };
+    walkOverlay(overlayFn!);
+    expect(overlayHasStatusBusy, "OverlayLoadingFallback missing role='status' aria-busy='true'").toBe(true);
+    expect(overlayDepsMatchHasCancel, "OverlayLoadingFallback timer must depend on [hasCancel, initialShowCancel]").toBe(true);
+    expect(overlayHasClearTimeout, "OverlayLoadingFallback effect missing clearTimeout cleanup").toBe(true);
+    expect(overlayHasCancelBtn, "OverlayLoadingFallback missing >=44px focus-visible Cancel button").toBe(true);
   });
 });

@@ -745,6 +745,13 @@ export default function App() {
         activeTab={activeTab}
         hasPendingJob={Boolean(pendingJob)}
         onSelectTab={setActiveTab}
+        onPreloadTab={(tab) => {
+          if (tab === "generate") {
+            void lazyGenerateScreen.load().catch(() => {});
+          } else if (tab === "settings") {
+            void lazySettingsScreen.load().catch(() => {});
+          }
+        }}
       />
       </div>
 
