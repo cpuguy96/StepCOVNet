@@ -1461,9 +1461,11 @@ export default function DesktopApp() {
               return (
                 <button
                   key={tab.id}
+                  id={`workspace-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls={active ? `workspace-panel-${tab.id}` : undefined}
                   tabIndex={active ? 0 : -1}
                   onClick={() => setView(tab.id)}
                   className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
@@ -1599,7 +1601,18 @@ export default function DesktopApp() {
           onRetry={() => lazyQueueView.reset()}
           onDismiss={() => setView("studio")}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div
+                role="tabpanel"
+                id="workspace-panel-queue"
+                aria-labelledby="workspace-tab-queue"
+                className="flex-1 min-h-0 flex flex-col"
+              >
+                <main className="flex-1 min-h-0" aria-busy="true" />
+              </div>
+            }
+          >
             <QueueView
             queue={queue}
             packName={packName}
@@ -1699,7 +1712,18 @@ export default function DesktopApp() {
           onRetry={() => lazyModelsView.reset()}
           onDismiss={() => setView("studio")}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div
+                role="tabpanel"
+                id="workspace-panel-models"
+                aria-labelledby="workspace-tab-models"
+                className="flex-1 min-h-0 flex flex-col"
+              >
+                <main className="flex-1 min-h-0" aria-busy="true" />
+              </div>
+            }
+          >
             <ModelsView
             models={models}
             settings={prefs.settings}

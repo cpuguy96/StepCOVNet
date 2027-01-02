@@ -30,7 +30,7 @@ const STATUS_STYLE: Record<QueueItem["status"], string> = {
   queued: "text-[#94A3B8] border-white/[0.1] bg-white/[0.03]",
   running: "text-[#7DD3FC] border-[#38BDF8]/45 bg-[#38BDF8]/12",
   done: "text-[#34D399] border-[#10B981]/45 bg-[#10B981]/10",
-  error: "text-[#FF5C77] border-[#FF3B5C]/45 bg-[#FF3B5C]/10",
+  error: "text-[#FF8FA3] border-[#FF3B5C]/45 bg-[#FF3B5C]/10",
   cancelled: "text-[#FBBF24] border-[#F59E0B]/40 bg-[#F59E0B]/10",
 };
 
@@ -67,8 +67,17 @@ export function QueueView({
   const hasQueued = queuedCount > 0;
   const canStart = hasQueued && !outputMissing && !isRunning && !offlineBlocked;
 
+  const outputRequiredNow =
+    outputMissing && hasQueued && !offlineBlocked && !isRunning;
+
   return (
     <div
+      role="tabpanel"
+      id="workspace-panel-queue"
+      aria-labelledby="workspace-tab-queue"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden"
+    >
+    <main
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -104,7 +113,7 @@ export function QueueView({
             <button
               type="button"
               onClick={onEnableOfflineMode}
-              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer inline-flex items-center justify-center"
+              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0A1120]"
             >
               {!offlineEngineInstalled
                 ? "Install Offline Engine"
@@ -130,7 +139,7 @@ export function QueueView({
         <div className="flex flex-col gap-1.5 min-w-0 md:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Output Folder</span>
-            {outputMissing && (
+            {outputRequiredNow && (
               <span className="text-xs sc-mono text-[#FBBF24]">Required</span>
             )}
           </div>
@@ -143,13 +152,13 @@ export function QueueView({
               aria-label="Batch output folder"
               title={outputDir || undefined}
               className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs sc-mono bg-[#06080C] text-[#E2E8F0] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none ${
-                outputMissing ? "border-[#F59E0B]/45" : "border-white/[0.1]"
+                outputRequiredNow ? "border-[#F59E0B]/45" : "border-white/[0.12]"
               }`}
             />
             <button
               type="button"
               onClick={onPickOutputDir}
-              className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+              className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Browse
             </button>
@@ -176,14 +185,14 @@ export function QueueView({
               <button
                 type="button"
                 onClick={onAddFiles}
-                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition"
+                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 + Add Files
               </button>
               <button
                 type="button"
                 onClick={onAddFolder}
-                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition"
+                className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 + Add Folder
               </button>
@@ -191,7 +200,7 @@ export function QueueView({
                 <button
                   type="button"
                   onClick={onClear}
-                  className="h-8 px-2.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition"
+                  className="h-8 px-2.5 rounded-lg text-xs text-[#94A3B8] hover:text-white cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Clear
                 </button>
@@ -203,7 +212,7 @@ export function QueueView({
         <div className="flex-1 min-h-0 overflow-y-auto sc-scroll flex flex-col">
           {queue.items.length === 0 ? (
             <div className="my-auto w-full py-10 px-6 flex flex-col items-center justify-center gap-4 text-center">
-              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#38BDF8]">
+              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] flex items-center justify-center text-[#CBD5E1]">
                 <svg
                   width="22"
                   height="22"
@@ -240,14 +249,14 @@ export function QueueView({
                 <button
                   type="button"
                   onClick={onAddFiles}
-                  className="h-8 px-3.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] cursor-pointer inline-flex items-center justify-center transition"
+                  className="h-8 px-3.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   + Add Files
                 </button>
                 <button
                   type="button"
                   onClick={onAddFolder}
-                  className="h-8 px-3.5 rounded-lg border border-white/[0.12] bg-[#06080C]/85 hover:border-white/[0.25] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer inline-flex items-center justify-center transition"
+                  className="h-8 px-3.5 rounded-lg border border-white/[0.12] bg-[#06080C]/85 hover:border-white/[0.26] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   + Add Folder
                 </button>
@@ -311,7 +320,7 @@ export function QueueView({
                         />
                       </div>
                       {item.error && (
-                        <div className="text-xs text-[#FF5C77] truncate">
+                        <div className="text-xs text-[#FF8FA3] truncate">
                           {item.error}
                         </div>
                       )}
@@ -333,7 +342,7 @@ export function QueueView({
                             type="button"
                             aria-label={`Open ${item.title}`}
                             onClick={() => onOpenChart(item.chart!)}
-                            className="h-7 px-2.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 hover:border-[#38BDF8] text-xs font-medium text-[#7DD3FC] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+                            className="h-7 px-2.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Open
                           </button>
@@ -351,7 +360,7 @@ export function QueueView({
                           type="button"
                           aria-label={`Remove ${item.title}`}
                           onClick={() => onRemoveItem(item.id)}
-                          className="w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                          className="w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF8FA3] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                         >
                           <svg
                             width="13"
@@ -451,14 +460,14 @@ export function QueueView({
               <button
                 type="button"
                 onClick={queue.status === "paused" ? onResume : onPause}
-                className="h-8 px-3.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-xs font-semibold text-[#FBBF24] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition"
+                className="h-8 px-3.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-xs font-semibold text-[#FBBF24] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {queue.status === "paused" ? "Resume" : "Pause"}
               </button>
               <button
                 type="button"
                 onClick={onCancel}
-                className="h-8 px-3.5 rounded-lg border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 hover:border-[#FF3B5C]/70 text-xs font-semibold text-[#FF5C77] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition"
+                className="h-8 px-3.5 rounded-lg border border-[#FF3B5C]/45 bg-[#FF3B5C]/12 hover:border-[#FF3B5C]/70 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Cancel
               </button>
@@ -468,7 +477,7 @@ export function QueueView({
               type="button"
               disabled={!canStart}
               onClick={onStart}
-              className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap inline-flex items-center justify-center"
+              className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
             >
               Start Batch
             </button>
@@ -476,6 +485,7 @@ export function QueueView({
         </div>
       </div>
       </div>
+    </main>
     </div>
   );
 }

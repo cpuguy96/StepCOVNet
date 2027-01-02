@@ -638,6 +638,52 @@ describe("Desktop Studio UI copy hygiene", () => {
     for (const tabTag of appTabs) {
       expect(tabTag).toContain("tabIndex={active ? 0 : -1}");
       expect(tabTag).toContain("focus-visible:ring-");
+      expect(tabTag).toContain("id={`workspace-tab-${tab.id}`}");
+      expect(tabTag).toContain("aria-controls={active ? `workspace-panel-${tab.id}` : undefined}");
+    }
+    expect(studioSrc).toContain('role="tabpanel"');
+    expect(studioSrc).toContain('id="workspace-panel-studio"');
+    expect(studioSrc).toContain('aria-labelledby="workspace-tab-studio"');
+    expect(studioSrc).toContain('sidebarTab === "chart" ? "studio-sidebar-panel-chart" : undefined');
+    expect(studioSrc).toContain('? "studio-sidebar-panel-generate"');
+    expect(studioSrc).toContain('id="studio-sidebar-panel-chart"');
+    expect(studioSrc).toContain('"studio-sidebar-panel-generate"');
+    expect(studioSrc).toContain('"studio-sidebar-tab-generate"');
+    expect(studioSrc).not.toMatch(/<fieldset[^>]*role=/);
+
+    // Lock QueueView & ModelsView outer <div role="tabpanel"> wrapping native <main> landmark
+    // (never <main role="tabpanel"> which overrides the landmark role), AAA destructive contrast,
+    // bottom preset Remove tooltip (never occluding SHA-256), monochrome idle Drop icon,
+    // and 100% focus-visible rings on every button
+    expect(queueSrc).toMatch(/<div[\s\S]*?role="tabpanel"[\s\S]*?id="workspace-panel-queue"[\s\S]*?aria-labelledby="workspace-tab-queue"/);
+    expect(queueSrc).toContain("<main");
+    expect(queueSrc).not.toMatch(/<main[^>]*role=/);
+    expect(queueSrc).not.toContain("hover:border-[#38BDF8]");
+    expect(queueSrc).not.toContain("text-[#38BDF8]");
+    expect(queueSrc).not.toContain("text-[#FF5C77]");
+    expect(queueSrc).not.toContain("text-[#FF6B84]");
+    const queueButtons = extractJsxTags(queueSrc, "button");
+    expect(queueButtons.length).toBeGreaterThanOrEqual(11);
+    for (const btnTag of queueButtons) {
+      expect(
+        btnTag,
+        `QueueView button missing focus-visible ring: ${btnTag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
+
+    expect(modelsSrc).toMatch(/<div[\s\S]*?role="tabpanel"[\s\S]*?id="workspace-panel-models"[\s\S]*?aria-labelledby="workspace-tab-models"/);
+    expect(modelsSrc).toContain("<main");
+    expect(modelsSrc).not.toMatch(/<main[^>]*role=/);
+    expect(modelsSrc).not.toContain("hover:border-[#38BDF8]");
+    expect(modelsSrc).not.toContain("text-[#FF6B84]");
+    expect(modelsSrc).not.toContain("text-[#FF5C77]");
+    expect(modelsSrc).toContain("text-[#FF8FA3]");
+    expect(modelsSrc).toMatch(/<Tooltip\s+side="bottom"[^>]*content="Delete this preset's downloaded files/);
+    for (const btnTag of modelsButtons) {
+      expect(
+        btnTag,
+        `ModelsView button missing focus-visible ring: ${btnTag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
     }
     const appTablists = extractJsxTags(desktopAppSrc, "nav").filter((t) =>
       t.includes('role="tablist"'),

@@ -943,6 +943,27 @@ describe("Customer-facing website copy hygiene", () => {
     expect(primaryNotFound, "Missing primary btn-accent CTA on 404.astro").toBeDefined();
     expect(primaryNotFound).toContain("focus-visible:ring-offset-1");
 
+    // Lock /download/ calm neutral badge, obsidian hover borders, and explicit focus-visible rings
+    const downloadSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "download.astro"), "utf-8"),
+    );
+    expect(downloadSrc).not.toContain("hover:border-[#38BDF8]");
+    expect(downloadSrc).not.toMatch(/bg-\[#38BDF8\]\/\[0\.1\][^>]*>\s*Latest release/);
+    const downloadControls = [
+      ...extractJsxTags(downloadSrc, "a"),
+      ...extractJsxTags(downloadSrc, "button"),
+    ];
+    expect(downloadControls.length).toBeGreaterThanOrEqual(9);
+    for (const ctrl of downloadControls) {
+      expect(ctrl, `/download/ control missing focus-visible ring: ${ctrl}`).toContain(
+        "focus-visible:ring-2",
+      );
+    }
+    const mobileColabMatch = downloadSrc.match(/colabCta\.className\s*=\s*["']([^"']+)["']/);
+    expect(mobileColabMatch, "Missing mobile colabCta promotion in download.astro script").not.toBeNull();
+    expect(mobileColabMatch![1]).toContain("focus-visible:ring-2");
+    expect(mobileColabMatch![1]).toContain("focus-visible:ring-offset-1");
+
     // Lock DifficultyStepper inset focus-visible rings on all 4 buttons inside overflow-hidden wrappers
     const stepperSrc = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "chart", "DifficultyStepper.tsx"), "utf-8"),

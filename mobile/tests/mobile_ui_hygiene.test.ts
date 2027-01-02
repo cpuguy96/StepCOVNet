@@ -629,5 +629,51 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `PlayAlongScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
     }
+
+    // Lock SettingsScreen rounded Privacy Policy focus pill, inset Speed stepper rings, z-10 Direction buttons, and focus-visible rings on all buttons
+    const settingsButtons = extractMatchingJsxTags(settingsSrc, /<button\b/g);
+    expect(settingsButtons.length).toBeGreaterThanOrEqual(6);
+    for (const tag of settingsButtons) {
+      expect(
+        tag,
+        `SettingsScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
+    const decSpeedSettings = settingsButtons.find((t) => t.includes("Decrease scroll speed"));
+    const incSpeedSettings = settingsButtons.find((t) => t.includes("Increase scroll speed"));
+    expect(decSpeedSettings).toContain("rounded-l-xl");
+    expect(decSpeedSettings).toContain("focus-visible:ring-inset");
+    expect(incSpeedSettings).toContain("rounded-r-xl");
+    expect(incSpeedSettings).toContain("focus-visible:ring-inset");
+    const dirSettingsBtn = settingsButtons.find((t) => t.includes("onChangeScrollDirection"));
+    expect(dirSettingsBtn).toContain("focus-visible:z-10");
+    const privacyLink = extractMatchingJsxTags(settingsSrc, /<a\b/g).find((t) =>
+      t.includes("stepcov.net/privacy"),
+    );
+    expect(privacyLink, "Missing Privacy Policy link in SettingsScreen").toBeDefined();
+    expect(privacyLink).toContain("rounded-lg");
+    expect(privacyLink).toContain("focus-visible:ring-");
+
+    // Lock GenerateScreen monochrome idle icons, obsidian preview Play (sole #2563EB Generate Chart CTA),
+    // input focus borders, and focus-visible rings on all buttons
+    expect(genSrc).not.toContain("text-[#38BDF8]");
+    expect(genSrc).not.toContain("bg-[#2563EB]/25");
+    const genButtons = extractMatchingJsxTags(genSrc, /<button\b/g);
+    expect(genButtons.length).toBeGreaterThanOrEqual(9);
+    for (const tag of genButtons) {
+      expect(
+        tag,
+        `GenerateScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
+    const genTextInputs = extractMatchingJsxTags(genSrc, /<input\b/g).filter((t) =>
+      t.includes('type="text"'),
+    );
+    expect(genTextInputs.length).toBe(2);
+    for (const inp of genTextInputs) {
+      expect(inp, `GenerateScreen text input missing focus border: ${inp}`).toContain(
+        "focus:border-[#38BDF8] focus:outline-none",
+      );
+    }
   });
 });

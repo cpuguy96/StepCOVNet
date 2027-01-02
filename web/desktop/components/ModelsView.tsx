@@ -73,7 +73,13 @@ export function ModelsView({
   const anyPresetMissing = presets.some((p) => !p.ready);
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
+    <div
+      role="tabpanel"
+      id="workspace-panel-models"
+      aria-labelledby="workspace-tab-models"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden"
+    >
+    <main className="flex-1 min-h-0 overflow-y-auto sc-scroll p-4 lg:p-6">
       <div className="max-w-4xl mx-auto space-y-5">
         {/* Offline AI Engine Dependencies Card */}
         <section className="rounded-2xl border border-white/[0.08] bg-[#0C1019] p-4 space-y-3">
@@ -123,7 +129,7 @@ export function ModelsView({
                     type="button"
                     disabled={busy || accelRunning}
                     onClick={() => onInstallOfflineEngine("offline_cpu")}
-                    className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 inline-flex items-center justify-center"
+                    className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                   >
                     {accelRunning
                       ? "Installing Offline Engine…"
@@ -134,7 +140,7 @@ export function ModelsView({
                       type="button"
                       disabled={busy || accelRunning}
                       onClick={() => onInstallOfflineEngine("offline_cuda")}
-                      className="h-8 px-3.5 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] cursor-pointer disabled:opacity-45 inline-flex items-center justify-center transition"
+                      className="h-8 px-3.5 rounded-lg border border-white/[0.16] bg-[#131927] hover:border-white/[0.3] text-xs font-semibold text-[#F8FAFC] cursor-pointer disabled:opacity-45 inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Install with NVIDIA GPU ({hw.nvidia_gpu_name.replace(/^NVIDIA\s+/i, "")})
                     </button>
@@ -162,7 +168,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onImportFolder}
-                  className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                  className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#E2E8F0] hover:text-white inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Import offline folder
                 </button>
@@ -276,7 +282,7 @@ export function ModelsView({
                             <button
                               type="button"
                               onClick={() => setConfirmRemovePreset(null)}
-                              className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                              className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               Cancel
                             </button>
@@ -287,7 +293,7 @@ export function ModelsView({
                                 setConfirmRemovePreset(null);
                                 onRemovePreset(removablePreset);
                               }}
-                              className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                              className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               Confirm Remove
                             </button>
@@ -324,7 +330,7 @@ export function ModelsView({
                         }
                         return (
                           <Tooltip
-                            side="top"
+                            side="bottom"
                             className="block"
                             content="Delete this preset's downloaded files to free disk space."
                           >
@@ -336,7 +342,7 @@ export function ModelsView({
                                 setConfirmClear(false);
                                 setConfirmRemovePreset(removablePreset);
                               }}
-                              className="w-full h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                              className="w-full h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               Remove
                             </button>
@@ -380,13 +386,13 @@ export function ModelsView({
                                 onImportFolder();
                               }
                             }}
-                            className="flex-1 h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            className="flex-1 h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             {label}
                           </button>
                           {hasRemovableFiles && !anyDownloading && (
                             <Tooltip
-                              side="top"
+                              side="bottom"
                               content="Delete partial download files for this preset."
                             >
                               <button
@@ -397,7 +403,7 @@ export function ModelsView({
                                   setConfirmClear(false);
                                   setConfirmRemovePreset(removablePreset);
                                 }}
-                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0"
+                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                               >
                                 Remove
                               </button>
@@ -438,7 +444,7 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom onset model"
                       onClick={onClearCustomOnset}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="13"
@@ -480,7 +486,7 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom arrow model"
                       onClick={onClearCustomArrow}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF8FA3] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="13"
@@ -623,7 +629,7 @@ export function ModelsView({
                           <button
                             type="button"
                             onClick={() => setConfirmRemoveAll(false)}
-                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Cancel
                           </button>
@@ -634,7 +640,7 @@ export function ModelsView({
                               setConfirmRemoveAll(false);
                               onRemovePreset(onlyLocalEncoders ? "encoders" : "all");
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             {onlyLocalEncoders
                               ? "Confirm Remove Encoders"
@@ -651,7 +657,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmRemoveAll(true);
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             {onlyLocalEncoders ? "Remove Encoders" : "Remove Models"}
                           </button>
@@ -664,7 +670,7 @@ export function ModelsView({
                           <button
                             type="button"
                             onClick={() => setConfirmClear(false)}
-                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                            className="h-8 px-3 rounded-lg text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Cancel
                           </button>
@@ -675,7 +681,7 @@ export function ModelsView({
                               setConfirmClear(false);
                               onClearCache();
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/55 bg-[#FF3B5C]/15 text-xs font-semibold text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Confirm Clear
                           </button>
@@ -693,7 +699,7 @@ export function ModelsView({
                               setConfirmRemovePreset(null);
                               setConfirmClear(true);
                             }}
-                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.05] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/12 text-xs font-medium text-[#FF6B84] hover:text-[#FF5C77] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                            className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Clear Cache
                           </button>
@@ -741,6 +747,7 @@ export function ModelsView({
           );
         })()}
       </div>
+    </main>
     </div>
   );
 }

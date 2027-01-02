@@ -2553,7 +2553,11 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(emptyQueueHtml.match(/\+ Add Files/g)).toHaveLength(1);
     expect(emptyQueueHtml.match(/\+ Add Folder/g)).toHaveLength(1);
     expect(emptyQueueHtml).toContain("Add audio files or a folder to build a pack");
+    expect(emptyQueueHtml).not.toContain(">Required<");
+    expect(emptyQueueHtml).not.toContain("border-[#F59E0B]/45");
     expect(emptyQueueHtml).not.toContain("<footer");
+    expect(emptyQueueHtml).toContain('role="tabpanel"');
+    expect(emptyQueueHtml).toContain('id="workspace-panel-queue"');
     expect(emptyQueueHtml).toContain('role="region" aria-label="Batch actions"');
     expect(emptyQueueHtml).toContain('role="status" aria-live="polite"');
 
@@ -2576,6 +2580,23 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(queuedOnlineHtml).toContain("Switch to Offline mode to start");
     expect(queuedOnlineHtml).not.toContain("1 track ready");
     expect(queuedOnlineHtml).toMatch(/disabled=""[^>]*>Start Batch</);
+    const queuedOnlineNoDirHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "idle",
+          pack_name: "Pack",
+          output_dir: "",
+          items: [queuedItem],
+        },
+        packName: "Pack",
+        outputDir: "",
+        runMode: "online",
+        offlineEngineInstalled: true,
+        ...queueHandlers,
+      }),
+    );
+    expect(queuedOnlineNoDirHtml).not.toContain(">Required<");
+    expect(queuedOnlineNoDirHtml).not.toContain("border-[#F59E0B]/45");
 
     // 3. Queued + missing outputDir prompts output folder; with outputDir shows "1 track ready"
     const queuedNoDirHtml = renderToStaticMarkup(
@@ -2592,6 +2613,8 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(queuedNoDirHtml).toContain("Choose an output folder to start");
+    expect(queuedNoDirHtml).toContain(">Required<");
+    expect(queuedNoDirHtml).toContain("border-[#F59E0B]/45");
 
     const queuedReadyHtml = renderToStaticMarkup(
       createElement(QueueView, {
@@ -2626,6 +2649,26 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(pausedHtml).toContain("Paused (1 of 2 done)");
+    const pausedNoDirHtml = renderToStaticMarkup(
+      createElement(QueueView, {
+        queue: {
+          status: "paused",
+          pack_name: "Pack",
+          output_dir: "/songs",
+          items: [
+            { ...queuedItem, id: "q-done", status: "done", progress: 1 },
+            queuedItem,
+          ],
+        },
+        packName: "Pack",
+        outputDir: "",
+        ...queueHandlers,
+      }),
+    );
+    expect(pausedNoDirHtml).not.toContain(">Required<");
+    expect(pausedNoDirHtml).toMatch(
+      /aria-label="Batch output folder"[^>]*border-white\/\[0\.12\]/,
+    );
 
     const finishedHtml = renderToStaticMarkup(
       createElement(QueueView, {

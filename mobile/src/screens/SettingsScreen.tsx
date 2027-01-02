@@ -84,7 +84,7 @@ export function SettingsScreen({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onChangeScrollDirection(dir)}
-                  className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center gap-1 ${
+                  className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10 ${
                     active
                       ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
                       : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#CBD5E1]"
@@ -110,7 +110,7 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed - SCROLL_SPEED_STEP)
               }
-              className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35"
+              className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               −
             </button>
@@ -127,7 +127,7 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed + SCROLL_SPEED_STEP)
               }
-              className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35"
+              className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               +
             </button>
@@ -144,7 +144,7 @@ export function SettingsScreen({
             aria-checked={settings.hapticsEnabled}
             aria-label="Toggle vibration"
             onClick={() => onToggleHaptics(!settings.hapticsEnabled)}
-            className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+            className="relative w-14 min-h-[44px] rounded-xl inline-flex items-center justify-end shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span
               className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
@@ -179,7 +179,7 @@ export function SettingsScreen({
                 setCalibratorOpen(true);
               }
             }}
-            className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] active:bg-white/[0.08] cursor-pointer transition"
+            className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] active:bg-white/[0.08] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Calibrate
           </button>
@@ -189,7 +189,7 @@ export function SettingsScreen({
       {/* Frameless Storage section */}
       <section aria-label="Storage" className="py-4 border-t border-white/[0.08]">
         <div className="flex items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
               Storage
             </h2>
@@ -201,7 +201,7 @@ export function SettingsScreen({
             type="button"
             disabled={clearingCache}
             onClick={onClearCache}
-            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition"
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {clearingCache ? "Clearing..." : "Clear Cache"}
           </button>
@@ -214,7 +214,7 @@ export function SettingsScreen({
           href="https://stepcov.net/privacy"
           target="_blank"
           rel="noopener noreferrer"
-          className="min-h-[44px] inline-flex items-center text-[14px] font-medium text-[#7DD3FC] underline decoration-[#38BDF8]/40 underline-offset-4"
+          className="min-h-[44px] px-2 -mx-2 rounded-lg inline-flex items-center text-[14px] font-medium text-[#7DD3FC] underline decoration-[#38BDF8]/40 underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           Privacy Policy
         </a>

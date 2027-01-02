@@ -452,7 +452,12 @@ export function StudioView({
       : activeChart?.cover_url || track?.cover_url || "";
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden sc-scroll">
+    <div
+      role="tabpanel"
+      id="workspace-panel-studio"
+      aria-labelledby="workspace-tab-studio"
+      className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden sc-scroll"
+    >
       {/* Left Pane: contextual 2-tab inspector (Chart | Generate when chart ready; pure Generate before) */}
       <aside className="w-full md:w-[296px] lg:w-[304px] shrink-0 border-b md:border-b-0 md:border-r border-white/[0.08] bg-[#0C1019] p-4 flex flex-col gap-4 md:overflow-y-auto sc-scroll">
         {stageState === "ready" && activeChart && (
@@ -478,9 +483,13 @@ export function StudioView({
               className="inline-flex items-center gap-0.5 shrink-0"
             >
               <button
+                id="studio-sidebar-tab-chart"
                 type="button"
                 role="tab"
                 aria-selected={sidebarTab === "chart"}
+                aria-controls={
+                  sidebarTab === "chart" ? "studio-sidebar-panel-chart" : undefined
+                }
                 tabIndex={sidebarTab === "chart" ? 0 : -1}
                 onClick={() => setSidebarTab("chart")}
                 className={`h-7 px-2.5 rounded-lg text-xs cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
@@ -492,9 +501,15 @@ export function StudioView({
                 Chart
               </button>
               <button
+                id="studio-sidebar-tab-generate"
                 type="button"
                 role="tab"
                 aria-selected={sidebarTab === "generate"}
+                aria-controls={
+                  sidebarTab === "generate"
+                    ? "studio-sidebar-panel-generate"
+                    : undefined
+                }
                 tabIndex={sidebarTab === "generate" ? 0 : -1}
                 onClick={() => setSidebarTab("generate")}
                 className={`h-7 px-2.5 rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
@@ -539,7 +554,12 @@ export function StudioView({
         )}
 
         {showChartInspector && activeChart ? (
-          <div className="flex flex-col gap-4 min-w-0">
+          <div
+            role="tabpanel"
+            id="studio-sidebar-panel-chart"
+            aria-labelledby="studio-sidebar-tab-chart"
+            className="flex flex-col gap-4 min-w-0"
+          >
             {/* Compact Track Identity */}
             <section data-walkthrough-target="track" className="flex items-center gap-2.5 min-w-0">
               {activeCoverUrl ? (
@@ -599,6 +619,20 @@ export function StudioView({
             </div>
           </div>
         ) : (
+        <div
+          role={stageState === "ready" && activeChart ? "tabpanel" : undefined}
+          id={
+            stageState === "ready" && activeChart
+              ? "studio-sidebar-panel-generate"
+              : undefined
+          }
+          aria-labelledby={
+            stageState === "ready" && activeChart
+              ? "studio-sidebar-tab-generate"
+              : undefined
+          }
+          className="min-w-0 flex flex-col"
+        >
         <fieldset
           disabled={isGenerating}
           aria-disabled={isGenerating}
@@ -703,7 +737,7 @@ export function StudioView({
               <button
                 type="button"
                 onClick={onPickTrack}
-                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Browse
               </button>
@@ -1259,6 +1293,7 @@ export function StudioView({
           )}
         </section>
         </fieldset>
+        </div>
         )}
       </aside>
 

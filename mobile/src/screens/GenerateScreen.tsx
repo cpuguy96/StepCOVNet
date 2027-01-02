@@ -229,14 +229,14 @@ export function GenerateScreen({
             <button
               type="button"
               onClick={onResumePending}
-              className="btn-accent flex-1 min-h-[44px] px-4 rounded-xl text-[14px] font-semibold cursor-pointer"
+              className="btn-accent flex-1 min-h-[44px] px-4 rounded-xl text-[14px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B1426]"
             >
               Resume
             </button>
             <button
               type="button"
               onClick={onDiscardPending}
-              className="min-h-[44px] px-3.5 rounded-xl border border-white/[0.12] bg-white/[0.04] text-[13px] font-medium text-[#CBD5E1] cursor-pointer"
+              className="min-h-[44px] px-3.5 rounded-xl border border-white/[0.12] bg-white/[0.04] text-[13px] font-medium text-[#CBD5E1] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Dismiss
             </button>
@@ -249,7 +249,7 @@ export function GenerateScreen({
       <section className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] p-5 space-y-4">
         {!selectedAudio && !busy && (
           <div className="space-y-5 text-center py-3">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#131927] border border-white/[0.12] flex items-center justify-center text-[#38BDF8]">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#131927] border border-white/[0.12] flex items-center justify-center text-[#CBD5E1]">
               <MusicNoteIcon />
             </div>
             <div className="space-y-2.5">
@@ -276,7 +276,7 @@ export function GenerateScreen({
             <button
               type="button"
               onClick={onPickAudio}
-              className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer"
+              className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
             >
               Select Audio File
             </button>
@@ -292,7 +292,7 @@ export function GenerateScreen({
                   type="button"
                   onClick={handleTogglePreview}
                   aria-label={previewPlaying ? "Pause audio preview" : "Play audio preview"}
-                  className="w-11 h-11 rounded-full bg-[#2563EB]/25 border border-[#38BDF8]/50 text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition"
+                  className="w-11 h-11 rounded-full bg-[#131927] border border-white/[0.16] active:bg-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   {previewPlaying ? <PauseIcon /> : <PlayIcon />}
                 </button>
@@ -339,7 +339,7 @@ export function GenerateScreen({
                   maxLength={80}
                   onChange={(e) => onChangeTitle(e.target.value)}
                   placeholder="Enter song title"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </div>
 
@@ -357,7 +357,7 @@ export function GenerateScreen({
                   maxLength={80}
                   onChange={(e) => onChangeArtist(e.target.value)}
                   placeholder="Artist or subtitle"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none"
                 />
               </div>
             </div>
@@ -369,9 +369,9 @@ export function GenerateScreen({
                 disabled={pickingCover}
                 onClick={() => void handlePickCover()}
                 aria-label={customCover ? "Change custom cover image" : "Choose custom cover image"}
-                className="min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer disabled:opacity-50"
+                className="min-w-0 flex-1 rounded-lg flex items-center gap-3 text-left cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
-                <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0 flex items-center justify-center text-[#38BDF8]">
+                <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0 flex items-center justify-center text-[#CBD5E1]">
                   {customCover?.previewUrl ? (
                     <img
                       src={customCover.previewUrl}
@@ -396,7 +396,7 @@ export function GenerateScreen({
                   type="button"
                   disabled={pickingCover}
                   onClick={() => void handlePickCover()}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   {pickingCover ? "..." : customCover ? "Change" : "Choose"}
                 </button>
@@ -405,7 +405,7 @@ export function GenerateScreen({
                     type="button"
                     onClick={() => onChangeCover(null)}
                     aria-label="Remove custom cover"
-                    className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer"
+                    className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.12] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     <CloseIcon />
                   </button>
@@ -427,14 +427,14 @@ export function GenerateScreen({
                 type="button"
                 onClick={onStartGenerate}
                 disabled={customTitle.trim().length === 0}
-                className="btn-accent flex-1 min-h-[48px] px-4 rounded-xl text-[15px] font-semibold cursor-pointer"
+                className="btn-accent flex-1 min-h-[48px] px-4 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
               >
                 Generate Chart
               </button>
               <button
                 type="button"
                 onClick={onClearSelected}
-                className="min-h-[48px] px-4 rounded-xl border border-white/[0.12] bg-[#131927] text-[14px] font-medium text-[#E2E8F0] cursor-pointer"
+                className="min-h-[48px] px-4 rounded-xl border border-white/[0.12] bg-[#131927] text-[14px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Change
               </button>
