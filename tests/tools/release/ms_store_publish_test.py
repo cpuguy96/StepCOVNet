@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-import email.message
+import collections.abc
 import io
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
-import traceback
 import unittest
-import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -48,396 +46,60 @@ class _FakeHttpResponse:
 
 
 class MsStorePublishTest(unittest.TestCase):
-    def test_token_acquisition_and_http_error_scrubbing(self) -> None:
-        with self.assertRaisesRegex(ValueError, "non-empty"):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="",
-                client_secret="s3cr3t",
-            )
-        with self.assertRaisesRegex(ValueError, "https://"):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="s3cr3t",
-                token_host="http://insecure.example.com",
-            )
-
-        token_reqs: list[urllib.request.Request] = []
-
-        def _capture_token_req(
-            req: urllib.request.Request, **_kw: object
-        ) -> _FakeHttpResponse:
-            token_reqs.append(req)
-            return _FakeHttpResponse(json.dumps({"access_token": "tok123"}))
-
-        with mock.patch.object(
-            ms_store_publish.urllib.request,
-            "urlopen",
-            side_effect=_capture_token_req,
-            autospec=True,
-        ):
-            tok = ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="super+secret",
-            )
-            self.assertEqual(tok, "tok123")
-        self.assertEqual(len(token_reqs), 1)
-        self.assertEqual(
-            token_reqs[0].full_url,
-            "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/token",
-        )
-        assert isinstance(token_reqs[0].data, bytes)
-        form = urllib.parse.parse_qs(token_reqs[0].data.decode("utf-8"))
-        self.assertEqual(form["grant_type"], ["client_credentials"])
-        self.assertEqual(form["client_id"], ["cid"])
-        self.assertEqual(form["client_secret"], ["super+secret"])
-        self.assertEqual(form["resource"], ["https://manage.devcenter.microsoft.com"])
-
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(json.dumps({})),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(RuntimeError, "access_token"),
-        ):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="s3cr3t",
-            )
-
-        # HTTP error scrubs secret from error message.
-        http_err = urllib.error.HTTPError(
-            url="https://login.microsoftonline.com/t/oauth2/token",
-            code=401,
-            msg="Unauthorized",
-            hdrs=email.message.Message(),
-            fp=io.BytesIO(b"bad secret super-secret-value"),
-        )
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                side_effect=http_err,
-                autospec=True,
-            ),
-            self.assertRaises(RuntimeError) as ctx,
-        ):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="super-secret-value",
-            )
-        self.assertNotIn("super-secret-value", str(ctx.exception))
-        self.assertNotIn(
-            "super-secret-value", "".join(traceback.format_exception(ctx.exception))
-        )
-        self.assertIn("***", str(ctx.exception))
-
-        # URL error scrubs secret (including formatted traceback / __cause__); non-object JSON rejected.
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                side_effect=urllib.error.URLError("timeout super-secret-value"),
-                autospec=True,
-            ),
-            self.assertRaises(RuntimeError) as url_ctx,
-        ):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="super-secret-value",
-            )
-        self.assertNotIn("super-secret-value", str(url_ctx.exception))
-        self.assertNotIn(
-            "super-secret-value",
-            "".join(traceback.format_exception(url_ctx.exception)),
-        )
-
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse("[1, 2, 3]"),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(RuntimeError, "Expected JSON object"),
-        ):
-            ms_store_publish.acquire_entra_token(
-                tenant_id="11111111-2222-3333-4444-555555555555",
-                client_id="cid",
-                client_secret="s3cr3t",
-            )
-
-    def test_upload_msix_bundle_zip_and_error_paths(self) -> None:
+    def test_facade_delegates_urlopen_and_sleep_monkeypatches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             msix = _make_valid_msix(
                 pathlib.Path(tmp) / "StepCOVNet-2.1.1-windows-x64.msix"
             )
-            captured: list[urllib.request.Request] = []
-
-            def _fake_put(
-                req: urllib.request.Request, **_kw: object
-            ) -> _FakeHttpResponse:
-                captured.append(req)
-                return _FakeHttpResponse(b"", status=201)
+            with mock.patch.object(
+                ms_store_publish.urllib.request,
+                "urlopen",
+                return_value=_FakeHttpResponse(json.dumps({"access_token": "tok"})),
+                autospec=True,
+            ) as m_tok:
+                tok = ms_store_publish.acquire_entra_token(
+                    tenant_id="11111111-2222-3333-4444-555555555555",
+                    client_id="cid",
+                    client_secret="sec",
+                )
+            m_tok.assert_called_once()
+            self.assertEqual(tok, "tok")
 
             with mock.patch.object(
                 ms_store_publish.urllib.request,
                 "urlopen",
-                side_effect=_fake_put,
+                return_value=_FakeHttpResponse(b"", status=201),
                 autospec=True,
-            ):
+            ) as m_up:
                 size = ms_store_publish.upload_msix_bundle_zip(
-                    "https://store.blob.core.windows.net/sas?sig=a+b%2Bc", msix
+                    "https://store.blob.core.windows.net/sas?sig=1", msix
                 )
+            m_up.assert_called_once()
             self.assertGreater(size, 0)
-            self.assertEqual(len(captured), 1)
-            req = captured[0]
-            self.assertEqual(
-                req.full_url,
-                "https://store.blob.core.windows.net/sas?sig=a%2Bb%2Bc",
-            )
-            self.assertEqual(req.get_method(), "PUT")
-            self.assertEqual(req.get_header("X-ms-blob-type"), "BlockBlob")
-            self.assertIsNone(req.get_header("Authorization"))
-            assert isinstance(req.data, bytes)
-            with zipfile.ZipFile(io.BytesIO(req.data)) as zf:
-                self.assertEqual(zf.namelist(), [msix.name])
 
-            # Unexpected HTTP status, HTTPError, and URLError raise RuntimeError.
+            poll_responses = [
+                _FakeHttpResponse(json.dumps({"status": "CommitStarted"})),
+                _FakeHttpResponse(json.dumps({"status": "PreProcessing"})),
+            ]
             with (
                 mock.patch.object(
                     ms_store_publish.urllib.request,
                     "urlopen",
-                    return_value=_FakeHttpResponse(b"", status=204),
+                    side_effect=poll_responses,
                     autospec=True,
                 ),
-                self.assertRaisesRegex(RuntimeError, "unexpected HTTP status 204"),
-            ):
-                ms_store_publish.upload_msix_bundle_zip(
-                    "https://store.blob.core.windows.net/sas", msix
-                )
-
-            blob_err = urllib.error.HTTPError(
-                url="https://store.blob.core.windows.net/sas?flag&sig=a+b%2Bc&se=2026",
-                code=403,
-                msg="Forbidden",
-                hdrs=email.message.Message(),
-                fp=io.BytesIO(b"SAS expired sig=a+b%2Bc raw a+b+c norm a%2Bb%2Bc"),
-            )
-            with (
                 mock.patch.object(
-                    ms_store_publish.urllib.request,
-                    "urlopen",
-                    side_effect=blob_err,
-                    autospec=True,
-                ),
-                self.assertRaisesRegex(RuntimeError, "HTTP 403") as blob_http_ctx,
+                    ms_store_publish.time, "sleep", autospec=True
+                ) as m_sleep,
             ):
-                ms_store_publish.upload_msix_bundle_zip(
-                    "https://store.blob.core.windows.net/sas?flag&sig=a+b%2Bc&se=2026",
-                    msix,
+                status = ms_store_publish.poll_submission_status(
+                    product_id="9PM43QZT7GFH",
+                    submission_id="sub1",
+                    access_token="tok",
+                    poll_interval_sec=0.0,
                 )
-            blob_http_tb = "".join(traceback.format_exception(blob_http_ctx.exception))
-            for leaked in ("a+b%2Bc", "a+b+c", "a%2Bb%2Bc"):
-                self.assertNotIn(leaked, str(blob_http_ctx.exception))
-                self.assertNotIn(leaked, blob_http_tb)
-
-            with (
-                mock.patch.object(
-                    ms_store_publish.urllib.request,
-                    "urlopen",
-                    side_effect=urllib.error.URLError(
-                        "reset sig=a+b%2Bc norm a%2Bb%2Bc"
-                    ),
-                    autospec=True,
-                ),
-                self.assertRaisesRegex(RuntimeError, "network error") as blob_url_ctx,
-            ):
-                ms_store_publish.upload_msix_bundle_zip(
-                    "https://store.blob.core.windows.net/sas?sig=a+b%2Bc", msix
-                )
-            blob_url_tb = "".join(traceback.format_exception(blob_url_ctx.exception))
-            for leaked in ("a+b%2Bc", "a+b+c", "a%2Bb%2Bc"):
-                self.assertNotIn(leaked, str(blob_url_ctx.exception))
-                self.assertNotIn(leaked, blob_url_tb)
-
-            # Upload URL without query string also fails cleanly without error.
-            with (
-                mock.patch.object(
-                    ms_store_publish.urllib.request,
-                    "urlopen",
-                    side_effect=urllib.error.URLError("reset"),
-                    autospec=True,
-                ),
-                self.assertRaisesRegex(RuntimeError, "network error"),
-            ):
-                ms_store_publish.upload_msix_bundle_zip(
-                    "https://store.blob.core.windows.net/sas", msix
-                )
-
-    def test_poll_submission_status_success_failure_unknown_and_timeout(self) -> None:
-        responses = [
-            _FakeHttpResponse(json.dumps({"status": "CommitStarted"})),
-            _FakeHttpResponse(json.dumps({"status": "PreProcessing"})),
-        ]
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                side_effect=responses,
-                autospec=True,
-            ),
-            mock.patch.object(ms_store_publish.time, "sleep", autospec=True),
-        ):
-            final = ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH",
-                submission_id="sub1",
-                access_token="tok",
-                poll_interval_sec=0.0,
-            )
-        self.assertEqual(final, "PreProcessing")
-
-        # CommitFailed includes formatted statusDetails errors (dict and non-dict).
-        fail_payload = {
-            "status": "CommitFailed",
-            "statusDetails": {
-                "errors": [
-                    {"code": "InvalidVersion", "details": "Version must increase"},
-                    "extra detail",
-                ]
-            },
-        }
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(json.dumps(fail_payload)),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(
-                RuntimeError, "InvalidVersion: Version must increase; extra detail"
-            ),
-        ):
-            ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH", submission_id="sub1", access_token="tok"
-            )
-
-        # CommitFailed without statusDetails still raises cleanly.
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(
-                    json.dumps({"status": "PreProcessingFailed", "statusDetails": {}})
-                ),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(RuntimeError, "PreProcessingFailed"),
-        ):
-            ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH", submission_id="sub1", access_token="tok"
-            )
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(json.dumps({"status": "CommitFailed"})),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(RuntimeError, "CommitFailed"),
-        ):
-            ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH", submission_id="sub1", access_token="tok"
-            )
-
-        # Official Partner Center statuses PendingPublication/Publishing succeed;
-        # PublishFailed, Canceled, empty {}, and unexpected statuses fail loudly.
-        for ok_status in ("PendingPublication", "Publishing"):
-            with mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(json.dumps({"status": ok_status})),
-                autospec=True,
-            ):
-                self.assertEqual(
-                    ms_store_publish.poll_submission_status(
-                        product_id="9PM43QZT7GFH",
-                        submission_id="sub1",
-                        access_token="tok",
-                    ),
-                    ok_status,
-                )
-
-        for bad_payload, expected_re in (
-            ({"status": "PublishFailed"}, "PublishFailed"),
-            ({"status": "Canceled"}, "Canceled"),
-            ({}, "unexpected status 'Unknown'"),
-            (
-                {"status": "CustomReview", "statusDetails": {"errors": ["oops"]}},
-                "unexpected status 'CustomReview' \\(oops\\)",
-            ),
-        ):
-            with (
-                mock.patch.object(
-                    ms_store_publish.urllib.request,
-                    "urlopen",
-                    return_value=_FakeHttpResponse(json.dumps(bad_payload)),
-                    autospec=True,
-                ),
-                self.assertRaisesRegex(RuntimeError, expected_re),
-            ):
-                ms_store_publish.poll_submission_status(
-                    product_id="9PM43QZT7GFH", submission_id="sub1", access_token="tok"
-                )
-
-        # Authenticated status HTTP error scrubs bearer access_token.
-        tok_err = urllib.error.HTTPError(
-            url="https://manage.devcenter.microsoft.com/v1.0/my/applications/9PM43QZT7GFH/submissions/sub1/status",
-            code=500,
-            msg="Server Error",
-            hdrs=email.message.Message(),
-            fp=io.BytesIO(b"leaked secret-jwt-token"),
-        )
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                side_effect=tok_err,
-                autospec=True,
-            ),
-            self.assertRaises(RuntimeError) as tok_ctx,
-        ):
-            ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH",
-                submission_id="sub1",
-                access_token="secret-jwt-token",
-            )
-        self.assertNotIn("secret-jwt-token", str(tok_ctx.exception))
-
-        # Timeout when CommitStarted never finishes.
-        with (
-            mock.patch.object(
-                ms_store_publish.urllib.request,
-                "urlopen",
-                return_value=_FakeHttpResponse(json.dumps({"status": "CommitStarted"})),
-                autospec=True,
-            ),
-            self.assertRaisesRegex(TimeoutError, "CommitStarted"),
-        ):
-            ms_store_publish.poll_submission_status(
-                product_id="9PM43QZT7GFH",
-                submission_id="sub1",
-                access_token="tok",
-                timeout_sec=0.0,
-                poll_interval_sec=0.0,
-            )
+            self.assertEqual(status, "PreProcessing")
+            m_sleep.assert_called_once_with(0.0)
 
     def test_publish_end_to_end_pending_handling_and_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -474,7 +136,9 @@ class MsStorePublishTest(unittest.TestCase):
                         json.dumps(
                             {
                                 "id": "new-sub",
-                                "fileUploadUrl": "https://blob.core.windows.net/up?sig=1",
+                                "fileUploadUrl": (
+                                    "https://blob.core.windows.net/up?sig=1"
+                                ),
                                 "applicationPackages": [
                                     {"fileName": "old.msix", "fileStatus": "Uploaded"}
                                 ],
@@ -516,7 +180,6 @@ class MsStorePublishTest(unittest.TestCase):
                 any(m == "DELETE" and u.endswith("/old-sub") for m, u in calls)
             )
 
-            # Initial unpublished product fails safely before deleting any draft.
             def _unpublished_app(
                 req: urllib.request.Request, **_kw: object
             ) -> _FakeHttpResponse:
@@ -542,7 +205,6 @@ class MsStorePublishTest(unittest.TestCase):
                     client_secret="sec",
                 )
 
-            # Active in-certification submission blocks overwrite cleanly.
             def _active_pending(
                 req: urllib.request.Request, **_kw: object
             ) -> _FakeHttpResponse:
@@ -575,7 +237,6 @@ class MsStorePublishTest(unittest.TestCase):
                     client_secret="sec",
                 )
 
-            # Missing id/fileUploadUrl in POST /submissions response raises.
             def _missing_upload_url(
                 req: urllib.request.Request, **_kw: object
             ) -> _FakeHttpResponse:
@@ -605,7 +266,6 @@ class MsStorePublishTest(unittest.TestCase):
                     client_secret="sec",
                 )
 
-            # Immediate CommitFailed on POST /commit raises even with wait_for_commit=False.
             def _commit_failed_immediately(
                 req: urllib.request.Request, **_kw: object
             ) -> _FakeHttpResponse:
@@ -637,8 +297,6 @@ class MsStorePublishTest(unittest.TestCase):
                     wait_for_commit=False,
                 )
 
-            # Unexpected or null POST /commit status fails closed even with wait_for_commit=False;
-            # empty {} body defaults to CommitStarted cleanly.
             for bad_commit_body, expected_re in (
                 ({"status": None}, "unexpected status 'Unknown'"),
                 ({"status": "PendingCommit"}, "unexpected status 'PendingCommit'"),
@@ -646,7 +304,7 @@ class MsStorePublishTest(unittest.TestCase):
 
                 def _bad_commit(
                     req: urllib.request.Request,
-                    _body: dict[str, object] = bad_commit_body,
+                    _body: collections.abc.Mapping[str, object] = bad_commit_body,
                     **_kw: object,
                 ) -> _FakeHttpResponse:
                     if req.full_url.endswith("/submissions/new-sub/commit"):
@@ -692,7 +350,6 @@ class MsStorePublishTest(unittest.TestCase):
                 )
             self.assertEqual(empty_res.status, "CommitStarted")
 
-            # CLI --dry-run, missing env creds, --no-wait live path, and --help subprocess.
             stdout = io.StringIO()
             with mock.patch("sys.stdout", stdout):
                 rc_dry = ms_store_publish.main(
@@ -726,7 +383,9 @@ class MsStorePublishTest(unittest.TestCase):
                 mock.patch.dict(
                     ms_store_publish.os.environ,
                     {
-                        ms_store_publish.TENANT_ID_ENV_VAR: "11111111-2222-3333-4444-555555555555",
+                        ms_store_publish.TENANT_ID_ENV_VAR: (
+                            "11111111-2222-3333-4444-555555555555"
+                        ),
                         ms_store_publish.CLIENT_ID_ENV_VAR: "cid",
                         ms_store_publish.CLIENT_SECRET_ENV_VAR: "sec",
                     },
@@ -758,16 +417,18 @@ class MsStorePublishTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("--dry-run", proc.stdout)
 
-            # Verify stdlib-only execution (no Pillow installed, matching ubuntu-latest CI).
             no_pil_proc = subprocess.run(
                 [
                     sys.executable,
                     "-c",
                     (
                         "import sys; sys.modules['PIL'] = None; "
-                        "from tools.release import ms_store_publish, windows_msix_manifest; "
-                        "assert windows_msix_manifest.normalize_msix_version('2.1.1') == '2.1.1.0'; "
-                        "raise SystemExit(ms_store_publish.main(['--msix', sys.argv[1], '--dry-run']))"
+                        "from tools.release import ms_store_publish, "
+                        "windows_msix_manifest; "
+                        "assert windows_msix_manifest.normalize_msix_version('2.1.1') "
+                        "== '2.1.1.0'; "
+                        "raise SystemExit(ms_store_publish.main("
+                        "['--msix', sys.argv[1], '--dry-run']))"
                     ),
                     str(msix),
                 ],

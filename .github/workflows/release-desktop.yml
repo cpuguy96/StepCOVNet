@@ -152,6 +152,7 @@ jobs:
               tools/release/windows_msix.py \
               tools/release/windows_msix_manifest.py \
               tools/release/windows_signing.py \
+              tools/release/ms_store_http.py \
               tools/release/ms_store_payload.py \
               tools/release/ms_store_publish.py \
               tools/release/unix_installers.py \
