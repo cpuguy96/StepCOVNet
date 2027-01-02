@@ -3,7 +3,6 @@ import { Capacitor } from "@capacitor/core";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import {
-  DIFF_TONAL_TEXT,
   applyAudioOffsetSec,
   computeLeadInSec,
   configurePlaybackAudioSession,
@@ -30,7 +29,6 @@ import {
   resetSmoothAudioClock,
 } from "@chart/PlaybackClock";
 import { parseSm, primaryBpm, timeSecToBeat, type DifficultyName } from "@chart/SmParser";
-import { PauseIcon } from "../components/Icons";
 import {
   drawMobilePlayCanvas,
   resolveTouchCol,
@@ -49,10 +47,30 @@ import type {
   PersonalBest,
   ScrollDirection,
 } from "../types/song";
+import {
+  RESUME_COUNTDOWN_SEC,
+  START_COUNTDOWN_SEC,
+  buildAutoplaySummary,
+  computeCountdownStep,
+  resolvePlayAlongBackAction,
+  resolveStartCountdownFrame,
+  shouldReleaseAudioOnUnmount,
+  type PlayAlongBackAction,
+  type StagePhase,
+} from "./playAlongHelpers";
+import { PlayAlongCountdownOverlay, PlayAlongHud } from "./PlayAlongHud";
 import { PlayPauseOverlay, type PauseView } from "./PlayPauseOverlay";
 import { PlayResultsView } from "./PlayResultsView";
 
-export type { PauseView };
+export type { PauseView, PlayAlongBackAction, StagePhase };
+export {
+  RESUME_COUNTDOWN_SEC,
+  START_COUNTDOWN_SEC,
+  computeCountdownStep,
+  resolvePlayAlongBackAction,
+  resolveStartCountdownFrame,
+  shouldReleaseAudioOnUnmount,
+};
 
 export interface PlayAlongScreenProps {
   song: LibrarySong;
@@ -78,107 +96,6 @@ export interface PlayAlongScreenProps {
   onPlayManually?: (difficulty: DifficultyName) => void;
   onOpenSongSetup: () => void;
   onExit: () => void;
-}
-
-export type StagePhase =
-  | "start-countdown"
-  | "leadin"
-  | "playing"
-  | "paused"
-  | "countdown"
-  | "results";
-
-export type PlayAlongBackAction =
-  | "exit"
-  | "close-options"
-  | "resume"
-  | "pause";
-
-export function resolvePlayAlongBackAction(
-  phase: StagePhase,
-  pauseView: PauseView,
-): PlayAlongBackAction {
-  if (phase === "results") return "exit";
-  if (phase === "paused") {
-    return pauseView === "options" ? "close-options" : "resume";
-  }
-  return "pause";
-}
-
-export const START_COUNTDOWN_SEC = 1.8;
-export const RESUME_COUNTDOWN_SEC = 1.8;
-
-/**
- * Decide whether an unmounting PlayAlongScreen effect should pause/reset the
- * audio element. When switching difficulties directly on the same song, the
- * sibling launch bumps `scUnlockSeq` synchronously inside the tap gesture so
- * the outgoing instance must preserve the new unlock state.
- */
-export function shouldReleaseAudioOnUnmount(
-  ownsAudio: boolean,
-  currentUnlockSeq: string | undefined,
-  ownedUnlockSeq: string | undefined,
-): boolean {
-  return (
-    ownsAudio ||
-    !currentUnlockSeq ||
-    currentUnlockSeq === ownedUnlockSeq
-  );
-}
-
-export function computeCountdownStep(
-  remainingSec: number,
-  totalSec: number,
-): number {
-  if (!Number.isFinite(remainingSec) || remainingSec <= 0) return 1;
-  const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 1;
-  return Math.max(1, Math.min(3, Math.ceil((remainingSec / safeTotal) * 3)));
-}
-
-/**
- * Resolve song playback time & phase during pre-play preparation.
- * While `elapsedSec < START_COUNTDOWN_SEC`, the playfield stays parked at
- * `-chartLeadInSec` so `3-2-1` prepares the player without implying beat timing
- * for the first note. Once prep finishes, arrows smoothly glide down any natural
- * `chartLeadInSec` runway before audio begins at `t = 0`.
- */
-export function resolveStartCountdownFrame(
-  elapsedSec: number,
-  chartLeadInSec: number,
-  countdownSec = START_COUNTDOWN_SEC,
-): {
-  phase: "start-countdown" | "leadin" | "playing";
-  songTimeSec: number;
-  countdownStep: number | null;
-} {
-  const safeLeadIn =
-    Number.isFinite(chartLeadInSec) && chartLeadInSec > 0.02
-      ? chartLeadInSec
-      : 0;
-  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
-  if (safeElapsed < countdownSec) {
-    return {
-      phase: "start-countdown",
-      songTimeSec: -safeLeadIn,
-      countdownStep: computeCountdownStep(
-        countdownSec - safeElapsed,
-        countdownSec,
-      ),
-    };
-  }
-  const runwayElapsed = safeElapsed - countdownSec;
-  if (safeLeadIn > 0 && runwayElapsed < safeLeadIn) {
-    return {
-      phase: "leadin",
-      songTimeSec: -safeLeadIn + runwayElapsed,
-      countdownStep: null,
-    };
-  }
-  return {
-    phase: "playing",
-    songTimeSec: 0,
-    countdownStep: null,
-  };
 }
 
 export function PlayAlongScreen({
@@ -430,30 +347,7 @@ export function PlayAlongScreen({
     }
     releaseAllInputs(true);
     const summary = autoplay
-      ? {
-          counts: {
-            marvelous: notes.filter((n) => n.kind !== "mine").length,
-            perfect: 0,
-            great: 0,
-            good: 0,
-            miss: 0,
-          },
-          okCount: 0,
-          ngCount: 0,
-          holdOkCount: notes.filter((n) => n.kind === "hold" || n.kind === "roll")
-            .length,
-          holdNgCount: 0,
-          earlyCount: 0,
-          lateCount: 0,
-          meanOffsetMs: null,
-          fullCombo: true,
-          combo: notes.filter((n) => n.kind !== "mine").length,
-          maxCombo: notes.filter((n) => n.kind !== "mine").length,
-          judgedCount: notes.filter((n) => n.kind !== "mine").length,
-          totalNotes: notes.filter((n) => n.kind !== "mine").length,
-          accuracyPct: 100,
-          grade: "S" as const,
-        }
+      ? buildAutoplaySummary(notes)
       : summarizeGame(gameStateRef.current);
 
     if (!autoplay) {
@@ -670,7 +564,7 @@ export function PlayAlongScreen({
   // Keyboard support for desktop testing (Arrow keys / DFJK + Space resume)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === "Space") {
         // Space resumes cleanly from Pause (hands stay on D F J K), and is strictly ignored mid-play
         if (phaseRef.current === "paused" && pauseViewRef.current === "pause") {
@@ -1064,76 +958,20 @@ export function PlayAlongScreen({
         inert={hasOverlayModal}
         className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
-      {/* Zen 1-Row Play HUD: Top-Left Accuracy % only · Center Title + separated Difficulty / Lv N · Top-Right Pause */}
-      <header className="relative z-20 shrink-0 bg-[#06080C]/92 border-b border-white/[0.08]">
-        <div className="sc-safe-top-bar" aria-hidden="true" />
-        <div className="relative">
-          <div className="min-h-[52px] px-3 py-1.5 flex items-center gap-2.5">
-            {/* Top-Left: Accuracy % or unmistakable Autoplay pill badge */}
-            <div className="min-w-[68px] shrink-0 text-left sc-mono tabular-nums">
-              {autoplay ? (
-                <span className="inline-flex items-center px-2 py-1 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[12px] font-sans font-semibold text-[#7DD3FC] leading-none">
-                  Autoplay
-                </span>
-              ) : (
-                <div
-                  className={`text-[15px] font-bold leading-none ${
-                    hudAccuracy === null ? "text-[#94A3B8]" : "text-[#F8FAFC]"
-                  }`}
-                >
-                  {hudAccuracy !== null ? `${hudAccuracy.toFixed(1)}%` : "--.-%"}
-                </div>
-              )}
-            </div>
-
-            {/* Center: Single-line Title + real tonal Difficulty & mono Lv N (never overwritten by Autoplay) */}
-            <div className="min-w-0 flex-1 flex flex-col items-center justify-center">
-              <span className="text-[13px] font-semibold text-[#F8FAFC] truncate max-w-full leading-tight">
-                {song.title}
-              </span>
-              <div className="mt-1 inline-flex items-center gap-1.5 leading-none">
-                <span
-                  className={`text-[12px] font-semibold ${DIFF_TONAL_TEXT[activeDifficulty]}`}
-                >
-                  {activeDifficulty}
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-[#131927] border border-white/[0.08] text-[12px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
-                  Lv {activeMeter}
-                </span>
-              </div>
-            </div>
-
-            {/* Top-Right: 44x44px Pause */}
-            <button
-              type="button"
-              onClick={handlePause}
-              aria-label="Pause game"
-              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
-            >
-              <PauseIcon />
-            </button>
-          </div>
-
-          {/* 2px cyan progress hairline */}
-          <div
-            role="progressbar"
-            aria-valuenow={Math.round(progressPct)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Song progress"
-            className="h-[2px] w-full bg-white/[0.08] overflow-hidden"
-          >
-            <div
-              className="h-full bg-[#38BDF8] transition-[width] duration-75"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-        </div>
-      </header>
+      <PlayAlongHud
+        songTitle={song.title}
+        activeDifficulty={activeDifficulty}
+        activeMeter={activeMeter}
+        autoplay={autoplay}
+        hudAccuracy={hudAccuracy}
+        progressPct={progressPct}
+        onPause={handlePause}
+      />
 
       {/* Full-column gapless multi-touch playfield */}
       <div
         ref={playfieldRef}
+        role="region"
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
@@ -1145,20 +983,10 @@ export function PlayAlongScreen({
 
         {/* Translucent 3-2-1 start / resume preparation countdown (playfield parked) */}
         {(phase === "start-countdown" || phase === "countdown") && (
-          <div
-            aria-live="assertive"
-            className="absolute inset-0 flex flex-col items-center justify-center bg-[#06080C]/35 pointer-events-none"
-          >
-            <span className="text-[14px] font-semibold tracking-wide text-[#7DD3FC] drop-shadow-[0_2px_8px_rgba(6,8,12,0.9)]">
-              {phase === "start-countdown" ? "Get ready" : "Resuming"}
-            </span>
-            <div
-              key={countdownNum}
-              className="sc-countdown-pop mt-1 text-[88px] font-black leading-none text-[#F8FAFC] sc-mono tabular-nums drop-shadow-[0_0_24px_rgba(56,189,248,0.75)]"
-            >
-              {countdownNum}
-            </div>
-          </div>
+          <PlayAlongCountdownOverlay
+            mode={phase}
+            countdownNum={countdownNum}
+          />
         )}
       </div>
       </div>

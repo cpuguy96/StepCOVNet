@@ -12,6 +12,8 @@ import {
   stepPreviewTime,
 } from "../src/screens/GenerateScreen";
 import { LibraryScreen } from "../src/screens/LibraryScreen";
+import { PlayAlongCountdownOverlay, PlayAlongHud } from "../src/screens/PlayAlongHud";
+import { buildAutoplaySummary } from "../src/screens/playAlongHelpers";
 import {
   PlayAlongScreen,
   RESUME_COUNTDOWN_SEC,
@@ -508,6 +510,10 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("100.0%");
     expect(html).toContain("sc-safe-top-bar");
     expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuetext="0%"');
+    expect(html).toContain("scaleX(0)");
+    expect(html).toMatch(/<div\b[^>]*role="region"[^>]*aria-label="Playfield touch lanes"[^>]*>/);
+    expect(html).toMatch(/<div\b[^>]*aria-live="assertive"[^>]*aria-atomic="true"[^>]*>/);
     expect(html).toContain("absolute inset-0");
     expect(html).not.toContain("GET READY");
     expect(html).not.toContain("fixed inset-0");
@@ -556,6 +562,80 @@ describe("mobile screen smoke renders", () => {
     expect(autoHtml).toContain("Lv 8");
     expect(autoHtml).not.toContain(">Watch<");
     expect(autoHtml).not.toContain("--.-%");
+  });
+
+  it("clamps PlayAlongHud accuracy/progress edge cases, renders GPU scaleX progressbar, and builds autoplay summaries", () => {
+    const midHtml = renderToStaticMarkup(
+      createElement(PlayAlongHud, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 8,
+        autoplay: false,
+        hudAccuracy: 94.2,
+        progressPct: 45.6,
+        onPause: () => {},
+      }),
+    );
+    expect(midHtml).toContain(
+      '<span class="sr-only">Accuracy 94.2%</span><span aria-hidden="true" class="text-[15px] font-bold leading-none text-[#F8FAFC]">94.2%</span>',
+    );
+    expect(midHtml).toContain('aria-valuemin="0"');
+    expect(midHtml).toContain('aria-valuemax="100"');
+    expect(midHtml).toContain('aria-valuenow="46"');
+    expect(midHtml).toContain('aria-valuetext="46%"');
+    expect(midHtml).toContain("scaleX(0.456)");
+    expect(midHtml).not.toContain("transition-[width]");
+
+    for (const [acc, pct, expectedAcc, expectedCls, expectedPct, expectedScale] of [
+      [Number.NaN, Number.NaN, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [-5, -20, "Accuracy 0.0%", "text-[#F8FAFC]", 0, "scaleX(0)"],
+      [120, 250, "Accuracy 100.0%", "text-[#F8FAFC]", 100, "scaleX(1)"],
+    ] as const) {
+      const edgeHtml = renderToStaticMarkup(
+        createElement(PlayAlongHud, {
+          songTitle: "Edge Track",
+          activeDifficulty: "Easy",
+          activeMeter: 3,
+          autoplay: false,
+          hudAccuracy: acc,
+          progressPct: pct,
+          onPause: () => {},
+        }),
+      );
+      expect(edgeHtml).not.toContain("NaN");
+      expect(edgeHtml).not.toContain("Infinity");
+      expect(edgeHtml).toContain(`<span class="sr-only">${expectedAcc}</span>`);
+      expect(edgeHtml).toContain(expectedCls);
+      expect(edgeHtml).toContain(`aria-valuenow="${expectedPct}"`);
+      expect(edgeHtml).toContain(`aria-valuetext="${expectedPct}%"`);
+      expect(edgeHtml).toContain(expectedScale);
+    }
+
+    const resumeOverlayHtml = renderToStaticMarkup(
+      createElement(PlayAlongCountdownOverlay, {
+        mode: "countdown",
+        countdownNum: 2,
+      }),
+    );
+    expect(resumeOverlayHtml).toMatch(/aria-live="assertive"[^>]*aria-atomic="true"/);
+    expect(resumeOverlayHtml).toContain("Resuming");
+    expect(resumeOverlayHtml).toContain(">2<");
+
+    const summary = buildAutoplaySummary([
+      { beat: 0, timeSec: 0, col: 0, kind: "tap", quant: 4 },
+      { beat: 1, timeSec: 0.5, col: 1, kind: "hold", quant: 4, endBeat: 2, endTimeSec: 1.0 },
+      { beat: 2, timeSec: 1.0, col: 2, kind: "roll", quant: 4, endBeat: 3, endTimeSec: 1.5 },
+      { beat: 3, timeSec: 1.5, col: 3, kind: "mine", quant: 4 },
+    ]);
+    expect(summary.totalNotes).toBe(3);
+    expect(summary.counts.marvelous).toBe(3);
+    expect(summary.holdOkCount).toBe(2);
+    expect(summary.holdNgCount).toBe(0);
+    expect(summary.accuracyPct).toBe(100);
+    expect(summary.grade).toBe("S");
+    expect(summary.fullCombo).toBe(true);
   });
 
   it("computes crisp 3-2-1 countdown steps for start and resume countdowns", () => {

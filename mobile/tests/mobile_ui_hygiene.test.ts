@@ -694,6 +694,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const playScreenSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8"),
     );
+    const playHudSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongHud.tsx"), "utf-8"),
+    );
     const playPauseSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayPauseOverlay.tsx"), "utf-8"),
     );
@@ -720,14 +723,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       expect(h2).toContain("id={titleId}");
     }
     expect(playPauseHeadings[1]).toContain("whitespace-nowrap");
-    const playScreenButtons = extractMatchingJsxTags(playScreenSrc, /<button\b/g);
+    const playHudButtons = extractMatchingJsxTags(playHudSrc, /<button\b/g);
     const playPauseButtons = extractMatchingJsxTags(playPauseSrc, /<button\b/g);
-    expect(playScreenButtons.length).toBeGreaterThanOrEqual(1);
+    expect(playHudButtons.length).toBeGreaterThanOrEqual(1);
     expect(playPauseButtons.length).toBeGreaterThanOrEqual(11);
-    for (const tag of [...playScreenButtons, ...playPauseButtons]) {
+    for (const tag of [...playHudButtons, ...playPauseButtons]) {
       expect(
         tag,
-        `PlayAlongScreen/PlayPauseOverlay button missing focus-visible ring: ${tag.slice(0, 140)}`,
+        `PlayAlongHud/PlayPauseOverlay button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
     }
     for (const label of [
@@ -1970,5 +1973,143 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       expect(deleteConfirmAaa, 'Confirm "Delete" button must use AAA text-[#FF8FA3]').toBe(true);
       expect(deleteActionAaa, '"Delete Song" button must use AAA text-[#FF8FA3]').toBe(true);
     }
+  });
+
+  it("enforces Wave 49A PlayAlongHud GPU scaleX/ARIA/pointer-only blur and PlayAlongScreen playfield region + keyboard modifier guards", () => {
+    const getAttrMap = (attrs: ts.JsxAttributes, sf: ts.SourceFile): Map<string, string> => {
+      const m = new Map<string, string>();
+      for (const p of attrs.properties) {
+        if (ts.isJsxAttribute(p)) {
+          m.set(p.name.getText(sf), p.initializer ? p.initializer.getText(sf) : "true");
+        }
+      }
+      return m;
+    };
+    const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenOrTerms(expr.expression, sf);
+      if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+        return [...flattenOrTerms(expr.left, sf), ...flattenOrTerms(expr.right, sf)];
+      }
+      return [expr.getText(sf).replace(/\s+/g, " ")];
+    };
+
+    const hudRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongHud.tsx"), "utf-8");
+    const hudSf = ts.createSourceFile("PlayAlongHud.tsx", hudRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let pauseBtnCount = 0;
+    let progressBarCount = 0;
+    let gpuScaleFillCount = 0;
+    let countdownLiveCount = 0;
+    let prohibitedGenericAria = 0;
+    const walkHud = (node: ts.Node): void => {
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(hudSf);
+        const attrs = getAttrMap(open.attributes, hudSf);
+        const role = attrs.get("role") ?? null;
+        const isGeneric = role === null || role === '"generic"' || role === '"presentation"' || role === '"none"';
+        if ((tag === "span" || tag === "div") && isGeneric && (attrs.has("aria-label") || attrs.has("aria-labelledby"))) {
+          prohibitedGenericAria += 1;
+        }
+        if (tag === "div" && role === '"progressbar"') {
+          progressBarCount += 1;
+          expect(attrs.get("aria-valuemin")).toBe("{0}");
+          expect(attrs.get("aria-valuemax")).toBe("{100}");
+          expect(attrs.get("aria-valuenow")).toBe("{roundedPct}");
+          expect(attrs.get("aria-valuetext")).toBe("{`${roundedPct}%`}");
+        }
+        if (tag === "div" && (attrs.get("style") ?? "").includes("scaleX(")) {
+          gpuScaleFillCount += 1;
+          expect(attrs.get("className") ?? "").toContain("origin-left");
+          expect(attrs.get("className") ?? "").toContain("will-change-transform");
+          expect(attrs.get("className") ?? "").not.toContain("transition-[width]");
+        }
+        if (tag === "div" && attrs.get("aria-live") === '"assertive"') {
+          countdownLiveCount += 1;
+          expect(attrs.get("aria-atomic")).toBe('"true"');
+        }
+        if (tag === "button" && attrs.get("aria-label") === '"Pause game"') {
+          pauseBtnCount += 1;
+          const onClickProp = open.attributes.properties.find(
+            (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(hudSf) === "onClick",
+          );
+          expect(onClickProp?.initializer).toBeDefined();
+          const handler = (onClickProp!.initializer as ts.JsxExpression).expression!;
+          let blurCalls = 0;
+          let unguardedBlurCalls = 0;
+          const walkPause = (hn: ts.Node, guarded: boolean): void => {
+            if (ts.isIfStatement(hn) && hn.expression.getText(hudSf).replace(/\s+/g, " ") === "e.detail > 0") {
+              walkPause(hn.thenStatement, true);
+              if (hn.elseStatement) walkPause(hn.elseStatement, guarded);
+              return;
+            }
+            if (
+              ts.isCallExpression(hn) &&
+              ((ts.isPropertyAccessExpression(hn.expression) && hn.expression.name.text === "blur") ||
+                (ts.isElementAccessExpression(hn.expression) &&
+                  ts.isStringLiteral(hn.expression.argumentExpression) &&
+                  hn.expression.argumentExpression.text === "blur"))
+            ) {
+              blurCalls += 1;
+              if (!guarded) unguardedBlurCalls += 1;
+            }
+            ts.forEachChild(hn, (c) => walkPause(c, guarded));
+          };
+          walkPause(handler, false);
+          expect(blurCalls).toBe(1);
+          expect(unguardedBlurCalls).toBe(0);
+        }
+      }
+      ts.forEachChild(node, walkHud);
+    };
+    walkHud(hudSf);
+    expect(pauseBtnCount).toBe(1);
+    expect(progressBarCount).toBe(1);
+    expect(gpuScaleFillCount).toBe(1);
+    expect(countdownLiveCount).toBe(1);
+    expect(prohibitedGenericAria).toBe(0);
+
+    const playRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8");
+    const playSf = ts.createSourceFile("PlayAlongScreen.tsx", playRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let playfieldRegionFound = false;
+    let keyDownModifierGuardFound = false;
+    const walkPlay = (node: ts.Node): void => {
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const attrs = getAttrMap(open.attributes, playSf);
+        if (attrs.get("aria-label") === '"Playfield touch lanes"') {
+          expect(attrs.get("role")).toBe('"region"');
+          playfieldRegionFound = true;
+        }
+      }
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "onKeyDown" &&
+        node.initializer &&
+        ts.isArrowFunction(node.initializer) &&
+        ts.isBlock(node.initializer.body)
+      ) {
+        const stmts = node.initializer.body.statements;
+        const guardIdx = stmts.findIndex(
+          (s) =>
+            ts.isIfStatement(s) &&
+            (ts.isReturnStatement(s.thenStatement) ||
+              (ts.isBlock(s.thenStatement) && s.thenStatement.statements.some(ts.isReturnStatement))),
+        );
+        const keyToLaneIdx = stmts.findIndex((s) => s.getText(playSf).includes("keyToLane("));
+        if (guardIdx >= 0 && keyToLaneIdx > guardIdx) {
+          const guardIf = stmts[guardIdx] as ts.IfStatement;
+          const terms = flattenOrTerms(guardIf.expression, playSf);
+          for (const g of ["e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"]) {
+            expect(terms, `PlayAlongScreen onKeyDown missing ${g} guard`).toContain(g);
+          }
+          keyDownModifierGuardFound = true;
+        }
+      }
+      ts.forEachChild(node, walkPlay);
+    };
+    walkPlay(playSf);
+    expect(playfieldRegionFound, "PlayAlongScreen playfield div must carry role='region'").toBe(true);
+    expect(keyDownModifierGuardFound, "PlayAlongScreen onKeyDown must guard modifiers before keyToLane()").toBe(true);
   });
 });
