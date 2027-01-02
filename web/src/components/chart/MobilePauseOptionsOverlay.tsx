@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { DifficultyStepper } from "./DifficultyStepper";
+import { useModalFocusRestore } from "./useModalFocusRestore";
 import {
   DIFF_DOT_COLORS,
   DIFF_TONAL_TEXT,
@@ -71,11 +72,15 @@ export function MobilePauseOptionsOverlay({
   const [stagedTrackId, setStagedTrackId] = useState<string | undefined>(
     activeTrackId,
   );
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setStagedDiff(activeDifficulty);
     setStagedTrackId(activeTrackId);
   }, [activeDifficulty, activeTrackId, mode, source]);
+
+  useModalFocusRestore(dialogRef, dialogRef, mode);
 
   const hasTracks = Boolean(tracks && tracks.length > 1);
   const stagedTrackIdx = hasTracks && tracks
@@ -94,15 +99,19 @@ export function MobilePauseOptionsOverlay({
   if (mode === "pause") {
     return (
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label="Paused"
-        className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))]"
+        aria-labelledby={titleId}
+        className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] focus:outline-none"
         style={{ touchAction: "manipulation" }}
       >
         <div className="w-full max-w-[316px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-4 space-y-3.5 shadow-2xl">
           <div className="text-center space-y-1.5">
-            <div className="text-base font-bold text-[#F8FAFC]">Paused</div>
+            <h2 id={titleId} className="text-base font-bold text-[#F8FAFC]">
+              Paused
+            </h2>
             <div className="text-sm font-medium text-[#CBD5E1] leading-snug [text-wrap:balance] line-clamp-2">
               {title}
             </div>
@@ -223,10 +232,12 @@ export function MobilePauseOptionsOverlay({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Options"
-      className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-3 min-[360px]:px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] overflow-y-auto"
+      aria-labelledby={titleId}
+      className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-3 min-[360px]:px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] overflow-y-auto focus:outline-none"
       style={{ touchAction: "manipulation" }}
     >
       <div className="my-auto w-full max-w-[332px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-3.5 min-[360px]:p-4 space-y-4 shadow-2xl">
@@ -258,7 +269,9 @@ export function MobilePauseOptionsOverlay({
             )}
             <span>{willRestart ? "Cancel" : "Back"}</span>
           </button>
-          <span className="text-base font-bold text-[#F8FAFC]">Options</span>
+          <h2 id={titleId} className="text-base font-bold text-[#F8FAFC]">
+            Options
+          </h2>
           <span />
         </div>
 
@@ -279,7 +292,9 @@ export function MobilePauseOptionsOverlay({
                 −
               </button>
               <span
+                role="status"
                 aria-live="polite"
+                aria-atomic="true"
                 className="flex-1 text-center font-semibold text-[#F8FAFC]"
               >
                 {formatSpeed(speed)}
@@ -298,7 +313,11 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Direction</span>
-            <div className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
+            <div
+              role="group"
+              aria-label="Direction"
+              className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]"
+            >
               <button
                 type="button"
                 aria-pressed={scrollDirection === "up"}
@@ -330,7 +349,11 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Sound</span>
-            <div className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
+            <div
+              role="group"
+              aria-label="Sound"
+              className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]"
+            >
               <button
                 type="button"
                 aria-pressed={!isMuted}
@@ -418,7 +441,9 @@ export function MobilePauseOptionsOverlay({
                           </svg>
                         </button>
                         <span
+                          role="status"
                           aria-live="polite"
+                          aria-atomic="true"
                           className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]"
                         >
                           {stagedTrack.title}
@@ -468,7 +493,7 @@ export function MobilePauseOptionsOverlay({
                     <polyline points="1 4 1 10 7 10" />
                     <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
                   </svg>
-                  <span>
+                  <span role="status" aria-live="polite" aria-atomic="true">
                     {willRestart
                       ? songChanged
                         ? "Starts new song from the start"
@@ -506,7 +531,9 @@ export function MobilePauseOptionsOverlay({
                       </svg>
                     </button>
                     <span
+                      role="status"
                       aria-live="polite"
+                      aria-atomic="true"
                       className="flex-1 min-w-0 flex items-center justify-center text-center text-xs font-medium leading-snug px-2 py-2 [text-wrap:balance]"
                     >
                       {stagedTrack.title}

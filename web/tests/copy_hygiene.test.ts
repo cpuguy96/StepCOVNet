@@ -796,7 +796,23 @@ describe("Customer-facing website copy hygiene", () => {
     expect(pauseSrc).toContain('willRestart ? "Exit full height" : "Exit full height (Esc)"');
     expect(pauseSrc).toContain('aria-keyshortcuts={willRestart ? undefined : "Escape"}');
     expect(pauseSrc).toContain('title={willRestart ? "Undo staged changes (Esc)" : undefined}');
-    expect(pauseSrc).toContain("dialogRef.current?.focus()");
+    expect(pauseSrc).toContain("dialogRef.current?.focus({ preventScroll: true })");
+    expect(pauseSrc).toContain("useModalFocusRestore(dialogRef, backdropRef)");
+    expect(pauseSrc).toContain("useModalFocusRestore(dialogRef, dialogRef, mode)");
+    expect(pauseSrc).toContain("useModalFocusRestore(dialogRef)");
+    expect(pauseSrc).toContain('e.key === "Escape" || e.code === "Escape"');
+    expect(pauseSrc).toContain("e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat");
+    expect(pauseSrc).toContain("!el.contains(backdropRef.current)");
+    expect(pauseSrc).toContain("active === dialogRef.current");
+    expect(pauseSrc).toContain("last.focus({ preventScroll: true })");
+    expect(pauseSrc).toContain("first.focus({ preventScroll: true })");
+    const modalFocusSrc = fs.readFileSync(
+      path.join(chartDir, "useModalFocusRestore.ts"),
+      "utf8",
+    );
+    expect(modalFocusSrc).toContain("active instanceof HTMLElement");
+    expect(modalFocusSrc).toContain("boundary?.contains(cur)");
+    expect(modalFocusSrc).toContain('prev.closest("[inert]") === null');
     const previewerSrc = fs.readFileSync(
       path.join(chartDir, "ChartPreviewer.tsx"),
       "utf8",
@@ -2086,7 +2102,12 @@ describe("Customer-facing website copy hygiene", () => {
         if (ts.isJsxElement(n)) {
           const open = n.openingElement;
           const tag = open.tagName.getText(pauseOverlaySf);
-          if (tag === "span" && getJsxAttrText(open.attributes, pauseOverlaySf, "aria-live") === '"polite"') {
+          if (
+            tag === "span" &&
+            getJsxAttrText(open.attributes, pauseOverlaySf, "role") === '"status"' &&
+            getJsxAttrText(open.attributes, pauseOverlaySf, "aria-live") === '"polite"' &&
+            getJsxAttrText(open.attributes, pauseOverlaySf, "aria-atomic") === '"true"'
+          ) {
             if (hasJsxExprText(n, pauseOverlaySf, "formatSpeed(speed)")) speedLive += 1;
             if (hasJsxExprText(n, pauseOverlaySf, "stagedTrack.title")) songLive += 1;
           }

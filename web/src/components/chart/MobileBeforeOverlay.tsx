@@ -1,5 +1,7 @@
+import { useId, useRef } from "react";
 import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { DifficultyStepper } from "./DifficultyStepper";
+import { useModalFocusRestore } from "./useModalFocusRestore";
 import {
   formatSec,
   formatSpeed,
@@ -41,12 +43,19 @@ export function MobileBeforeOverlay({
   onOpenOptions,
 }: MobileBeforeOverlayProps) {
   const isDown = scrollDirection === "down";
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useModalFocusRestore(dialogRef);
+
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label={title}
-      className="absolute inset-0 z-20 flex flex-col justify-between bg-[#06080C]/60 backdrop-blur-[2px] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]"
+      aria-labelledby={titleId}
+      className="absolute inset-0 z-20 flex flex-col justify-between bg-[#06080C]/60 backdrop-blur-[2px] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] focus:outline-none"
       style={{ touchAction: "manipulation" }}
     >
       <div className="flex items-center justify-between">
@@ -75,7 +84,10 @@ export function MobileBeforeOverlay({
 
       <div className="w-full max-w-[320px] mx-auto rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-4 space-y-4 shadow-2xl">
         <div className="text-center space-y-1">
-          <h2 className="text-base font-bold text-[#F8FAFC] leading-snug [text-wrap:balance] line-clamp-2">
+          <h2
+            id={titleId}
+            className="text-base font-bold text-[#F8FAFC] leading-snug [text-wrap:balance] line-clamp-2"
+          >
             {title}
           </h2>
           <div className="text-xs sc-mono tabular-nums text-[#94A3B8]">

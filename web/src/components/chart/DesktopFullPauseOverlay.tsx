@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ScrollDirection } from "./ChartCanvasRenderer";
 import { DesktopPauseSongPicker } from "./DesktopPauseSongPicker";
 import { DifficultyStrip } from "./DifficultyStrip";
+import { useModalFocusRestore } from "./useModalFocusRestore";
 import {
   DIFF_DOT_COLORS,
   DIFF_TONAL_TEXT,
@@ -92,10 +93,12 @@ export function DesktopFullPauseOverlay({
   );
   const [songMenuOpen, setSongMenuOpen] = useState(false);
   const [activeSongIdx, setActiveSongIdx] = useState(0);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const songMenuRef = useRef<HTMLDivElement>(null);
   const songTriggerRef = useRef<HTMLButtonElement>(null);
   const songOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const titleId = useId();
   const songListboxId = useId();
 
   useEffect(() => {
@@ -104,9 +107,7 @@ export function DesktopFullPauseOverlay({
     setSongMenuOpen(false);
   }, [activeDifficulty, activeTrackId]);
 
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
+  useModalFocusRestore(dialogRef, backdropRef);
 
   useEffect(() => {
     if (!songMenuOpen) return;
@@ -152,7 +153,9 @@ export function DesktopFullPauseOverlay({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const isRangeInput =
@@ -163,8 +166,20 @@ export function DesktopFullPauseOverlay({
         tag === "TEXTAREA";
       const menuActive = Boolean(songMenuOpen && hasTracks && tracks);
 
-      if (e.code === "Escape") {
+      if (e.key === "Escape" || e.code === "Escape") {
         if (!menuActive && isFormField) return;
+        const otherOverlay = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '[role="tooltip"], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"]',
+          ),
+        ).some(
+          (el) =>
+            el !== backdropRef.current &&
+            !backdropRef.current?.contains(el) &&
+            !el.contains(backdropRef.current) &&
+            el.getClientRects().length > 0,
+        );
+        if (otherOverlay) return;
         e.preventDefault();
         e.stopPropagation();
         const action = resolveDesktopFullPauseEscapeAction({
@@ -173,11 +188,11 @@ export function DesktopFullPauseOverlay({
         });
         if (action === "close-song-menu") {
           setSongMenuOpen(false);
-          songTriggerRef.current?.focus();
+          songTriggerRef.current?.focus({ preventScroll: true });
         } else if (action === "revert-staged") {
           setStagedDiff(activeDifficulty);
           setStagedTrackId(activeTrackId);
-          dialogRef.current?.focus();
+          dialogRef.current?.focus({ preventScroll: true });
         } else {
           onExitFullHeight();
         }
@@ -215,7 +230,7 @@ export function DesktopFullPauseOverlay({
           const chosen = tracks[activeSongIdx];
           if (chosen) setStagedTrackId(chosen.id);
           setSongMenuOpen(false);
-          songTriggerRef.current?.focus();
+          songTriggerRef.current?.focus({ preventScroll: true });
           return;
         }
         if (e.code === "Tab") {
@@ -226,7 +241,7 @@ export function DesktopFullPauseOverlay({
       if (e.code === "Tab" && dialogRef.current) {
         const focusables = Array.from(
           dialogRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            'button:not([disabled]):not([aria-hidden="true"]), input:not([disabled]):not([aria-hidden="true"]), [tabindex]:not([tabindex="-1"]):not([aria-hidden="true"])',
           ),
         ).filter((el) => el.offsetParent !== null);
         if (focusables.length > 0) {
@@ -234,13 +249,18 @@ export function DesktopFullPauseOverlay({
           const last = focusables[focusables.length - 1];
           const active = document.activeElement as HTMLElement | null;
           if (e.shiftKey) {
-            if (!active || active === first || !dialogRef.current.contains(active)) {
+            if (
+              !active ||
+              active === first ||
+              active === dialogRef.current ||
+              !dialogRef.current.contains(active)
+            ) {
               e.preventDefault();
-              last.focus();
+              last.focus({ preventScroll: true });
             }
           } else if (!active || active === last || !dialogRef.current.contains(active)) {
             e.preventDefault();
-            first.focus();
+            first.focus({ preventScroll: true });
           }
         }
         return;
@@ -284,9 +304,10 @@ export function DesktopFullPauseOverlay({
 
   return (
     <div
+      ref={backdropRef}
       role="dialog"
       aria-modal="true"
-      aria-label="Paused"
+      aria-labelledby={titleId}
       className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-[#06080C]/75 backdrop-blur-[2px]"
     >
       <div
@@ -297,7 +318,9 @@ export function DesktopFullPauseOverlay({
         {/* Left column: Context + Actions */}
         <div className="p-5 flex flex-col justify-between gap-4 border-b sm:border-b-0 sm:border-r border-white/[0.08] bg-[#06080C]/35 rounded-t-2xl sm:rounded-t-none sm:rounded-l-2xl">
           <div className="space-y-1.5">
-            <div className="text-base font-bold text-[#F8FAFC]">Paused</div>
+            <h2 id={titleId} className="text-base font-bold text-[#F8FAFC]">
+              Paused
+            </h2>
             <div className="text-sm font-medium text-[#CBD5E1] leading-snug [text-wrap:balance] line-clamp-2">
               {title}
             </div>
@@ -423,7 +446,9 @@ export function DesktopFullPauseOverlay({
                     −
                   </button>
                   <span
+                    role="status"
                     aria-live="polite"
+                    aria-atomic="true"
                     className="flex-1 text-center font-semibold text-[#F8FAFC]"
                   >
                     {formatSpeed(speed)}
@@ -445,7 +470,11 @@ export function DesktopFullPauseOverlay({
 
               <div className="space-y-1">
                 <span className="font-medium text-[#E2E8F0]">Direction</span>
-                <div className="h-8 grid grid-cols-2 p-0.5 rounded-lg bg-[#070A10] border border-white/[0.14]">
+                <div
+                  role="group"
+                  aria-label="Direction"
+                  className="h-8 grid grid-cols-2 p-0.5 rounded-lg bg-[#070A10] border border-white/[0.14]"
+                >
                   <button
                     type="button"
                     aria-pressed={scrollDirection === "up"}
@@ -497,7 +526,9 @@ export function DesktopFullPauseOverlay({
                       if (e.detail > 0) e.currentTarget.blur();
                       onToggleMute();
                     }}
-                    aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                    aria-pressed={isMuted}
+                    aria-label="Mute audio"
+                    aria-keyshortcuts="Shift+M"
                     title={
                       isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
                     }
@@ -547,6 +578,7 @@ export function DesktopFullPauseOverlay({
                     }
                     onPointerUp={(e) => e.currentTarget.blur()}
                     aria-label="Audio volume"
+                    aria-valuetext={`${displayedVol}%`}
                     style={{
                       background: `linear-gradient(to right, #CBD5E1 0%, #CBD5E1 ${displayedVol}%, rgba(255,255,255,0.14) ${displayedVol}%, rgba(255,255,255,0.14) 100%)`,
                     }}
@@ -613,7 +645,7 @@ export function DesktopFullPauseOverlay({
                     <polyline points="1 4 1 10 7 10" />
                     <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
                   </svg>
-                  <span>
+                  <span role="status" aria-live="polite" aria-atomic="true">
                     {willRestart
                       ? songChanged
                         ? "Starts new song from the start"

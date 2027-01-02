@@ -816,6 +816,37 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       }),
     );
     expect(fullPauseHtml).toContain("Exit full height");
+    const desktopPauseDialog = fullPauseHtml.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const desktopTitleId = desktopPauseDialog.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(desktopTitleId, "DesktopFullPauseOverlay missing aria-labelledby").toBeTruthy();
+    expect(fullPauseHtml).toContain(`<h2 id="${desktopTitleId}"`);
+    expect(fullPauseHtml).toContain('role="group" aria-label="Direction"');
+    expect(fullPauseHtml).toContain('aria-pressed="false" aria-label="Mute audio" aria-keyshortcuts="Shift+M"');
+    expect(fullPauseHtml).toContain('aria-label="Audio volume" aria-valuetext="85%"');
+    const mutedPauseHtml = renderToStaticMarkup(
+      createElement(DesktopFullPauseOverlay, {
+        title: "Fight for Better Future",
+        charts,
+        activeDifficulty: "Hard",
+        meter: 8,
+        speed: 1.0,
+        scrollDirection: "down",
+        isMuted: true,
+        volume: 0.85,
+        volumeAdjustable: true,
+        onResume: () => {},
+        onRestart: () => {},
+        onExitFullHeight: () => {},
+        onStepSpeed: () => {},
+        onSetDirection: () => {},
+        onToggleMute: () => {},
+        onVolumeChange: () => {},
+        onApplyRestart: () => {},
+      }),
+    );
+    expect(mutedPauseHtml).toContain('aria-pressed="true" aria-label="Mute audio" aria-keyshortcuts="Shift+M"');
+    expect(mutedPauseHtml).toContain('aria-label="Audio volume" aria-valuetext="0%"');
+    expect(fullPauseHtml).toContain('role="status" aria-live="polite" aria-atomic="true">Switching difficulty or song starts over</span>');
     expect(fullPauseHtml).toContain(">Esc<");
     expect(fullPauseHtml).toContain('title="Exit full height (Esc)"');
     expect(fullPauseHtml).toContain('aria-keyshortcuts="Escape"');
@@ -927,6 +958,10 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
     );
     expect(mobileBeforeHtml).toContain('role="dialog"');
     expect(mobileBeforeHtml).toContain('aria-modal="true"');
+    const mobileBeforeDialog = mobileBeforeHtml.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const mobileBeforeTitleId = mobileBeforeDialog.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(mobileBeforeTitleId, "MobileBeforeOverlay missing aria-labelledby").toBeTruthy();
+    expect(mobileBeforeHtml).toContain(`<h2 id="${mobileBeforeTitleId}"`);
     expect(mobileBeforeHtml).toContain("Back");
     expect(mobileBeforeHtml).toContain(
       "border border-white/[0.1] bg-[#0B0F17]/80",
@@ -989,6 +1024,13 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       }),
     );
     expect(pauseOptsHtml).toContain("Switching difficulty or song starts over");
+    expect(pauseOptsHtml).toContain('role="status" aria-live="polite" aria-atomic="true">Switching difficulty or song starts over</span>');
+    const optsDialog = pauseOptsHtml.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const optsTitleId = optsDialog.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(optsTitleId, "MobilePauseOptionsOverlay options mode missing aria-labelledby").toBeTruthy();
+    expect(pauseOptsHtml).toContain(`<h2 id="${optsTitleId}"`);
+    expect(pauseOptsHtml).toContain('role="group" aria-label="Direction"');
+    expect(pauseOptsHtml).toContain('role="group" aria-label="Sound"');
     expect(pauseOptsHtml).not.toContain("Changes here restart from 0:00");
     expect(pauseOptsHtml).toContain("Easier difficulty");
     expect(pauseOptsHtml).toContain("Resume");
@@ -1017,6 +1059,10 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       }),
     );
     expect(pauseRootHtml).toContain("Back to songs");
+    const pauseRootDialog = pauseRootHtml.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const pauseRootTitleId = pauseRootDialog.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(pauseRootTitleId, "MobilePauseOptionsOverlay pause mode missing aria-labelledby").toBeTruthy();
+    expect(pauseRootHtml).toContain(`<h2 id="${pauseRootTitleId}"`);
     expect(pauseRootHtml).toContain("polyline points=\"15 18 9 12 15 6\"");
     expect(pauseRootHtml).toContain(
       "bg-[#0B0F18] border border-white/[0.1]",
