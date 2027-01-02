@@ -1,0 +1,827 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { LibraryScreen } from "../src/screens/LibraryScreen";
+import { PlayAlongCountdownOverlay, PlayAlongHud } from "../src/screens/PlayAlongHud";
+import { buildAutoplaySummary } from "../src/screens/playAlongHelpers";
+import {
+  PlayAlongScreen,
+  RESUME_COUNTDOWN_SEC,
+  START_COUNTDOWN_SEC,
+  computeCountdownStep,
+  shouldReleaseAudioOnUnmount,
+} from "../src/screens/PlayAlongScreen";
+import { PlayPauseOverlay } from "../src/screens/PlayPauseOverlay";
+import { PlayResultsView } from "../src/screens/PlayResultsView";
+import {
+  MAX_AUDIO_OFFSET_MS,
+  MAX_SCROLL_SPEED,
+  MIN_AUDIO_OFFSET_MS,
+  MIN_SCROLL_SPEED,
+} from "../src/services/settingsStore";
+import { SAMPLE_SONGS } from "./_smokeFixtures";
+import type { LibrarySong } from "../src/types/song";
+
+describe("mobile play-along, pause, and results smoke renders", () => {
+  it("renders PlayAlongScreen with Zen 1-Row HUD (Accuracy left, separated Difficulty/Lv N center, Pause right)", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Hard",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: false,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(html).toContain('aria-label="Pause game"');
+    // Accuracy Top-Left, Pause Top-Right (strictly no "Ready" filler or fused "Hard Lv 8")
+    expect(html.indexOf("--.-%")).toBeLessThan(html.indexOf('aria-label="Pause game"'));
+    expect(html).toContain(">Hard<");
+    expect(html).toContain("Lv 8");
+    expect(html).toContain("text-[#FF6B84]");
+    expect(html).not.toContain("Hard Lv 8");
+    expect(html).not.toContain(">Ready<");
+    expect(html).toContain("Cyberpunk Moonlight");
+    expect(html).toContain("Get ready");
+    expect(html).toContain("sc-countdown-pop");
+    expect(html).toContain(">3<");
+    expect(html).toMatch(/text-\[#94A3B8\][^>]*>--\.-%/);
+    expect(html).not.toContain("100.0%");
+    expect(html).toContain("sc-safe-top-bar");
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuetext="0%"');
+    expect(html).toContain("scaleX(0)");
+    expect(html).toMatch(/<div\b[^>]*role="region"[^>]*aria-label="Playfield touch lanes"[^>]*>/);
+    expect(html).toMatch(/<div\b[^>]*aria-live="assertive"[^>]*aria-atomic="true"[^>]*>/);
+    expect(html).toContain("absolute inset-0");
+    expect(html).not.toContain("GET READY");
+    expect(html).not.toContain("fixed inset-0");
+    expect(html).not.toContain("<select");
+    expect(html).not.toContain("Start Play Along");
+    expect(html).not.toContain("Mute");
+
+    const easyHtml = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Easy",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: false,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(easyHtml).toContain(">Easy<");
+    expect(easyHtml).toContain("Lv 3");
+    expect(easyHtml).toContain("text-[#34D399]");
+    expect(easyHtml).not.toContain("text-[#FF6B84]");
+
+    const autoHtml = renderToStaticMarkup(
+      createElement(PlayAlongScreen, {
+        song: SAMPLE_SONGS[0],
+        difficulty: "Hard",
+        scrollSpeed: 1.0,
+        scrollDirection: "down",
+        autoplay: true,
+        audioOffsetMs: 0,
+        hapticsEnabled: true,
+        onRecordResult: () => {},
+        onStatusToast: () => {},
+        onOpenSongSetup: () => {},
+        onExit: () => {},
+      }),
+    );
+    expect(autoHtml).toContain(">Autoplay<");
+    // Autoplay HUD must NEVER overwrite the real difficulty name with "Watch" or "Autoplay"
+    expect(autoHtml).toContain(">Hard<");
+    expect(autoHtml).toContain("Lv 8");
+    expect(autoHtml).not.toContain(">Watch<");
+    expect(autoHtml).not.toContain("--.-%");
+  });
+
+  it("clamps PlayAlongHud accuracy/progress edge cases, renders GPU scaleX progressbar, and builds autoplay summaries", () => {
+    const midHtml = renderToStaticMarkup(
+      createElement(PlayAlongHud, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 8,
+        autoplay: false,
+        hudAccuracy: 94.2,
+        progressPct: 45.6,
+        onPause: () => {},
+      }),
+    );
+    expect(midHtml).toContain(
+      '<span class="sr-only">Accuracy 94.2%</span><span aria-hidden="true" class="text-[15px] font-bold leading-none text-[#F8FAFC]">94.2%</span>',
+    );
+    expect(midHtml).toContain('aria-valuemin="0"');
+    expect(midHtml).toContain('aria-valuemax="100"');
+    expect(midHtml).toContain('aria-valuenow="46"');
+    expect(midHtml).toContain('aria-valuetext="46%"');
+    expect(midHtml).toContain("scaleX(0.456)");
+    expect(midHtml).not.toContain("transition-[width]");
+
+    for (const [acc, pct, expectedAcc, expectedCls, expectedPct, expectedScale] of [
+      [Number.NaN, Number.NaN, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, "Accuracy pending", "text-[#94A3B8]", 0, "scaleX(0)"],
+      [-5, -20, "Accuracy 0.0%", "text-[#F8FAFC]", 0, "scaleX(0)"],
+      [120, 250, "Accuracy 100.0%", "text-[#F8FAFC]", 100, "scaleX(1)"],
+    ] as const) {
+      const edgeHtml = renderToStaticMarkup(
+        createElement(PlayAlongHud, {
+          songTitle: "Edge Track",
+          activeDifficulty: "Easy",
+          activeMeter: 3,
+          autoplay: false,
+          hudAccuracy: acc,
+          progressPct: pct,
+          onPause: () => {},
+        }),
+      );
+      expect(edgeHtml).not.toContain("NaN");
+      expect(edgeHtml).not.toContain("Infinity");
+      expect(edgeHtml).toContain(`<span class="sr-only">${expectedAcc}</span>`);
+      expect(edgeHtml).toContain(expectedCls);
+      expect(edgeHtml).toContain(`aria-valuenow="${expectedPct}"`);
+      expect(edgeHtml).toContain(`aria-valuetext="${expectedPct}%"`);
+      expect(edgeHtml).toContain(expectedScale);
+    }
+
+    const resumeOverlayHtml = renderToStaticMarkup(
+      createElement(PlayAlongCountdownOverlay, {
+        mode: "countdown",
+        countdownNum: 2,
+      }),
+    );
+    expect(resumeOverlayHtml).toMatch(/aria-live="assertive"[^>]*aria-atomic="true"/);
+    expect(resumeOverlayHtml).toContain("Resuming");
+    expect(resumeOverlayHtml).toContain(">2<");
+
+    const summary = buildAutoplaySummary([
+      { beat: 0, timeSec: 0, col: 0, kind: "tap", quant: 4 },
+      { beat: 1, timeSec: 0.5, col: 1, kind: "hold", quant: 4, endBeat: 2, endTimeSec: 1.0 },
+      { beat: 2, timeSec: 1.0, col: 2, kind: "roll", quant: 4, endBeat: 3, endTimeSec: 1.5 },
+      { beat: 3, timeSec: 1.5, col: 3, kind: "mine", quant: 4 },
+    ]);
+    expect(summary.totalNotes).toBe(3);
+    expect(summary.counts.marvelous).toBe(3);
+    expect(summary.holdOkCount).toBe(2);
+    expect(summary.holdNgCount).toBe(0);
+    expect(summary.accuracyPct).toBe(100);
+    expect(summary.grade).toBe("S");
+    expect(summary.fullCombo).toBe(true);
+  });
+
+  it("computes crisp 3-2-1 countdown steps for start and resume countdowns", () => {
+    expect(START_COUNTDOWN_SEC).toBe(1.8);
+    expect(RESUME_COUNTDOWN_SEC).toBe(1.8);
+    expect(computeCountdownStep(1.8, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.21, 1.8)).toBe(3);
+    expect(computeCountdownStep(1.2, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.61, 1.8)).toBe(2);
+    expect(computeCountdownStep(0.6, 1.8)).toBe(1);
+    expect(computeCountdownStep(0.01, 1.8)).toBe(1);
+    expect(computeCountdownStep(0, 1.8)).toBe(1);
+    expect(computeCountdownStep(-0.5, 1.8)).toBe(1);
+    expect(computeCountdownStep(Number.NaN, 1.8)).toBe(1);
+    expect(computeCountdownStep(5.0, 1.8)).toBe(3);
+  });
+
+  it("renders starter jacketUrl at 1:1 scale-100 without -bg.png zoom crop", () => {
+    const starterWithJacket: LibrarySong = {
+      ...SAMPLE_SONGS[0],
+      jacketUrl: "./samples/cyberpunk-moonlight-jacket.png",
+    };
+    const html = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [starterWithJacket],
+        personalBests: {},
+        loading: false,
+        onPlaySong: () => {},
+        onEditSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    expect(html).toContain('src="./samples/cyberpunk-moonlight-jacket.png"');
+    expect(html).toContain("scale-100");
+    expect(html).not.toContain("scale-[1.28]");
+    expect(html).not.toContain('src="./samples/cyberpunk-moonlight-bg.png"');
+  });
+
+  it("renders frameless PlayResultsView with monotonic ramp, plain-English Timing details, silent DifficultyStepper, and NO calibration mutator", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 40, perfect: 10, great: 2, good: 0, miss: 0 },
+          okCount: 4,
+          ngCount: 0,
+          holdOkCount: 4,
+          holdNgCount: 0,
+          earlyCount: 2,
+          lateCount: 10,
+          meanOffsetMs: 32,
+          fullCombo: true,
+          combo: 52,
+          maxCombo: 52,
+          judgedCount: 56,
+          totalNotes: 52,
+          accuracyPct: 97.9,
+          grade: "S",
+        },
+        audioOffsetMs: 10,
+        autoplay: false,
+        isNewBest: true,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 8 },
+          { difficulty: "Challenge", meter: 10 },
+        ],
+        onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
+        onOpenSongSetup: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(html).toContain("97.9%");
+    expect(html).toContain("Full Combo");
+    expect(html).toContain("New Best");
+    expect(html).toContain("Marvelous");
+    expect(html).toContain("4 OK");
+    expect(html).toContain("Timing details");
+    expect(html).toContain("32 ms late");
+    expect(html).not.toContain("+32 ms");
+    // Monotonic ramp: Cyan -> Emerald -> Amber -> Slate -> Crimson
+    expect(html).toContain("#38BDF8");
+    expect(html).toContain("#10B981");
+    expect(html).toContain("#F59E0B");
+    expect(html).toContain("#64748B");
+    expect(html).toContain("#FF3B5C");
+    // Regression guard: ending screen must never expose a one-tap global calibration mutator
+    expect(html).not.toMatch(/calibrat|apply/i);
+    expect(html).toContain("Play again");
+    expect(html).toContain("Easier difficulty");
+    expect(html).toContain("Harder difficulty");
+    expect(html).not.toContain("Try a new difficulty");
+    expect(html).not.toContain("Suggested:");
+    expect(html).not.toContain("Song Setup");
+    expect(html).toContain("Export");
+    expect(html).not.toContain("aria-busy=");
+    expect(html).not.toContain("aria-controls=");
+    expect(html).toContain(">Back<");
+    expect(html).toContain("Back to library");
+    expect(html).toContain("bg-[#0B0F18] border border-white/[0.1]");
+    expect(html).not.toContain(">Library<");
+    expect(html).toContain("my-auto");
+    expect(html).toContain("bg-[#06080C] flex flex-col");
+    expect(html).not.toContain("bg-[#06080C]/95");
+    expect(html).not.toContain("<footer");
+
+    // Expanded Timing details wires aria-controls to the live panel id, and exporting exposes aria-busy="true"
+    const expandedBusyResultsHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 20, perfect: 5, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 2,
+          lateCount: 3,
+          meanOffsetMs: 5,
+          fullCombo: true,
+          combo: 25,
+          maxCombo: 25,
+          judgedCount: 25,
+          totalNotes: 25,
+          accuracyPct: 99,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        exporting: true,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const timingToggleBtn = expandedBusyResultsHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Timing details(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(timingToggleBtn, "Missing expanded Timing details button").not.toBeNull();
+    const timingOpenTag = timingToggleBtn![0].match(/^<button\b[^>]*>/)![0];
+    expect(timingOpenTag).toContain('aria-expanded="true"');
+    const controlsMatch = timingOpenTag.match(/aria-controls="([^"]+)"/);
+    expect(controlsMatch, "Expanded Timing details button missing aria-controls").not.toBeNull();
+    const panelIdMatches = expandedBusyResultsHtml.match(
+      new RegExp(`id="${controlsMatch![1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g"),
+    );
+    expect(panelIdMatches, "Timing panel id must appear exactly once").toHaveLength(1);
+
+    const busyResultsExportBtn = expandedBusyResultsHtml.match(
+      /<button\b[^>]*aria-label="Exporting Cyberpunk Moonlight"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyResultsExportBtn, "Missing busy PlayResultsView Export button").not.toBeNull();
+    expect(busyResultsExportBtn![0]).toContain('disabled=""');
+    expect(busyResultsExportBtn![0]).toContain('aria-busy="true"');
+    expect(busyResultsExportBtn![0]).toContain("disabled:cursor-not-allowed");
+    expect(busyResultsExportBtn![0]).toContain("Exporting…");
+
+    // Autoplay finish renders honest Autoplay complete view (ZERO fake S / 100% / Full Combo win screen)
+    const autoplayDoneHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 52, perfect: 0, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          fullCombo: true,
+          combo: 52,
+          maxCombo: 52,
+          judgedCount: 52,
+          totalNotes: 52,
+          accuracyPct: 100,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: true,
+        isNewBest: false,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Hard", meter: 8 },
+        ],
+        onPlayAgain: () => {},
+        onPlayManually: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(autoplayDoneHtml).toContain("Autoplay complete");
+    expect(autoplayDoneHtml).toContain(">Hard<");
+    expect(autoplayDoneHtml).toContain("Lv 8");
+    expect(autoplayDoneHtml).toContain(">Play<");
+    expect(autoplayDoneHtml).toContain("Replay Autoplay");
+    expect(autoplayDoneHtml).toContain("Back to library");
+    expect(autoplayDoneHtml).not.toContain(">Watch<");
+    expect(autoplayDoneHtml).not.toContain("100.0%");
+    expect(autoplayDoneHtml).not.toContain("Full Combo");
+    expect(autoplayDoneHtml).not.toContain("Marvelous");
+    expect(autoplayDoneHtml).not.toContain(">S<");
+  });
+
+  it("keeps PlayResultsView free of calibration buttons on large negative meanOffsetMs and shows plain-English early summary", () => {
+    const html = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 20, perfect: 5, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 12,
+          lateCount: 1,
+          meanOffsetMs: -48,
+          fullCombo: true,
+          combo: 25,
+          maxCombo: 25,
+          judgedCount: 25,
+          totalNotes: 25,
+          accuracyPct: 99.0,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(html).toContain(">Hard<");
+    expect(html).toContain("Lv 8");
+    expect(html).toContain("text-[#FF6B84]");
+    expect(html).toContain("48 ms early");
+    expect(html).not.toContain("-48 ms");
+    expect(html).toContain("/ 25");
+    expect(html).not.toMatch(/calibrat|apply/i);
+    // Omitted onSelectDifficulty hides DifficultyStepper cleanly
+    expect(html).not.toContain("Easier difficulty");
+
+    // Ghost-tap misses never inflate Notes Hit denominator beyond totalNotes,
+    // and expanded Timing details render all 3 buckets + 3-segment bar summing to hitsTotal
+    const ghostMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 165, perfect: 85, great: 38, good: 5, miss: 7 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 15,
+          lateCount: 113,
+          meanOffsetMs: 20,
+          fullCombo: false,
+          combo: 12,
+          maxCombo: 135,
+          judgedCount: 300,
+          totalNotes: 297,
+          accuracyPct: 90.6,
+          grade: "A",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(ghostMobileHtml).toMatch(/293<span[^>]*>\s*\/ 297<\/span>/);
+    expect(ghostMobileHtml).not.toContain("293/300");
+    expect(ghostMobileHtml).not.toContain("/ 300");
+    expect(ghostMobileHtml).toContain('title="4 missed notes · 3 extra taps"');
+    expect(ghostMobileHtml).toContain('<span class="sr-only"> (4 missed notes · 3 extra taps)</span>');
+    expect(ghostMobileHtml).not.toMatch(/<div[^>]*aria-label="Miss:/);
+    expect(ghostMobileHtml).toContain("Early 15");
+    expect(ghostMobileHtml).toContain("On beat 165");
+    expect(ghostMobileHtml).toContain("Late 113");
+    expect(ghostMobileHtml).toContain("bg-[#38BDF8]");
+    expect(ghostMobileHtml).toContain("bg-[#10B981]");
+    expect(ghostMobileHtml).toContain("bg-[#F59E0B]");
+
+    // All-Marvelous Mobile App run keeps 100% emerald On beat bar; zero-hit hides timing breakdown
+    const allMarvelousMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 297, perfect: 0, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: 0,
+          fullCombo: true,
+          combo: 297,
+          maxCombo: 297,
+          judgedCount: 297,
+          totalNotes: 297,
+          accuracyPct: 100,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: true,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(allMarvelousMobileHtml).toContain("On beat 297");
+    expect(allMarvelousMobileHtml).toContain('bg-[#10B981]" style="width:100%"');
+
+    const zeroHitMobileHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Challenge",
+        meter: 10,
+        summary: {
+          counts: { marvelous: 0, perfect: 0, great: 0, good: 0, miss: 50 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 0,
+          lateCount: 0,
+          meanOffsetMs: null,
+          fullCombo: false,
+          combo: 0,
+          maxCombo: 0,
+          judgedCount: 50,
+          totalNotes: 50,
+          accuracyPct: 0,
+          grade: "D",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(zeroHitMobileHtml).not.toContain("Early 0");
+    expect(zeroHitMobileHtml).not.toContain("On beat 0");
+  });
+
+  it("hides DifficultyStepper on single-chart songs and clamps non-finite accuracy on PlayResultsView", () => {
+    const baseSummary = {
+      counts: { marvelous: 5, perfect: 5, great: 5, good: 5, miss: 30 },
+      okCount: 0,
+      ngCount: 0,
+      holdOkCount: 0,
+      holdNgCount: 0,
+      earlyCount: 10,
+      lateCount: 10,
+      meanOffsetMs: 0,
+      fullCombo: false,
+      combo: 4,
+      maxCombo: 4,
+      judgedCount: 50,
+      totalNotes: 50,
+      accuracyPct: 49.0,
+      grade: "D" as const,
+    };
+
+    const multiChartHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Fight for Better Future",
+        difficulty: "Hard",
+        meter: 8,
+        summary: baseSummary,
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        availableDifficulties: [
+          { difficulty: "Easy", meter: 3 },
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 8 },
+          { difficulty: "Challenge", meter: 10 },
+        ],
+        onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(multiChartHtml).toContain("Easier difficulty");
+    expect(multiChartHtml).toContain("On beat");
+    expect(multiChartHtml).not.toContain("Try a new difficulty");
+
+    const singleChartHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Solo Track",
+        difficulty: "Hard",
+        meter: 8,
+        summary: { ...baseSummary, accuracyPct: Number.NaN },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        availableDifficulties: [{ difficulty: "Hard", meter: 8 }],
+        onPlayAgain: () => {},
+        onSelectDifficulty: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(singleChartHtml).not.toContain("Easier difficulty");
+    expect(singleChartHtml).toContain("0.0%");
+    expect(singleChartHtml).not.toContain("NaN%");
+  });
+
+  it("preserves newer sibling audio unlock sequence during same-song difficulty switch while releasing on normal exit", () => {
+    // Same-song difficulty switch bumped scUnlockSeq from "1" to "2" on shared audio -> preserve it
+    expect(shouldReleaseAudioOnUnmount(false, "2", "1")).toBe(false);
+    // Normal exit (sequence unchanged) -> release audio
+    expect(shouldReleaseAudioOnUnmount(false, "1", "1")).toBe(true);
+    // Shared audio with no sequence -> release audio
+    expect(shouldReleaseAudioOnUnmount(false, undefined, undefined)).toBe(true);
+    // Privately owned audio element -> always release
+    expect(shouldReleaseAudioOnUnmount(true, "2", "1")).toBe(true);
+  });
+
+
+  it("renders PlayPauseOverlay in pause and options views with semantic aria-labelledby, boundary disabled steppers, and staged difficulty actions", () => {
+    const pauseHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: true,
+        pauseView: "pause",
+        scrollSpeed: 1.5,
+        scrollDirection: "up",
+        audioOffsetMs: 0,
+        availableDifficulties: [
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 9 },
+        ],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const pauseDialog = pauseHtml.match(
+      /<div\b[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="([^"]+)"[^>]*>/,
+    );
+    expect(pauseDialog).not.toBeNull();
+    expect(pauseHtml).toMatch(
+      /<div\b[^>]*aria-hidden="true"[^>]*>Paused<\/div>/,
+    );
+    expect(pauseHtml).toContain(
+      `<h2 id="${pauseDialog![1]}" class="text-[19px] font-semibold text-[#F8FAFC] leading-snug break-words"><span class="sr-only">Paused: </span>Neon Pulse</h2>`,
+    );
+    expect(pauseHtml).toContain("Autoplay");
+    expect(pauseHtml).toContain("Resume");
+    expect(pauseHtml).toContain("Restart");
+    expect(pauseHtml).toContain("Options");
+    expect(pauseHtml).toContain("Back to library");
+
+    // Manual pause view omits the Autoplay pill.
+    const pauseManualHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "pause",
+        scrollSpeed: 1.5,
+        scrollDirection: "up",
+        audioOffsetMs: 0,
+        availableDifficulties: [{ difficulty: "Hard", meter: 9 }],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(pauseManualHtml).not.toContain("Autoplay");
+
+    // Options view at min speed / max offset bounds with staged difficulty change
+    // switches Back -> Cancel, Resume -> Apply & restart, and highlights Restarts song.
+    const optionsHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "options",
+        scrollSpeed: MIN_SCROLL_SPEED,
+        scrollDirection: "down",
+        audioOffsetMs: MAX_AUDIO_OFFSET_MS,
+        availableDifficulties: [
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 9 },
+        ],
+        stagedDifficulty: "Medium",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const optsDialog = optionsHtml.match(
+      /<div\b[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="([^"]+)"[^>]*>/,
+    );
+    expect(optsDialog).not.toBeNull();
+    expect(optionsHtml).toContain(
+      `<h2 id="${optsDialog![1]}" class="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">Options</h2>`,
+    );
+    expect(optionsHtml).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-label="Decrease scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).not.toMatch(
+      /<button\b[^>]*aria-label="Increase scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-label="Increase audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).not.toMatch(
+      /<button\b[^>]*aria-label="Decrease audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-pressed="false"[^>]*>.*?<span>Up<\/span><\/button>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-pressed="true"[^>]*>.*?<span>Down<\/span><\/button>/,
+    );
+    expect(optionsHtml).toContain(
+      '<div class="text-[12px] leading-snug text-[#FBBF24] font-medium">Restarts song</div>',
+    );
+    const speedGroupBlock =
+      optionsHtml.match(
+        /<div\b[^>]*role="group"[^>]*aria-label="Scroll speed"[^>]*>[\s\S]*?<\/div>/,
+      )?.[0] ?? "";
+    expect(speedGroupBlock).toMatch(
+      /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>0\.5x<\/span>/,
+    );
+    const syncGroupBlock =
+      optionsHtml.match(
+        /<div\b[^>]*role="group"[^>]*aria-label="Audio sync"[^>]*>[\s\S]*?<\/div>/,
+      )?.[0] ?? "";
+    expect(syncGroupBlock).toMatch(
+      /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>\+250 ms<\/span>/,
+    );
+    expect(
+      optionsHtml.match(
+        /<span\b(?=[^>]*\brole="status")(?=[^>]*\baria-live="polite")(?=[^>]*\baria-atomic="true")[^>]*>[^<]+<\/span>/g,
+      )?.length,
+    ).toBe(2);
+    expect(optionsHtml).toContain("<span>Cancel</span>");
+    expect(optionsHtml).toContain("Apply &amp; restart");
+
+    // Opposite bounds (max speed / min offset), unchanged difficulty, and single-chart song
+    // render Back + Resume, flip Direction aria-pressed, and omit Difficulty section.
+    const optionsMaxCleanHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "options",
+        scrollSpeed: MAX_SCROLL_SPEED,
+        scrollDirection: "up",
+        audioOffsetMs: MIN_AUDIO_OFFSET_MS,
+        availableDifficulties: [{ difficulty: "Hard", meter: 9 }],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-label="Increase scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-label="Decrease audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-pressed="true"[^>]*>.*?<span>Up<\/span><\/button>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-pressed="false"[^>]*>.*?<span>Down<\/span><\/button>/,
+    );
+    expect(optionsMaxCleanHtml).toContain("<span>Back</span>");
+    expect(optionsMaxCleanHtml).toContain(">Resume</button>");
+    expect(optionsMaxCleanHtml).not.toContain("Restarts song");
+    expect(optionsMaxCleanHtml).not.toContain("Apply &amp; restart");
+  });
+});
