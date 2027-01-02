@@ -6,6 +6,7 @@ import queue
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -141,13 +142,9 @@ class RevealInFileManagerTest(unittest.TestCase):
             # Windows: file selects in explorer; directory calls os.startfile.
             started: list[str] = []
             with (
-                mock.patch.object(desktop_api.sys, "platform", "win32"),
-                mock.patch.object(
-                    desktop_api.subprocess, "Popen", autospec=True
-                ) as popen_mock,
-                mock.patch.object(
-                    desktop_api.os, "startfile", create=True, new=started.append
-                ),
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.object(subprocess, "Popen", autospec=True) as popen_mock,
+                mock.patch.object(os, "startfile", create=True, new=started.append),
             ):
                 self.assertTrue(desktop_api.reveal_in_file_manager(target_file))
                 popen_mock.assert_called_once_with(
@@ -158,10 +155,8 @@ class RevealInFileManagerTest(unittest.TestCase):
 
             # macOS: file uses `open -R`; directory uses `open`.
             with (
-                mock.patch.object(desktop_api.sys, "platform", "darwin"),
-                mock.patch.object(
-                    desktop_api.subprocess, "Popen", autospec=True
-                ) as popen_mock,
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch.object(subprocess, "Popen", autospec=True) as popen_mock,
             ):
                 self.assertTrue(desktop_api.reveal_in_file_manager(target_file))
                 self.assertTrue(desktop_api.reveal_in_file_manager(target_dir))
@@ -181,16 +176,12 @@ class RevealInFileManagerTest(unittest.TestCase):
                 ["wslpath", "-w", str(target_dir)], 1, stdout="", stderr="err"
             )
             with (
-                mock.patch.object(desktop_api.sys, "platform", "linux"),
+                mock.patch.object(sys, "platform", "linux"),
                 mock.patch.object(
                     wsl_gpu, "is_running_in_wsl", autospec=True
                 ) as wsl_mock,
-                mock.patch.object(
-                    desktop_api.subprocess, "run", autospec=True
-                ) as run_mock,
-                mock.patch.object(
-                    desktop_api.subprocess, "Popen", autospec=True
-                ) as popen_mock,
+                mock.patch.object(subprocess, "run", autospec=True) as run_mock,
+                mock.patch.object(subprocess, "Popen", autospec=True) as popen_mock,
             ):
                 wsl_mock.return_value = True
                 run_mock.return_value = wsl_ok
@@ -207,7 +198,7 @@ class RevealInFileManagerTest(unittest.TestCase):
 
                 # Inside AppImage, xdg-open restores original LD_LIBRARY_PATH.
                 with mock.patch.dict(
-                    desktop_api.os.environ,
+                    os.environ,
                     {
                         "LD_LIBRARY_PATH": "/tmp/appdir/usr/lib",
                         "STEPCOVNET_ORIG_LD_LIBRARY_PATH": "",
@@ -219,7 +210,7 @@ class RevealInFileManagerTest(unittest.TestCase):
                         "LD_LIBRARY_PATH", popen_mock.call_args.kwargs["env"]
                     )
                 with mock.patch.dict(
-                    desktop_api.os.environ,
+                    os.environ,
                     {
                         "LD_LIBRARY_PATH": "/orig:/tmp/appdir/usr/lib",
                         "STEPCOVNET_ORIG_LD_LIBRARY_PATH": "/orig",

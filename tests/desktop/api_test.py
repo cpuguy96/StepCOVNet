@@ -1,5 +1,6 @@
 import http.client
 import json
+import mimetypes
 import os
 import pathlib
 import tempfile
@@ -177,7 +178,7 @@ class DesktopApiIntegrationTest(unittest.TestCase):
 
         # Static asset serves deterministic JS MIME even if OS mimetypes returns text/plain.
         with mock.patch.object(
-            desktop_api.mimetypes,
+            mimetypes,
             "guess_type",
             return_value=("text/plain", None),
             autospec=True,

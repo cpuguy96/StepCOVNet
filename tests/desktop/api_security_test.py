@@ -1,12 +1,14 @@
 import http.client
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 import wave
 from unittest import mock
 
 from stepcovnet.desktop import api as desktop_api
+from stepcovnet.desktop import api_security
 from stepcovnet.desktop import state as desktop_state
 
 
@@ -251,7 +253,7 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
         cross_root_link.symlink_to(self.state.cache_dir)
         with (
             mock.patch.object(
-                desktop_api.tempfile,
+                tempfile,
                 "gettempdir",
                 return_value=str(self.state.app_root),
                 autospec=True,
@@ -312,7 +314,7 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
 
         # Platform-specific allowed-root branches (darwin and win32) work cleanly.
         with (
-            mock.patch.object(desktop_api.sys, "platform", "darwin"),
+            mock.patch.object(sys, "platform", "darwin"),
             mock.patch.object(
                 desktop_api, "reveal_in_file_manager", return_value=True, autospec=True
             ),
@@ -327,7 +329,7 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
             self.assertEqual(st_mac, 200)
 
         with (
-            mock.patch.object(desktop_api.sys, "platform", "win32"),
+            mock.patch.object(sys, "platform", "win32"),
             mock.patch.object(
                 pathlib.Path,
                 "is_dir",
@@ -392,6 +394,134 @@ class DesktopApiSecurityBoundaryTest(unittest.TestCase):
                 body={"default_name": "--evil.zip"},
             )
             m_sz.assert_called_once_with(default_name="chart.zip")
+
+    def test_api_security_helpers_direct_contract(self) -> None:
+        self.assertIs(
+            desktop_api.reveal_in_file_manager, api_security.reveal_in_file_manager
+        )
+        # lexical_abs_normpath normalizes relative + traversal paths without disk I/O
+        norm = api_security.lexical_abs_normpath("a/../b/song.mp3")
+        self.assertTrue(pathlib.Path(norm).is_absolute())
+        self.assertTrue(norm.endswith(str(pathlib.Path("b") / "song.mp3")))
+
+        # allowed_local_roots contains deduplicated app_root and cache_dir
+        roots = api_security.allowed_local_roots(self.state)
+        self.assertEqual(len(roots), len(set(roots)))
+        self.assertIn(str(self.state.app_root.resolve()), roots)
+
+        # validate_local_path accepts in-root path and rejects NUL / UNC / outside root
+        self.state.app_root.mkdir(parents=True, exist_ok=True)
+        good_file = self.state.app_root / "in_root.mp3"
+        good_file.write_bytes(b"ok")
+        self.assertEqual(
+            api_security.validate_local_path(
+                str(good_file), allowed_roots=roots, field_name="audio_path"
+            ),
+            str(good_file.resolve()),
+        )
+        for bad in ("bad\x00path.mp3", "\\\\host\\share\\a.mp3", "//host/share/a.mp3"):
+            with self.assertRaises(ValueError):
+                api_security.validate_local_path(
+                    bad, allowed_roots=roots, field_name="audio_path"
+                )
+        with self.assertRaises(ValueError):
+            api_security.validate_local_path(
+                str(good_file),
+                allowed_roots=(str(self.state.cache_dir.resolve()),),
+                field_name="audio_path",
+            )
+
+        # validate_preset_name accepts known presets and rejects unknown ones
+        self.assertEqual(api_security.validate_preset_name("fast"), "fast")
+        self.assertEqual(api_security.validate_preset_name("champion"), "champion")
+        with self.assertRaises(ValueError):
+            api_security.validate_preset_name("unknown_preset_xyz")
+
+        # sanitize_prefs_patch validates saved_output_dir and nested model paths
+        patched = api_security.sanitize_prefs_patch(
+            {
+                "remember_output_folder": True,
+                "saved_output_dir": str(self.state.app_root),
+                "settings": {
+                    "onset_model_path": str(good_file),
+                    "arrow_model_path": "",
+                },
+            },
+            allowed_roots=roots,
+        )
+        self.assertTrue(patched["remember_output_folder"])
+        self.assertEqual(
+            patched["saved_output_dir"], str(self.state.app_root.resolve())
+        )
+        self.assertEqual(
+            patched["settings"]["onset_model_path"], str(good_file.resolve())
+        )
+        self.assertEqual(patched["settings"]["arrow_model_path"], "")
+        with self.assertRaises(ValueError):
+            api_security.sanitize_prefs_patch(
+                {"saved_output_dir": "\\\\evil\\share"}, allowed_roots=roots
+            )
+
+        # host_subprocess_env handles unset, empty, and non-empty AppImage env
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(api_security.host_subprocess_env())
+        with mock.patch.dict(
+            "os.environ",
+            {"LD_LIBRARY_PATH": "/app/lib", "STEPCOVNET_ORIG_LD_LIBRARY_PATH": ""},
+            clear=True,
+        ):
+            env_cleared = api_security.host_subprocess_env()
+            assert env_cleared is not None
+            self.assertNotIn("LD_LIBRARY_PATH", env_cleared)
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "LD_LIBRARY_PATH": "/app/lib",
+                "STEPCOVNET_ORIG_LD_LIBRARY_PATH": "/sys/lib",
+            },
+            clear=True,
+        ):
+            env_restored = api_security.host_subprocess_env()
+            assert env_restored is not None
+            self.assertEqual(env_restored["LD_LIBRARY_PATH"], "/sys/lib")
+
+        # json_for_inline_script escapes HTML/JS-breaking characters
+        escaped = api_security.json_for_inline_script("</script>&<\u2028\u2029>")
+        self.assertNotIn("</script>", escaped)
+        self.assertIn("\\u003c/script\\u003e", escaped)
+        self.assertIn("\\u0026", escaped)
+        self.assertIn("\\u2028", escaped)
+        self.assertIn("\\u2029", escaped)
+
+        # inject_token_into_html covers </head>, fallback without head, dev_reload, bootstrap
+        with_head = api_security.inject_token_into_html(
+            "<html><HEAD></HEAD><body>hi</body></html>",
+            "tok-1",
+            dev_reload=True,
+            bootstrap={"ok": True},
+        )
+        self.assertIn("window.__STEPCOVNET_TOKEN__=", with_head)
+        self.assertIn("window.__STEPCOVNET_BOOTSTRAP__=", with_head)
+        self.assertIn("/api/dev/stamp", with_head)
+        no_head = api_security.inject_token_into_html("<body>hi</body>", "tok-2")
+        self.assertTrue(no_head.startswith("<script>"))
+
+        # parse_range_header edge cases
+        self.assertIsNone(api_security.parse_range_header("bytes=0-3", 0))
+        self.assertIsNone(api_security.parse_range_header("items=0-3", 10))
+        self.assertIsNone(api_security.parse_range_header("bytes=-", 10))
+        self.assertIsNone(api_security.parse_range_header("bytes=-0", 10))
+        self.assertEqual(api_security.parse_range_header("bytes=-4", 10), (6, 9))
+        self.assertEqual(api_security.parse_range_header("bytes=5-", 10), (5, 9))
+        self.assertEqual(api_security.parse_range_header("bytes=2-99", 10), (2, 9))
+        self.assertIsNone(api_security.parse_range_header("bytes=10-12", 10))
+        self.assertIsNone(api_security.parse_range_header("bytes=6-3", 10))
+
+        # format_sse produces valid UTF-8 event frame
+        self.assertEqual(
+            api_security.format_sse("ping", {"n": 1}),
+            b'event: ping\ndata: {"n":1}\n\n',
+        )
 
 
 if __name__ == "__main__":
