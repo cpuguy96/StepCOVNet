@@ -100,6 +100,7 @@ export function WaveformPlayer({
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
+    scrubbingPointerIdRef.current = null;
 
     const cached = authedUrl ? PEAK_CACHE.get(authedUrl) : undefined;
     if (cached) {
@@ -181,14 +182,16 @@ export function WaveformPlayer({
     const nextSec = frac * targetDur;
     try {
       audio.currentTime = nextSec;
-      setCurrentTime(nextSec);
+      setCurrentTime(
+        Number.isFinite(audio.currentTime) ? audio.currentTime : nextSec,
+      );
     } catch {
       // Ignore pre-metadata seeks
     }
   };
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (sweepProgress !== null) return;
+    if (sweepProgress !== null || scrubbingPointerIdRef.current !== null) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     scrubbingPointerIdRef.current = e.pointerId;
     try {
@@ -282,7 +285,13 @@ export function WaveformPlayer({
           aria-valuemin={0}
           aria-valuemax={isSweep ? 100 : Math.round(duration)}
           aria-valuenow={isSweep ? progressPct : Math.round(currentTime)}
-          aria-valuetext={isSweep && progressLabel ? `${progressPct}% · ${progressLabel}` : undefined}
+          aria-valuetext={
+            isSweep
+              ? progressLabel
+                ? `${progressPct}% · ${progressLabel}`
+                : `${progressPct}%`
+              : `${formatDurationSec(currentTime)} of ${formatDurationSec(duration)}`
+          }
           tabIndex={isSweep ? undefined : 0}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -292,22 +301,29 @@ export function WaveformPlayer({
           onKeyDown={(e) => {
             if (isSweep) return;
             const audio = audioRef.current;
-            if (!audio || duration <= 0) return;
+            if (!audio) return;
+            const targetDur =
+              Number.isFinite(audio.duration) && audio.duration > 0
+                ? audio.duration
+                : duration;
+            if (targetDur <= 0) return;
             let nextSec: number | null = null;
             if (e.key === "ArrowRight") {
-              nextSec = Math.min(duration, audio.currentTime + 5);
+              nextSec = Math.min(targetDur, audio.currentTime + 5);
             } else if (e.key === "ArrowLeft") {
               nextSec = Math.max(0, audio.currentTime - 5);
             } else if (e.key === "Home") {
               nextSec = 0;
             } else if (e.key === "End") {
-              nextSec = duration;
+              nextSec = targetDur;
             }
             if (nextSec !== null) {
               e.preventDefault();
               try {
                 audio.currentTime = nextSec;
-                setCurrentTime(nextSec);
+                setCurrentTime(
+                  Number.isFinite(audio.currentTime) ? audio.currentTime : nextSec,
+                );
               } catch {
                 // Ignore pre-metadata seeks
               }

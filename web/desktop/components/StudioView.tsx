@@ -1180,7 +1180,7 @@ export function StudioView({
                     />
                     <span
                       aria-hidden="true"
-                      className="w-8 h-[18px] rounded-full border border-white/[0.14] bg-[#06080C] peer-checked:bg-[#2563EB] peer-checked:border-[#3B82F6] peer-focus-visible:ring-2 peer-focus-visible:ring-[#38BDF8]/70 transition-colors"
+                      className="w-8 h-[18px] rounded-full border border-white/[0.14] bg-[#06080C] peer-checked:bg-[#2563EB] peer-checked:border-[#3B82F6] peer-focus-visible:ring-2 peer-focus-visible:ring-[#38BDF8]/70 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-[#0C1019] transition-colors"
                     />
                     <span
                       aria-hidden="true"

@@ -43,6 +43,45 @@ function stripCodeComments(source: string): string {
     .replace(/^\s*\/\/.*$/gm, "");
 }
 
+function extractJsxTags(src: string, tagName: string): string[] {
+  const tags: string[] = [];
+  const needle = `<${tagName}`;
+  let idx = 0;
+  while ((idx = src.indexOf(needle, idx)) !== -1) {
+    const nextChar = src[idx + needle.length] ?? "";
+    if (!/\s/.test(nextChar) && nextChar !== ">") {
+      idx += needle.length;
+      continue;
+    }
+    let depth = 0;
+    let quote: string | null = null;
+    let end = idx + needle.length;
+    while (end < src.length) {
+      const ch = src[end];
+      if (quote) {
+        if (ch === "\\" && end + 1 < src.length) {
+          end += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth = Math.max(0, depth - 1);
+      } else if (ch === ">" && depth === 0) {
+        tags.push(src.slice(idx, end + 1));
+        end += 1;
+        break;
+      }
+      end += 1;
+    }
+    idx = end;
+  }
+  return tags;
+}
+
 describe("Customer-facing website copy hygiene", () => {
   it("contains no internal ML evaluation jargon in user-facing UI files", () => {
     const forbiddenPatterns: Array<[string, RegExp]> = [
@@ -819,8 +858,21 @@ describe("Customer-facing website copy hygiene", () => {
 
     const indexSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "index.astro"), "utf-8");
     expect(indexSrc).not.toContain("bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25");
-    expect(indexSrc).toContain("grid-cols-1 min-[420px]:grid-cols-2");
-    expect(indexSrc).toContain("whitespace-nowrap");
+    expect(indexSrc).toContain("grid-cols-1 min-[440px]:grid-cols-2");
+    expect(indexSrc.match(/\bwhitespace-nowrap\b/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+
+    // Lock DifficultyStepper inset focus-visible rings on all 4 buttons inside overflow-hidden wrappers
+    const stepperSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "DifficultyStepper.tsx"), "utf-8"),
+    );
+    const stepperButtons = extractJsxTags(stepperSrc, "button");
+    expect(stepperButtons.length).toBe(4);
+    for (const btn of stepperButtons) {
+      expect(btn, `DifficultyStepper button missing inset focus-visible ring: ${btn}`).toContain(
+        "focus-visible:ring-inset",
+      );
+      expect(btn).toContain("focus-visible:ring-[#38BDF8]/70");
+    }
 
     const liveGenClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "LiveGenerator.tsx"), "utf-8"),

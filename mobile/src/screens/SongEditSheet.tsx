@@ -375,7 +375,9 @@ export function SongEditSheet({
                   type="button"
                   aria-expanded={timingOpen}
                   onClick={() => setTimingOpen((v) => !v)}
-                  className="w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className={`w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                    timingOpen ? "rounded-t-2xl" : "rounded-2xl"
+                  }`}
                 >
                   <span className="text-[14px] font-medium text-[#E2E8F0]">
                     Song Timing
@@ -454,7 +456,11 @@ export function SongEditSheet({
               type="button"
               disabled={exporting}
               onClick={() => onExportSong(song)}
-              className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+              className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                hasScores || (!song.isStarter && onDeleteSong)
+                  ? "rounded-t-2xl"
+                  : "rounded-2xl"
+              }`}
             >
               <ShareIcon />
               <span>{exporting ? "Exporting..." : "Export Chart (.zip)"}</span>
@@ -491,7 +497,9 @@ export function SongEditSheet({
                     setConfirmDelete(false);
                     setConfirmReset(true);
                   }}
-                  className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                    !song.isStarter && onDeleteSong ? "" : "rounded-b-2xl"
+                  }`}
                 >
                   <RotateCcwIcon />
                   <span>Reset Best Scores</span>
@@ -530,7 +538,7 @@ export function SongEditSheet({
                     setConfirmReset(false);
                     setConfirmDelete(true);
                   }}
-                  className="w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#FF6B84] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="w-full min-h-[48px] px-4 rounded-b-2xl flex items-center gap-3 text-[14px] font-medium text-[#FF6B84] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   <TrashIcon />
                   <span>Delete Song</span>

@@ -428,11 +428,11 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(slideUpMatch![0]).not.toContain("opacity");
 
     // Lock SongEditSheet WCAG AA destructive contrast, sole #2563EB Save CTA, canonical #0C1019 surface,
-    // monochrome BPM fallback, input focus polish, and focus-visible rings on all buttons
+    // monochrome BPM fallback, landscape compaction, input focus polish, and focus-visible rings on all buttons
     const editSheetSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
     );
-    expect(editSheetSrc).not.toContain("bg-[#FF3B5C] ");
+    expect(editSheetSrc).not.toMatch(/\bbg-\[#FF3B5C\](?!\/\d)/);
     expect(editSheetSrc).not.toContain("bg-[#2563EB]");
     expect(editSheetSrc).not.toContain("#101624");
     expect(editSheetSrc).not.toContain("text-[#38BDF8]");
@@ -440,7 +440,15 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(editSheetSrc).toContain("text-[#FF8FA3]");
     expect(editSheetSrc).toContain("bg-[#F59E0B]/15 border border-[#F59E0B]/40");
     expect(editSheetSrc).toContain("text-[#FCD34D]");
-    expect(editSheetSrc).toContain("focus:border-[#38BDF8] focus:outline-none");
+    expect(editSheetSrc).toContain('id="sc-song-edit-form" onSubmit={handleSubmit} className="space-y-4 [@media(max-height:500px)]:space-y-2.5"');
+    const editSheetInputs = extractMatchingJsxTags(editSheetSrc, /<input\b/g);
+    expect(editSheetInputs.length).toBeGreaterThanOrEqual(2);
+    for (const inputTag of editSheetInputs) {
+      expect(
+        inputTag,
+        `SongEditSheet input missing focus border: ${inputTag.slice(0, 140)}`,
+      ).toContain("focus:border-[#38BDF8] focus:outline-none");
+    }
     const editSheetButtons = extractMatchingJsxTags(editSheetSrc, /<button\b/g).filter(
       (tag) => !/\binset-0\b/.test(tag),
     );
@@ -452,12 +460,13 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       ).toContain("focus-visible:ring-");
     }
 
-    // Lock PlayAlongScreen typographic minus (−5) and focus-visible rings on all buttons
+    // Lock PlayAlongScreen typographic minus (−5), z-10 Direction focus rings, and focus-visible rings on all buttons
     const playScreenSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8"),
     );
     expect(playScreenSrc).toContain("−5");
     expect(playScreenSrc).not.toMatch(/>\s*-5\s*</);
+    expect(playScreenSrc).toContain("focus-visible:z-10");
     const playScreenButtons = extractMatchingJsxTags(playScreenSrc, /<button\b/g);
     expect(playScreenButtons.length).toBeGreaterThanOrEqual(11);
     for (const tag of playScreenButtons) {

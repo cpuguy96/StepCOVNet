@@ -384,9 +384,22 @@ export function EditChartModal({
             disabled={busy}
             aria-label="Close edit chart info"
             onClick={onClose}
-            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-sm text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
-            ×
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
           </button>
         </div>
 
@@ -627,9 +640,22 @@ export function EditChartModal({
                                 cleared: true,
                               })
                             }
-                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                            className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
-                            ×
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <line x1="18" y1="6" x2="6" y2="18" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
                           </button>
                         </Tooltip>
                       ) : null}
@@ -647,7 +673,7 @@ export function EditChartModal({
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="h-8 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40"
+            className="h-8 px-3 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-white cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Cancel
           </button>

@@ -427,7 +427,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onPickCustomOnset}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Browse
                 </button>
@@ -438,9 +438,22 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom onset model"
                       onClick={onClearCustomOnset}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
-                      ×
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
                     </button>
                   </Tooltip>
                 )}
@@ -456,7 +469,7 @@ export function ModelsView({
                   type="button"
                   disabled={busy}
                   onClick={onPickCustomArrow}
-                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center"
+                  className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#F8FAFC] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Browse
                 </button>
@@ -467,9 +480,22 @@ export function ModelsView({
                       disabled={busy}
                       aria-label="Clear custom arrow model"
                       onClick={onClearCustomArrow}
-                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF5C77] text-xs text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition"
+                      className="w-8 h-8 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-[#FF3B5C]/55 hover:text-[#FF6B84] text-[#94A3B8] shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
-                      ×
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
                     </button>
                   </Tooltip>
                 )}

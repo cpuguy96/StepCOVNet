@@ -540,23 +540,51 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(regenBtn).not.toContain("hover:border-[#38BDF8]");
 
     // Lock WaveformPlayer obsidian preview toggle (Generate stays sole #2563EB CTA),
-    // pointer-capture drag scrubbing, Home/End ARIA slider keys, focus-visible rings, and WCAG AA time separator
+    // pointer-capture drag scrubbing + multi-touch/reset guards, Home/End ARIA slider + valuetext,
+    // focus-visible rings on both button and slider, and WCAG AA time separator
     const waveformSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WaveformPlayer.tsx"), "utf-8"),
     );
     expect(waveformSrc).not.toContain("btn-accent");
     expect(waveformSrc).not.toContain("#475569");
     expect(waveformSrc).toContain("setPointerCapture");
+    expect(waveformSrc).toContain("releasePointerCapture");
     expect(waveformSrc).toContain("onPointerMove={handlePointerMove}");
+    expect(waveformSrc).toContain("onLostPointerCapture={handlePointerUpOrCancel}");
+    expect(waveformSrc).toContain("touch-none");
     expect(waveformSrc).toContain('e.key === "Home"');
     expect(waveformSrc).toContain('e.key === "End"');
-    expect(waveformSrc).toContain("focus-visible:ring-[#38BDF8]/70");
+    expect(waveformSrc).toContain("`${formatDurationSec(currentTime)} of ${formatDurationSec(duration)}`");
+    const waveformButtons = extractJsxTags(waveformSrc, "button");
+    expect(waveformButtons.length).toBeGreaterThanOrEqual(1);
+    for (const btnTag of waveformButtons) {
+      expect(btnTag).toContain("focus-visible:ring-[#38BDF8]/70");
+    }
+    expect(waveformSrc.match(/focus-visible:ring-\[#38BDF8\]\/70/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
 
-    // Lock StudioView zero raw × close glyphs, calm obsidian Recent card hover + monochrome BPM tile, and tactile Remember output folder switch
-    expect(studioSrc).not.toContain("×");
+    // Lock repo-wide Desktop Studio zero raw × close/remove buttons (use crisp inline SVG icons instead)
+    for (const { relPath, content } of collectDesktopFiles()) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `Raw Unicode × close/remove glyph found in ${relPath}; render an inline SVG close icon instead`,
+      ).not.toMatch(/>\s*×\s*</);
+    }
+
+    // Lock StudioView calm obsidian Recent card + Drop hover, monochrome BPM tile, and tactile switch with ring-offset
     expect(studioSrc).not.toContain("#101624");
-    expect(studioSrc).not.toContain("text-xs sc-mono text-[#38BDF8] tabular-nums");
+    expect(studioSrc).not.toContain("#0E1422");
     expect(studioSrc).toContain('role="switch"');
     expect(studioSrc).toContain("peer sr-only");
+    expect(studioSrc).toContain("peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-[#0C1019]");
+    const studioButtons = extractJsxTags(studioSrc, "button");
+    for (const label of ["Clear auto-save folder", "Clear BPM override", "from recent"]) {
+      const tag = studioButtons.find((b) => b.includes(label));
+      expect(tag, `Missing StudioView button matching "${label}"`).toBeDefined();
+      expect(tag).toContain("focus-visible:ring-");
+      const start = studioSrc.indexOf(tag!);
+      const end = studioSrc.indexOf("</button>", start);
+      expect(studioSrc.slice(start, end)).toContain("<svg");
+    }
   });
 });

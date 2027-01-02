@@ -1272,7 +1272,7 @@ export function PlayAlongScreen({
                       aria-label="Decrease scroll speed"
                       disabled={scrollSpeed <= MIN_SCROLL_SPEED}
                       onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       −
                     </button>
@@ -1284,7 +1284,7 @@ export function PlayAlongScreen({
                       aria-label="Increase scroll speed"
                       disabled={scrollSpeed >= MAX_SCROLL_SPEED}
                       onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +
                     </button>
@@ -1308,7 +1308,7 @@ export function PlayAlongScreen({
                           type="button"
                           aria-pressed={active}
                           onClick={() => handleDirectionChange(dir)}
-                          className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+                          className={`relative min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                             active
                               ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
                               : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -1334,7 +1334,7 @@ export function PlayAlongScreen({
                       aria-label="Decrease audio sync"
                       disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(-5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       −5
                     </button>
@@ -1346,7 +1346,7 @@ export function PlayAlongScreen({
                       aria-label="Increase audio sync"
                       disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +5
                     </button>

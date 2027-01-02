@@ -342,7 +342,7 @@ export function QueueView({
                           <button
                             type="button"
                             onClick={() => onRetryItem(item.id)}
-                            className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer transition"
+                            className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] text-xs text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Retry
                           </button>
@@ -351,9 +351,22 @@ export function QueueView({
                           type="button"
                           aria-label={`Remove ${item.title}`}
                           onClick={() => onRemoveItem(item.id)}
-                          className="w-7 h-7 rounded-lg text-[#94A3B8] hover:text-white hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition"
+                          className="w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                         >
-                          ×
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
                         </button>
                       </div>
                     )}

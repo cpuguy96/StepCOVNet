@@ -62,7 +62,7 @@ export function DifficultyStepper({
           disabled={!canPrev}
           onClick={() => stepBy(-1)}
           aria-label="Easier difficulty"
-          className="w-11 shrink-0 h-11 flex items-center justify-center border-r border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition"
+          className="w-11 shrink-0 h-11 rounded-l-lg flex items-center justify-center border-r border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="16"
@@ -95,7 +95,7 @@ export function DifficultyStepper({
           disabled={!canNext}
           onClick={() => stepBy(1)}
           aria-label="Harder difficulty"
-          className="w-11 shrink-0 h-11 flex items-center justify-center border-l border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition"
+          className="w-11 shrink-0 h-11 rounded-r-lg flex items-center justify-center border-l border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="16"
@@ -125,7 +125,7 @@ export function DifficultyStepper({
           disabled={!canPrev}
           onClick={() => stepBy(-1)}
           aria-label="Easier difficulty"
-          className="w-12 shrink-0 h-12 flex items-center justify-center border-r border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition"
+          className="w-12 shrink-0 h-12 rounded-l-xl flex items-center justify-center border-r border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="18"
@@ -160,7 +160,7 @@ export function DifficultyStepper({
           disabled={!canNext}
           onClick={() => stepBy(1)}
           aria-label="Harder difficulty"
-          className="w-12 shrink-0 h-12 flex items-center justify-center border-l border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition"
+          className="w-12 shrink-0 h-12 rounded-r-xl flex items-center justify-center border-l border-white/[0.08] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="18"
