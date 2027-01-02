@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GRADE_COLORS, formatSec } from "@chart/chartConstants";
 import type { LibrarySong, PersonalBest } from "../types/song";
 import { personalBestKey } from "../services/libraryStore";
@@ -66,6 +66,12 @@ export function LibraryScreen({
 }: LibraryScreenProps) {
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [query, setQuery] = useState<string>("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const handleClearSearch = useCallback(() => {
+    setQuery("");
+    searchInputRef.current?.focus();
+  }, []);
 
   const userSongs = useMemo(() => songs.filter((s) => !s.isStarter), [songs]);
   const starterSongs = useMemo(() => songs.filter((s) => s.isStarter), [songs]);
@@ -176,7 +182,6 @@ export function LibraryScreen({
                 )}
                 {best && (
                   <span
-                    aria-label={`Personal best ${best.bestGrade}, ${best.bestAccuracy.toFixed(1)} percent`}
                     className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none whitespace-nowrap shrink-0 ${GRADE_COLORS[best.bestGrade]}`}
                   >
                     {best.bestGrade} {best.bestAccuracy.toFixed(0)}%
@@ -330,6 +335,7 @@ export function LibraryScreen({
             <SearchIcon />
           </span>
           <input
+            ref={searchInputRef}
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -340,7 +346,7 @@ export function LibraryScreen({
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={handleClearSearch}
               aria-label="Clear search"
               className="absolute right-0 w-11 h-11 rounded-xl inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
@@ -351,7 +357,12 @@ export function LibraryScreen({
       )}
 
       {loading && songs.length === 0 ? (
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center text-[14px] text-[#94A3B8]">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+          className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center text-[14px] text-[#94A3B8]"
+        >
           Loading…
         </div>
       ) : (
@@ -404,12 +415,16 @@ export function LibraryScreen({
             </section>
           ) : normalizedQuery ? (
             <div className="rounded-2xl border border-white/[0.08] bg-[#0B0F17] p-6 text-center space-y-3">
-              <p className="text-[14px] text-[#94A3B8]">
+              <p
+                role="status"
+                aria-live="polite"
+                className="text-[14px] text-[#94A3B8]"
+              >
                 No songs match &ldquo;{query.trim()}&rdquo;.
               </p>
               <button
                 type="button"
-                onClick={() => setQuery("")}
+                onClick={handleClearSearch}
                 className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] hover:border-white/[0.24] text-[13px] font-medium text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Clear search

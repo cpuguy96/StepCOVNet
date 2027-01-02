@@ -110,6 +110,13 @@ describe("audioSyncCalibrator", () => {
       }),
     );
     expect(html).toContain('role="dialog"');
+    const dialogTag = html.match(/<div\b[^>]*role="dialog"[^>]*>/)?.[0] ?? "";
+    const labelledBy = dialogTag.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(labelledBy, "AudioSyncModal dialog missing aria-labelledby").toBeTruthy();
+    expect(dialogTag).not.toContain('aria-label=');
+    const escapedId = labelledBy!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(html.match(new RegExp(`id="${escapedId}"`, "g"))).toHaveLength(1);
+    expect(html).toMatch(new RegExp(`<h2\\b[^>]*id="${escapedId}"[^>]*>Audio Sync</h2>`));
     expect(html).toContain("Audio Sync");
     expect(html).toContain("+145 ms");
     expect(html).toContain(">Start<");

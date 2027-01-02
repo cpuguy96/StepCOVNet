@@ -2112,4 +2112,299 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(playfieldRegionFound, "PlayAlongScreen playfield div must carry role='region'").toBe(true);
     expect(keyDownModifierGuardFound, "PlayAlongScreen onKeyDown must guard modifiers before keyToLane()").toBe(true);
   });
+
+  it("enforces Wave 50A LibraryScreen generic-ARIA/status/search-focus and AudioSyncModal dialog/live-region/pointer guards", () => {
+    const getAttrMap = (attrs: ts.JsxAttributes, sf: ts.SourceFile): Map<string, string> => {
+      const m = new Map<string, string>();
+      for (const p of attrs.properties) {
+        if (ts.isJsxAttribute(p)) {
+          m.set(p.name.getText(sf), p.initializer ? p.initializer.getText(sf) : "true");
+        }
+      }
+      return m;
+    };
+    const getAttrNode = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+      name: string,
+    ): ts.JsxAttribute | undefined =>
+      attrs.properties.find(
+        (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === name,
+      );
+    const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenOrTerms(expr.expression, sf);
+      if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+        return [...flattenOrTerms(expr.left, sf), ...flattenOrTerms(expr.right, sf)];
+      }
+      return [expr.getText(sf).replace(/\s+/g, " ")];
+    };
+    const isGenericRoleAttr = (role: string | undefined): boolean => {
+      if (!role) return true;
+      const clean = role.replace(/^\{|\}$/g, "").trim();
+      return (
+        clean === "undefined" ||
+        /^["'`]?(?:generic|presentation|none)["'`]?$/.test(clean)
+      );
+    };
+    const hasJsxIdentifierRef = (root: ts.Node, ident: string): boolean => {
+      let found = false;
+      const walk = (n: ts.Node): void => {
+        if (found) return;
+        if (ts.isIdentifier(n) && n.text === ident) found = true;
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return found;
+    };
+    const hasJsxCall = (root: ts.Node, sf: ts.SourceFile, fnName: string, argName?: string): boolean => {
+      let found = false;
+      const walk = (n: ts.Node): void => {
+        if (found) return;
+        if (ts.isCallExpression(n) && n.expression.getText(sf) === fnName) {
+          if (!argName || n.arguments.some((a) => a.getText(sf) === argName)) {
+            found = true;
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(root);
+      return found;
+    };
+
+    // 1. LibraryScreen: zero prohibited generic aria-label/aria-labelledby, status live loading + empty search <p> (not wrapper), clear-search AST focus restore
+    const libRaw = fs.readFileSync(path.join(MOBILE_SRC, "screens", "LibraryScreen.tsx"), "utf-8");
+    const libSf = ts.createSourceFile("LibraryScreen.tsx", libRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let libGenericAria = 0;
+    let libLoadingStatus = 0;
+    let libEmptySearchStatus = 0;
+    let libSearchInputs = 0;
+    let libInlineClearBtn = 0;
+    let libEmptyClearBtn = 0;
+    let libClearFocusesInput = false;
+    const walkLib = (node: ts.Node, insideButton: boolean): void => {
+      let nextInBtn = insideButton;
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(libSf);
+        const attrs = getAttrMap(open.attributes, libSf);
+        if (tag === "button") nextInBtn = true;
+        if (
+          (tag === "span" || tag === "div" || tag === "p") &&
+          isGenericRoleAttr(attrs.get("role")) &&
+          (attrs.has("aria-label") || attrs.has("aria-labelledby"))
+        ) {
+          libGenericAria += 1;
+        }
+        if (
+          tag === "div" &&
+          attrs.get("role") === '"status"' &&
+          attrs.get("aria-live") === '"polite"' &&
+          attrs.get("aria-busy") === '"true"'
+        ) {
+          libLoadingStatus += 1;
+        }
+        if (
+          tag === "p" &&
+          attrs.get("role") === '"status"' &&
+          attrs.get("aria-live") === '"polite"'
+        ) {
+          expect(insideButton, "LibraryScreen empty-search status <p> must not be inside <button>").toBe(false);
+          // Parent empty-search wrapper <div> around the <p> and Clear search <button> must not itself carry role="status" or aria-live
+          if (node.parent && ts.isJsxElement(node.parent)) {
+            const parentAttrs = getAttrMap(node.parent.openingElement.attributes, libSf);
+            expect(parentAttrs.has("role")).toBe(false);
+            expect(parentAttrs.has("aria-live")).toBe(false);
+          }
+          libEmptySearchStatus += 1;
+        }
+        if (tag === "input" && attrs.get("type") === '"search"') {
+          libSearchInputs += 1;
+          expect(attrs.get("ref"), "Every <input type='search'> must attach ref={searchInputRef}").toBe(
+            "{searchInputRef}",
+          );
+        }
+        if (tag === "button" && attrs.get("onClick") === "{handleClearSearch}") {
+          if (attrs.get("aria-label") === '"Clear search"') {
+            libInlineClearBtn += 1;
+          } else if (
+            ts.isJsxElement(node) &&
+            node.children.some((c) => ts.isJsxText(c) && c.text.trim() === "Clear search")
+          ) {
+            libEmptyClearBtn += 1;
+          }
+        }
+      }
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "handleClearSearch" &&
+        node.initializer &&
+        ts.isCallExpression(node.initializer) &&
+        node.initializer.expression.getText(libSf) === "useCallback" &&
+        node.initializer.arguments.length >= 1 &&
+        ts.isArrowFunction(node.initializer.arguments[0]) &&
+        ts.isBlock(node.initializer.arguments[0].body)
+      ) {
+        const stmts = node.initializer.arguments[0].body.statements;
+        const setQueryIdx = stmts.findIndex(
+          (s) =>
+            ts.isExpressionStatement(s) &&
+            ts.isCallExpression(s.expression) &&
+            s.expression.expression.getText(libSf) === "setQuery" &&
+            s.expression.arguments.length === 1 &&
+            ts.isStringLiteral(s.expression.arguments[0]) &&
+            s.expression.arguments[0].text === "",
+        );
+        const focusIdx = stmts.findIndex(
+          (s) =>
+            ts.isExpressionStatement(s) &&
+            ts.isCallExpression(s.expression) &&
+            s.expression.getText(libSf) === "searchInputRef.current?.focus()",
+        );
+        libClearFocusesInput = setQueryIdx >= 0 && focusIdx > setQueryIdx;
+      }
+      ts.forEachChild(node, (c) => walkLib(c, nextInBtn));
+    };
+    walkLib(libSf, false);
+    expect(libGenericAria).toBe(0);
+    expect(libLoadingStatus).toBe(1);
+    expect(libEmptySearchStatus).toBe(1);
+    expect(libSearchInputs).toBe(1);
+    expect(libInlineClearBtn).toBe(1);
+    expect(libEmptyClearBtn).toBe(1);
+    expect(libClearFocusesInput).toBe(true);
+
+    // 2. AudioSyncModal: useId() aria-labelledby + unique nested h2, AST primary-pointer-only guard before recordTap(),
+    // WCAG 2.5.3 matching tap pad name + aria-busy, outside-button sr-only atomic live tapping status (deduped on audioError),
+    // atomic preview readout, labeled Reset button, and aria-hidden duplicate stepper readout
+    const syncRaw = fs.readFileSync(path.join(MOBILE_SRC, "components", "AudioSyncModal.tsx"), "utf-8");
+    const syncSf = ts.createSourceFile("AudioSyncModal.tsx", syncRaw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let syncTitleUseId = false;
+    let totalDialogs = 0;
+    let totalTitleIds = 0;
+    let syncH2InDialog = 0;
+    let syncTapPadChecked = false;
+    let syncTapLiveCount = 0;
+    let syncPreviewLiveCount = 0;
+    let syncResetLabeled = false;
+    let syncHiddenStepperReadout = false;
+    const walkSync = (node: ts.Node, inDialog: boolean, inButton: boolean): void => {
+      let nextDialog = inDialog;
+      let nextButton = inButton;
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "titleId" &&
+        node.initializer &&
+        ts.isCallExpression(node.initializer) &&
+        node.initializer.expression.getText(syncSf) === "useId"
+      ) {
+        syncTitleUseId = true;
+      }
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(syncSf);
+        const attrs = getAttrMap(open.attributes, syncSf);
+        const role = attrs.get("role");
+        const isLiveRole =
+          role === '"status"' || role === '"alert"' || role === '"log"';
+        if (attrs.has("aria-live") || isLiveRole) {
+          expect(
+            inButton,
+            "AudioSyncModal live region / live role must not be nested inside <button>",
+          ).toBe(false);
+        }
+        if (attrs.has("aria-live")) {
+          expect(
+            attrs.get("aria-atomic"),
+            "AudioSyncModal aria-live must set aria-atomic='true'",
+          ).toBe('"true"');
+        }
+        if (attrs.get("id") === "{titleId}") {
+          totalTitleIds += 1;
+          if (tag === "h2" && inDialog) syncH2InDialog += 1;
+        }
+        if (role === '"dialog"') {
+          totalDialogs += 1;
+          expect(attrs.get("aria-labelledby")).toBe("{titleId}");
+          expect(attrs.has("aria-label")).toBe(false);
+          nextDialog = true;
+        }
+        if (tag === "button") {
+          nextButton = true;
+          if (attrs.get("ref") === "{padRef}") {
+            // WCAG 2.5.3: tap pad must not override visible status text with hardcoded aria-label
+            expect(attrs.has("aria-label")).toBe(false);
+            expect(attrs.get("aria-busy")).toBe("{(!audioPlaying && !audioError) || undefined}");
+            const pdAttr = getAttrNode(open.attributes, syncSf, "onPointerDown");
+            expect(pdAttr?.initializer && ts.isJsxExpression(pdAttr.initializer)).toBe(true);
+            const pdFn = (pdAttr!.initializer as ts.JsxExpression).expression!;
+            expect(ts.isArrowFunction(pdFn) && ts.isBlock(pdFn.body)).toBe(true);
+            const pdStmts = ((pdFn as ts.ArrowFunction).body as ts.Block).statements;
+            const guardIdx = pdStmts.findIndex(
+              (s) =>
+                ts.isIfStatement(s) &&
+                (ts.isReturnStatement(s.thenStatement) ||
+                  (ts.isBlock(s.thenStatement) &&
+                    s.thenStatement.statements.some(ts.isReturnStatement))),
+            );
+            const tapCallIdx = pdStmts.findIndex(
+              (s) =>
+                ts.isExpressionStatement(s) &&
+                ts.isCallExpression(s.expression) &&
+                s.expression.expression.getText(syncSf) === "recordTap",
+            );
+            expect(guardIdx).toBeGreaterThanOrEqual(0);
+            expect(tapCallIdx).toBeGreaterThan(guardIdx);
+            const guardTerms = flattenOrTerms((pdStmts[guardIdx] as ts.IfStatement).expression, syncSf);
+            for (const req of ['e.pointerType === "touch"', "!e.isPrimary", "e.button !== 0"]) {
+              expect(guardTerms, `AudioSyncModal tap pad onPointerDown missing ${req}`).toContain(req);
+            }
+            syncTapPadChecked = true;
+          }
+          if (attrs.get("aria-label") === '"Reset audio sync"') {
+            syncResetLabeled = true;
+          }
+        }
+        if (
+          ts.isJsxElement(node) &&
+          tag === "span" &&
+          attrs.get("aria-live") === '"polite"' &&
+          attrs.get("aria-atomic") === '"true"' &&
+          (attrs.get("className") ?? "").includes("sr-only") &&
+          hasJsxIdentifierRef(node, "CALIBRATION_TARGET_TAPS")
+        ) {
+          syncTapLiveCount += 1;
+        }
+        if (
+          ts.isJsxElement(node) &&
+          tag === "div" &&
+          attrs.get("aria-live") === '"polite"' &&
+          attrs.get("aria-atomic") === '"true"' &&
+          hasJsxCall(node, syncSf, "formatSignedOffsetMs", "draftOffsetMs")
+        ) {
+          syncPreviewLiveCount += 1;
+        }
+        if (
+          ts.isJsxElement(node) &&
+          tag === "span" &&
+          attrs.get("aria-hidden") === '"true"' &&
+          hasJsxCall(node, syncSf, "formatSignedOffsetMs", "draftOffsetMs")
+        ) {
+          syncHiddenStepperReadout = true;
+        }
+      }
+      ts.forEachChild(node, (c) => walkSync(c, nextDialog, nextButton));
+    };
+    walkSync(syncSf, false, false);
+    expect(syncTitleUseId).toBe(true);
+    expect(totalDialogs).toBe(1);
+    expect(totalTitleIds).toBe(1);
+    expect(syncH2InDialog).toBe(1);
+    expect(syncTapPadChecked).toBe(true);
+    expect(syncTapLiveCount).toBe(1);
+    expect(syncPreviewLiveCount).toBe(1);
+    expect(syncResetLabeled).toBe(true);
+    expect(syncHiddenStepperReadout).toBe(true);
+  });
 });

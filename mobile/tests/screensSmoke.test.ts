@@ -202,6 +202,7 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Cyberpunk Moonlight");
     expect(html).toContain("Lv 4–9");
     expect(html).toContain("S 96%");
+    expect(html).not.toMatch(/<span\b[^>]*aria-label(?:ledby)?=/);
     expect(html).toContain("Open Cyberpunk Moonlight");
     expect(html).toContain("Play Cyberpunk Moonlight");
     expect(html).toContain("More options for My Saved Track");
@@ -212,6 +213,22 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain('src="file:///songs/user-1/jacket.jpg"');
     expect(html).not.toContain('src="file:///songs/user-1/banner.png"');
     expect(html).not.toContain("pt-safe-top");
+
+    const loadingHtml = renderToStaticMarkup(
+      createElement(LibraryScreen, {
+        songs: [],
+        personalBests: {},
+        loading: true,
+        onPlaySong: () => {},
+        onEditSong: () => {},
+        onGoToGenerate: () => {},
+      }),
+    );
+    const loadingDiv = loadingHtml.match(/<div\b[^>]*>Loading…<\/div>/)?.[0] ?? "";
+    expect(loadingDiv, "Missing LibraryScreen Loading… status container").toBeTruthy();
+    expect(loadingDiv).toContain('role="status"');
+    expect(loadingDiv).toContain('aria-live="polite"');
+    expect(loadingDiv).toContain('aria-busy="true"');
   });
 
   it("renders add-your-own-song prompt when there are zero saved user songs", () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   configurePlaybackAudioSession,
   formatSignedOffsetMs,
@@ -77,6 +77,7 @@ export function AudioSyncModal({
   const tapFlashTimerRef = useRef<number | null>(null);
   const padRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
   useDialogFocus(true, dialogRef);
   const draftOffsetRef = useRef<number>(draftOffsetMs);
   draftOffsetRef.current = draftOffsetMs;
@@ -347,7 +348,7 @@ export function AudioSyncModal({
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Audio Sync"
+      aria-labelledby={titleId}
       className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
     >
       <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-3.5 min-[360px]:p-4 space-y-5 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
@@ -362,7 +363,10 @@ export function AudioSyncModal({
             <BackIcon />
             <span>Back</span>
           </button>
-          <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">
+          <h2
+            id={titleId}
+            className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap"
+          >
             Audio Sync
           </h2>
           <span aria-hidden="true" />
@@ -406,15 +410,17 @@ export function AudioSyncModal({
               ref={padRef}
               type="button"
               disabled={!audioPlaying || Boolean(audioError)}
+              aria-busy={(!audioPlaying && !audioError) || undefined}
               onPointerDown={(e) => {
-                if (e.pointerType === "touch") return;
+                if (e.pointerType === "touch" || !e.isPrimary || e.button !== 0) {
+                  return;
+                }
                 recordTap();
               }}
               onClick={(e) => {
                 // Support keyboard (Enter/Space) & Switch Access without double-firing touch/mouse pointerdown
                 if (e.detail === 0) recordTap();
               }}
-              aria-label="Tap to the beat"
               className={`w-full min-h-[168px] [@media(max-height:500px)]:min-h-[112px] rounded-2xl border flex flex-col items-center justify-center gap-2 select-none sc-touch-pad cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 tapFlash
                   ? "bg-[#38BDF8]/18 border-[#38BDF8]/70 scale-[0.985]"
@@ -432,6 +438,13 @@ export function AudioSyncModal({
                 {tapCount} / {CALIBRATION_TARGET_TAPS}
               </span>
             </button>
+            <span className="sr-only" aria-live="polite" aria-atomic="true">
+              {audioError
+                ? ""
+                : audioPlaying
+                  ? `${tapCount} of ${CALIBRATION_TARGET_TAPS} beats`
+                  : "Starting audio…"}
+            </span>
 
             {/* 8 progress dots */}
             <div
@@ -479,6 +492,7 @@ export function AudioSyncModal({
               </div>
               <div
                 aria-live="polite"
+                aria-atomic="true"
                 className="text-[26px] [@media(max-height:500px)]:text-[22px] font-bold sc-mono tabular-nums text-[#F8FAFC] leading-none"
               >
                 {formatSignedOffsetMs(draftOffsetMs)}
@@ -489,6 +503,7 @@ export function AudioSyncModal({
             <div className="flex items-center justify-between gap-2 pt-3 [@media(max-height:500px)]:pt-2 border-t border-white/[0.08]">
               <button
                 type="button"
+                aria-label="Reset audio sync"
                 disabled={draftOffsetMs === DEFAULT_AUDIO_OFFSET_MS}
                 onClick={() => setDraftOffsetMs(DEFAULT_AUDIO_OFFSET_MS)}
                 className="min-h-[44px] px-3 rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[13px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
@@ -505,7 +520,10 @@ export function AudioSyncModal({
                 >
                   −5
                 </button>
-                <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                <span
+                  aria-hidden="true"
+                  className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
+                >
                   {formatSignedOffsetMs(draftOffsetMs)}
                 </span>
                 <button
