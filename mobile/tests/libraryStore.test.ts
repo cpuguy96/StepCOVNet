@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   LibraryStore,
+  isSafePathSegment,
+  isSafePendingRelPath,
   loadStarterLibrarySongs,
   personalBestKey,
   resolveJacketExt,
   shouldReplacePersonalBest,
+  songRelDir,
   type SongFileStorageAdapter,
 } from "../src/services/libraryStore";
 import type { PreferencesAdapter } from "../src/services/settingsStore";
@@ -463,5 +466,196 @@ describe("libraryStore", () => {
 
     await prefs.set("sc_mobile_best_scores_v1", "[]");
     expect(await store.getAllPersonalBests()).toEqual({});
+  });
+
+  it("sanitizes non-audio extensions, negative/non-finite BPM/sizes/offsets, corrupted indexes, and non-finite personal bests", async () => {
+    const { prefs, files, rawFiles } = createMemoryAdapters();
+    const store = new LibraryStore(prefs, files);
+
+    const saved = await store.saveGeneratedSong({
+      id: "song-sanitized",
+      title: "Sanitized Track",
+      smText: SAMPLE_SM,
+      audioBytes: new Uint8Array([1, 2, 3, 4]),
+      audioFilename: "malicious.exe",
+      audioMimeType: "audio/mpeg",
+      bpm: -140,
+      createdAt: Number.NaN,
+    });
+
+    // Rejects non-audio extension (.exe -> mp3) and negative BPM (falls back to parsed 128)
+    expect(saved.audioExt).toBe("mp3");
+    expect(rawFiles.has("songs/song-sanitized/audio.mp3")).toBe(true);
+    expect(rawFiles.has("songs/song-sanitized/audio.exe")).toBe(false);
+    expect(saved.bpm).toBe(128);
+    expect(Number.isFinite(saved.createdAt) && saved.createdAt > 0).toBe(true);
+
+    // Non-finite offsetSec in updateUserSong must NOT overwrite valid #OFFSET with 0.000
+    await store.updateUserSong("song-sanitized", { offsetSec: 0.042 });
+    await store.updateUserSong("song-sanitized", { offsetSec: Number.NaN });
+    expect(String(rawFiles.get("songs/song-sanitized/chart.sm"))).toContain("#OFFSET:0.042;");
+
+    // Corrupt entries in songs index are filtered instead of crashing listUserSongsMeta / getStorageUsageBytes
+    await prefs.set(
+      "sc_mobile_songs_v1",
+      JSON.stringify([
+        null,
+        42,
+        { id: "", title: "Blank ID", difficulties: [] },
+        { id: "missing-diffs", title: "Missing Diffs" },
+        { ...saved, createdAt: null, audioSizeBytes: -500 },
+        { ...saved, id: "song-newer", title: "Newer", createdAt: 9999999999999, audioSizeBytes: 256 },
+      ]),
+    );
+    const listed = await store.listUserSongsMeta();
+    expect(listed.map((s) => s.id)).toEqual(["song-newer", "song-sanitized"]);
+    expect(await store.getStorageUsageBytes()).toBe(256);
+
+    // Tampered audioExt in persisted metadata falls back to allowlisted mp3 on load & export
+    const tampered = { ...saved, audioExt: "../../etc/passwd" };
+    const playable = await store.loadUserSongForPlay(tampered);
+    expect(playable?.audioUrl).toContain("songs/song-sanitized/audio.mp3");
+    expect(playable?.audioUrl).not.toContain("etc/passwd");
+    await prefs.set("sc_mobile_songs_v1", JSON.stringify([tampered]));
+    const exported = await store.loadUserSongExportBlobs("song-sanitized");
+    expect(exported.audioBytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+
+    // Non-finite accuracyPct/maxCombo must never overwrite or persist NaN/null PBs
+    expect(shouldReplacePersonalBest(undefined, { accuracyPct: Number.NaN, maxCombo: 10 })).toBe(false);
+    expect(shouldReplacePersonalBest(undefined, { accuracyPct: 90, maxCombo: Number.POSITIVE_INFINITY })).toBe(false);
+    const ignored = await store.recordPersonalBest({
+      songId: "song-sanitized",
+      difficulty: "Hard",
+      accuracyPct: Number.NaN,
+      grade: "A",
+      maxCombo: 20,
+      updatedAt: 100,
+    });
+    expect(ignored.updated).toBe(false);
+    expect(await store.getAllPersonalBests()).toEqual({});
+
+    // Clamps out-of-range finite PB values cleanly (accuracy 0..100, combo >= 0)
+    const clamped = await store.recordPersonalBest({
+      songId: "song-sanitized",
+      difficulty: "Hard",
+      accuracyPct: 120,
+      grade: "S",
+      maxCombo: -5,
+      updatedAt: 200,
+    });
+    expect(clamped.updated).toBe(true);
+    expect(clamped.best).toMatchObject({ bestAccuracy: 100, bestMaxCombo: 0 });
+
+    // Corrupted, out-of-range, missing-updatedAt, and __proto__ PB entries are dropped by getAllPersonalBests
+    await prefs.set(
+      "sc_mobile_best_scores_v1",
+      '{"song-sanitized::Hard":{"bestAccuracy":95,"bestGrade":"S","bestMaxCombo":50,"updatedAt":1},"bad::Easy":{"bestAccuracy":null,"bestGrade":"A","bestMaxCombo":10,"updatedAt":1},"bad::Over":{"bestAccuracy":150,"bestGrade":"S","bestMaxCombo":10,"updatedAt":1},"bad::NoTime":{"bestAccuracy":90,"bestGrade":"A","bestMaxCombo":10},"bad::Hard":"corrupt","__proto__":{"bestAccuracy":99,"bestGrade":"S","bestMaxCombo":99,"updatedAt":1}}',
+    );
+    const cleanedPbs = await store.getAllPersonalBests();
+    expect(Object.keys(cleanedPbs)).toEqual(["song-sanitized::Hard"]);
+    expect(Object.getPrototypeOf(cleanedPbs)).toBe(Object.prototype);
+    // Out-of-range existing PB passed directly to shouldReplacePersonalBest never locks out valid runs
+    expect(
+      shouldReplacePersonalBest(
+        { bestAccuracy: 150, bestGrade: "S", bestMaxCombo: 10, updatedAt: 1 },
+        { accuracyPct: 100, maxCombo: 50 },
+      ),
+    ).toBe(true);
+
+    // Path traversal song IDs and unconfined pending paths are rejected everywhere
+    expect(isSafePathSegment("../pending")).toBe(false);
+    expect(isSafePathSegment("..")).toBe(false);
+    expect(isSafePendingRelPath("pending/job-1.mp3")).toBe(true);
+    expect(isSafePendingRelPath("songs/song-1/audio.mp3")).toBe(false);
+    expect(isSafePendingRelPath("pending/../songs/song-1/audio.mp3")).toBe(false);
+    expect(() => songRelDir("../pending")).toThrow("Invalid song identifier.");
+    await expect(
+      store.savePendingAudio("../songs/evil", new Uint8Array([1]), "mp3"),
+    ).rejects.toThrow("Invalid pending file path.");
+    await expect(
+      store.savePendingAudio("job-1", new Uint8Array([1]), "../mp3"),
+    ).rejects.toThrow("Invalid pending file path.");
+    await expect(
+      store.saveGeneratedSong({
+        id: "song-steal",
+        title: "Steal",
+        smText: SAMPLE_SM,
+        audioSourcePath: "songs/song-sanitized/audio.mp3",
+        audioFilename: "x.mp3",
+        audioMimeType: "audio/mpeg",
+      }),
+    ).rejects.toThrow("Invalid pending file path.");
+    expect(rawFiles.has("songs/song-steal/chart.sm")).toBe(false);
+    expect(rawFiles.has("songs/song-sanitized/audio.mp3")).toBe(true);
+    await prefs.set(
+      "sc_mobile_songs_v1",
+      JSON.stringify([{ ...saved, id: "../pending" }, { ...saved, id: ".." }, saved]),
+    );
+    expect((await store.listUserSongsMeta()).map((s) => s.id)).toEqual(["song-sanitized"]);
+    await store.deletePendingAudio("songs/song-sanitized/audio.mp3");
+    expect(rawFiles.has("songs/song-sanitized/audio.mp3")).toBe(true);
+    expect(await store.hasPendingAudio("songs/song-sanitized/audio.mp3")).toBe(false);
+    expect(await store.readPendingAudio("songs/song-sanitized/audio.mp3")).toBeNull();
+  });
+
+  it("rejects non-array starter catalog JSON and falls back on non-positive starter bpm/durationSec", async () => {
+    await expect(
+      loadStarterLibrarySongs(
+        (async () => new Response(JSON.stringify({ bad: true }), { status: 200 })) as typeof fetch,
+      ),
+    ).rejects.toThrow("Could not load starter track catalog.");
+
+    const fallbackFetch = async (input: RequestInfo | URL) => {
+      if (String(input) === "./samples/credits.json") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "bad-nums",
+              title: "Bad Nums",
+              genre: "Synth",
+              bpm: -120,
+              durationSec: -30,
+              audioUrl: "/samples/bad.mp3",
+              smUrl: "/samples/bad.sm",
+              bannerUrl: "/samples/bad-b.png",
+              backgroundUrl: "/samples/bad-bg.png",
+              license: "CC0",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(SAMPLE_SM, { status: 200 });
+    };
+    const songs = await loadStarterLibrarySongs(fallbackFetch as typeof fetch);
+    expect(songs[0].bpm).toBe(128);
+    expect(songs[0].durationSec).toBeGreaterThanOrEqual(0);
+
+    // When .sm fetch fails AND credits.json has invalid bpm/durationSec, fall back to safe defaults (120 BPM, 0s)
+    const missingSmFetch = async (input: RequestInfo | URL) => {
+      if (String(input) === "./samples/credits.json") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "bad-no-sm",
+              title: "No SM",
+              genre: "Synth",
+              bpm: -120,
+              durationSec: -30,
+              audioUrl: "/samples/bad.mp3",
+              smUrl: "/samples/missing.sm",
+              bannerUrl: "/samples/bad-b.png",
+              backgroundUrl: "/samples/bad-bg.png",
+              license: "CC0",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+    const fallbackSongs = await loadStarterLibrarySongs(missingSmFetch as typeof fetch);
+    expect(fallbackSongs[0].bpm).toBe(120);
+    expect(fallbackSongs[0].durationSec).toBe(0);
   });
 });

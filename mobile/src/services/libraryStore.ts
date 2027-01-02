@@ -8,10 +8,14 @@ import type {
   StarterTrackCredit,
   UserSongMeta,
 } from "../types/song";
-import { mimeTypeForAudioExt } from "./audioValidate";
+import { extractAudioExtension, mimeTypeForAudioExt } from "./audioValidate";
 import {
   createDefaultFileStorageAdapter,
+  isSafePathSegment,
+  isSafePendingRelPath,
   mimeTypeForImageExt,
+  normalizePendingExt,
+  normalizeStoredAudioExt,
   resolveJacketExt,
   uint8ArrayToBase64,
   type SongFileStorageAdapter,
@@ -24,6 +28,8 @@ import { parseSmTag, sanitizeSmTagValue, updateSmMetadata } from "./smEdit";
 
 export {
   createDefaultFileStorageAdapter,
+  isSafePathSegment,
+  isSafePendingRelPath,
   mimeTypeForImageExt,
   resolveJacketExt,
   uint8ArrayToBase64,
@@ -33,6 +39,12 @@ export {
 const SONGS_INDEX_KEY = "sc_mobile_songs_v1";
 const PERSONAL_BESTS_KEY = "sc_mobile_best_scores_v1";
 const SONGS_DIR = "songs";
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const isPosFinite = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v > 0;
+const isNonNegFinite = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0;
 
 export function personalBestKey(songId: string, difficulty: DifficultyName): string {
   return `${songId}::${difficulty}`;
@@ -42,15 +54,23 @@ export function shouldReplacePersonalBest(
   existing: PersonalBest | undefined,
   candidate: { accuracyPct: number; maxCombo: number },
 ): boolean {
-  if (!existing) return true;
-  if (candidate.accuracyPct > existing.bestAccuracy + 0.001) return true;
+  if (!Number.isFinite(candidate.accuracyPct) || !Number.isFinite(candidate.maxCombo)) {
+    return false;
+  }
+  const candAcc = Math.min(100, Math.max(0, candidate.accuracyPct));
+  const candCombo = Math.max(0, Math.floor(candidate.maxCombo));
   if (
-    Math.abs(candidate.accuracyPct - existing.bestAccuracy) <= 0.001 &&
-    candidate.maxCombo > existing.bestMaxCombo
+    !existing ||
+    !Number.isFinite(existing.bestAccuracy) ||
+    existing.bestAccuracy < 0 ||
+    existing.bestAccuracy > 100 ||
+    !Number.isFinite(existing.bestMaxCombo) ||
+    existing.bestMaxCombo < 0
   ) {
     return true;
   }
-  return false;
+  if (candAcc > existing.bestAccuracy + 0.001) return true;
+  return Math.abs(candAcc - existing.bestAccuracy) <= 0.001 && candCombo > existing.bestMaxCombo;
 }
 
 export function extractDifficultyBadges(smText: string): {
@@ -72,6 +92,9 @@ export function extractDifficultyBadges(smText: string): {
 }
 
 export function songRelDir(songId: string): string {
+  if (!isSafePathSegment(songId)) {
+    throw new Error("Invalid song identifier.");
+  }
   return `${SONGS_DIR}/${songId}`;
 }
 
@@ -91,10 +114,23 @@ export class LibraryStore {
     const raw = await this.prefs.get(SONGS_INDEX_KEY);
     if (!raw) return [];
     try {
-      const parsed = JSON.parse(raw) as UserSongMeta[];
-      return Array.isArray(parsed)
-        ? parsed.sort((a, b) => b.createdAt - a.createdAt)
-        : [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is UserSongMeta => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+          const rec = item as Partial<UserSongMeta>;
+          return (
+            isSafePathSegment(rec.id) &&
+            typeof rec.title === "string" &&
+            Array.isArray(rec.difficulties)
+          );
+        })
+        .sort(
+          (a, b) =>
+            (Number.isFinite(b.createdAt) ? b.createdAt : 0) -
+            (Number.isFinite(a.createdAt) ? a.createdAt : 0),
+        );
     } catch {
       return [];
     }
@@ -128,8 +164,7 @@ export class LibraryStore {
       input.id ??
       `song-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const dir = songRelDir(id);
-    const extMatch = input.audioFilename.match(/\.([a-zA-Z0-9]{2,5})$/);
-    const audioExt = extMatch ? extMatch[1].toLowerCase() : "mp3";
+    const audioExt = extractAudioExtension(input.audioFilename) ?? "mp3";
 
     const rawTitle =
       input.customTitle?.trim() ||
@@ -152,9 +187,16 @@ export class LibraryStore {
     const parsedMeta = extractDifficultyBadges(updatedSmText);
     const targetAudioPath = `${dir}/audio.${audioExt}`;
 
+    if (input.audioSourcePath && !isSafePendingRelPath(input.audioSourcePath)) {
+      throw new Error("Invalid pending file path.");
+    }
+    if (!input.audioSourcePath && !input.audioBytes) {
+      throw new Error("Missing audio data when saving generated song.");
+    }
+
     await this.files.writeText(`${dir}/chart.sm`, updatedSmText);
 
-    let audioSizeBytes = input.audioSizeBytes ?? 0;
+    let audioSizeBytes = isNonNegFinite(input.audioSizeBytes) ? input.audioSizeBytes : 0;
     if (input.audioSourcePath) {
       await this.files.moveFile(input.audioSourcePath, targetAudioPath);
     } else if (input.audioBytes) {
@@ -164,8 +206,6 @@ export class LibraryStore {
         input.audioMimeType,
       );
       audioSizeBytes = input.audioBytes.byteLength;
-    } else {
-      throw new Error("Missing audio data when saving generated song.");
     }
 
     const hasBanner = Boolean(input.bannerData && input.bannerData.length > 0);
@@ -200,7 +240,7 @@ export class LibraryStore {
       id,
       title: cleanTitle,
       ...(effectiveArtist ? { artist: effectiveArtist } : {}),
-      bpm: input.bpm && Number.isFinite(input.bpm) ? input.bpm : parsedMeta.bpm,
+      bpm: isPosFinite(input.bpm) ? input.bpm : parsedMeta.bpm,
       durationSec: parsedMeta.durationSec,
       audioFilename: input.audioFilename,
       audioExt,
@@ -210,7 +250,7 @@ export class LibraryStore {
       hasBackground,
       hasJacket,
       jacketFilename: chosenJacketFilename,
-      createdAt: input.createdAt ?? Date.now(),
+      createdAt: isPosFinite(input.createdAt) ? input.createdAt : Date.now(),
     };
 
     const existing = await this.listUserSongsMeta();
@@ -250,7 +290,9 @@ export class LibraryStore {
       const updatedSm = updateSmMetadata(existingSm, {
         ...(patch.title !== undefined ? { title: nextTitle } : {}),
         ...(patch.subtitle !== undefined ? { artist: nextArtist ?? "" } : {}),
-        ...(patch.offsetSec !== undefined ? { offsetSec: patch.offsetSec } : {}),
+        ...(typeof patch.offsetSec === "number" && Number.isFinite(patch.offsetSec)
+          ? { offsetSec: patch.offsetSec }
+          : {}),
       });
       if (updatedSm !== existingSm) {
         await this.files.writeText(`${dir}/chart.sm`, updatedSm);
@@ -298,9 +340,10 @@ export class LibraryStore {
     const smText = await this.files.readText(`${dir}/chart.sm`);
     if (!smText) return null;
 
+    const safeAudioExt = normalizeStoredAudioExt(meta.audioExt);
     const audioUrl = await this.files.getPlayableUrl(
-      `${dir}/audio.${meta.audioExt}`,
-      mimeTypeForAudioExt(meta.audioExt),
+      `${dir}/audio.${safeAudioExt}`,
+      mimeTypeForAudioExt(safeAudioExt),
     );
     const jacketExt = resolveJacketExt(meta.jacketFilename);
     const jacketUrl = meta.hasJacket
@@ -349,9 +392,10 @@ export class LibraryStore {
       return { audioBytes: null, bannerBytes: null, backgroundBytes: null, jacketBytes: null };
     }
     const dir = songRelDir(meta.id);
+    const safeAudioExt = normalizeStoredAudioExt(meta.audioExt);
     const jacketExt = resolveJacketExt(meta.jacketFilename);
     const [audioBytes, bannerBytes, backgroundBytes, jacketBytes] = await Promise.all([
-      this.files.readBinary(`${dir}/audio.${meta.audioExt}`),
+      this.files.readBinary(`${dir}/audio.${safeAudioExt}`),
       meta.hasBanner ? this.files.readBinary(`${dir}/banner.png`) : Promise.resolve(null),
       meta.hasBackground ? this.files.readBinary(`${dir}/background.png`) : Promise.resolve(null),
       meta.hasJacket ? this.files.readBinary(`${dir}/jacket${jacketExt}`) : Promise.resolve(null),
@@ -386,10 +430,28 @@ export class LibraryStore {
     const raw = await this.prefs.get(PERSONAL_BESTS_KEY);
     if (!raw) return {};
     try {
-      const parsed = JSON.parse(raw) as Record<string, PersonalBest>;
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? parsed
-        : {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const clean: Record<string, PersonalBest> = {};
+      for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+        if (UNSAFE_OBJECT_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) {
+          continue;
+        }
+        const pb = val as Partial<PersonalBest>;
+        if (
+          typeof pb.bestAccuracy === "number" &&
+          Number.isFinite(pb.bestAccuracy) &&
+          pb.bestAccuracy >= 0 &&
+          pb.bestAccuracy <= 100 &&
+          isNonNegFinite(pb.bestMaxCombo) &&
+          typeof pb.bestGrade === "string" &&
+          pb.bestGrade.trim().length > 0 &&
+          isNonNegFinite(pb.updatedAt)
+        ) {
+          clean[key] = pb as PersonalBest;
+        }
+      }
+      return clean;
     } catch {
       return {};
     }
@@ -406,14 +468,23 @@ export class LibraryStore {
     const all = await this.getAllPersonalBests();
     const key = personalBestKey(input.songId, input.difficulty);
     const prev = all[key];
-    if (!shouldReplacePersonalBest(prev, input)) {
+    const updatedAt = isPosFinite(input.updatedAt) ? input.updatedAt : Date.now();
+    if (!Number.isFinite(input.accuracyPct) || !Number.isFinite(input.maxCombo)) {
+      return {
+        updated: false,
+        best: prev ?? { bestAccuracy: 0, bestGrade: input.grade, bestMaxCombo: 0, updatedAt },
+      };
+    }
+    const safeAcc = Math.min(100, Math.max(0, input.accuracyPct));
+    const safeCombo = Math.max(0, Math.floor(input.maxCombo));
+    if (!shouldReplacePersonalBest(prev, { accuracyPct: safeAcc, maxCombo: safeCombo })) {
       return { updated: false, best: prev };
     }
     const next: PersonalBest = {
-      bestAccuracy: Math.round(input.accuracyPct * 10) / 10,
+      bestAccuracy: Math.round(safeAcc * 10) / 10,
       bestGrade: input.grade,
-      bestMaxCombo: input.maxCombo,
-      updatedAt: input.updatedAt ?? Date.now(),
+      bestMaxCombo: safeCombo,
+      updatedAt,
     };
     all[key] = next;
     await this.prefs.set(PERSONAL_BESTS_KEY, JSON.stringify(all));
@@ -422,24 +493,31 @@ export class LibraryStore {
 
   async getStorageUsageBytes(): Promise<number> {
     const list = await this.listUserSongsMeta();
-    return list.reduce((sum, s) => sum + (s.audioSizeBytes || 0), 0);
+    return list.reduce((sum, s) => sum + (isPosFinite(s.audioSizeBytes) ? s.audioSizeBytes : 0), 0);
   }
 
   async savePendingAudio(jobId: string, bytes: Uint8Array, ext: string): Promise<string> {
-    const relPath = `pending/${jobId}.${ext}`;
+    const cleanExt = normalizePendingExt(ext);
+    if (!isSafePathSegment(jobId) || !cleanExt) {
+      throw new Error("Invalid pending file path.");
+    }
+    const relPath = `pending/${jobId}.${cleanExt}`;
     await this.files.writeBinary(relPath, bytes);
     return relPath;
   }
 
   async hasPendingAudio(relPath: string): Promise<boolean> {
+    if (!isSafePendingRelPath(relPath)) return false;
     return this.files.fileExists(relPath);
   }
 
   async readPendingAudio(relPath: string): Promise<Uint8Array | null> {
+    if (!isSafePendingRelPath(relPath)) return null;
     return this.files.readBinary(relPath);
   }
 
   async deletePendingAudio(relPath: string): Promise<void> {
+    if (!isSafePendingRelPath(relPath)) return;
     await this.files.deleteFile(relPath);
   }
 
@@ -459,10 +537,13 @@ export async function loadStarterLibrarySongs(
   if (!creditsRes.ok) {
     throw new Error("Could not load starter track catalog.");
   }
-  const credits = (await creditsRes.json()) as StarterTrackCredit[];
+  const credits = (await creditsRes.json()) as unknown;
+  if (!Array.isArray(credits)) {
+    throw new Error("Could not load starter track catalog.");
+  }
 
   const songs = await Promise.all(
-    credits.map(async (item): Promise<LibrarySong> => {
+    (credits as StarterTrackCredit[]).map(async (item): Promise<LibrarySong> => {
       const smPath = resolveSampleAssetUrl(item.smUrl);
       const audioPath = resolveSampleAssetUrl(item.audioUrl);
       const bannerPath = resolveSampleAssetUrl(item.bannerUrl);
@@ -475,14 +556,14 @@ export async function loadStarterLibrarySongs(
       const smText = smRes.ok ? await smRes.text() : "";
       const meta = smText
         ? extractDifficultyBadges(smText)
-        : { difficulties: [], bpm: item.bpm, durationSec: item.durationSec };
+        : { difficulties: [], bpm: 120, durationSec: 0 };
 
       return {
         id: item.id,
         title: item.title,
         subtitle: item.genre,
-        bpm: item.bpm || meta.bpm,
-        durationSec: item.durationSec || meta.durationSec,
+        bpm: isPosFinite(item.bpm) ? item.bpm : meta.bpm,
+        durationSec: isPosFinite(item.durationSec) ? item.durationSec : meta.durationSec,
         isStarter: true,
         audioUrl: audioPath,
         audioFilename: `${item.id}.mp3`,

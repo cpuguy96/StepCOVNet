@@ -5,6 +5,7 @@ import {
 } from "../src/services/libraryStore";
 import {
   PendingJobStore,
+  finalizePendingJob,
   resumePendingJob,
 } from "../src/services/pendingJobStore";
 import type { PreferencesAdapter } from "../src/services/settingsStore";
@@ -311,5 +312,111 @@ describe("pendingJobStore", () => {
     const env = makeMemoryEnv();
     await env.prefs.set("sc_mobile_pending_job_v1", "[]");
     expect(await env.pending.load()).toBeNull();
+  });
+
+  it("sanitizes negative/non-finite numeric fields and whitespace jacket paths in PendingJobStore.load()", async () => {
+    const env = makeMemoryEnv();
+    await env.prefs.set(
+      "sc_mobile_pending_job_v1",
+      JSON.stringify({
+        jobId: " job-clean ",
+        localAudioPath: " pending/job-clean.mp3 ",
+        audioFilename: " song.mp3 ",
+        audioSizeBytes: -42,
+        createdAt: 0,
+        artist: "  Synth Artist  ",
+        customJacketPath: "   ",
+        customJacketFilename: "   ",
+      }),
+    );
+    const loaded = await env.pending.load();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.jobId).toBe("job-clean");
+    expect(loaded?.audioSizeBytes).toBe(0);
+    expect(loaded?.createdAt).toBeGreaterThan(0);
+    expect(loaded?.artist).toBe("Synth Artist");
+    expect(loaded?.customJacketPath).toBeUndefined();
+    expect(loaded?.customJacketFilename).toBeUndefined();
+  });
+
+  it("deletes orphaned customJacketPath when pending local audio is missing during finalizePendingJob", async () => {
+    const env = makeMemoryEnv();
+    const jacketPath = await env.library.savePendingAudio(
+      "job-orphan-jacket",
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      "png",
+    );
+    const record = {
+      jobId: "job-orphan",
+      localAudioPath: "pending/missing-audio.mp3",
+      audioFilename: "missing.mp3",
+      audioMimeType: "audio/mpeg",
+      audioSizeBytes: 100,
+      title: "Orphan Track",
+      customJacketPath: jacketPath,
+      customJacketFilename: "cover.png",
+      createdAt: 1000,
+    };
+    await env.pending.save(record);
+
+    await expect(
+      finalizePendingJob(
+        record,
+        { status: "completed", sm_text: "#TITLE:Orphan;" },
+        { store: env.library, pending: env.pending },
+      ),
+    ).rejects.toThrow("We could not find your song file on this device.");
+
+    expect(await env.pending.load()).toBeNull();
+    expect(env.fileMap.has(jacketPath)).toBe(false);
+  });
+
+  it("rejects unconfined localAudioPath/customJacketPath in load() and never deletes songs/ files during finalizePendingJob", async () => {
+    const env = makeMemoryEnv();
+    await env.files.writeBinary("songs/song-1/audio.mp3", new Uint8Array([1, 2, 3]));
+
+    // Unconfined localAudioPath -> load() returns null
+    await env.prefs.set(
+      "sc_mobile_pending_job_v1",
+      JSON.stringify({
+        jobId: "j-escape",
+        localAudioPath: "songs/song-1/audio.mp3",
+        audioFilename: "a.mp3",
+      }),
+    );
+    expect(await env.pending.load()).toBeNull();
+
+    // Traversal customJacketPath is dropped while valid pending localAudioPath is kept
+    await env.prefs.set(
+      "sc_mobile_pending_job_v1",
+      JSON.stringify({
+        jobId: "j-jacket-escape",
+        localAudioPath: "pending/j-jacket-escape.mp3",
+        audioFilename: "a.mp3",
+        customJacketPath: "songs/song-1/audio.mp3",
+      }),
+    );
+    const loaded = await env.pending.load();
+    expect(loaded?.localAudioPath).toBe("pending/j-jacket-escape.mp3");
+    expect(loaded?.customJacketPath).toBeUndefined();
+
+    // Even if a direct caller passes an unconfined customJacketPath, finalizePendingJob refuses to delete outside pending/
+    await expect(
+      finalizePendingJob(
+        {
+          jobId: "j-direct",
+          localAudioPath: "pending/missing.mp3",
+          audioFilename: "a.mp3",
+          audioMimeType: "audio/mpeg",
+          audioSizeBytes: 3,
+          title: "Direct",
+          customJacketPath: "songs/song-1/audio.mp3",
+          createdAt: 1000,
+        },
+        { status: "completed", sm_text: "#TITLE:Direct;" },
+        { store: env.library, pending: env.pending },
+      ),
+    ).rejects.toThrow("We could not find your song file on this device.");
+    expect(env.fileMap.has("songs/song-1/audio.mp3")).toBe(true);
   });
 });

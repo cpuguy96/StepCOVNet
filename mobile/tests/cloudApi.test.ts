@@ -587,4 +587,120 @@ describe("cloudApi", () => {
       vi.useRealTimers();
     }
   });
+
+  it("sanitizes invalid bpm/stage in getMobileJobStatus and aborts before upload if cancelled during Play Integrity", async () => {
+    const badNumbers = await getMobileJobStatus("job-bad-nums", {
+      fetchImpl: (async () =>
+        jsonResponse({
+          status: "running",
+          bpm: -120,
+          stage: -2,
+        })) as typeof fetch,
+    });
+    expect(badNumbers.bpm).toBeUndefined();
+    expect(badNumbers.stage).toBeUndefined();
+
+    const zeroBpm = await getMobileJobStatus("job-zero-bpm", {
+      fetchImpl: (async () =>
+        jsonResponse({
+          status: "running",
+          bpm: 0,
+        })) as typeof fetch,
+    });
+    expect(zeroBpm.bpm).toBeUndefined();
+
+    const nonNumeric = await getMobileJobStatus("job-str-nums", {
+      fetchImpl: (async () =>
+        jsonResponse({
+          status: "running",
+          bpm: "128",
+          stage: "1",
+        })) as typeof fetch,
+    });
+    expect(nonNumeric.bpm).toBeUndefined();
+    expect(nonNumeric.stage).toBeUndefined();
+
+    const validNumbers = await getMobileJobStatus("job-good-nums", {
+      fetchImpl: (async () =>
+        jsonResponse({
+          status: "running",
+          bpm: 132.5,
+          stage: 0,
+        })) as typeof fetch,
+    });
+    expect(validNumbers.bpm).toBe(132.5);
+    expect(validNumbers.stage).toBe(0);
+
+    // If signal aborts while requestIntegrityToken resolves normally, skip POST /api/mobile/jobs
+    const ac = new AbortController();
+    const fetchCalls: string[] = [];
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1, 2, 3])]),
+          filename: "cancel.mp3",
+          title: "Cancel",
+          mimeType: "audio/mpeg",
+          signal: ac.signal,
+        },
+        {
+          fetchImpl: (async (input) => {
+            const url = String(input);
+            fetchCalls.push(url);
+            return jsonResponse({ nonce: "nonce-cancel", expires_in_sec: 120 });
+          }) as typeof fetch,
+          requestIntegrityToken: async () => {
+            ac.abort();
+            return "valid-token-after-cancel";
+          },
+          isReleaseBuildOverride: true,
+        },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError", message: "Cancelled" });
+    expect(fetchCalls).toEqual(["https://stepcov.net/api/mobile/challenge"]);
+
+    // pollMobileJobUntilDone floors fractional maxAttempts and falls back on invalid maxAttempts/pollIntervalMs
+    const sleepCalls: number[] = [];
+    let fractionalPolls = 0;
+    await expect(
+      pollMobileJobUntilDone("job-frac", {
+        maxAttempts: 2.9,
+        pollIntervalMs: 0,
+        sleepFn: async (ms) => {
+          sleepCalls.push(ms);
+        },
+        fetchImpl: (async () => {
+          fractionalPolls += 1;
+          return jsonResponse({ status: "running" });
+        }) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: "timeout" });
+    expect(fractionalPolls).toBe(2);
+    expect(sleepCalls).toEqual([0]);
+
+    for (const [badMax, badInterval] of [
+      [0, -100],
+      [-1, Number.NaN],
+      [Number.NaN, Number.POSITIVE_INFINITY],
+      [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+    ] as const) {
+      const badSleepCalls: number[] = [];
+      let polls = 0;
+      const done = await pollMobileJobUntilDone("job-bad-opts", {
+        maxAttempts: badMax,
+        pollIntervalMs: badInterval,
+        sleepFn: async (ms) => {
+          badSleepCalls.push(ms);
+        },
+        fetchImpl: (async () => {
+          polls += 1;
+          if (polls === 1) return jsonResponse({ status: "running" });
+          return jsonResponse({ status: "completed", sm_text: "#TITLE:Ok;" });
+        }) as typeof fetch,
+      });
+      expect(done.status).toBe("completed");
+      expect(polls).toBe(2);
+      expect(badSleepCalls).toEqual([2000]);
+    }
+  });
 });

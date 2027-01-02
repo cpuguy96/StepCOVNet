@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { base64ToUint8Array } from "@chart/SmPackager";
+import { ALLOWED_AUDIO_EXTENSIONS, type AllowedAudioExt } from "./audioValidate";
 
 export interface SongFileStorageAdapter {
   writeBinary(relPath: string, bytes: Uint8Array, mimeType?: string): Promise<string>;
@@ -16,6 +17,42 @@ export interface SongFileStorageAdapter {
 }
 
 const ALLOWED_JACKET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const SAFE_PATH_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const SAFE_PENDING_EXT_RE = /^[a-zA-Z0-9]{2,5}$/;
+
+export function isSafePathSegment(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed === value &&
+    trimmed !== "." &&
+    trimmed !== ".." &&
+    !trimmed.includes("..") &&
+    SAFE_PATH_SEGMENT_RE.test(trimmed)
+  );
+}
+
+export function isSafePendingRelPath(relPath: unknown): relPath is string {
+  if (typeof relPath !== "string") return false;
+  if (!relPath.startsWith("pending/") || relPath.includes("\\")) return false;
+  return isSafePathSegment(relPath.slice("pending/".length));
+}
+
+export function normalizePendingExt(ext: string): string | null {
+  const cleaned = ext.trim().replace(/^\./, "").toLowerCase();
+  return SAFE_PENDING_EXT_RE.test(cleaned) ? cleaned : null;
+}
+
+export function normalizeStoredAudioExt(ext: unknown): AllowedAudioExt {
+  if (typeof ext === "string") {
+    const cleaned = ext.trim().replace(/^\./, "").toLowerCase();
+    if ((ALLOWED_AUDIO_EXTENSIONS as readonly string[]).includes(cleaned)) {
+      return cleaned as AllowedAudioExt;
+    }
+  }
+  return "mp3";
+}
 
 export function resolveJacketExt(jacketFilename?: string): string {
   if (!jacketFilename) return ".png";

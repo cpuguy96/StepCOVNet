@@ -223,6 +223,9 @@ export async function createMobileJob(
         "auth",
       );
     }
+    if (input.signal?.aborted) {
+      throw makeAbortError();
+    }
     if (typeof integrityToken !== "string" || !integrityToken.trim()) {
       throw makeApiError(
         "Could not verify the app. Update StepCOVNet and try again.",
@@ -343,7 +346,25 @@ export async function getMobileJobStatus(
       "server",
     );
   }
-  return parsed;
+  const sanitized: JobPollResponse = {
+    ...parsed,
+    status: parsed.status,
+  };
+  if (
+    typeof sanitized.bpm !== "number" ||
+    !Number.isFinite(sanitized.bpm) ||
+    sanitized.bpm <= 0
+  ) {
+    delete sanitized.bpm;
+  }
+  if (
+    typeof sanitized.stage !== "number" ||
+    !Number.isFinite(sanitized.stage) ||
+    sanitized.stage < 0
+  ) {
+    delete sanitized.stage;
+  }
+  return sanitized;
 }
 
 export async function pollMobileJobUntilDone(
@@ -356,8 +377,18 @@ export async function pollMobileJobUntilDone(
     sleepFn?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<JobPollResponse> {
-  const maxAttempts = options.maxAttempts ?? MAX_POLL_ATTEMPTS;
-  const intervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+  const maxAttempts =
+    typeof options.maxAttempts === "number" &&
+    Number.isFinite(options.maxAttempts) &&
+    options.maxAttempts >= 1
+      ? Math.floor(options.maxAttempts)
+      : MAX_POLL_ATTEMPTS;
+  const intervalMs =
+    typeof options.pollIntervalMs === "number" &&
+    Number.isFinite(options.pollIntervalMs) &&
+    options.pollIntervalMs >= 0
+      ? options.pollIntervalMs
+      : POLL_INTERVAL_MS;
   const sleep =
     options.sleepFn ?? ((ms: number) => sleepWithAbort(ms, options.signal));
 

@@ -146,6 +146,12 @@ export function formatBytes(bytes: number): string {
 }
 
 export function titleFromFilename(filename: string): string {
-  const base = filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+  const normalized = filename.replace(/\\/g, "/");
+  const leaf = normalized.split("/").filter(Boolean).pop() ?? "";
+  const base = leaf
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return base.slice(0, 80) || "Untitled Song";
 }

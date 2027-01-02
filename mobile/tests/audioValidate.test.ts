@@ -76,6 +76,13 @@ describe("audioValidate", () => {
     });
     expect(res).toEqual({ ok: true, ext: "mp3", detectedFormat: "mp3" });
     expect(titleFromFilename("night_drive-mix.mp3")).toBe("night drive mix");
+    expect(titleFromFilename("/storage/emulated/0/Music/Neon_Pulse-Remix.flac")).toBe(
+      "Neon Pulse Remix",
+    );
+    expect(titleFromFilename("C:\\Users\\Player\\Music\\boss_theme.wav")).toBe("boss theme");
+    expect(titleFromFilename("01: Intro - Mix.mp3")).toBe("01: Intro Mix");
+    expect(titleFromFilename("///")).toBe("Untitled Song");
+    expect(titleFromFilename(".mp3")).toBe("Untitled Song");
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(3 * 1024 * 1024)).toBe("3.0 MB");

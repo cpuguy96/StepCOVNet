@@ -8,7 +8,11 @@ import {
   type CloudClientOptions,
   type JobPollResponse,
 } from "./cloudApi";
-import { libraryStore, type LibraryStore } from "./libraryStore";
+import {
+  isSafePendingRelPath,
+  libraryStore,
+  type LibraryStore,
+} from "./libraryStore";
 import {
   createDefaultPreferencesAdapter,
   type PreferencesAdapter,
@@ -51,34 +55,49 @@ export class PendingJobStore {
       ) {
         return null;
       }
+      const localAudioPath = parsed.localAudioPath.trim();
+      if (!isSafePendingRelPath(localAudioPath)) {
+        return null;
+      }
       const rec: PendingJobRecord = {
         jobId: parsed.jobId.trim(),
-        localAudioPath: parsed.localAudioPath.trim(),
+        localAudioPath,
         audioFilename: parsed.audioFilename.trim(),
         audioMimeType:
           typeof parsed.audioMimeType === "string" && parsed.audioMimeType.trim()
             ? parsed.audioMimeType.trim()
             : "audio/mpeg",
         audioSizeBytes:
-          typeof parsed.audioSizeBytes === "number" ? parsed.audioSizeBytes : 0,
+          typeof parsed.audioSizeBytes === "number" &&
+          Number.isFinite(parsed.audioSizeBytes) &&
+          parsed.audioSizeBytes >= 0
+            ? parsed.audioSizeBytes
+            : 0,
         title:
           typeof parsed.title === "string" && parsed.title.trim()
             ? parsed.title.trim()
             : parsed.audioFilename.trim(),
         createdAt:
-          typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
+          typeof parsed.createdAt === "number" &&
+          Number.isFinite(parsed.createdAt) &&
+          parsed.createdAt > 0
+            ? parsed.createdAt
+            : Date.now(),
       };
       if (typeof parsed.artist === "string" && parsed.artist.trim()) {
-        rec.artist = parsed.artist;
+        rec.artist = parsed.artist.trim();
       }
-      if (typeof parsed.customJacketPath === "string" && parsed.customJacketPath) {
-        rec.customJacketPath = parsed.customJacketPath;
+      if (
+        typeof parsed.customJacketPath === "string" &&
+        isSafePendingRelPath(parsed.customJacketPath.trim())
+      ) {
+        rec.customJacketPath = parsed.customJacketPath.trim();
       }
       if (
         typeof parsed.customJacketFilename === "string" &&
-        parsed.customJacketFilename
+        parsed.customJacketFilename.trim()
       ) {
-        rec.customJacketFilename = parsed.customJacketFilename;
+        rec.customJacketFilename = parsed.customJacketFilename.trim();
       }
       return rec;
     } catch {
@@ -108,6 +127,9 @@ export async function finalizePendingJob(
 
   const exists = await store.hasPendingAudio(record.localAudioPath);
   if (!exists) {
+    if (record.customJacketPath) {
+      await store.deletePendingAudio(record.customJacketPath).catch(() => undefined);
+    }
     await pending.clear();
     throw new UserFacingError(
       "We could not find your song file on this device. Please select the song again.",
