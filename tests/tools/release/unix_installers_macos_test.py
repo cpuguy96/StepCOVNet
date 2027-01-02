@@ -123,6 +123,7 @@ class UnixInstallersMacosTest(unittest.TestCase):
                     input=script,
                     text=True,
                     capture_output=True,
+                    timeout=15.0,
                     check=False,
                 )
                 self.assertEqual(res.returncode, 0, msg=res.stderr)

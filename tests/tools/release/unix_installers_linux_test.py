@@ -81,6 +81,7 @@ class UnixInstallersLinuxTest(unittest.TestCase):
                     input=script,
                     text=True,
                     capture_output=True,
+                    timeout=15.0,
                     check=False,
                 )
                 self.assertEqual(res.returncode, 0, msg=res.stderr)
@@ -143,6 +144,7 @@ class UnixInstallersLinuxTest(unittest.TestCase):
             env = dict(os.environ)
             env.pop("DISPLAY", None)
             env.pop("WAYLAND_DISPLAY", None)
+            env.pop("STEPCOVNET_TORCH_BACKEND", None)
             env["APPDIR"] = str(appdir)
             env["STEPCOVNET_APP_ROOT"] = str(data_dir)
             env["PYTHONHOME"] = "/should/be/unset"
