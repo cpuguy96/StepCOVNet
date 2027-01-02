@@ -168,23 +168,23 @@ export function LibraryScreen({
               )}
             </div>
             {(rangeLabel || song.subtitle || best) && (
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 min-w-0">
                 {rangeLabel && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#CBD5E1] leading-none shrink-0">
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[12px] font-medium sc-mono tabular-nums text-[#CBD5E1] leading-none whitespace-nowrap shrink-0">
                     {rangeLabel}
-                  </span>
-                )}
-                {song.subtitle && (
-                  <span className="text-[12px] text-[#94A3B8] truncate min-w-0">
-                    {song.subtitle}
                   </span>
                 )}
                 {best && (
                   <span
                     aria-label={`Personal best ${best.bestGrade}, ${best.bestAccuracy.toFixed(1)} percent`}
-                    className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none shrink-0 ${GRADE_COLORS[best.bestGrade]}`}
+                    className={`px-1.5 py-0.5 rounded-md border text-[12px] font-semibold sc-mono tabular-nums leading-none whitespace-nowrap shrink-0 ${GRADE_COLORS[best.bestGrade]}`}
                   >
                     {best.bestGrade} {best.bestAccuracy.toFixed(0)}%
+                  </span>
+                )}
+                {song.subtitle && (
+                  <span className="text-[12px] text-[#94A3B8] truncate max-w-full min-w-0">
+                    {song.subtitle}
                   </span>
                 )}
               </div>

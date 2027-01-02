@@ -329,24 +329,25 @@ export function ModelsView({
                           );
                         }
                         return (
-                          <Tooltip
-                            side="bottom"
-                            className="block"
-                            content="Delete this preset's downloaded files to free disk space."
-                          >
-                            <button
-                              type="button"
-                              disabled={busy || anyDownloading}
-                              onClick={() => {
-                                setConfirmRemoveAll(false);
-                                setConfirmClear(false);
-                                setConfirmRemovePreset(removablePreset);
-                              }}
-                              className="w-full h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                          <div className="flex justify-end">
+                            <Tooltip
+                              side="bottom"
+                              content="Delete this preset's downloaded files to free disk space."
                             >
-                              Remove
-                            </button>
-                          </Tooltip>
+                              <button
+                                type="button"
+                                disabled={busy || anyDownloading}
+                                onClick={() => {
+                                  setConfirmRemoveAll(false);
+                                  setConfirmClear(false);
+                                  setConfirmRemovePreset(removablePreset);
+                                }}
+                                className="h-8 px-3 rounded-lg border border-[#FF3B5C]/25 bg-[#FF3B5C]/[0.06] hover:border-[#FF3B5C]/60 hover:bg-[#FF3B5C]/14 text-xs font-medium text-[#FF8FA3] hover:text-[#FECDD3] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                              >
+                                Remove
+                              </button>
+                            </Tooltip>
+                          </div>
                         );
                       }
 

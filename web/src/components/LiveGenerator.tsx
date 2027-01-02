@@ -71,7 +71,7 @@ export function getBusyStatusHint(
   if (elapsedSec >= 20) {
     return "Still building your chart. First song can take up to 90s.";
   }
-  return "Usually takes 15-30s (up to a minute on the first song).";
+  return "Usually takes 15–30s (up to a minute on the first song).";
 }
 
 export function getDropzoneUiState(

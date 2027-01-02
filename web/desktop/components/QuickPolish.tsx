@@ -146,7 +146,7 @@ export function QuickPolish({
           }
         >
           <Tooltip
-            side="top"
+            side={showRegenerate ? "top" : "right"}
             disabled={editModalOpen}
             className="flex flex-1 min-w-0"
             content="Edit song details, timing offset, preview clip, and cover, banner, or background art."

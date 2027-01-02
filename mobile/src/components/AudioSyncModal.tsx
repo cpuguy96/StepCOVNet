@@ -324,9 +324,9 @@ export function AudioSyncModal({
       role="dialog"
       aria-modal="true"
       aria-label="Audio Sync"
-      className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
+      className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
     >
-      <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-5 shadow-2xl">
+      <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-5 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
         {/* Top bar */}
         <div className="grid grid-cols-[88px_1fr_88px] items-center">
           <button
@@ -345,7 +345,7 @@ export function AudioSyncModal({
         </div>
 
         {phase === "ready" && (
-          <div className="space-y-5 text-center">
+          <div className="space-y-5 [@media(max-height:500px)]:space-y-2.5 text-center">
             <div className="space-y-1.5">
               <div className="text-[28px] font-bold sc-mono tabular-nums text-[#F8FAFC] leading-none">
                 {formatSignedOffsetMs(currentOffsetMs)}
@@ -391,7 +391,7 @@ export function AudioSyncModal({
                 if (e.detail === 0) recordTap();
               }}
               aria-label="Tap to the beat"
-              className={`w-full min-h-[168px] rounded-2xl border flex flex-col items-center justify-center gap-2 select-none sc-touch-pad cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+              className={`w-full min-h-[168px] [@media(max-height:500px)]:min-h-[112px] rounded-2xl border flex flex-col items-center justify-center gap-2 select-none sc-touch-pad cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 tapFlash
                   ? "bg-[#38BDF8]/18 border-[#38BDF8]/70 scale-[0.985]"
                   : "bg-[#070A10] border-white/[0.14] active:bg-[#38BDF8]/15"
@@ -432,10 +432,10 @@ export function AudioSyncModal({
         )}
 
         {phase === "preview" && (
-          <div className="space-y-4">
+          <div className="space-y-4 [@media(max-height:500px)]:space-y-2.5">
             {/* Live synced visual beat ring locked to draftOffsetMs */}
-            <div className="flex flex-col items-center justify-center py-3 space-y-2.5">
-              <div className="relative w-20 h-20 flex items-center justify-center">
+            <div className="flex flex-col items-center justify-center py-3 space-y-2.5 [@media(max-height:500px)]:py-1 [@media(max-height:500px)]:space-y-1.5">
+              <div className="relative w-20 h-20 [@media(max-height:500px)]:w-14 [@media(max-height:500px)]:h-14 flex items-center justify-center">
                 <div
                   aria-hidden="true"
                   className="absolute inset-0 rounded-full border-2 border-[#38BDF8]"
@@ -446,7 +446,7 @@ export function AudioSyncModal({
                 />
                 <div
                   aria-hidden="true"
-                  className="w-10 h-10 rounded-full bg-[#38BDF8]"
+                  className="w-10 h-10 [@media(max-height:500px)]:w-7 [@media(max-height:500px)]:h-7 rounded-full bg-[#38BDF8]"
                   style={{
                     transform: `scale(${0.78 + pulseLevel * 0.28})`,
                     opacity: 0.22 + pulseLevel * 0.78,
@@ -455,14 +455,14 @@ export function AudioSyncModal({
               </div>
               <div
                 aria-live="polite"
-                className="text-[26px] font-bold sc-mono tabular-nums text-[#F8FAFC] leading-none"
+                className="text-[26px] [@media(max-height:500px)]:text-[22px] font-bold sc-mono tabular-nums text-[#F8FAFC] leading-none"
               >
                 {formatSignedOffsetMs(draftOffsetMs)}
               </div>
             </div>
 
             {/* Optional fine-tune stepper tucked cleanly inside calibration modal */}
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.08]">
+            <div className="flex items-center justify-between gap-2 pt-3 [@media(max-height:500px)]:pt-2 border-t border-white/[0.08]">
               <button
                 type="button"
                 disabled={draftOffsetMs === DEFAULT_AUDIO_OFFSET_MS}
@@ -496,11 +496,11 @@ export function AudioSyncModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-2 gap-2.5 pt-1 [@media(max-height:500px)]:pt-0">
               <button
                 type="button"
                 onClick={handleStartTapping}
-                className="min-h-[48px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="min-h-[48px] [@media(max-height:500px)]:min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <RestartIcon />
                 <span>Try again</span>
@@ -508,7 +508,7 @@ export function AudioSyncModal({
               <button
                 type="button"
                 onClick={handleSave}
-                className="btn-accent min-h-[48px] rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
+                className="btn-accent min-h-[48px] [@media(max-height:500px)]:min-h-[44px] rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
               >
                 Save
               </button>

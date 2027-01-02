@@ -218,14 +218,14 @@ export function SongEditSheet({
       />
 
       {/* Slide-up panel */}
-      <div className="sc-sheet-panel relative z-10 w-full max-h-[88%] [@media(max-height:500px)]:max-h-[96%] rounded-t-3xl bg-[#0B0F18] border-t border-white/[0.12] shadow-2xl flex flex-col overflow-hidden pb-safe-nav">
+      <div className="sc-sheet-panel relative z-10 w-full max-h-[88%] [@media(max-height:500px)]:max-h-[96%] rounded-t-3xl bg-[#0B0F18] border-t border-white/[0.12] shadow-2xl flex flex-col overflow-hidden pb-[calc(var(--sc-safe-bottom)+0.75rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)]">
         <div
           aria-hidden="true"
           className="mx-auto mt-2.5 mb-1 [@media(max-height:500px)]:hidden h-1 w-10 rounded-full bg-white/[0.18] shrink-0"
         />
 
         {/* Sheet header */}
-        <div className="px-4 py-2.5 [@media(max-height:500px)]:py-1.5 flex items-center justify-between gap-3 border-b border-white/[0.08] shrink-0">
+        <div className="px-4 py-2.5 [@media(max-height:500px)]:py-1 flex items-center justify-between gap-3 border-b border-white/[0.08] shrink-0">
           <h2 className="text-[17px] font-semibold tracking-tight text-[#F8FAFC]">
             {song.isStarter ? "Song Info" : "Edit Song"}
           </h2>
@@ -283,7 +283,7 @@ export function SongEditSheet({
                   <div className="text-[12px] font-medium text-[#CBD5E1]">
                     Attribution
                   </div>
-                  <p className="text-[12px] text-[#94A3B8] leading-relaxed">
+                  <p className="text-[12px] text-[#94A3B8] leading-relaxed [@media(max-height:500px)]:leading-snug">
                     {song.license}
                   </p>
                 </div>

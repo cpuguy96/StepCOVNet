@@ -254,6 +254,29 @@ export function StudioView({
   );
   const downloadZipRef = useRef<(() => void) | null>(null);
   const lastChartIdRef = useRef<string | null>(activeChart?.id ?? null);
+  const advancedSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (
+      !advancedOpen ||
+      typeof window === "undefined" ||
+      typeof window.requestAnimationFrame !== "function"
+    ) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      advancedSectionRef.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: reduced ? "auto" : "smooth",
+      });
+    });
+    return () => {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(raf);
+      }
+    };
+  }, [advancedOpen]);
 
   const isGenerating =
     activeJob !== null && activeJob.status === "running";
@@ -1154,7 +1177,7 @@ export function StudioView({
           </button>
 
           {advancedOpen && (
-            <div className="pt-2.5 space-y-3">
+            <div ref={advancedSectionRef} className="pt-2.5 space-y-3">
               <div className="space-y-1.5">
                 <Tooltip
                   side="right"

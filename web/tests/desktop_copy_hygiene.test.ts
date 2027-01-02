@@ -356,6 +356,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QuickPolish.tsx"), "utf-8"),
     );
     expect(quickPolishSrc).not.toContain("xl:h-8");
+    expect(quickPolishSrc).toMatch(/side=\{showRegenerate \? "top" : "right"\}[\s\S]{0,140}Edit song details/);
 
     const hwSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "HardwareMenu.tsx"), "utf-8"),
@@ -375,6 +376,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(editModalSrc).toContain('e.key === "Tab"');
     expect(editModalSrc).toContain("active === dialogRef.current");
     expect(editModalSrc).toContain('child.setAttribute("inert", "")');
+    expect(editModalSrc).toContain("max-h-full");
+    expect(editModalSrc).not.toContain("max-h-[94vh]");
 
     const previewerSrc = stripComments(
       fs.readFileSync(
@@ -693,7 +696,18 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(modelsSrc).not.toContain("text-[#FF6B84]");
     expect(modelsSrc).not.toContain("text-[#FF5C77]");
     expect(modelsSrc).toContain("text-[#FF8FA3]");
-    expect(modelsSrc).toMatch(/<Tooltip\s+side="bottom"[^>]*content="Delete this preset's downloaded files/);
+    expect(modelsSrc).toMatch(/<div className="flex justify-end">\s*<Tooltip\s+side="bottom"[^>]*content="Delete this preset's downloaded files/);
+    for (const btnTag of modelsButtons) {
+      if (btnTag.includes("#FF3B5C")) {
+        expect(btnTag, `Destructive ModelsView button must stay compact (not w-full): ${btnTag}`).not.toMatch(
+          /(?<![:\w-])w-full(?=$|[\s"'`])/,
+        );
+      }
+    }
+    expect(studioSrc).toContain("advancedSectionRef");
+    expect(studioSrc).toContain("scrollIntoView");
+    expect(studioSrc).toContain("prefers-reduced-motion: reduce");
+    expect(studioSrc).toContain("cancelAnimationFrame");
     for (const btnTag of modelsButtons) {
       expect(
         btnTag,

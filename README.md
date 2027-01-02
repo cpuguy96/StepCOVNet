@@ -79,7 +79,7 @@ python scripts/generate_ui.py
 
 | Argument | Description |
 | :--- | :--- |
-| `--audio_path` | Input audio file (`.mp3`, `.wav`, `.ogg`, `.flac`) *(required)* |
+| `--audio_path` | Input audio file (`.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`) *(required)* |
 | `--output_dir` | Export playable song folder (`<output_dir>/<song_title>/`) with `.sm`, audio, and cover art |
 | `--output_file` | Write a single chart file (`.sm` or `.txt`); required unless `--output_dir` is set |
 | `--song_title` | Override song title (defaults to embedded audio title tag or filename) |

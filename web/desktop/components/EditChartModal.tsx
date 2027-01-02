@@ -369,10 +369,10 @@ export function EditChartModal({
         aria-modal="true"
         aria-label="Edit chart info"
         tabIndex={-1}
-        className="w-full max-w-xl max-h-[92vh] flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden focus:outline-none"
+        className="w-full max-w-xl max-h-full flex flex-col rounded-2xl bg-[#0C1019] border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden focus:outline-none"
       >
         {/* Header */}
-        <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 sm:py-3 [@media(max-height:700px)]:py-2 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#F8FAFC]">Edit Chart Info</h2>
             <p className="text-xs text-[#94A3B8]">
@@ -404,7 +404,7 @@ export function EditChartModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-3 space-y-3.5">
+        <div className="flex-1 min-h-0 overflow-y-auto sc-scroll px-4 sm:px-5 py-3 space-y-3.5 [@media(max-height:700px)]:py-2 [@media(max-height:700px)]:space-y-2.5">
           {/* 1. Track Info */}
           <section className="space-y-2">
             <h3 className="text-xs font-medium text-[#94A3B8]">Song Metadata</h3>
@@ -668,7 +668,7 @@ export function EditChartModal({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-5 py-3 border-t border-white/[0.08] bg-[#090D16] flex items-center justify-end gap-2 shrink-0">
+        <div className="px-4 sm:px-5 py-3 [@media(max-height:700px)]:py-2 border-t border-white/[0.08] bg-[#090D16] flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             disabled={busy}

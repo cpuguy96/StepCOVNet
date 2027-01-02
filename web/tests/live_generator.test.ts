@@ -83,8 +83,8 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(getBusyStatusHint(0, "verifying", false)).toBe(
       "Completing quick security check before uploading…",
     );
-    expect(getBusyStatusHint(0)).toContain("15-30s");
-    expect(getBusyStatusHint(19)).toContain("15-30s");
+    expect(getBusyStatusHint(0)).toContain("15–30s");
+    expect(getBusyStatusHint(19)).toContain("15–30s");
     expect(getBusyStatusHint(20)).toContain("Still building your chart");
     expect(getBusyStatusHint(20)).not.toMatch(/cloud\s+GPU/i);
 

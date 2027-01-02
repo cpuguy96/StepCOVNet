@@ -566,6 +566,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const audioSyncSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "components", "AudioSyncModal.tsx"), "utf-8"),
     );
+    expect(audioSyncSrc).not.toContain("pb-safe-nav");
+    expect(audioSyncSrc).toContain("var(--sc-safe-bottom)");
+    expect(audioSyncSrc).toContain("[@media(max-height:500px)]:p-3");
     const audioSyncButtons = extractMatchingJsxTags(audioSyncSrc, /<button\b/g).filter(
       (tag) => !/\binset-0\b/.test(tag),
     );
@@ -648,6 +651,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const editSheetSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
     );
+    expect(editSheetSrc).not.toContain("pb-safe-nav");
+    expect(editSheetSrc).toContain("var(--sc-safe-bottom)");
+    expect(editSheetSrc).toContain("[@media(max-height:500px)]:py-1");
     expect(editSheetSrc).not.toMatch(/\bbg-\[#FF3B5C\](?!\/\d)/);
     expect(editSheetSrc).not.toContain("bg-[#2563EB]");
     expect(editSheetSrc).not.toContain("#101624");
@@ -963,6 +969,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(libPlayBtn, "Missing LibraryScreen row Play button").toBeDefined();
     expect(libPlayBtn).toContain("focus-visible:z-10");
     const libInputs = extractMatchingJsxTags(libSrc, /<input\b/g);
+    expect(libSrc).toContain("flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 min-w-0");
+    expect(libSrc).toContain("whitespace-nowrap shrink-0");
     expect(libSrc).toContain("Clear search");
     expect(libSrc).not.toContain("Clear Search");
     expect(libInputs.length).toBe(1);
