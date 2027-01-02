@@ -365,6 +365,24 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
                 bridge.register_dropped_paths([]), {"paths": [], "media_ids": []}
             )
 
+            # Symlink extension spoofing, symlink loops, and NUL paths are rejected cleanly.
+            spoof_link = tmp_p / "spoof.mp3"
+            spoof_link.symlink_to(text_file)
+            valid_link = tmp_p / "alias.mp3"
+            valid_link.symlink_to(audio2)
+            loop_a = tmp_p / "loop_a.wav"
+            loop_b = tmp_p / "loop_b.wav"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            hardened_drop = bridge.register_dropped_paths(
+                [str(spoof_link), str(loop_a), "bad\x00.wav", str(valid_link)]
+            )
+            self.assertEqual(hardened_drop["paths"], [str(audio2.resolve())])
+            self.assertEqual(len(hardened_drop["media_ids"]), 1)
+            self.assertEqual(
+                state.media.resolve(hardened_drop["media_ids"][0]), audio2.resolve()
+            )
+
             with mock.patch.object(
                 desktop_window.desktop_api,
                 "reveal_in_file_manager",

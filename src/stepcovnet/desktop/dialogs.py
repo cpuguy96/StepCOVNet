@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
-import pathlib
 import shutil
 import subprocess
 import sys
@@ -249,9 +249,12 @@ def pick_folder(*, title: str = "Select Output Folder") -> str:
 
 def save_zip(*, default_name: str = "chart.zip", title: str = "Export ZIP") -> str:
     """Open a native Save As dialog for exporting a ``.zip`` archive."""
-    safe_name = (
-        pathlib.PurePosixPath(default_name.replace("\\", "/")).name or "chart.zip"
+    cleaned = "".join(
+        ch for ch in str(default_name or "") if ord(ch) >= 32 and ord(ch) != 127
     )
+    tail = ntpath.splitdrive(cleaned.replace("\\", "/"))[1].rstrip("/")
+    raw_name = tail.rsplit("/", 1)[-1].strip() if tail else ""
+    safe_name = raw_name if raw_name and raw_name not in {".", ".."} else "chart.zip"
     res = _dispatch_dialog(
         {"mode": "save_zip", "title": title, "default_name": safe_name}
     )

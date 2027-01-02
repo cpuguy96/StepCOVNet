@@ -197,15 +197,21 @@ class NativeBridge:
             clean = str(raw or "").strip()
             if not clean:
                 continue
-            p = pathlib.Path(clean)
-            if p.is_file():
-                if p.suffix.lower() not in desktop_sm.SUPPORTED_AUDIO_EXTENSIONS:
-                    continue
-                resolved = p.resolve()
-                accepted_paths.append(str(resolved))
-                media_ids.append(self._state.media.register(resolved))
-            elif p.is_dir():
-                accepted_paths.append(str(p.resolve()))
+            try:
+                resolved = pathlib.Path(clean).resolve()
+                if resolved.is_file():
+                    if (
+                        resolved.suffix.lower()
+                        not in desktop_sm.SUPPORTED_AUDIO_EXTENSIONS
+                    ):
+                        continue
+                    media_id = self._state.media.register(resolved)
+                    accepted_paths.append(str(resolved))
+                    media_ids.append(media_id)
+                elif resolved.is_dir():
+                    accepted_paths.append(str(resolved))
+            except (OSError, RuntimeError, ValueError):
+                continue
         return {"paths": accepted_paths, "media_ids": media_ids}
 
 

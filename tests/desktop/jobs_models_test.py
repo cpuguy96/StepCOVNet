@@ -33,6 +33,49 @@ class JobsModelsTest(unittest.TestCase):
             )
             self.assertEqual(found, [a.resolve(), b.resolve()])
 
+            # Symlink extension spoofing, symlink loops, and NUL paths are skipped safely.
+            spoof_direct = root / "spoof_direct.mp3"
+            spoof_direct.symlink_to(txt)
+            spoof_nested = root / "sub" / "spoof_nested.mp3"
+            spoof_nested.symlink_to(txt)
+            loop_a = root / "loop_a.wav"
+            loop_b = root / "loop_b.wav"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            sub_loop_a = root / "sub" / "sub_loop_a.mp3"
+            sub_loop_b = root / "sub" / "sub_loop_b.mp3"
+            sub_loop_a.symlink_to(sub_loop_b)
+            sub_loop_b.symlink_to(sub_loop_a)
+            alias_a = root / "sub" / "alias_a.mp3"
+            alias_a.symlink_to(a)
+            broken = root / "broken.wav"
+            broken.symlink_to(root / "does_not_exist.wav")
+            locked_dir = root / "locked"
+            locked_dir.mkdir()
+            secret = locked_dir / "secret.wav"
+            jobs_helpers.write_wav(secret)
+            link_to_secret = root / "sub" / "link_secret.wav"
+            link_to_secret.symlink_to(secret)
+            overlong = str(root / ("a" * 300 + ".wav"))
+
+            locked_dir.chmod(0o000)
+            try:
+                found_safe = jobs_models.discover_audio_files(
+                    [
+                        str(spoof_direct),
+                        str(loop_a),
+                        "bad\x00.wav",
+                        str(broken),
+                        str(root / "missing.wav"),
+                        str(link_to_secret),
+                        overlong,
+                        str(root),
+                    ]
+                )
+            finally:
+                locked_dir.chmod(0o755)
+            self.assertEqual(found_safe, [a.resolve(), b.resolve()])
+
     def test_resolve_warm_models_preset_fallback_and_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "app"
@@ -336,6 +379,79 @@ class JobsModelsTest(unittest.TestCase):
         )
         self.assertEqual(stages[2]["progress"], 0.4)
         self.assertEqual(jobs_models.collect_torch_modules(None), [])
+
+    def test_queue_add_paths_reads_metadata_outside_queue_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = pathlib.Path(tmp) / "song.wav"
+            jobs_helpers.write_wav(audio)
+            qm = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+            )
+            snap_ok: list[bool] = []
+            real_read = desktop_jobs.jobs_queue.audio_metadata.read_audio_metadata
+
+            def _probe_snapshot(path: str | pathlib.Path) -> object:
+                t = threading.Thread(
+                    target=lambda: snap_ok.append(isinstance(qm.snapshot(), dict)),
+                    daemon=True,
+                )
+                t.start()
+                t.join(timeout=2.0)
+                return real_read(path)
+
+            with mock.patch.object(
+                desktop_jobs.jobs_queue.audio_metadata,
+                "read_audio_metadata",
+                side_effect=_probe_snapshot,
+                autospec=True,
+            ):
+                snap = qm.add_paths([str(audio)])
+            self.assertEqual(len(snap["items"]), 1)
+            self.assertEqual(snap_ok, [True])
+
+            # Failed start() preserves prior pack_name/output_dir/status and allows recovery.
+            out_dir = pathlib.Path(tmp) / "out"
+            pre_stub, bt_stub, gen_stub = jobs_helpers.make_fake_deps()
+            qm2 = desktop_jobs.QueueManager(
+                desktop_models.ModelSessionCache(),
+                lambda p: f"/api/media/{pathlib.Path(p).name}",
+                lambda _c: None,
+                pretrained_mod=pre_stub,
+                beat_tracking_mod=bt_stub,
+                generator_mod=gen_stub,
+            )
+            qm2.add_paths([str(audio)], pack_name="Original", output_dir=str(out_dir))
+            with (
+                mock.patch.object(
+                    threading.Thread,
+                    "start",
+                    side_effect=RuntimeError("thread limit"),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                qm2.start(
+                    settings={"preset": "default"},
+                    pack_name="ShouldNotCommit",
+                    output_dir=str(pathlib.Path(tmp) / "other_out"),
+                )
+            rolled = qm2.snapshot()
+            self.assertEqual(rolled["status"], "idle")
+            self.assertEqual(rolled["pack_name"], "Original")
+            self.assertEqual(rolled["output_dir"], str(out_dir))
+            # Subsequent start() recovers cleanly.
+            sub = qm2.subscribe()
+            qm2.start(settings={"preset": "default"})
+            done_snap = None
+            for _ in range(30):
+                cur = sub.get(timeout=5.0)
+                if cur["status"] == "idle" and cur["items"][0]["status"] == "done":
+                    done_snap = cur
+                    break
+            qm2.unsubscribe(sub)
+            self.assertIsNotNone(done_snap)
 
 
 if __name__ == "__main__":

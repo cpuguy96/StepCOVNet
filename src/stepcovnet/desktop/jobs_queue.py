@@ -126,13 +126,15 @@ class QueueManager:
             Updated queue snapshot dictionary.
         """
         discovered = jobs_models.discover_audio_files(paths)
+        prepared = [
+            (audio, audio_metadata.read_audio_metadata(audio)) for audio in discovered
+        ]
         with self._lock:
             if pack_name is not None:
                 self._pack_name = pack_name.strip()
             if output_dir is not None:
                 self._output_dir = output_dir.strip()
-            for audio in discovered:
-                meta = audio_metadata.read_audio_metadata(audio)
+            for audio, meta in prepared:
                 self._items.append(
                     {
                         "id": uuid.uuid4().hex[:10],
@@ -186,15 +188,12 @@ class QueueManager:
                 "Batch Queue requires Offline mode. Switch to Offline mode to run batch packs."
             )
         with self._lock:
-            if pack_name is not None:
-                self._pack_name = pack_name.strip()
-            if output_dir is not None:
-                self._output_dir = output_dir.strip()
-            if not self._output_dir:
+            next_pack = pack_name.strip() if pack_name is not None else self._pack_name
+            next_out = (
+                output_dir.strip() if output_dir is not None else self._output_dir
+            )
+            if not next_out:
                 raise ValueError("Please choose an output folder.")
-            self._pause_event.clear()
-            self._settings = dict(settings)
-            new_worker: threading.Thread | None = None
             if (
                 self._worker is not None
                 and self._worker.is_alive()
@@ -203,14 +202,28 @@ class QueueManager:
                 self._status = "running"
             else:
                 run_cancel_event = threading.Event()
-                self._cancel_event = run_cancel_event
-                self._status = "running"
                 new_worker = threading.Thread(
                     target=self._run_loop,
                     args=(run_cancel_event,),
                     daemon=True,
                 )
+                prev_cancel = self._cancel_event
+                prev_status = self._status
+                prev_worker = self._worker
+                self._cancel_event = run_cancel_event
+                self._status = "running"
                 self._worker = new_worker
+                try:
+                    new_worker.start()
+                except BaseException:
+                    self._cancel_event = prev_cancel
+                    self._status = prev_status
+                    self._worker = prev_worker
+                    raise
+            self._pack_name = next_pack
+            self._output_dir = next_out
+            self._pause_event.clear()
+            self._settings = dict(settings)
             queued_count = sum(1 for item in self._items if item["status"] == "queued")
             out_snapshot = self._output_dir
         desktop_logs.log_event(
@@ -218,8 +231,6 @@ class QueueManager:
             f"Batch queue started: {queued_count} queued track(s), "
             f"preset={settings.get('preset', 'fast')}, output={out_snapshot}",
         )
-        if new_worker is not None:
-            new_worker.start()
         self._broadcast()
         return self.snapshot()
 

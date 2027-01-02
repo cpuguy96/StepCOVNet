@@ -66,6 +66,23 @@ def require_module(alias: str) -> typing.Any:
     return mod
 
 
+def _collect_audio_path(
+    candidate: pathlib.Path,
+    exts: set[str],
+    seen: set[pathlib.Path],
+    found: list[pathlib.Path],
+) -> None:
+    """Resolve ``candidate`` and append it if it is a new supported audio file."""
+    try:
+        resolved = candidate.resolve()
+        is_file = resolved.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return
+    if is_file and resolved.suffix.lower() in exts and resolved not in seen:
+        seen.add(resolved)
+        found.append(resolved)
+
+
 def discover_audio_files(paths: collections.abc.Sequence[str]) -> list[pathlib.Path]:
     """Expand file and directory paths into deduplicated supported audio files.
 
@@ -81,19 +98,17 @@ def discover_audio_files(paths: collections.abc.Sequence[str]) -> list[pathlib.P
     for raw in paths:
         if not raw or not str(raw).strip():
             continue
-        p = pathlib.Path(str(raw).strip())
-        if p.is_file() and p.suffix.lower() in exts:
-            resolved = p.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(resolved)
-        elif p.is_dir():
-            for child in sorted(p.rglob("*")):
-                if child.is_file() and child.suffix.lower() in exts:
-                    resolved = child.resolve()
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        found.append(resolved)
+        try:
+            resolved = pathlib.Path(str(raw).strip()).resolve()
+            if resolved.is_file():
+                if resolved.suffix.lower() in exts and resolved not in seen:
+                    seen.add(resolved)
+                    found.append(resolved)
+            elif resolved.is_dir():
+                for child in sorted(resolved.rglob("*")):
+                    _collect_audio_path(child, exts, seen, found)
+        except (OSError, RuntimeError, ValueError):
+            continue
     return found
 
 

@@ -778,6 +778,20 @@ class QueueManagerTest(unittest.TestCase):
             cid6b = str(qm6.snapshot()["items"][-1]["chart_id"])
             qm6.discard_completed_chart(cid6b)
             self.assertIsNone(qm6.get_completed_chart(cid6b))
+            # Thread-start failure rolls back queue status cleanly instead of sticking running.
+            qm6.add_paths([str(audio)], output_dir=str(out_dir))
+            with (
+                mock.patch.object(
+                    threading.Thread,
+                    "start",
+                    side_effect=RuntimeError("thread limit"),
+                    autospec=True,
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                qm6.start(settings={"preset": "default"})
+            self.assertEqual(qm6.snapshot()["status"], "idle")
+            self.assertFalse(qm6.is_running())
 
 
 if __name__ == "__main__":

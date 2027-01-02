@@ -28,6 +28,11 @@ class DesktopDialogsTest(unittest.TestCase):
             json.dumps({"path": "/songs/MyPack"}),
             json.dumps({"path": "/tmp/chart.zip"}),
             json.dumps({"path": "/tmp/default.zip"}),
+            json.dumps({"path": "/tmp/dotdot.zip"}),
+            json.dumps({"path": "/tmp/dot.zip"}),
+            json.dumps({"path": "/tmp/ctrl.zip"}),
+            json.dumps({"path": "/tmp/drive.zip"}),
+            json.dumps({"path": "/tmp/subdot.zip"}),
         ]
         captured_specs: list[dict[str, object]] = []
 
@@ -85,11 +90,36 @@ class DesktopDialogsTest(unittest.TestCase):
                 desktop_dialogs.save_zip(default_name="///"),
                 "/tmp/default.zip",
             )
+            self.assertEqual(
+                desktop_dialogs.save_zip(default_name="sub/.."),
+                "/tmp/dotdot.zip",
+            )
+            self.assertEqual(
+                desktop_dialogs.save_zip(default_name="."),
+                "/tmp/dot.zip",
+            )
+            self.assertEqual(
+                desktop_dialogs.save_zip(default_name="bad\r\nname.zip"),
+                "/tmp/ctrl.zip",
+            )
+            self.assertEqual(
+                desktop_dialogs.save_zip(default_name="C:evil.zip"),
+                "/tmp/drive.zip",
+            )
+            self.assertEqual(
+                desktop_dialogs.save_zip(default_name="sub/."),
+                "/tmp/subdot.zip",
+            )
 
         self.assertEqual(captured_specs[1]["title"], "Pick model")
         self.assertEqual(captured_specs[2]["title"], "Select audio file")
         self.assertEqual(captured_specs[6]["default_name"], "my.zip")
         self.assertEqual(captured_specs[7]["default_name"], "chart.zip")
+        self.assertEqual(captured_specs[8]["default_name"], "chart.zip")
+        self.assertEqual(captured_specs[9]["default_name"], "chart.zip")
+        self.assertEqual(captured_specs[10]["default_name"], "badname.zip")
+        self.assertEqual(captured_specs[11]["default_name"], "evil.zip")
+        self.assertEqual(captured_specs[12]["default_name"], "chart.zip")
 
     def test_tk_subprocess_win32_wayland_and_error_paths(self) -> None:
         headless = _headless_env()
