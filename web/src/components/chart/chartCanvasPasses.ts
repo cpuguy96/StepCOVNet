@@ -444,14 +444,90 @@ export function drawPlayHud(
     ctx.save();
     ctx.font = "600 12px monospace";
     ctx.fillStyle = "#CBD5E1";
+    ctx.textAlign = isDesktop ? "right" : "left";
     ctx.textBaseline = "top";
-    if (isDesktop) {
-      ctx.textAlign = "right";
-      ctx.fillText(acc, W - 12, 11);
-    } else {
-      ctx.textAlign = "left";
-      ctx.fillText(acc, 12, 28);
-    }
+    ctx.fillText(acc, isDesktop ? W - 12 : 12, isDesktop ? 11 : 28);
     ctx.restore();
+  }
+}
+
+export function drawDesktopLaneKeycaps(
+  ctx: CanvasRenderingContext2D,
+  pressedLanes: readonly boolean[],
+  startX: number,
+  laneW: number,
+  H: number,
+  isPlaying: boolean,
+  isDown: boolean,
+): void {
+  const showPairedKeys = laneW >= 54;
+  const capW = showPairedKeys
+    ? Math.min(laneW - 14, Math.max(50, Math.round(laneW * 0.62)))
+    : 24;
+  const capH = Math.max(22, Math.min(32, Math.round(laneW * 0.28)));
+  const capFont = Math.max(11, Math.min(14, Math.round(laneW * 0.125)));
+  const cy = isDown
+    ? Math.round(capH / 2) + 10
+    : H - Math.round(capH / 2) - 10;
+  const pairedLabels = ["← D", "↓ F", "↑ J", "→ K"] as const;
+  const shortLabels = ["D", "F", "J", "K"] as const;
+  for (let c = 0; c < 4; c++) {
+    const cx = startX + (c + 0.5) * laneW;
+    const pressed = Boolean(pressedLanes[c]);
+    const keyLabel = showPairedKeys ? pairedLabels[c] : shortLabels[c];
+    ctx.save();
+    ctx.globalAlpha = pressed ? 1 : isPlaying ? 0.62 : 0.96;
+    ctx.fillStyle = pressed
+      ? "rgba(56, 189, 248, 0.24)"
+      : "rgba(11, 15, 24, 0.92)";
+    ctx.strokeStyle = pressed ? "#38BDF8" : "rgba(148, 163, 184, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(cx - capW / 2, cy - capH / 2, capW, capH, 6);
+    } else {
+      ctx.rect(cx - capW / 2, cy - capH / 2, capW, capH);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = `700 ${capFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = pressed ? "#F8FAFC" : "#E2E8F0";
+    ctx.fillText(keyLabel, cx, cy + 0.5);
+    ctx.restore();
+  }
+}
+
+export function drawMobileThumbGuides(
+  ctx: CanvasRenderingContext2D,
+  pressedLanes: readonly boolean[],
+  startX: number,
+  laneW: number,
+  arrowSize: number,
+  receptorY: number,
+  H: number,
+  dpr: number,
+): void {
+  // Mobile Full-Stage Upscroll: faint directional thumb guide chevrons anchored at ~80%
+  // thumb arc (clear of 34px bottom gesture guard — never H - 56)
+  const thumbPad = Math.max(76, Math.min(144, Math.round(H * 0.19)));
+  const guideY = Math.max(receptorY + 48, H - thumbPad);
+  if (guideY <= receptorY + 32 || guideY >= H - 40) return;
+  for (let c = 0; c < 4; c++) {
+    const cx = startX + (c + 0.5) * laneW;
+    const lit = Boolean(pressedLanes[c]);
+    drawArrow(
+      ctx,
+      cx,
+      guideY,
+      Math.min(34, arrowSize * 0.46),
+      c as 0 | 1 | 2 | 3,
+      lit ? "rgba(56, 189, 248, 0.28)" : null,
+      lit ? "rgba(125, 211, 252, 0.65)" : "rgba(148, 163, 184, 0.24)",
+      lit ? 0.95 : 0.72,
+      dpr,
+    );
   }
 }
