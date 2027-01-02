@@ -1177,13 +1177,12 @@ describe("Customer-facing website copy hygiene", () => {
     const webForbiddenRingRe =
       /\bfocus-visible:ring-(?:0|transparent|black|\[#0[0-9a-fA-F]{5}\])(?=$|[\s/"'`])/i;
 
-    const webTsxFiles = [
-      path.join("components", "LiveGenerator.tsx"),
-      path.join("components", "StudioWidget.tsx"),
-      path.join("components", "BenchmarkCharts.tsx"),
-      path.join("components", "PaperFigures.tsx"),
-      path.join("lib", "retryableLazy.tsx"),
-    ];
+    // Repo-wide 100% Website + Shared Chart Player TSX AST per-branch focus-visible ratchet
+    // (scans EVERY .tsx file under web/src/ — components, chart overlays/toolbars, and lib)
+    const webTsxFiles = collectSourceFiles(WEB_SRC, "src")
+      .filter((f) => f.relPath.endsWith(".tsx"))
+      .map((f) => path.relative("src", f.relPath));
+    expect(webTsxFiles.length).toBeGreaterThanOrEqual(16);
     let webTsxControlCount = 0;
     for (const rel of webTsxFiles) {
       const raw = fs.readFileSync(path.join(WEB_SRC, rel), "utf-8");
@@ -1230,7 +1229,7 @@ describe("Customer-facing website copy hygiene", () => {
       };
       visit(sf);
     }
-    expect(webTsxControlCount).toBeGreaterThanOrEqual(24);
+    expect(webTsxControlCount).toBeGreaterThanOrEqual(105);
 
     // Every button/anchor/role="button" across Astro layouts & pages must carry explicit focus-visible ring width + bright color
     const webAstroFiles = [

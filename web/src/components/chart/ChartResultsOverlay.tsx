@@ -326,7 +326,7 @@ export function ChartResultsOverlay({
             <span className="sc-mono tabular-nums font-semibold text-[#F8FAFC] whitespace-nowrap">
               {resultsSummary.holdOkCount} OK
               {resultsSummary.holdNgCount > 0 && (
-                <span className="text-[#FF6B84] ml-1">
+                <span className="text-[#FF8FA3] ml-1">
                   {resultsSummary.holdNgCount} NG
                 </span>
               )}
@@ -401,7 +401,7 @@ export function ChartResultsOverlay({
               onClick={onExit}
               aria-label={exitLabel}
               title="Back (Esc)"
-              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="14"
@@ -432,7 +432,7 @@ export function ChartResultsOverlay({
                 disabled={downloading}
                 onClick={onDownloadZip}
                 title="Export this song & chart folder (.zip) for StepMania"
-                className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+                className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {exportIcon}
                 <span>{downloading ? "Exporting…" : "Export"}</span>
@@ -444,7 +444,7 @@ export function ChartResultsOverlay({
                 onClick={onEnterFullScreen}
                 aria-label="Full screen results"
                 title="Full screen"
-                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -534,7 +534,7 @@ export function ChartResultsOverlay({
               <button
                 type="button"
                 onClick={handleLaunch}
-                className="btn-accent flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                className="btn-accent flex-1 h-9 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
               >
                 <span>{isSameAsPlayed ? "Play again" : "Play"}</span>
                 <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono leading-none">
@@ -546,7 +546,7 @@ export function ChartResultsOverlay({
                   type="button"
                   onClick={onSelectNextTrack}
                   aria-label={`Next song: ${nextTrackTitle}`}
-                  className="h-9 px-3 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                  className="h-9 px-3 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   <span>Next song</span>
                   <svg
@@ -587,7 +587,7 @@ export function ChartResultsOverlay({
               onClick={onExit}
               aria-label={exitLabel}
               title="Back (Esc)"
-              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+              className="h-8 px-2 -ml-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="14"
@@ -618,7 +618,7 @@ export function ChartResultsOverlay({
                 disabled={downloading}
                 onClick={onDownloadZip}
                 title="Export this song & chart folder (.zip) for StepMania"
-                className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition"
+                className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {exportIcon}
                 <span>{downloading ? "Exporting…" : "Export"}</span>
@@ -630,7 +630,7 @@ export function ChartResultsOverlay({
                 onClick={onEnterFullScreen}
                 aria-label="Full screen results"
                 title="Full screen"
-                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -656,7 +656,7 @@ export function ChartResultsOverlay({
                 onClick={onExitFullHeight}
                 aria-label="Exit full height"
                 title="Exit full height"
-                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition"
+                className="w-8 h-8 -mr-2 rounded-lg inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -749,7 +749,7 @@ export function ChartResultsOverlay({
                   <button
                     type="button"
                     onClick={handleLaunch}
-                    className="btn-accent flex-1 h-10 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="btn-accent flex-1 h-10 rounded-xl text-sm font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
                   >
                     <span>{isSameAsPlayed ? "Play again" : "Play"}</span>
                     <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono leading-none">
@@ -761,7 +761,7 @@ export function ChartResultsOverlay({
                       type="button"
                       onClick={onSelectNextTrack}
                       aria-label={`Next song: ${nextTrackTitle}`}
-                      className="h-10 px-3.5 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                      className="h-10 px-3.5 rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-medium text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       <span>Next song</span>
                       <svg
@@ -824,7 +824,7 @@ export function ChartResultsOverlay({
             type="button"
             onClick={onExit}
             aria-label={exitLabel}
-            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 text-sm font-medium cursor-pointer transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 text-sm font-medium cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="16"
@@ -850,7 +850,7 @@ export function ChartResultsOverlay({
           disabled={downloading}
           onClick={onDownloadZip}
           title="Export this song & chart folder (.zip) for StepMania"
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           {exportIcon}
           <span>{downloading ? "Exporting…" : "Export"}</span>
@@ -923,7 +923,7 @@ export function ChartResultsOverlay({
                 type="button"
                 aria-expanded={timingOpen}
                 onClick={() => setTimingOpen((v) => !v)}
-                className="w-full min-h-[44px] py-2 flex items-center justify-between text-xs text-[#94A3B8] cursor-pointer"
+                className="w-[calc(100%+0.75rem)] -mx-1.5 px-1.5 min-h-[44px] rounded-lg py-2 flex items-center justify-between text-xs text-[#94A3B8] hover:text-[#CBD5E1] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <span>Timing details</span>
                 <span
@@ -971,7 +971,7 @@ export function ChartResultsOverlay({
             <button
               type="button"
               onClick={handleLaunch}
-              className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
               {isSameAsPlayed ? "Play again" : "Play"}
             </button>

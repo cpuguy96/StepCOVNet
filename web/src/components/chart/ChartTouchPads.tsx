@@ -211,7 +211,7 @@ export function ChartTouchPads({
               }
               onReleaseInput(pad.col, `ptr:${e.pointerId}`);
             }}
-            className={`sc-touch-pad ${
+            className={`sc-touch-pad focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
               fullStage
                 ? "h-[clamp(60px,15dvh,132px)] rounded-2xl"
                 : "h-16 rounded-xl"

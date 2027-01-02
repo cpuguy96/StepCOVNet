@@ -63,7 +63,7 @@ export function MobileBeforeOverlay({
           type="button"
           onClick={onBack}
           aria-label="Back"
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 text-sm font-medium active:bg-white/[0.08] cursor-pointer transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 text-sm font-medium active:bg-white/[0.08] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="16"
@@ -103,14 +103,14 @@ export function MobileBeforeOverlay({
           <button
             type="button"
             onClick={onPlay}
-            className="btn-accent w-full h-12 rounded-xl text-sm font-bold text-white shadow-lg cursor-pointer"
+            className="btn-accent w-full h-12 rounded-xl text-sm font-bold text-white shadow-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B101C]"
           >
             Play
           </button>
           <button
             type="button"
             onClick={onOpenOptions}
-            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-xs text-[#E2E8F0] flex items-center justify-between cursor-pointer active:bg-white/[0.08] transition"
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-xs text-[#E2E8F0] flex items-center justify-between cursor-pointer active:bg-white/[0.08] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span className="inline-flex items-center gap-2 font-semibold">
               <svg
@@ -277,7 +277,7 @@ export function MobilePauseOptionsOverlay({
             <button
               type="button"
               onClick={onResume}
-              className="btn-accent w-full h-12 rounded-xl text-sm font-bold text-white cursor-pointer"
+              className="btn-accent w-full h-12 rounded-xl text-sm font-bold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B101C]"
             >
               Resume
             </button>
@@ -286,7 +286,7 @@ export function MobilePauseOptionsOverlay({
               <button
                 type="button"
                 onClick={onRestart}
-                className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer active:bg-white/[0.08]"
+                className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -307,7 +307,7 @@ export function MobilePauseOptionsOverlay({
               <button
                 type="button"
                 onClick={onOpenOptions}
-                className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer active:bg-white/[0.08]"
+                className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.14] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer active:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -337,7 +337,7 @@ export function MobilePauseOptionsOverlay({
             <button
               type="button"
               onClick={onBackToSongs}
-              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="14"
@@ -390,7 +390,7 @@ export function MobilePauseOptionsOverlay({
               setStagedTrackId(activeTrackId);
               onCloseOptions();
             }}
-            className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1 text-xs font-medium active:bg-white/[0.08] cursor-pointer transition"
+            className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] inline-flex items-center justify-center gap-1 text-xs font-medium active:bg-white/[0.08] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {!willRestart && (
               <svg
@@ -425,7 +425,7 @@ export function MobilePauseOptionsOverlay({
                 disabled={speed <= MIN_SPEED}
                 onClick={() => onStepSpeed(-SPEED_STEP)}
                 aria-label="Decrease scroll speed"
-                className="w-11 shrink-0 h-11 flex items-center justify-center border-r border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30"
+                className="w-11 shrink-0 h-11 rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
               >
                 −
               </button>
@@ -437,7 +437,7 @@ export function MobilePauseOptionsOverlay({
                 disabled={speed >= MAX_SPEED}
                 onClick={() => onStepSpeed(SPEED_STEP)}
                 aria-label="Increase scroll speed"
-                className="w-11 shrink-0 h-11 flex items-center justify-center border-l border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30"
+                className="w-11 shrink-0 h-11 rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-base text-[#E2E8F0] cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
               >
                 +
               </button>
@@ -451,7 +451,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={scrollDirection === "up"}
                 onClick={() => onSetDirection("up")}
-                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs rounded-l-lg cursor-pointer transition inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   scrollDirection === "up"
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -464,7 +464,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={scrollDirection === "down"}
                 onClick={() => onSetDirection("down")}
-                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs rounded-r-lg cursor-pointer transition inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   scrollDirection === "down"
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -483,7 +483,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={!isMuted}
                 onClick={() => onSetMuted(false)}
-                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs rounded-l-lg cursor-pointer transition inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   !isMuted
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -495,7 +495,7 @@ export function MobilePauseOptionsOverlay({
                 type="button"
                 aria-pressed={isMuted}
                 onClick={() => onSetMuted(true)}
-                className={`min-h-[44px] h-11 text-xs cursor-pointer transition inline-flex items-center justify-center gap-1 ${
+                className={`min-h-[44px] h-11 text-xs rounded-r-lg cursor-pointer transition inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                   isMuted
                     ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                     : "text-[#94A3B8] font-medium"
@@ -548,7 +548,7 @@ export function MobilePauseOptionsOverlay({
                           type="button"
                           onClick={() => stepStagedSong(-1)}
                           aria-label="Previous song"
-                          className="w-11 shrink-0 min-h-[44px] flex items-center justify-center border-r border-white/[0.08] cursor-pointer"
+                          className="w-11 shrink-0 min-h-[44px] rounded-l-lg flex items-center justify-center border-r border-white/[0.08] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                         >
                           <svg
                             width="16"
@@ -571,7 +571,7 @@ export function MobilePauseOptionsOverlay({
                           type="button"
                           onClick={() => stepStagedSong(1)}
                           aria-label="Next song"
-                          className="w-11 shrink-0 min-h-[44px] flex items-center justify-center border-l border-white/[0.08] cursor-pointer"
+                          className="w-11 shrink-0 min-h-[44px] rounded-r-lg flex items-center justify-center border-l border-white/[0.08] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                         >
                           <svg
                             width="16"
@@ -633,7 +633,7 @@ export function MobilePauseOptionsOverlay({
                       type="button"
                       onClick={() => stepStagedSong(-1)}
                       aria-label="Previous song"
-                      className="w-11 shrink-0 min-h-[44px] flex items-center justify-center border-r border-white/[0.08] cursor-pointer"
+                      className="w-11 shrink-0 min-h-[44px] rounded-l-lg flex items-center justify-center border-r border-white/[0.08] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="16"
@@ -656,7 +656,7 @@ export function MobilePauseOptionsOverlay({
                       type="button"
                       onClick={() => stepStagedSong(1)}
                       aria-label="Next song"
-                      className="w-11 shrink-0 min-h-[44px] flex items-center justify-center border-l border-white/[0.08] cursor-pointer"
+                      className="w-11 shrink-0 min-h-[44px] rounded-r-lg flex items-center justify-center border-l border-white/[0.08] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       <svg
                         width="16"
@@ -688,7 +688,7 @@ export function MobilePauseOptionsOverlay({
               shouldRestartPlay: willRestart,
             })
           }
-          className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer"
+          className="btn-accent w-full h-12 rounded-xl text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B101C]"
         >
           {!midSong ? "Done" : willRestart ? "Apply & restart" : "Resume"}
         </button>
@@ -737,7 +737,7 @@ export function DesktopInlinePauseCard({
               if (e.detail > 0) e.currentTarget.blur();
               onResume();
             }}
-            className="btn-accent w-full h-10 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="btn-accent w-full h-10 px-3 rounded-xl text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B101C]"
           >
             <span>Resume</span>
             <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
@@ -1119,7 +1119,7 @@ export function DesktopFullPauseOverlay({
                   onResume();
                 }
               }}
-              className="btn-accent w-full h-10 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="btn-accent w-full h-10 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B101C]"
             >
               <span>{willRestart ? "Apply & restart" : "Resume"}</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/28 text-xs sc-mono text-[#F8FAFC] leading-none shrink-0">
@@ -1206,7 +1206,7 @@ export function DesktopFullPauseOverlay({
                       onStepSpeed(-SPEED_STEP);
                     }}
                     aria-label="Decrease scroll speed"
-                    className="w-8 h-full flex items-center justify-center border-r border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30"
+                    className="w-8 h-full rounded-l-lg flex items-center justify-center border-r border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     −
                   </button>
@@ -1221,7 +1221,7 @@ export function DesktopFullPauseOverlay({
                       onStepSpeed(SPEED_STEP);
                     }}
                     aria-label="Increase scroll speed"
-                    className="w-8 h-full flex items-center justify-center border-l border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30"
+                    className="w-8 h-full rounded-r-lg flex items-center justify-center border-l border-white/[0.08] text-[#CBD5E1] hover:text-white cursor-pointer disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +
                   </button>
@@ -1238,7 +1238,7 @@ export function DesktopFullPauseOverlay({
                       if (e.detail > 0) e.currentTarget.blur();
                       onSetDirection("up");
                     }}
-                    className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
+                    className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10 ${
                       scrollDirection === "up"
                         ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                         : "text-[#94A3B8] font-medium"
@@ -1254,7 +1254,7 @@ export function DesktopFullPauseOverlay({
                       if (e.detail > 0) e.currentTarget.blur();
                       onSetDirection("down");
                     }}
-                    className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 ${
+                    className={`rounded-md text-xs cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10 ${
                       scrollDirection === "down"
                         ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                         : "text-[#94A3B8] font-medium"
@@ -1286,7 +1286,7 @@ export function DesktopFullPauseOverlay({
                     title={
                       isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"
                     }
-                    className="text-[#CBD5E1] hover:text-white cursor-pointer shrink-0"
+                    className="rounded p-0.5 -m-0.5 text-[#CBD5E1] hover:text-white cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     {displayedVol === 0 ? (
                       <svg
@@ -1402,7 +1402,7 @@ export function DesktopFullPauseOverlay({
                           height="13"
                           viewBox="0 0 24 24"
                           fill="none"
-                          stroke="#38BDF8"
+                          stroke="#94A3B8"
                           strokeWidth="2"
                           strokeLinecap="round"
                           strokeLinejoin="round"
@@ -1473,7 +1473,7 @@ export function DesktopFullPauseOverlay({
                                     songTriggerRef.current?.focus();
                                   }
                                 }}
-                                className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                                className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                                   isSelected
                                     ? "bg-[#1E293B] border border-white/[0.16] text-[#F8FAFC] font-semibold"
                                     : isHighlighted
@@ -1561,7 +1561,7 @@ export function DesktopFullPauseOverlay({
                     setStagedTrackId(activeTrackId);
                     setSongMenuOpen(false);
                   }}
-                  className={`text-xs font-medium text-[#7DD3FC] hover:text-[#BAE6FD] cursor-pointer shrink-0 ${
+                  className={`rounded px-1 -mx-1 text-xs font-medium text-[#7DD3FC] hover:text-[#BAE6FD] cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     willRestart ? "" : "invisible pointer-events-none"
                   }`}
                 >

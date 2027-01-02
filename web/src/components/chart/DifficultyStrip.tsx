@@ -48,7 +48,7 @@ export function DifficultyStrip({
               if (e.detail > 0) e.currentTarget.blur();
               onSelect(opt.difficulty);
             }}
-            className={`py-1.5 px-1 rounded-lg border text-center cursor-pointer transition flex flex-col items-center justify-center leading-tight min-w-0 ${
+            className={`py-1.5 px-1 rounded-lg border text-center cursor-pointer transition flex flex-col items-center justify-center leading-tight min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10 ${
               isActive
                 ? `${tone.active} font-semibold`
                 : "border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] font-medium"

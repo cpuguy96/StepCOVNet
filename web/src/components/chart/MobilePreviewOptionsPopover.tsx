@@ -130,7 +130,7 @@ export function MobilePreviewOptionsPopover({
               disabled={speed <= MIN_SPEED}
               onClick={() => onStepSpeed(-SPEED_STEP)}
               aria-label="Decrease scroll speed"
-              className="w-11 h-11 min-h-[44px] shrink-0 flex items-center justify-center text-[#CBD5E1] active:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition"
+              className="w-11 h-11 min-h-[44px] rounded-l-lg shrink-0 flex items-center justify-center text-[#CBD5E1] active:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="12"
@@ -156,7 +156,7 @@ export function MobilePreviewOptionsPopover({
               disabled={speed >= MAX_SPEED}
               onClick={() => onStepSpeed(SPEED_STEP)}
               aria-label="Increase scroll speed"
-              className="w-11 h-11 min-h-[44px] shrink-0 flex items-center justify-center text-[#CBD5E1] active:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition"
+              className="w-11 h-11 min-h-[44px] rounded-r-lg shrink-0 flex items-center justify-center text-[#CBD5E1] active:bg-white/[0.08] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="12"
@@ -190,8 +190,8 @@ export function MobilePreviewOptionsPopover({
               onClick={() => onSetDirection("up")}
               className={
                 !isDown
-                  ? "min-h-[44px] h-11 rounded-md bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
-                  : "min-h-[44px] h-11 rounded-md border border-transparent text-[#94A3B8] text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition"
+                  ? "min-h-[44px] h-11 rounded-md bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                  : "min-h-[44px] h-11 rounded-md border border-transparent text-[#94A3B8] text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
               }
             >
               <span aria-hidden="true">↑</span>
@@ -203,8 +203,8 @@ export function MobilePreviewOptionsPopover({
               onClick={() => onSetDirection("down")}
               className={
                 isDown
-                  ? "min-h-[44px] h-11 rounded-md bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
-                  : "min-h-[44px] h-11 rounded-md border border-transparent text-[#94A3B8] text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition"
+                  ? "min-h-[44px] h-11 rounded-md bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                  : "min-h-[44px] h-11 rounded-md border border-transparent text-[#94A3B8] text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
               }
             >
               <span aria-hidden="true">↓</span>
@@ -224,7 +224,7 @@ export function MobilePreviewOptionsPopover({
             triggerRef?.current?.focus();
           }}
           title="Export this song & chart folder (.zip) for StepMania"
-          className="w-full min-h-[44px] h-11 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.12] text-[#F8FAFC] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition"
+          className="w-full min-h-[44px] h-11 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.12] text-[#F8FAFC] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <svg
             width="14"

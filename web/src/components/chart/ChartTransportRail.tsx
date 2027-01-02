@@ -64,7 +64,7 @@ export function ChartTransportRail({
           }}
           aria-label={isPlaying ? "Pause song" : "Play song"}
           title={isPlaying ? "Pause" : "Play"}
-          className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] hover:bg-[#273549] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition"
+          className="w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] hover:bg-[#273549] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           {isPlaying ? (
             <svg
@@ -169,8 +169,8 @@ export function ChartTransportRail({
             title={isMuted ? "Unmute audio (Shift+M)" : "Mute audio (Shift+M)"}
             className={
               isMuted
-                ? "w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
-                : "w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer"
+                ? "w-11 h-11 sm:w-8 sm:h-8 rounded-lg bg-[#1E293B] text-[#7DD3FC] hover:text-[#F8FAFC] shrink-0 inline-flex items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                : "w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 inline-flex items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             }
           >
             {displayedVolume === 0 ? (
@@ -252,7 +252,7 @@ export function ChartTransportRail({
             e.currentTarget.blur();
             onMobilePlay();
           }}
-          className="sm:hidden btn-accent w-full h-12 rounded-xl text-sm font-bold text-white shadow-[0_8px_24px_rgba(37,99,235,0.35)] cursor-pointer inline-flex items-center justify-center gap-2 transition"
+          className="sm:hidden btn-accent w-full h-12 rounded-xl text-sm font-bold text-white shadow-[0_8px_24px_rgba(37,99,235,0.35)] cursor-pointer inline-flex items-center justify-center gap-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
         >
           <svg
             width="14"
@@ -282,10 +282,10 @@ export function ChartTransportRail({
           title="Export this song & chart folder (.zip) for StepMania"
           className={
             hideDesktopExport
-              ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              ? "sm:hidden w-full min-h-[44px] py-2.5 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               : hideMobileExport
-                ? "hidden sm:inline-flex w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 items-center justify-center gap-1.5 whitespace-nowrap"
-                : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                ? "hidden sm:inline-flex w-full py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                : "w-full min-h-[44px] sm:min-h-0 py-2.5 sm:py-2 rounded-lg sc-card-elev border-[#334155] text-[#F8FAFC] hover:border-white/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           }
         >
           <svg

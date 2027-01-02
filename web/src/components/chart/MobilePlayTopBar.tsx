@@ -94,8 +94,8 @@ export function MobilePlayTopBar({
             title={isDesktop ? "Pause (Esc)" : "Pause"}
             className={
               isDesktop
-                ? "h-8 px-2.5 rounded-lg bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-[#F8FAFC] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition shrink-0"
-                : "w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.14] active:bg-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition shrink-0"
+                ? "h-8 px-2.5 rounded-lg bg-[#131927] border border-white/[0.14] hover:border-white/[0.24] text-[#F8FAFC] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                : "w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.14] active:bg-white/[0.12] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             }
           >
             <svg

@@ -76,8 +76,8 @@ export function ChartControlsBar({
           }}
           className={
             mode === "watch"
-              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
           }
         >
           <svg
@@ -108,8 +108,8 @@ export function ChartControlsBar({
           }}
           className={
             mode === "play"
-              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
-              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs"
+              ? "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md bg-[#1E293B] text-[#F8FAFC] font-semibold whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+              : "min-h-[44px] sm:min-h-0 sm:h-full px-2.5 rounded-md text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
           }
         >
           <svg
@@ -167,7 +167,7 @@ export function ChartControlsBar({
               onStepSpeed(-SPEED_STEP);
             }}
             aria-label="Decrease scroll speed"
-            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="10"
@@ -196,7 +196,7 @@ export function ChartControlsBar({
               onStepSpeed(SPEED_STEP);
             }}
             aria-label="Increase scroll speed"
-            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+            className="w-6 h-8 rounded-md inline-flex items-center justify-center text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="10"
@@ -232,7 +232,7 @@ export function ChartControlsBar({
               e.currentTarget.blur();
               onToggleScrollDirection();
             }}
-            className="w-[74px] sm:w-[64px] h-11 sm:h-8 min-h-[44px] sm:min-h-[32px] rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+            className="w-[74px] sm:w-[64px] h-11 sm:h-8 min-h-[44px] sm:min-h-[32px] rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span aria-hidden="true">{isDownscroll ? "↓" : "↑"}</span>
             <span>{isDownscroll ? "Down" : "Up"}</span>
@@ -255,7 +255,7 @@ export function ChartControlsBar({
                 aria-label="Pause"
                 aria-keyshortcuts="Escape"
                 title="Pause (Esc)"
-                className="hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition"
+                className="hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="12"
@@ -278,7 +278,7 @@ export function ChartControlsBar({
                 }}
                 title="Exit full height"
                 aria-label="Exit full height"
-                className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer"
+                className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 rounded-lg border border-white/[0.1] sm:border-transparent bg-[#0B0F18] sm:bg-transparent text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -307,7 +307,7 @@ export function ChartControlsBar({
                 }}
                 title="Full screen"
                 aria-label="Full screen"
-                className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer"
+                className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"

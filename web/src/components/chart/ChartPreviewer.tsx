@@ -3439,7 +3439,7 @@ export default function ChartPreviewer({
                   disabled={speed <= MIN_SPEED}
                   onClick={() => setSpeed((s) => clampSpeed(s - SPEED_STEP))}
                   aria-label="Decrease scroll speed"
-                  className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="min-w-[36px] min-h-[36px] h-full px-1.5 rounded-l-lg text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   −
                 </button>
@@ -3454,7 +3454,7 @@ export default function ChartPreviewer({
                   disabled={speed >= MAX_SPEED}
                   onClick={() => setSpeed((s) => clampSpeed(s + SPEED_STEP))}
                   aria-label="Increase scroll speed"
-                  className="min-w-[36px] min-h-[36px] h-full px-1.5 text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="min-w-[36px] min-h-[36px] h-full px-1.5 rounded-r-lg text-[#CBD5E1] active:bg-[#161D2E] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   +
                 </button>
@@ -3545,7 +3545,7 @@ export default function ChartPreviewer({
                   e.currentTarget.blur();
                   applyMuted(false, true);
                 }}
-                className="pointer-events-auto max-w-full min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-white/[0.16] text-[#F8FAFC] hover:border-[#38BDF8] text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="pointer-events-auto max-w-full min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-[#090C12]/90 border border-white/[0.16] text-[#F8FAFC] hover:border-white/30 text-xs font-semibold shadow-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="14"
@@ -3579,12 +3579,12 @@ export default function ChartPreviewer({
                 e.currentTarget.blur();
                 handleSelectPlayMode();
               }}
-              className={`pointer-events-auto ml-auto max-w-full min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold ${
+              className={`pointer-events-auto ml-auto max-w-full min-h-[44px] sm:min-h-0 px-3.5 py-2 rounded-xl text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 compactMobileWeb ? "hidden sm:inline-flex" : "inline-flex"
               } items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 (primaryCtaYields && !desktopFullStage) || !isPlaying
                   ? "bg-[#1E293B] border border-white/[0.2] text-[#F8FAFC] hover:bg-[#26354D]"
-                  : "btn-accent shadow-[0_8px_24px_rgba(37,99,235,0.4)]"
+                  : "btn-accent shadow-[0_8px_24px_rgba(37,99,235,0.4)] focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
               }`}
             >
               <svg
@@ -3647,10 +3647,10 @@ export default function ChartPreviewer({
                       ? "Preview song"
                       : "Resume song"
                 }
-                className={`pointer-events-auto min-h-[48px] px-7 py-3 rounded-2xl text-sm font-bold inline-flex items-center gap-2.5 cursor-pointer whitespace-nowrap transition shrink-0 ${
+                className={`pointer-events-auto min-h-[48px] px-7 py-3 rounded-2xl text-sm font-bold inline-flex items-center gap-2.5 cursor-pointer whitespace-nowrap transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                   primaryCtaYields && !desktopFullStage
                     ? "bg-[#1E293B] border border-white/[0.22] text-[#F8FAFC]"
-                    : "btn-accent ring-1 ring-[#7DD3FC]/35 shadow-[0_12px_32px_rgba(37,99,235,0.48)] text-white"
+                    : "btn-accent ring-1 ring-[#7DD3FC]/35 shadow-[0_12px_32px_rgba(37,99,235,0.48)] text-white focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
                 }`}
               >
                 <svg
