@@ -688,20 +688,57 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       ).toContain("focus-visible:ring-");
     }
 
-    // Lock PlayAlongScreen typographic minus (−5), z-10 Direction focus rings, and focus-visible rings on all buttons
+    // Lock PlayAlongScreen & extracted PlayPauseOverlay typographic minus (−5), z-10 Direction focus rings,
+    // disabled:cursor-not-allowed on all 4 Options steppers, centered grid-cols-[1fr_auto_1fr] header,
+    // semantic aria-labelledby dialog, and focus-visible rings on all buttons
     const playScreenSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8"),
     );
-    expect(playScreenSrc).toContain("−5");
-    expect(playScreenSrc).not.toMatch(/>\s*-5\s*</);
-    expect(playScreenSrc).toContain("focus-visible:z-10");
+    const playPauseSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayPauseOverlay.tsx"), "utf-8"),
+    );
+    expect(playPauseSrc).toContain("−5");
+    expect(playPauseSrc).not.toMatch(/>\s*-5\s*</);
+    expect(playPauseSrc).toContain("focus-visible:z-10");
+    expect(playPauseSrc).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(playPauseSrc).not.toContain("grid-cols-[88px_1fr_88px]");
+    expect(playPauseSrc).toMatch(/const\s+titleId\s*=\s*useId\(\)/);
+    expect(
+      extractMatchingJsxTags(playPauseSrc, /<div\b/g).some(
+        (t) =>
+          t.includes('role="dialog"') &&
+          t.includes('aria-modal="true"') &&
+          t.includes("aria-labelledby={titleId}"),
+      ),
+    ).toBe(true);
+    expect(playPauseSrc).toMatch(
+      /<div\b[^>]*aria-hidden="true"[^>]*>\s*Paused\s*<\/div>/,
+    );
+    const playPauseHeadings = extractMatchingJsxTags(playPauseSrc, /<h2\b/g);
+    expect(playPauseHeadings).toHaveLength(2);
+    for (const h2 of playPauseHeadings) {
+      expect(h2).toContain("id={titleId}");
+    }
+    expect(playPauseHeadings[1]).toContain("whitespace-nowrap");
     const playScreenButtons = extractMatchingJsxTags(playScreenSrc, /<button\b/g);
-    expect(playScreenButtons.length).toBeGreaterThanOrEqual(11);
-    for (const tag of playScreenButtons) {
+    const playPauseButtons = extractMatchingJsxTags(playPauseSrc, /<button\b/g);
+    expect(playScreenButtons.length).toBeGreaterThanOrEqual(1);
+    expect(playPauseButtons.length).toBeGreaterThanOrEqual(11);
+    for (const tag of [...playScreenButtons, ...playPauseButtons]) {
       expect(
         tag,
-        `PlayAlongScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
+        `PlayAlongScreen/PlayPauseOverlay button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
+    }
+    for (const label of [
+      "Decrease scroll speed",
+      "Increase scroll speed",
+      "Decrease audio sync",
+      "Increase audio sync",
+    ]) {
+      const btn = playPauseButtons.find((t) => t.includes(`aria-label="${label}"`));
+      expect(btn, `Missing PlayPauseOverlay button "${label}"`).toBeDefined();
+      expect(btn).toContain("disabled:cursor-not-allowed");
     }
 
     // Lock SettingsScreen rounded Privacy Policy focus pill, inset Speed stepper rings, z-10 Direction buttons, and focus-visible rings on all buttons
@@ -1077,10 +1114,10 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const clearCacheBtn = settingsBtns.find((t) => t.includes("onClearCache"));
     expect(clearCacheBtn, "Missing SettingsScreen Clear Cache button").toBeDefined();
     expect(clearCacheBtn).toContain("shrink-0");
-    expect(playScreenSrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
-    expect(playScreenSrc).toContain("w-full min-[360px]:w-[180px] shrink-0");
-    expect(playScreenSrc).toContain("[@media(max-height:500px)]:space-y-2");
-    const playSteppers = extractMatchingJsxTags(playScreenSrc, /<DifficultyStepper\b/g);
+    expect(playPauseSrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
+    expect(playPauseSrc).toContain("w-full min-[360px]:w-[180px] shrink-0");
+    expect(playPauseSrc).toContain("[@media(max-height:500px)]:space-y-2");
+    const playSteppers = extractMatchingJsxTags(playPauseSrc, /<DifficultyStepper\b/g);
     expect(playSteppers).toHaveLength(1);
     expect(playSteppers[0]).toContain('className="w-full"');
 
@@ -1114,9 +1151,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(prepOptionsBtn, "Missing SongPrepSheet Options trigger button").toBeDefined();
     expect(prepOptionsBtn).not.toContain('aria-label="Options"');
 
-    // Sibling PlayAlongScreen Options steppers also announce live value changes
-    expect(playScreenSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSpeed\(scrollSpeed\)\}/);
-    expect(playScreenSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSignedOffsetMs\(audioOffsetMs\)\}/);
+    // Sibling PlayPauseOverlay Options steppers also announce live value changes
+    expect(playPauseSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSpeed\(scrollSpeed\)\}/);
+    expect(playPauseSrc).toMatch(/aria-live="polite"[^>]*>\s*\{formatSignedOffsetMs\(audioOffsetMs\)\}/);
 
     const editNarrowSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
@@ -1145,8 +1182,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)]",
     );
     expect(playScreenSrc).not.toContain("pb-safe-nav");
-    expect(playScreenSrc).toContain("pb-[calc(var(--sc-safe-bottom)+1rem)]");
-    expect(playScreenSrc).toContain(
+    expect(playPauseSrc).not.toContain("pb-safe-nav");
+    expect(playPauseSrc).toContain("pb-[calc(var(--sc-safe-bottom)+1rem)]");
+    expect(playPauseSrc).toContain(
       "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)]",
     );
     expect(resultsSrc).not.toContain("pb-safe-nav");

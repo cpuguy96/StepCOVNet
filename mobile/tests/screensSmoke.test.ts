@@ -18,10 +18,17 @@ import {
   computeCountdownStep,
   shouldReleaseAudioOnUnmount,
 } from "../src/screens/PlayAlongScreen";
+import { PlayPauseOverlay } from "../src/screens/PlayPauseOverlay";
 import { PlayResultsView } from "../src/screens/PlayResultsView";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
 import { SongEditSheet } from "../src/screens/SongEditSheet";
 import { SongPrepSheet } from "../src/screens/SongPrepSheet";
+import {
+  MAX_AUDIO_OFFSET_MS,
+  MAX_SCROLL_SPEED,
+  MIN_AUDIO_OFFSET_MS,
+  MIN_SCROLL_SPEED,
+} from "../src/services/settingsStore";
 import type { LibrarySong } from "../src/types/song";
 
 const MINI_SM = `#TITLE:Test Beat;
@@ -1068,13 +1075,188 @@ describe("mobile screen smoke renders", () => {
       }
     }
 
-    // PlayAlongScreen Pause bottom button must be tactile bordered "<BackIcon /> Back to library" (never bare "Library")
-    const playAlongSrc = fs.readFileSync(
-      path.join(mobileSrc, "screens", "PlayAlongScreen.tsx"),
+    // PlayPauseOverlay Pause bottom button must be tactile bordered "<BackIcon /> Back to library" (never bare "Library")
+    const playPauseSrc = fs.readFileSync(
+      path.join(mobileSrc, "screens", "PlayPauseOverlay.tsx"),
       "utf-8",
     );
-    expect(playAlongSrc).toContain("<span>Back to library</span>");
-    expect(playAlongSrc).toContain("bg-[#0B0F18] border border-white/[0.1]");
-    expect(playAlongSrc).not.toMatch(/>\s*Library\s*</);
+    expect(playPauseSrc).toContain("<span>Back to library</span>");
+    expect(playPauseSrc).toContain("bg-[#0B0F18] border border-white/[0.1]");
+    expect(playPauseSrc).not.toMatch(/>\s*Library\s*</);
+  });
+
+  it("renders PlayPauseOverlay in pause and options views with semantic aria-labelledby, boundary disabled steppers, and staged difficulty actions", () => {
+    const pauseHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: true,
+        pauseView: "pause",
+        scrollSpeed: 1.5,
+        scrollDirection: "up",
+        audioOffsetMs: 0,
+        availableDifficulties: [
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 9 },
+        ],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const pauseDialog = pauseHtml.match(
+      /<div\b[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="([^"]+)"[^>]*>/,
+    );
+    expect(pauseDialog).not.toBeNull();
+    expect(pauseHtml).toMatch(
+      /<div\b[^>]*aria-hidden="true"[^>]*>Paused<\/div>/,
+    );
+    expect(pauseHtml).toContain(
+      `<h2 id="${pauseDialog![1]}" class="text-[19px] font-semibold text-[#F8FAFC] leading-snug break-words"><span class="sr-only">Paused: </span>Neon Pulse</h2>`,
+    );
+    expect(pauseHtml).toContain("Autoplay");
+    expect(pauseHtml).toContain("Resume");
+    expect(pauseHtml).toContain("Restart");
+    expect(pauseHtml).toContain("Options");
+    expect(pauseHtml).toContain("Back to library");
+
+    // Manual pause view omits the Autoplay pill.
+    const pauseManualHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "pause",
+        scrollSpeed: 1.5,
+        scrollDirection: "up",
+        audioOffsetMs: 0,
+        availableDifficulties: [{ difficulty: "Hard", meter: 9 }],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(pauseManualHtml).not.toContain("Autoplay");
+
+    // Options view at min speed / max offset bounds with staged difficulty change
+    // switches Back -> Cancel, Resume -> Apply & restart, and highlights Restarts song.
+    const optionsHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "options",
+        scrollSpeed: MIN_SCROLL_SPEED,
+        scrollDirection: "down",
+        audioOffsetMs: MAX_AUDIO_OFFSET_MS,
+        availableDifficulties: [
+          { difficulty: "Medium", meter: 6 },
+          { difficulty: "Hard", meter: 9 },
+        ],
+        stagedDifficulty: "Medium",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const optsDialog = optionsHtml.match(
+      /<div\b[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="([^"]+)"[^>]*>/,
+    );
+    expect(optsDialog).not.toBeNull();
+    expect(optionsHtml).toContain(
+      `<h2 id="${optsDialog![1]}" class="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">Options</h2>`,
+    );
+    expect(optionsHtml).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-label="Decrease scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).not.toMatch(
+      /<button\b[^>]*aria-label="Increase scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-label="Increase audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).not.toMatch(
+      /<button\b[^>]*aria-label="Decrease audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-pressed="false"[^>]*>.*?<span>Up<\/span><\/button>/,
+    );
+    expect(optionsHtml).toMatch(
+      /<button\b[^>]*aria-pressed="true"[^>]*>.*?<span>Down<\/span><\/button>/,
+    );
+    expect(optionsHtml).toContain(
+      '<div class="text-[12px] leading-snug text-[#FBBF24] font-medium">Restarts song</div>',
+    );
+    expect(optionsHtml).toContain("<span>Cancel</span>");
+    expect(optionsHtml).toContain("Apply &amp; restart");
+
+    // Opposite bounds (max speed / min offset), unchanged difficulty, and single-chart song
+    // render Back + Resume, flip Direction aria-pressed, and omit Difficulty section.
+    const optionsMaxCleanHtml = renderToStaticMarkup(
+      createElement(PlayPauseOverlay, {
+        songTitle: "Neon Pulse",
+        activeDifficulty: "Hard",
+        activeMeter: 9,
+        autoplay: false,
+        pauseView: "options",
+        scrollSpeed: MAX_SCROLL_SPEED,
+        scrollDirection: "up",
+        audioOffsetMs: MIN_AUDIO_OFFSET_MS,
+        availableDifficulties: [{ difficulty: "Hard", meter: 9 }],
+        stagedDifficulty: "Hard",
+        onResume: () => {},
+        onRestart: () => {},
+        onOpenOptions: () => {},
+        onCloseOptions: () => {},
+        onSpeedStep: () => {},
+        onDirectionChange: () => {},
+        onOffsetStep: () => {},
+        onStageDifficulty: () => {},
+        onSelectDifficulty: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-label="Increase scroll speed"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-label="Decrease audio sync"[^>]*disabled=""[^>]*>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-pressed="true"[^>]*>.*?<span>Up<\/span><\/button>/,
+    );
+    expect(optionsMaxCleanHtml).toMatch(
+      /<button\b[^>]*aria-pressed="false"[^>]*>.*?<span>Down<\/span><\/button>/,
+    );
+    expect(optionsMaxCleanHtml).toContain("<span>Back</span>");
+    expect(optionsMaxCleanHtml).toContain(">Resume</button>");
+    expect(optionsMaxCleanHtml).not.toContain("Restarts song");
+    expect(optionsMaxCleanHtml).not.toContain("Apply &amp; restart");
   });
 });
