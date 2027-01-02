@@ -231,8 +231,8 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     );
     expect(globalCssSrc).toContain(":where(a, button, input, select, textarea, summary):focus-visible");
 
-    // Lock Wave 28B 320px zero-overflow guards: BaseLayout <360px nav padding, /download CLI card min-w-0
-    // + break-all URL, ChartPauseOverlay responsive <360px rails + stacked Difficulty stepper, and zero-flash UploadComingSoonCard
+    // Lock Wave 28B & 70B/72B 320px zero-overflow guards: BaseLayout <360px nav padding, /download CLI card min-w-0
+    // + [overflow-wrap:anywhere] & <wbr /> URL, ChartPauseOverlay responsive <360px rails + stacked Difficulty stepper, and zero-flash UploadComingSoonCard
     const baseLayoutClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "layouts", "BaseLayout.astro"), "utf-8"),
     );
@@ -246,11 +246,14 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(cliSlice.match(/<code class="min-w-0 flex-1 whitespace-pre-wrap/g)).toHaveLength(3);
     expect(cliSlice).toContain("min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] sm:break-words");
     expect(cliSlice).toContain("https://github.com/<wbr />cpuguy96/<wbr />StepCOVNet.git");
+    expect(cliSlice).toContain("px-4 sm:px-5 py-3 border-t border-white/[0.07]");
     expect(downloadSrc).toContain(
       "flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-3",
     );
-    expect(downloadSrc).toContain('aria-labelledby="playing-charts-heading"');
-    expect(downloadSrc).toContain('id="playing-charts-heading"');
+    const copyCliBtnTag = downloadSrc.match(/<button\b[^>]*id="copy-cli-btn"[^>]*>/)?.[0] ?? "";
+    expect(copyCliBtnTag).toContain("w-full min-[420px]:w-auto");
+    expect(downloadSrc).toMatch(/<section\b[^>]*aria-labelledby="playing-charts-heading"/);
+    expect(downloadSrc).toMatch(/<h2\b[^>]*id="playing-charts-heading"/);
     const pauseOverlaySrc = stripCodeComments(
       fs.readFileSync(
         path.join(WEB_SRC, "components", "chart", "MobilePauseOptionsOverlay.tsx"),
@@ -811,8 +814,23 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(paperLightboxClean).toContain('<p role="alert">Could not load this figure preview.</p>');
     expect(paperLightboxClean).toMatch(/<h2\b[^>]*id="lightbox-title"/);
     expect(paperLightboxClean).not.toMatch(/<h3\b[^>]*id="lightbox-title"/);
+    expect(paperLightboxClean).toContain("contents sm:flex sm:items-center sm:gap-3 sm:min-w-0");
+    expect(paperLightboxClean).toContain("order-1 sm:order-none");
+    expect(paperLightboxClean).toContain("order-2 sm:order-none");
     expect(paperLightboxClean).toContain("order-3 sm:order-none basis-full sm:basis-auto");
-    expect(paperLightboxClean).toContain("min-h-[160px] sm:min-h-[260px]");
+    expect(paperLightboxClean).toContain("sm:truncate");
+    expect(paperLightboxClean).toContain("shrink-0 px-3.5 sm:px-5 py-2.5 sm:py-3.5 [@media(max-height:480px)]:py-2");
+    expect(paperLightboxClean).toContain("shrink-0 px-3.5 sm:px-5 py-3 sm:py-3.5 [@media(max-height:480px)]:py-2");
+    expect(paperLightboxClean).toContain("[@media(max-height:480px)]:flex-row sm:items-center [@media(max-height:480px)]:items-center justify-between gap-3 [@media(max-height:480px)]:gap-2");
+    expect(paperLightboxClean).toContain("[@media(max-height:480px)]:text-xs [@media(max-height:480px)]:line-clamp-2");
+    const lightboxStageTag = paperLightboxClean.match(/<div\b[^>]*overflow-auto[^>]*>/)?.[0] ?? "";
+    expect(lightboxStageTag).toContain("flex-1 min-h-0 [@media(min-height:500px)]:min-h-[140px] [@media(min-height:600px)]:sm:min-h-[260px]");
+    expect(lightboxStageTag).toContain("[@media(max-height:480px)]:p-2");
+    expect(lightboxStageTag, "overflow-auto stage must use child my-auto instead of items-center to prevent unreachable top clipping").not.toContain("items-center");
+    expect(paperLightboxClean.match(/class="hidden my-auto\b/g)).toHaveLength(3);
+    expect(paperLightboxClean).toContain("[@media(max-height:480px)]:max-h-[44vh]");
+    expect(paperClientClean.match(/"my-auto rounded-xl\b/g)).toHaveLength(2);
+    expect(paperClientClean.match(/\[@media\(max-height:480px\)\]:max-h-\[44vh\]/g)).toHaveLength(2);
     const lightboxErrLink = paperLightboxClean.match(/<a\b[^>]*id="lightbox-error-link"[^>]*>/)?.[0] ?? "";
     expect(lightboxErrLink, "lightbox-error-link missing >=44px mobile touch target").toContain("min-h-[44px]");
     expect(paperLightboxClean).toContain(

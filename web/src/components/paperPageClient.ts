@@ -328,12 +328,12 @@ export function initPaperPage(): void {
       const isDark = item.theme === "dark";
       if (frameEl) {
         frameEl.className = isDark
-          ? "rounded-xl bg-[#06080C] p-1 sm:p-1.5 ring-1 ring-white/[0.12] max-w-full"
-          : "rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full";
+          ? "my-auto rounded-xl bg-[#06080C] p-1 sm:p-1.5 ring-1 ring-white/[0.12] max-w-full"
+          : "my-auto rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full";
       }
       imgEl.className = isDark
-        ? "max-h-[64vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
-        : "max-h-[62vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150";
+        ? "max-h-[64vh] [@media(max-height:480px)]:max-h-[44vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
+        : "max-h-[62vh] [@media(max-height:480px)]:max-h-[44vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150";
       imgEl.src = item.src;
       imgEl.alt = item.alt;
       loadingEl?.classList.add("hidden");

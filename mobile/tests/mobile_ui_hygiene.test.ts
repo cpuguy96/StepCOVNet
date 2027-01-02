@@ -462,8 +462,15 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     );
     const genCombinedSrc = `${genSrc}\n${audioPreviewSrc}`;
     expect(genSrc).toContain("AUDIO_FORMAT_PILLS");
-    expect(genSrc).toContain("[@media(max-height:500px)]:w-9 [@media(max-height:500px)]:h-9");
-    expect(genSrc).toContain("[@media(max-height:500px)]:p-3");
+    expect(genSrc).toContain("[@media(max-height:500px)]:pt-2 [@media(max-height:500px)]:pb-2.5");
+    expect(genSrc).toContain("[@media(max-height:500px)]:gap-2");
+    expect(genSrc).toContain("[@media(max-height:500px)]:space-y-2 ");
+    expect(genSrc).toContain("[@media(max-height:500px)]:pt-0");
+    expect(genSrc).toContain("[@media(max-height:500px)]:text-[18px]");
+    expect(genSrc).toContain("[@media(max-height:500px)]:p-3 space-y-4 [@media(max-height:500px)]:space-y-2.5");
+    expect(genSrc).toContain("[@media(max-height:500px)]:space-y-2.5 text-center py-3 [@media(max-height:500px)]:py-0.5");
+    expect(genSrc).toContain("[@media(max-height:500px)]:w-9 [@media(max-height:500px)]:h-9 [@media(max-height:500px)]:rounded-xl");
+    expect(genSrc).toContain("[@media(max-height:500px)]:space-y-1.5");
     expect(genSrc).toContain("[@media(max-height:500px)]:min-h-[44px]");
     expect(
       extractMatchingJsxTags(genSrc, /<ul\b/g).some((t) =>
@@ -472,29 +479,40 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     ).toBe(true);
     expect(genCombinedSrc).not.toContain("<dl");
 
-    // Lock Wave 71B: Android PlayIntegrityPlugin uses application context, catches sync RuntimeException,
-    // null-checks response, and rejects on Task cancellation so JS Promises never hang.
-    const playIntegrityJava = fs.readFileSync(
-      path.join(
-        MOBILE_SRC,
-        "..",
-        "android",
-        "app",
-        "src",
-        "main",
-        "java",
-        "net",
-        "stepcov",
-        "app",
-        "PlayIntegrityPlugin.java",
+    // Lock Wave 71B/72B: Android PlayIntegrityPlugin uses application context, catches sync RuntimeException,
+    // guards null tokenTask, null-checks response, and rejects on Task cancellation so JS Promises never hang.
+    const playIntegrityJava = stripComments(
+      fs.readFileSync(
+        path.join(
+          MOBILE_SRC,
+          "..",
+          "android",
+          "app",
+          "src",
+          "main",
+          "java",
+          "net",
+          "stepcov",
+          "app",
+          "PlayIntegrityPlugin.java",
+        ),
+        "utf-8",
       ),
-      "utf-8",
     );
     expect(playIntegrityJava).toContain("context.getApplicationContext()");
+    expect(playIntegrityJava).toContain("appContext != null ? appContext : context");
     expect(playIntegrityJava).toContain("IntegrityManagerFactory.create(integrityContext)");
-    expect(playIntegrityJava).toContain("catch (RuntimeException error)");
+    expect(playIntegrityJava).toContain("integrityContext.getString(");
+    expect(playIntegrityJava).toMatch(
+      /catch\s*\(RuntimeException\s+error\)\s*\{[^}]*call\.reject\(message,\s*error\);[^}]*return;/,
+    );
+    expect(playIntegrityJava).toMatch(
+      /if\s*\(tokenTask\s*==\s*null\)\s*\{[^}]*call\.reject\([^}]*return;/,
+    );
     expect(playIntegrityJava).toContain("response != null ? response.token() : null");
-    expect(playIntegrityJava).toContain("tokenTask.addOnCanceledListener");
+    expect(playIntegrityJava).toMatch(
+      /tokenTask\.addOnCanceledListener\(\(\)\s*->[^;]*call\.reject\(/,
+    );
     // Ban landing-page marketing strips, fake 01-03 slogans, & vague upload deletion wording across mobile screens & components
     for (const { relPath, content } of uiFiles) {
       const cleaned = stripComments(content);

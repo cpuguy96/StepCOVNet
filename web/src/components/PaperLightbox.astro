@@ -24,7 +24,7 @@ const { items, initialSrc } = Astro.props;
   class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
 >
   <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
-    <div class="px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-white/[0.08] bg-[#080B13] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 sm:gap-4">
+    <div class="shrink-0 px-3.5 sm:px-5 py-2.5 sm:py-3.5 [@media(max-height:480px)]:py-2 border-b border-white/[0.08] bg-[#080B13] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 sm:gap-4">
       <div class="contents sm:flex sm:items-center sm:gap-3 sm:min-w-0">
         <span id="lightbox-counter" class="order-1 sm:order-none sc-mono text-xs text-[#94A3B8] shrink-0">
           1 / {items.length}
@@ -55,10 +55,10 @@ const { items, initialSrc } = Astro.props;
       </div>
     </div>
 
-    <div class="flex-1 min-h-[160px] sm:min-h-[260px] overflow-auto p-3.5 sm:p-6 bg-[#06080E] flex items-center justify-center relative">
+    <div class="flex-1 min-h-0 [@media(min-height:500px)]:min-h-[140px] [@media(min-height:600px)]:sm:min-h-[260px] overflow-auto p-3.5 sm:p-6 [@media(max-height:480px)]:p-2 bg-[#06080E] flex justify-center relative">
       <div
         id="lightbox-loading"
-        class="hidden text-xs sc-mono text-[#94A3B8]"
+        class="hidden my-auto text-xs sc-mono text-[#94A3B8]"
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -67,7 +67,7 @@ const { items, initialSrc } = Astro.props;
       </div>
       <div
         id="lightbox-error"
-        class="hidden text-center space-y-2 text-sm text-[#94A3B8]"
+        class="hidden my-auto text-center space-y-2 text-sm text-[#94A3B8]"
       >
         <p role="alert">Could not load this figure preview.</p>
         <a
@@ -82,18 +82,18 @@ const { items, initialSrc } = Astro.props;
       </div>
       <div
         id="lightbox-frame"
-        class="hidden rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full"
+        class="hidden my-auto rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full"
       >
         <img
           id="lightbox-img"
           alt=""
-          class="max-h-[62vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
+          class="max-h-[62vh] [@media(max-height:480px)]:max-h-[44vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
         />
       </div>
     </div>
 
-    <div class="px-3.5 sm:px-5 py-3 sm:py-3.5 border-t border-white/[0.08] bg-[#080B13] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <p id="lightbox-caption" class="text-sm text-[#94A3B8] leading-relaxed"></p>
+    <div class="shrink-0 px-3.5 sm:px-5 py-3 sm:py-3.5 [@media(max-height:480px)]:py-2 border-t border-white/[0.08] bg-[#080B13] flex flex-col sm:flex-row [@media(max-height:480px)]:flex-row sm:items-center [@media(max-height:480px)]:items-center justify-between gap-3 [@media(max-height:480px)]:gap-2">
+      <p id="lightbox-caption" class="text-sm [@media(max-height:480px)]:text-xs [@media(max-height:480px)]:line-clamp-2 text-[#94A3B8] leading-relaxed"></p>
       <div class="flex items-center gap-2 shrink-0">
         <button
           id="lightbox-prev-btn"

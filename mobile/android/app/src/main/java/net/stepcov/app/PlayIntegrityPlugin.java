@@ -63,6 +63,11 @@ public class PlayIntegrityPlugin extends Plugin {
             return;
         }
 
+        if (tokenTask == null) {
+            call.reject("Play Integrity attestation request failed to start.");
+            return;
+        }
+
         tokenTask.addOnSuccessListener(response -> {
             String token = response != null ? response.token() : null;
             if (TextUtils.isEmpty(token)) {
