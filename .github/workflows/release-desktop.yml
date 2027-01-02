@@ -160,6 +160,7 @@ jobs:
               tools/release/appimage_zsync.py \
               tools/release/linux_appimage_runtime.py \
               tools/release/release_notes.py \
+              tools/release/release_notes_git.py \
               scripts/build_portable_bundle.py \
               .github/workflows/release-desktop.yml; then
             echo "No desktop/package changes since nightly tag; skipping nightly rebuild."

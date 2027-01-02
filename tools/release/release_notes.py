@@ -4,41 +4,24 @@ from __future__ import annotations
 
 import argparse
 import collections.abc
-import dataclasses
 import html
 import pathlib
-import re
 import subprocess
 
-from tools.release import ms_store_payload
+from tools.release import ms_store_payload, release_notes_git
 
 _BYTES_PER_MIB: float = 1024.0 * 1024.0
-_GIT_TIMEOUT_SEC: float = 30.0
-_DEFAULT_MAX_FALLBACK_COMMITS: int = 20
+_GIT_TIMEOUT_SEC = release_notes_git.GIT_TIMEOUT_SEC
+_DEFAULT_MAX_FALLBACK_COMMITS = release_notes_git.DEFAULT_MAX_FALLBACK_COMMITS
 _DEFAULT_MAX_LISTED_COMMITS: int = 50
 _DEFAULT_REPO: str = "cpuguy96/StepCOVNet"
-_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_STABLE_VERSION_TAG_RE = re.compile(
-    r"^v(?P<major>\d{1,3})\.(?P<minor>\d+)\.(?P<patch>\d+)$"
-)
+_SHA256_HEX_RE = release_notes_git.SHA256_HEX_RE
+_STABLE_VERSION_TAG_RE = release_notes_git.STABLE_VERSION_TAG_RE
+_CONVENTIONAL_RE = release_notes_git.CONVENTIONAL_RE
+_PRESERVE_LOWERCASE_PREFIXES = release_notes_git.PRESERVE_LOWERCASE_PREFIXES
+_KIND_TO_CATEGORY = release_notes_git.KIND_TO_CATEGORY
+_ASSET_SPECS = release_notes_git.ASSET_SPECS
 
-_CONVENTIONAL_RE = re.compile(
-    r"^(?P<kind>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<desc>.+)$"
-)
-_PRESERVE_LOWERCASE_PREFIXES: frozenset[str] = frozenset(
-    {
-        "uv",
-        "pip",
-        "ci",
-        "npm",
-        "pyright",
-        "ruff",
-        "pytest",
-        "onnx",
-        "stepcov.net",
-        "pyproject.toml",
-    }
-)
 _CATEGORY_ORDER: tuple[tuple[str, str], ...] = (
     ("breaking", "Breaking Changes"),
     ("feat", "Features"),
@@ -48,226 +31,32 @@ _CATEGORY_ORDER: tuple[tuple[str, str], ...] = (
     ("maintenance", "Maintenance & CI"),
     ("other", "Other Changes"),
 )
-_KIND_TO_CATEGORY: dict[str, str] = {
-    "feat": "feat",
-    "perf": "perf",
-    "fix": "fix",
-    "docs": "docs",
-    "refactor": "maintenance",
-    "build": "maintenance",
-    "ci": "maintenance",
-    "chore": "maintenance",
-    "test": "maintenance",
-    "style": "maintenance",
-}
-_ASSET_SPECS: tuple[tuple[str, str, str], ...] = (
-    (
-        "Windows (x64) Microsoft Store MSIX",
-        "StepCOVNet{suffix}-windows-x64.msix",
-        ".msix.sha256",
-    ),
-    (
-        "Windows (x64) Installer",
-        "StepCOVNet-Setup{suffix}-windows-x64.exe",
-        ".exe.sha256",
-    ),
-    (
-        "macOS (Apple Silicon) Disk Image",
-        "StepCOVNet{suffix}-macos-arm64.dmg",
-        ".dmg.sha256",
-    ),
-    (
-        "Linux (x86_64) AppImage",
-        "StepCOVNet{suffix}-x86_64.AppImage",
-        ".AppImage.sha256",
-    ),
-    (
-        "Windows (x64) Portable ZIP",
-        "StepCOVNet-Portable{suffix}-windows-x64.zip",
-        ".zip.sha256",
-    ),
-    (
-        "macOS (Apple Silicon) Portable ZIP",
-        "StepCOVNet-Portable{suffix}-macos-arm64.zip",
-        ".zip.sha256",
-    ),
-    (
-        "Linux (x64) Portable ZIP",
-        "StepCOVNet-Portable{suffix}-linux-x64.zip",
-        ".zip.sha256",
-    ),
-)
 
-
-@dataclasses.dataclass(frozen=True)
-class CommitEntry:
-    """Single git commit summary included in release notes.
-
-    Attributes:
-        sha: Full 40-character commit SHA.
-        short_sha: Abbreviated 7-character commit SHA.
-        subject: Single-line commit subject.
-    """
-
-    sha: str
-    short_sha: str
-    subject: str
-
-
-@dataclasses.dataclass(frozen=True)
-class AssetEntry:
-    """Release artifact metadata rendered in the Downloads table.
-
-    Attributes:
-        platform_label: Human-readable platform display name.
-        filename: Artifact filename attached to the GitHub Release.
-        size_bytes: Artifact size in bytes.
-        sha256: Lowercase 64-character hex SHA-256 digest (or empty if absent).
-    """
-
-    platform_label: str
-    filename: str
-    size_bytes: int
-    sha256: str
-
-
-def _run_git(
-    repo_root: pathlib.Path, args: list[str]
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=_GIT_TIMEOUT_SEC,
-        check=False,
-    )
+CommitEntry = release_notes_git.CommitEntry
+AssetEntry = release_notes_git.AssetEntry
+parse_conventional_commit = release_notes_git.parse_conventional_commit
+collect_release_assets = release_notes_git.collect_release_assets
 
 
 def _resolve_commit_sha(repo_root: pathlib.Path, rev: str) -> str | None:
-    if not rev or rev.startswith("-"):
-        return None
-    res = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"])
-    if res.returncode != 0:
-        return None
-    return res.stdout.strip() or None
-
-
-def _is_ancestor(repo_root: pathlib.Path, ancestor: str, descendant: str) -> bool:
-    res = _run_git(
-        repo_root,
-        ["merge-base", "--is-ancestor", "--", ancestor, descendant],
+    return release_notes_git.resolve_commit_sha(
+        repo_root, rev, subprocess_run=subprocess.run
     )
-    return res.returncode == 0
 
 
 def _read_git_log(repo_root: pathlib.Path, log_args: list[str]) -> list[CommitEntry]:
-    res = _run_git(
-        repo_root,
-        ["log", "--no-merges", "--format=%H%x1f%h%x1f%s", *log_args],
+    return release_notes_git.read_git_log(
+        repo_root, log_args, subprocess_run=subprocess.run
     )
-    if res.returncode != 0:
-        return []
-    entries: list[CommitEntry] = []
-    for line in res.stdout.split("\n"):
-        if not line:
-            continue
-        parts = line.split("\x1f", 2)
-        if len(parts) != 3:
-            continue
-        full_sha, _short_sha, subject = (p.strip() for p in parts)
-        if full_sha and subject:
-            entries.append(
-                CommitEntry(
-                    sha=full_sha,
-                    short_sha=full_sha[:7],
-                    subject=subject,
-                )
-            )
-    return entries
-
-
-def _clean_description(raw_desc: str) -> str:
-    collapsed = " ".join(raw_desc.split())
-    if not collapsed:
-        return ""
-    first_token = collapsed.split(" ", 1)[0]
-    first_word = first_token.rstrip(":,.;!?")
-    if (
-        first_word.isascii()
-        and first_word.isalpha()
-        and first_word.islower()
-        and first_word not in _PRESERVE_LOWERCASE_PREFIXES
-    ):
-        return collapsed[0].upper() + collapsed[1:]
-    return collapsed
-
-
-def _escape_md_inline(text: str) -> str:
-    return html.escape(text, quote=False)
-
-
-def parse_conventional_commit(subject: str) -> tuple[str, str, str]:
-    """Classify a commit subject into ``(category_key, scope, description)``.
-
-    Args:
-        subject: Single-line git commit subject.
-
-    Returns:
-        Tuple ``(category_key, scope, cleaned_description)`` where
-        ``category_key`` is one of ``breaking``, ``feat``, ``perf``, ``fix``,
-        ``docs``, ``maintenance``, or ``other``.
-    """
-    cleaned = " ".join(subject.split())
-    match = _CONVENTIONAL_RE.match(cleaned)
-    if match is None:
-        return "other", "", _clean_description(cleaned)
-    kind = match.group("kind").lower()
-    scope = (match.group("scope") or "").strip()
-    breaking = bool(match.group("breaking"))
-    desc = _clean_description(match.group("desc"))
-    if breaking:
-        return "breaking", scope, desc
-    return _KIND_TO_CATEGORY.get(kind, "other"), scope, desc
 
 
 def _find_previous_stable_tag(
     repo_root: pathlib.Path,
     resolved_target: str,
 ) -> tuple[str, str] | None:
-    """Return ``(tag_name, commit_sha)`` for the newest prior ``vX.Y.Z`` ancestor tag."""
-    res = _run_git(
-        repo_root,
-        [
-            "for-each-ref",
-            "--format=%(refname:short)%09%(*objectname)%09%(objectname)",
-            "refs/tags",
-        ],
+    return release_notes_git.find_previous_stable_tag(
+        repo_root, resolved_target, subprocess_run=subprocess.run
     )
-    if res.returncode != 0:
-        return None
-    candidates: list[tuple[tuple[int, int, int], str, str]] = []
-    for line in res.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) != 3:
-            continue
-        tag_name, peeled_sha, obj_sha = (p.strip() for p in parts)
-        match = _STABLE_VERSION_TAG_RE.fullmatch(tag_name)
-        commit_sha = peeled_sha or obj_sha
-        if match is None or not commit_sha or commit_sha == resolved_target:
-            continue
-        semver = (
-            int(match.group("major")),
-            int(match.group("minor")),
-            int(match.group("patch")),
-        )
-        candidates.append((semver, tag_name, commit_sha))
-    for _semver, tag_name, commit_sha in sorted(candidates, reverse=True):
-        if _is_ancestor(repo_root, commit_sha, resolved_target):
-            return tag_name, commit_sha
-    return None
 
 
 def collect_commits_for_release(
@@ -277,139 +66,28 @@ def collect_commits_for_release(
     target_sha: str,
     max_fallback_commits: int = _DEFAULT_MAX_FALLBACK_COMMITS,
 ) -> tuple[list[CommitEntry], str | None, str]:
-    """Collect commit entries and changelog range summary for a release channel."""
-    resolved_target = _resolve_commit_sha(repo_root, target_sha)
-    effective_target = resolved_target or target_sha
-    short_target = effective_target[:7]
-
-    if resolved_target is None:
-        return (
-            [],
-            None,
-            f"Recent changes included in `{short_target}`.",
-        )
-
-    if channel == "nightly":
-        prev_sha = _resolve_commit_sha(repo_root, "refs/tags/nightly")
-        if prev_sha is not None and prev_sha == resolved_target:
-            return (
-                [],
-                None,
-                f"Rebuilt release assets for `{short_target}` (no new commits since the previous `nightly` build).",
-            )
-        if prev_sha is not None and _is_ancestor(repo_root, prev_sha, resolved_target):
-            commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{prev_sha}..{resolved_target}"]
-            )
-            return (
-                commits,
-                prev_sha,
-                f"Changes since previous `nightly` (`{prev_sha[:7]}`).",
-            )
-        prev_stable = _find_previous_stable_tag(repo_root, resolved_target)
-        if prev_stable is not None:
-            stable_tag, stable_sha = prev_stable
-            commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{stable_sha}..{resolved_target}"]
-            )
-            return (
-                commits,
-                stable_sha,
-                f"Changes ahead of `{stable_tag}` (`{stable_sha[:7]}`).",
-            )
-        legacy_stable = _resolve_commit_sha(repo_root, "refs/tags/stable")
-        if (
-            legacy_stable is not None
-            and legacy_stable != resolved_target
-            and _is_ancestor(repo_root, legacy_stable, resolved_target)
-        ):
-            commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{legacy_stable}..{resolved_target}"]
-            )
-            return (
-                commits,
-                legacy_stable,
-                f"Changes ahead of `stable` (`{legacy_stable[:7]}`).",
-            )
-    else:
-        prev_stable = _find_previous_stable_tag(repo_root, resolved_target)
-        if prev_stable is not None:
-            prev_tag, prev_sha = prev_stable
-            commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{prev_sha}..{resolved_target}"]
-            )
-            return (
-                commits,
-                prev_sha,
-                f"Changes since `{prev_tag}` (`{prev_sha[:7]}`).",
-            )
-        legacy_stable = _resolve_commit_sha(repo_root, "refs/tags/stable")
-        if legacy_stable is not None and legacy_stable == resolved_target:
-            return (
-                [],
-                None,
-                f"Rebuilt release assets for `{short_target}` (no new commits since the previous `stable` build).",
-            )
-        if legacy_stable is not None and _is_ancestor(
-            repo_root, legacy_stable, resolved_target
-        ):
-            commits = _read_git_log(
-                repo_root, ["--end-of-options", f"{legacy_stable}..{resolved_target}"]
-            )
-            return (
-                commits,
-                legacy_stable,
-                f"Changes since previous `stable` (`{legacy_stable[:7]}`).",
-            )
-
-    commits = _read_git_log(
-        repo_root,
-        [f"-n{max(1, int(max_fallback_commits))}", "--end-of-options", resolved_target],
-    )
-    return (
-        commits,
-        None,
-        f"Recent changes included in `{short_target}`.",
-    )
-
-
-def collect_release_assets(
-    assets_dir: pathlib.Path,
-    *,
-    channel: str,
-) -> list[AssetEntry]:
-    """Read staged release artifacts and their validated ``.sha256`` files.
+    """Collect commit entries and changelog range summary for a release channel.
 
     Args:
-        assets_dir: Directory containing channel-named installers, archives, and
-            companion ``.sha256`` files.
+        repo_root: Repository directory.
         channel: Release channel (``"stable"`` or ``"nightly"``).
+        target_sha: Target commit SHA or git revision.
+        max_fallback_commits: Max recent commits when no prior ancestor tag exists.
 
     Returns:
-        Ordered list of :class:`AssetEntry` records for artifacts present on disk.
+        Tuple ``(commits, compare_base_sha, range_summary)``.
     """
-    suffix = "-nightly" if channel == "nightly" else ""
-    assets: list[AssetEntry] = []
-    for label, pattern, sha_suffix in _ASSET_SPECS:
-        filename = pattern.format(suffix=suffix)
-        artifact_path = assets_dir / filename
-        if not artifact_path.is_file():
-            continue
-        sha_path = artifact_path.with_suffix(sha_suffix)
-        sha256 = ""
-        if sha_path.is_file():
-            tokens = sha_path.read_text(encoding="utf-8").strip().split()
-            if tokens and _SHA256_HEX_RE.fullmatch(tokens[0]):
-                sha256 = tokens[0].lower()
-        assets.append(
-            AssetEntry(
-                platform_label=label,
-                filename=filename,
-                size_bytes=artifact_path.stat().st_size,
-                sha256=sha256,
-            )
-        )
-    return assets
+    return release_notes_git.collect_commits_for_release(
+        repo_root,
+        channel=channel,
+        target_sha=target_sha,
+        max_fallback_commits=max_fallback_commits,
+        subprocess_run=subprocess.run,
+    )
+
+
+def _escape_md_inline(text: str) -> str:
+    return html.escape(text, quote=False)
 
 
 def render_release_notes(
@@ -438,6 +116,7 @@ def render_release_notes(
         commits: Commit entries to summarize by category.
         compare_base_sha: Optional base commit SHA for the Full Changelog link.
         range_summary: One-line description of the commit range.
+        highlights: Optional curated release highlights Markdown block.
         max_listed_commits: Maximum commits listed before truncating with a note.
 
     Returns:
@@ -459,27 +138,33 @@ def render_release_notes(
         lines.append("")
         lines.append(
             f"Pre-release desktop build from `{target_branch}` ({commit_link}). "
-            "Scheduled daily at 06:00 UTC when desktop or package files change and CI is green."
+            "Scheduled daily at 06:00 UTC when desktop or package files change "
+            "and CI is green."
         )
     else:
         lines.append(f"## StepCOVNet Desktop `{version}`")
         lines.append("")
         lines.append(
-            f"Stable desktop installers and portable bundles built from `{target_branch}` ({commit_link})."
+            f"Stable desktop installers and portable bundles built from "
+            f"`{target_branch}` ({commit_link})."
         )
 
     suffix = "-nightly" if channel == "nightly" else ""
     lines.extend(
         [
             "",
-            f"> **Quick Start:** On **Windows**, run `StepCOVNet-Setup{suffix}-windows-x64.exe` "
+            f"> **Quick Start:** On **Windows**, run "
+            f"`StepCOVNet-Setup{suffix}-windows-x64.exe` "
             "(no unzipping or admin rights required). On **macOS**, open "
-            f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** into **Applications**. "
-            f"On **Linux**, make `StepCOVNet{suffix}-x86_64.AppImage` executable (`chmod +x`) and run it "
-            "(self-contained offline CPU runtime; opt into NVIDIA GPU acceleration via `--gpu` or Models). "
-            "On Windows and macOS, first launch sets up an isolated Python 3.13 + CPU runtime once "
-            "(optional NVIDIA GPU acceleration can be enabled during setup or in Models); future app updates "
-            "apply in seconds without re-downloading PyTorch, and subsequent launches run 100% offline.",
+            f"`StepCOVNet{suffix}-macos-arm64.dmg` and drag **StepCOVNet.app** "
+            "into **Applications**. On **Linux**, make "
+            f"`StepCOVNet{suffix}-x86_64.AppImage` executable (`chmod +x`) and "
+            "run it (self-contained offline CPU runtime; opt into NVIDIA GPU "
+            "acceleration via `--gpu` or Models). On Windows and macOS, first "
+            "launch sets up an isolated Python 3.13 + CPU runtime once "
+            "(optional NVIDIA GPU acceleration can be enabled during setup or "
+            "in Models); future app updates apply in seconds without "
+            "re-downloading PyTorch, and subsequent launches run 100% offline.",
         ]
     )
 
@@ -502,7 +187,8 @@ def render_release_notes(
             dl_url = f"{repo_url}/releases/download/{rel_tag}/{asset.filename}"
             sha_cell = f"`{asset.sha256[:12]}…`" if asset.sha256 else "—"
             lines.append(
-                f"| {asset.platform_label} | [`{asset.filename}`]({dl_url}) | {size_mib} | {sha_cell} |"
+                f"| {asset.platform_label} | [`{asset.filename}`]({dl_url}) | "
+                f"{size_mib} | {sha_cell} |"
             )
         lines.extend(
             [
@@ -536,7 +222,8 @@ def render_release_notes(
         lines.extend(
             [
                 "",
-                f"_…and {omitted_count} additional commit(s) (see Full Changelog below)._",
+                f"_…and {omitted_count} additional commit(s) "
+                "(see Full Changelog below)._",
             ]
         )
 
@@ -596,7 +283,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--assets-dir",
         default=None,
-        help="Optional directory holding staged channel installers, zips, and .sha256 files.",
+        help=(
+            "Optional directory holding staged channel installers, zips, "
+            "and .sha256 files."
+        ),
     )
     parser.add_argument(
         "--max-fallback-commits",
@@ -607,7 +297,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--store-listing",
         default=None,
-        help="Optional Store listing JSON file supplying curated '### Highlights' for stable releases.",
+        help=(
+            "Optional Store listing JSON file supplying curated "
+            "'### Highlights' for stable releases."
+        ),
     )
     parser.add_argument(
         "--output",
@@ -618,7 +311,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: collections.abc.Sequence[str] | None = None) -> int:
-    """CLI entrypoint for generating GitHub Release notes."""
+    """CLI entrypoint for generating GitHub Release notes.
+
+    Args:
+        argv: Optional CLI argument sequence (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Process exit code (``0`` on success).
+    """
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
