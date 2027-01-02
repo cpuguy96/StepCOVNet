@@ -417,17 +417,19 @@ export function OverlayLoadingFallback({
   );
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-busy="true"
-      aria-label={label}
-      className="absolute inset-0 z-50 bg-[#06080C] flex flex-col items-center justify-center gap-4 px-6"
-    >
-      <span
-        aria-hidden="true"
-        className="w-7 h-7 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
-      />
+    <div className="absolute inset-0 z-50 bg-[#06080C] flex flex-col items-center justify-center gap-4 px-6">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="flex flex-col items-center"
+      >
+        <span
+          aria-hidden="true"
+          className="w-7 h-7 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
+        />
+        <span className="sr-only">{label}</span>
+      </div>
       {onCancel && showCancel && (
         <button
           type="button"
@@ -446,13 +448,14 @@ export function TabLoadingFallback() {
     <div
       role="status"
       aria-live="polite"
-      aria-label="Loading view"
+      aria-atomic="true"
       className="flex items-center justify-center py-20"
     >
       <span
         aria-hidden="true"
         className="w-6 h-6 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
       />
+      <span className="sr-only">Loading view</span>
     </div>
   );
 }

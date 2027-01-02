@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -221,10 +223,28 @@ describe("createRetryableLazy & LazyChunkBoundary", () => {
 
     boundary.state = { hasError: true, retryNonce: 0 };
     const errorHtml = renderToStaticMarkup(boundary.render());
-    expect(errorHtml).toContain('role="alertdialog"');
-    expect(errorHtml).toContain('aria-modal="true"');
+    const alertDialogTag = errorHtml.match(/<div\b[^>]*role="alertdialog"[^>]*>/)?.[0] ?? "";
+    const alertTitleId = alertDialogTag.match(/aria-labelledby="([^"]+)"/)?.[1];
+    expect(alertDialogTag).toContain('aria-modal="true"');
+    expect(alertTitleId, "Modal LazyChunkBoundary missing aria-labelledby").toBeTruthy();
+    expect(errorHtml).toMatch(
+      new RegExp(`<p\\b[^>]*id="${alertTitleId!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>Could not load chart editor\\.</p>`),
+    );
     expect(errorHtml).toContain("fixed inset-0");
-    expect(errorHtml).toContain("Could not load chart editor.");
+
+    // Inline variant places role="alert" strictly on the <p> message (never wrapping interactive buttons)
+    const inlineBoundary = new LazyChunkBoundary({
+      ...props,
+      variant: "inline",
+    });
+    wireBoundaryState(inlineBoundary);
+    inlineBoundary.state = { hasError: true, retryNonce: 0 };
+    const inlineHtml = renderToStaticMarkup(inlineBoundary.render());
+    expect(inlineHtml).not.toContain('role="alertdialog"');
+    expect(inlineHtml).not.toContain("aria-modal=");
+    expect(inlineHtml).toMatch(/<p\b[^>]*role="alert"[^>]*>Could not load chart editor\.<\/p>/);
+    const alertBlock = inlineHtml.match(/<p\b[^>]*role="alert"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? "";
+    expect(alertBlock).not.toContain("<button");
 
     const setBoundaryProps = (next: Partial<typeof props>) => {
       Object.assign(boundary, { props: { ...props, ...next } });
@@ -262,5 +282,21 @@ describe("createRetryableLazy & LazyChunkBoundary", () => {
     boundary.handleDismiss();
     expect(onRetry).toHaveBeenCalledTimes(4);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards modal focus restoration against focus stealing and Escape against modifiers/repeat/defaultPrevented", () => {
+    const src = readFileSync(
+      resolve(__dirname, "../src/lib/retryableLazy.tsx"),
+      "utf-8",
+    );
+    expect(src).toContain("active instanceof HTMLElement");
+    expect(src).toContain("active !== document.body");
+    expect(src).toContain("active !== document.documentElement");
+    expect(src).toContain("cardRef.current?.contains(cur)");
+    expect(src).toContain('prev.closest("[inert]") === null');
+    expect(src).toContain('e.key === "Escape" || e.code === "Escape"');
+    expect(src).toContain(
+      "e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey",
+    );
   });
 });

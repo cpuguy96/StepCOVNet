@@ -40,7 +40,6 @@ function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
     <div
       role="dialog"
       aria-modal="true"
-      aria-busy="true"
       aria-label="Loading chart editor"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();

@@ -4,7 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
-import { OverlayLoadingFallback } from "../src/components/ChunkErrorBoundary";
+import {
+  OverlayLoadingFallback,
+  TabLoadingFallback,
+} from "../src/components/ChunkErrorBoundary";
 import {
   GenerateScreen,
   clampPreviewTime,
@@ -143,16 +146,20 @@ describe("mobile screen smoke renders", () => {
     expect(idleHtml).not.toContain("Generation in progress");
     expect(idleHtml).not.toContain("bg-[#38BDF8]");
 
-    // OverlayLoadingFallback renders role="status" + aria-busy="true" on the same element without flashing Cancel initially.
+    // OverlayLoadingFallback renders a dedicated atomic role="status" with sr-only label (zero aria-busy suppression)
+    // and keeps Cancel outside the live region without flashing initially.
     const loadingInitHtml = renderToStaticMarkup(
       createElement(OverlayLoadingFallback, {
         label: "Loading song info",
         onCancel: () => {},
       }),
     );
-    expect(loadingInitHtml).toMatch(
-      /<div\b[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-busy="true"[^>]*>/,
-    );
+    const loadingStatusBlock =
+      loadingInitHtml.match(/<div\b[^>]*role="status"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(loadingStatusBlock).toContain('aria-live="polite"');
+    expect(loadingStatusBlock).toContain('aria-atomic="true"');
+    expect(loadingStatusBlock).toContain('<span class="sr-only">Loading song info</span>');
+    expect(loadingInitHtml).not.toContain("aria-busy=");
     expect(loadingInitHtml).not.toContain(">Cancel<");
 
     // When onCancel is omitted, even initialShowCancel: true must not render a dead Cancel button.
@@ -164,7 +171,7 @@ describe("mobile screen smoke renders", () => {
     );
     expect(loadingNoCancelHtml).not.toContain(">Cancel<");
 
-    // When onCancel is provided and delayed reveal fires, Cancel renders as an accessible >=44px button.
+    // When onCancel is provided and delayed reveal fires, Cancel renders outside role="status" as an accessible >=44px button.
     const loadingCancelHtml = renderToStaticMarkup(
       createElement(OverlayLoadingFallback, {
         label: "Loading song info",
@@ -172,9 +179,19 @@ describe("mobile screen smoke renders", () => {
         initialShowCancel: true,
       }),
     );
+    const loadingCancelStatusBlock =
+      loadingCancelHtml.match(/<div\b[^>]*role="status"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(loadingCancelStatusBlock).not.toContain("<button");
     expect(loadingCancelHtml).toMatch(
       /<button\b[^>]*type="button"[^>]*min-h-\[44px\][^>]*focus-visible:ring-2[^>]*>Cancel<\/button>/,
     );
+
+    const tabFallbackHtml = renderToStaticMarkup(createElement(TabLoadingFallback));
+    expect(tabFallbackHtml).toContain('role="status"');
+    expect(tabFallbackHtml).toContain('aria-live="polite"');
+    expect(tabFallbackHtml).toContain('aria-atomic="true"');
+    expect(tabFallbackHtml).toContain('<span class="sr-only">Loading view</span>');
+    expect(tabFallbackHtml).not.toContain("aria-busy=");
   });
 
   it("renders LibraryScreen with filter pills, tap-anywhere rows, jacket priority, and personal best", () => {

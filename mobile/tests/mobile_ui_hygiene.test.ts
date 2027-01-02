@@ -1558,26 +1558,33 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     walkBoundaryTop(boundarySf);
     expect(delayVal).toBe("2000");
     expect(overlayFn, "Missing OverlayLoadingFallback function").not.toBeNull();
-    let overlayHasStatusBusy = false;
+    let overlayHasAtomicStatus = false;
     let overlayHasClearTimeout = false;
     let overlayDepsMatchHasCancel = false;
     let overlayHasCancelBtn = false;
-    const walkOverlay = (node: ts.Node): void => {
-      if (ts.isJsxOpeningElement(node)) {
-        const tag = node.tagName.getText(boundarySf);
+    const walkOverlay = (node: ts.Node, inStatus: boolean): void => {
+      let nextInStatus = inStatus;
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const open = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = open.tagName.getText(boundarySf);
         const attrs = new Map<string, string>();
-        for (const p of node.attributes.properties) {
-          if (ts.isJsxAttribute(p) && p.initializer) {
-            attrs.set(p.name.getText(boundarySf), p.initializer.getText(boundarySf));
+        for (const p of open.attributes.properties) {
+          if (ts.isJsxAttribute(p)) {
+            attrs.set(
+              p.name.getText(boundarySf),
+              p.initializer ? p.initializer.getText(boundarySf) : "true",
+            );
           }
         }
+        expect(attrs.has("aria-busy"), "OverlayLoadingFallback must not suppress status via aria-busy").toBe(false);
         if (
           tag === "div" &&
           attrs.get("role") === '"status"' &&
           attrs.get("aria-live") === '"polite"' &&
-          attrs.get("aria-busy") === '"true"'
+          attrs.get("aria-atomic") === '"true"'
         ) {
-          overlayHasStatusBusy = true;
+          overlayHasAtomicStatus = true;
+          nextInStatus = true;
         }
         if (
           tag === "button" &&
@@ -1586,6 +1593,7 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           (attrs.get("className") ?? "").includes("min-h-[44px]") &&
           (attrs.get("className") ?? "").includes("focus-visible:ring-2")
         ) {
+          expect(inStatus, "OverlayLoadingFallback Cancel button must sit outside role='status'").toBe(false);
           overlayHasCancelBtn = true;
         }
       }
@@ -1603,10 +1611,10 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
           }
         }
       }
-      ts.forEachChild(node, walkOverlay);
+      ts.forEachChild(node, (c) => walkOverlay(c, nextInStatus));
     };
-    walkOverlay(overlayFn!);
-    expect(overlayHasStatusBusy, "OverlayLoadingFallback missing role='status' aria-busy='true'").toBe(true);
+    walkOverlay(overlayFn!, false);
+    expect(overlayHasAtomicStatus, "OverlayLoadingFallback missing atomic role='status'").toBe(true);
     expect(overlayDepsMatchHasCancel, "OverlayLoadingFallback timer must depend on [hasCancel, initialShowCancel]").toBe(true);
     expect(overlayHasClearTimeout, "OverlayLoadingFallback effect missing clearTimeout cleanup").toBe(true);
     expect(overlayHasCancelBtn, "OverlayLoadingFallback missing >=44px focus-visible Cancel button").toBe(true);

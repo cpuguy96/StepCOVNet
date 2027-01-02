@@ -6,6 +6,8 @@ import {
   createElement,
   lazy,
   useEffect,
+  useId,
+  useRef,
 } from "react";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -104,10 +106,46 @@ function ErrorRecoveryView({
   onRetry: () => void;
   onDismiss?: () => void;
 }) {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const retryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isModal = variant !== "inline";
+
+  useEffect(() => {
+    if (!isModal || typeof document === "undefined") return;
+    const active = document.activeElement;
+    const prev =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+        ? active
+        : null;
+    retryBtnRef.current?.focus({ preventScroll: true });
+    return () => {
+      const cur = document.activeElement;
+      const focusStillInDialog =
+        !cur ||
+        cur === document.body ||
+        cur === document.documentElement ||
+        Boolean(cardRef.current?.contains(cur));
+      if (
+        focusStillInDialog &&
+        prev &&
+        prev.isConnected &&
+        prev.closest("[inert]") === null
+      ) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [isModal]);
+
   useEffect(() => {
     if (!onDismiss || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onDismiss();
@@ -119,14 +157,22 @@ function ErrorRecoveryView({
 
   const card = (
     <div
-      role={variant === "inline" ? "alert" : "alertdialog"}
-      aria-modal={variant === "inline" ? undefined : "true"}
-      aria-label={`Could not load ${label}`}
+      ref={cardRef}
+      role={isModal ? "alertdialog" : undefined}
+      aria-modal={isModal ? "true" : undefined}
+      aria-labelledby={isModal ? titleId : undefined}
       className="w-full max-w-xs rounded-xl border border-white/[0.12] bg-[#0C1019] p-4 text-center space-y-3 shadow-2xl"
     >
-      <p className="text-xs text-[#CBD5E1]">Could not load {label}.</p>
+      <p
+        id={isModal ? titleId : undefined}
+        role={isModal ? undefined : "alert"}
+        className="text-xs text-[#CBD5E1]"
+      >
+        Could not load {label}.
+      </p>
       <div className="flex items-center justify-center gap-2">
         <button
+          ref={retryBtnRef}
           type="button"
           onClick={onRetry}
           className="btn-accent min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"

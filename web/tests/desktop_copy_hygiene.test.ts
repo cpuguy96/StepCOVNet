@@ -2032,7 +2032,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(escapeConfirmGpuRevertOk).toBe(true);
     }
 
-    // 5. QuickPolish: dialog-level aria-busy="true" (never on live status span), atomic status span, Save aria-busy, zero disabled:pointer-events-none
+    // 5. QuickPolish: clean modal loading dialog (no aria-busy suppressing live status), atomic status span, Save aria-busy, zero disabled:pointer-events-none
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "QuickPolish.tsx"), "utf-8");
       expect(raw).not.toContain("disabled:pointer-events-none");
@@ -2049,7 +2049,7 @@ describe("Desktop Studio UI copy hygiene", () => {
           if (tag === "div" && normalizeStringAttr(attrs.get("role")) === "dialog") {
             loadingDialogCount += 1;
             expect(normalizeStringAttr(attrs.get("aria-modal"))).toBe("true");
-            expect(normalizeStringAttr(attrs.get("aria-busy"))).toBe("true");
+            expect(attrs.has("aria-busy")).toBe(false);
           }
           if (tag === "span" && normalizeStringAttr(attrs.get("role")) === "status") {
             loadingStatusCount += 1;
