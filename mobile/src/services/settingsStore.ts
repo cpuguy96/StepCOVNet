@@ -92,18 +92,22 @@ export class SettingsStore {
     const raw = await this.prefs.get(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     try {
-      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ...DEFAULT_SETTINGS };
+      }
+      const rec = parsed as Partial<AppSettings>;
       return {
         audioOffsetMs: clampAudioOffsetMs(
-          parsed.audioOffsetMs ?? DEFAULT_AUDIO_OFFSET_MS,
+          rec.audioOffsetMs ?? DEFAULT_AUDIO_OFFSET_MS,
         ),
         hapticsEnabled:
-          typeof parsed.hapticsEnabled === "boolean"
-            ? parsed.hapticsEnabled
+          typeof rec.hapticsEnabled === "boolean"
+            ? rec.hapticsEnabled
             : true,
-        scrollDirection: normalizeScrollDirection(parsed.scrollDirection),
+        scrollDirection: normalizeScrollDirection(rec.scrollDirection),
         scrollSpeed: clampScrollSpeed(
-          parsed.scrollSpeed ?? DEFAULT_SCROLL_SPEED,
+          rec.scrollSpeed ?? DEFAULT_SCROLL_SPEED,
         ),
       };
     } catch {

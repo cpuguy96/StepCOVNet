@@ -105,10 +105,15 @@ describe("exportSm", () => {
     await expect(exportSongAsSmZip(SONG)).rejects.toThrow("No share target available");
   });
 
-  it("returns zip filename on successful native share", async () => {
+  it("returns zip filename on successful native share with plain-English dialog title", async () => {
     mockShare.mockResolvedValueOnce({ activityType: "test" });
     const result = await exportSongAsSmZip(SONG);
     expect(result).toMatch(/\.zip$/);
+    expect(mockShare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dialogTitle: "Export Chart (.zip)",
+      }),
+    );
   });
 
   it("exports starter tracks with audio, banner, background, and jacket art in the .sm ZIP", async () => {

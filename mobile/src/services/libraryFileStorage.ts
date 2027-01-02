@@ -58,29 +58,78 @@ const memoryObjectUrls = new Map<string, string>();
 const IDB_NAME = "stepcovnet_mobile_files_v1";
 const IDB_STORE = "files";
 
+let cachedWebDbPromise: Promise<IDBDatabase | null> | null = null;
+let cachedIndexedDbFactory: IDBFactory | null = null;
+
+function resetCachedWebDb(): void {
+  cachedWebDbPromise = null;
+  cachedIndexedDbFactory = null;
+}
+
 function openWebDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+  const factory = indexedDB;
+  if (cachedWebDbPromise && cachedIndexedDbFactory === factory) {
+    return cachedWebDbPromise;
+  }
+  const pending = new Promise<IDBDatabase | null>((resolve) => {
+    let req: IDBOpenDBRequest;
+    try {
+      req = factory.open(IDB_NAME, 1);
+    } catch {
+      if (cachedWebDbPromise === pending) resetCachedWebDb();
+      resolve(null);
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) {
         db.createObjectStore(IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => resolve(null);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        if (cachedWebDbPromise === pending) resetCachedWebDb();
+      };
+      db.onversionchange = () => {
+        if (cachedWebDbPromise === pending) resetCachedWebDb();
+        try {
+          db.close();
+        } catch {
+          // Ignore close errors during version change
+        }
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      if (cachedWebDbPromise === pending) resetCachedWebDb();
+      resolve(null);
+    };
+    req.onblocked = () => {
+      if (cachedWebDbPromise === pending) resetCachedWebDb();
+      resolve(null);
+    };
   });
+  cachedIndexedDbFactory = factory;
+  cachedWebDbPromise = pending;
+  return pending;
 }
 
 async function idbPut(key: string, bytes: Uint8Array): Promise<boolean> {
   const db = await openWebDb();
   if (!db) return false;
   return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).put(bytes, key);
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = () => resolve(false);
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put(bytes, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resetCachedWebDb();
+      resolve(false);
+    }
   });
 }
 
@@ -88,15 +137,38 @@ async function idbGet(key: string): Promise<Uint8Array | null> {
   const db = await openWebDb();
   if (!db) return null;
   return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readonly");
-    const req = tx.objectStore(IDB_STORE).get(key);
-    req.onsuccess = () => {
-      const val = req.result;
-      if (val instanceof Uint8Array) resolve(val);
-      else if (val instanceof ArrayBuffer) resolve(new Uint8Array(val));
-      else resolve(null);
-    };
-    req.onerror = () => resolve(null);
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (val instanceof Uint8Array) resolve(val);
+        else if (val instanceof ArrayBuffer) resolve(new Uint8Array(val));
+        else resolve(null);
+      };
+      req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+    } catch {
+      resetCachedWebDb();
+      resolve(null);
+    }
+  });
+}
+
+async function idbDeleteKey(key: string): Promise<void> {
+  const db = await openWebDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resetCachedWebDb();
+      resolve();
+    }
   });
 }
 
@@ -104,19 +176,25 @@ async function idbDeletePrefix(prefix: string): Promise<void> {
   const db = await openWebDb();
   if (!db) return;
   return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    const store = tx.objectStore(IDB_STORE);
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) return;
-      if (String(cursor.key).startsWith(prefix)) {
-        cursor.delete();
-      }
-      cursor.continue();
-    };
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        if (String(cursor.key).startsWith(prefix)) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resetCachedWebDb();
+      resolve();
+    }
   });
 }
 
@@ -192,6 +270,7 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
       }
       const bytes = encoder.encode(text);
       memoryFiles.set(relPath, bytes);
+      revokeUrl(relPath);
       await idbPut(relPath, bytes);
       return `idb://${relPath}`;
     },
@@ -237,6 +316,17 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
 
     async moveFile(fromRelPath, toRelPath) {
       if (Capacitor.isNativePlatform()) {
+        if (fromRelPath === toRelPath) {
+          await Filesystem.stat({
+            path: toRelPath,
+            directory: Directory.Data,
+          });
+          const { uri } = await Filesystem.getUri({
+            path: toRelPath,
+            directory: Directory.Data,
+          });
+          return uri;
+        }
         const slashIdx = toRelPath.lastIndexOf("/");
         if (slashIdx > 0) {
           const parentDir = toRelPath.slice(0, slashIdx);
@@ -265,6 +355,9 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
       const bytes = await this.readBinary(fromRelPath);
       if (!bytes) {
         throw new Error(`Source file not found: ${fromRelPath}`);
+      }
+      if (fromRelPath === toRelPath) {
+        return `idb://${toRelPath}`;
       }
       const uri = await this.writeBinary(toRelPath, bytes);
       await this.deleteFile(fromRelPath);
@@ -329,7 +422,7 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
       }
       memoryFiles.delete(relPath);
       revokeUrl(relPath);
-      await idbDeletePrefix(relPath);
+      await idbDeleteKey(relPath);
     },
 
     async clearCache() {
@@ -341,10 +434,16 @@ export function createDefaultFileStorageAdapter(): SongFileStorageAdapter {
           });
           await Promise.all(
             listing.files.map((entry) =>
-              Filesystem.deleteFile({
-                path: entry.name,
-                directory: Directory.Cache,
-              }).catch(() => undefined),
+              entry.type === "directory"
+                ? Filesystem.rmdir({
+                    path: entry.name,
+                    directory: Directory.Cache,
+                    recursive: true,
+                  }).catch(() => undefined)
+                : Filesystem.deleteFile({
+                    path: entry.name,
+                    directory: Directory.Cache,
+                  }).catch(() => undefined),
             ),
           );
         } catch {

@@ -269,4 +269,47 @@ describe("pendingJobStore", () => {
     expect(await env.pending.load()).toBeNull();
     expect(env.fileMap.has(audioPath)).toBe(false);
   });
+
+  it("still clears pending job on terminal error even if deleting local staging audio rejects", async () => {
+    const env = makeMemoryEnv();
+    const record = {
+      jobId: "job-broken-fs",
+      localAudioPath: "pending/job-broken-fs.mp3",
+      audioFilename: "broken.mp3",
+      audioMimeType: "audio/mpeg",
+      audioSizeBytes: 12,
+      title: "Broken FS Track",
+      createdAt: 900,
+    };
+    await env.pending.save(record);
+
+    const failingStore = new LibraryStore(env.prefs, {
+      ...env.files,
+      async deleteFile() {
+        throw new Error("EIO: storage delete failed");
+      },
+    });
+
+    await expect(
+      resumePendingJob(record, {
+        store: failingStore,
+        pending: env.pending,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+        cloud: {
+          fetchImpl: (async () =>
+            new Response("Gone", { status: 410 })) as typeof fetch,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 410 });
+
+    // Must never leave a zombie pending-job banner when file deletion throws
+    expect(await env.pending.load()).toBeNull();
+  });
+
+  it("rejects corrupted array JSON in PendingJobStore.load()", async () => {
+    const env = makeMemoryEnv();
+    await env.prefs.set("sc_mobile_pending_job_v1", "[]");
+    expect(await env.pending.load()).toBeNull();
+  });
 });

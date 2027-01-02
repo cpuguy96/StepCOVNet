@@ -57,6 +57,11 @@ describe("settingsStore", () => {
 
     await prefs.set("sc_mobile_settings_v1", "{bad-json");
     expect(await store.load()).toEqual(DEFAULT_SETTINGS);
+
+    for (const badPayload of ["[]", "null", "42", '"text"']) {
+      await prefs.set("sc_mobile_settings_v1", badPayload);
+      expect(await store.load()).toEqual(DEFAULT_SETTINGS);
+    }
   });
 
   it("is backward-compatible with older saved JSON missing scroll preferences", async () => {

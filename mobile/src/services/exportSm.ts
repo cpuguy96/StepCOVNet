@@ -83,7 +83,7 @@ export async function exportSongAsSmZip(song: LibrarySong): Promise<string | nul
         title: song.title,
         text: `StepMania chart exported from StepCOVNet: ${song.title}`,
         url: written.uri,
-        dialogTitle: "Export .sm ZIP",
+        dialogTitle: "Export Chart (.zip)",
       });
     } catch (err) {
       if (isShareCanceledError(err)) {
@@ -98,9 +98,15 @@ export async function exportSongAsSmZip(song: LibrarySong): Promise<string | nul
   const a = document.createElement("a");
   a.href = url;
   a.download = zipFilename;
+  a.style.display = "none";
   document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  try {
+    a.click();
+  } finally {
+    if (a.parentNode) {
+      a.parentNode.removeChild(a);
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
   return zipFilename;
 }

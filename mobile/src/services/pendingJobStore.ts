@@ -41,6 +41,7 @@ export class PendingJobStore {
       if (
         !parsed ||
         typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
         typeof parsed.jobId !== "string" ||
         !parsed.jobId.trim() ||
         typeof parsed.localAudioPath !== "string" ||
@@ -185,7 +186,7 @@ export async function resumePendingJob(
     return await finalizePendingJob(record, completed, { store, pending });
   } catch (err) {
     if (isTerminalPendingJobError(err)) {
-      await store.deletePendingAudio(record.localAudioPath);
+      await store.deletePendingAudio(record.localAudioPath).catch(() => undefined);
       if (record.customJacketPath) {
         await store.deletePendingAudio(record.customJacketPath).catch(() => undefined);
       }
@@ -201,6 +202,9 @@ export async function resumePendingJob(
  */
 export function subscribeAppResume(onResume: () => void): () => void {
   if (!Capacitor.isNativePlatform()) {
+    if (typeof document === "undefined") {
+      return () => {};
+    }
     const handler = () => {
       if (document.visibilityState === "visible") onResume();
     };
@@ -214,13 +218,15 @@ export function subscribeAppResume(onResume: () => void): () => void {
     if (isActive && !removed) {
       onResume();
     }
-  }).then((handle) => {
-    if (removed) {
-      void handle.remove();
-    } else {
-      removeFn = () => handle.remove();
-    }
-  });
+  })
+    .then((handle) => {
+      if (removed) {
+        void handle.remove().catch(() => {});
+      } else {
+        removeFn = () => handle.remove().catch(() => {});
+      }
+    })
+    .catch(() => {});
 
   return () => {
     removed = true;
