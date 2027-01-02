@@ -155,6 +155,8 @@ class TelemetryStore:
                 self.refresh_colab_once()
             except Exception as exc:  # noqa: BLE001
                 sys.stderr.write(f"[live_dashboard] colab loop error: {exc}\n")
+            if self._stop_event.is_set():
+                break
             self._probe_event.wait(timeout=self._colab_interval)
 
     def trigger_probe(self) -> None:
@@ -397,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         store.stop()
+        for th in store._threads:
+            th.join(timeout=2.0)
         server.server_close()
     return 0
 

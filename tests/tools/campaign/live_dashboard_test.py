@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http import server as http_server
 from unittest import mock
@@ -673,90 +674,126 @@ class LiveDashboardServerTest(unittest.TestCase):
                 t.join(timeout=2.0)
                 store.stop()
 
-            # Cover background loops + refresh_colab_once + CLI main()
-            with mock.patch.object(
-                live_dashboard.live_dashboard_colab,
-                "probe_colab_sessions",
-                return_value={"status": "ok", "sessions": [], "probe_lanes": []},
-                autospec=True,
+            # Cover live background-thread lifecycle, trigger_probe wakeup, and stop.
+            fake_sys: dict[str, object] = {"locks": [], "active_procs": [], "git": {}}
+            probe_calls = 0
+            first_probe, second_probe = threading.Event(), threading.Event()
+
+            def _fake_probe(_repo: pathlib.Path) -> dict[str, object]:
+                nonlocal probe_calls
+                probe_calls += 1
+                (first_probe if probe_calls == 1 else second_probe).set()
+                return {"status": "ok", "sessions": [], "probe_lanes": []}
+
+            with (
+                mock.patch.object(
+                    live_dashboard.live_dashboard_data,
+                    "collect_system_snapshot",
+                    return_value=fake_sys,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    live_dashboard.live_dashboard_colab,
+                    "probe_colab_sessions",
+                    side_effect=_fake_probe,
+                    autospec=True,
+                ),
             ):
                 store2 = live_dashboard.TelemetryStore(
                     root,
                     swarm_dir_arg="none",
-                    local_interval_sec=1.0,
-                    colab_interval_sec=10.0,
                     enable_colab_probe=True,
                     start_threads=True,
                 )
-                # Exercise _local_loop body (ok + exception survival) and _colab_loop exception survival
-                with mock.patch.object(
-                    store2._stop_event, "wait", side_effect=[False, True], autospec=True
-                ):
-                    store2._local_loop()
-                with (
-                    mock.patch.object(
-                        store2._stop_event,
-                        "wait",
-                        side_effect=[False, True],
-                        autospec=True,
-                    ),
-                    mock.patch.object(
-                        store2,
-                        "refresh_local_once",
-                        side_effect=RuntimeError("boom local"),
-                        autospec=True,
-                    ),
-                ):
-                    store2._local_loop()
-                with (
-                    mock.patch.object(
-                        store2._stop_event,
-                        "is_set",
-                        side_effect=[False, True],
-                        autospec=True,
-                    ),
-                    mock.patch.object(
-                        store2,
-                        "refresh_colab_once",
-                        side_effect=RuntimeError("boom colab"),
-                        autospec=True,
-                    ),
-                    mock.patch.object(
-                        store2._probe_event,
-                        "wait",
-                        return_value=True,
-                        autospec=True,
-                    ),
-                ):
-                    store2._colab_loop()
-                store2.trigger_probe()
-                store2.stop()
-                for th in store2._threads:
-                    th.join(timeout=3.0)
+                try:
+                    self.assertEqual(len(store2._threads), 2)
+                    self.assertTrue(first_probe.wait(timeout=10.0))
+                    store2.trigger_probe()
+                    self.assertTrue(second_probe.wait(timeout=10.0))
+                finally:
+                    store2.stop()
+                    for th in store2._threads:
+                        th.join(timeout=10.0)
+                self.assertTrue(all(not th.is_alive() for th in store2._threads))
 
-            fake_srv = mock.create_autospec(
-                http_server.ThreadingHTTPServer, instance=True
-            )
-            fake_srv.serve_forever.side_effect = KeyboardInterrupt
-            with mock.patch.object(
-                live_dashboard.http_server,
-                "ThreadingHTTPServer",
-                return_value=fake_srv,
-                autospec=True,
-            ):
-                rc = live_dashboard.main(
-                    [
-                        "--port",
-                        "0",
-                        "--repo-root",
-                        str(root),
-                        "--swarm-dir",
-                        "none",
-                        "--no-colab-probe",
-                    ]
+                # Deterministic loop body + exception-survival tests (no live threads).
+                def _det_store(colab: bool) -> live_dashboard.TelemetryStore:
+                    return live_dashboard.TelemetryStore(
+                        root,
+                        swarm_dir_arg="none",
+                        enable_colab_probe=colab,
+                        start_threads=False,
+                    )
+
+                store_local = _det_store(False)
+                store_local._local_interval = 0.0
+                local_calls = 0
+
+                def _local_step() -> dict[str, object]:
+                    nonlocal local_calls
+                    local_calls += 1
+                    if local_calls == 1:
+                        return {}
+                    store_local.stop()
+                    raise RuntimeError("boom local")
+
+                with mock.patch.object(
+                    store_local,
+                    "refresh_local_once",
+                    side_effect=_local_step,
+                    autospec=True,
+                ):
+                    store_local._local_loop()
+                self.assertEqual(local_calls, 2)
+                self.assertTrue(store_local._stop_event.is_set())
+
+                store_colab = _det_store(True)
+                store_colab._colab_interval = 30.0
+                colab_calls = 0
+
+                def _colab_step() -> dict[str, object]:
+                    nonlocal colab_calls
+                    colab_calls += 1
+                    if colab_calls == 1:
+                        store_colab.trigger_probe()
+                        return {}
+                    store_colab.stop()
+                    store_colab._probe_event.clear()  # lost-wakeup regression guard
+                    raise RuntimeError("boom colab")
+
+                with mock.patch.object(
+                    store_colab,
+                    "refresh_colab_once",
+                    side_effect=_colab_step,
+                    autospec=True,
+                ):
+                    t0 = time.monotonic()
+                    store_colab._colab_loop()
+                    store_colab._colab_loop()  # pre-stopped immediate-exit branch
+                self.assertLess(time.monotonic() - t0, 5.0)
+                self.assertEqual(colab_calls, 2)
+                self.assertTrue(store_colab._stop_event.is_set())
+
+                fake_srv = mock.create_autospec(
+                    http_server.ThreadingHTTPServer, instance=True
                 )
-            self.assertEqual(rc, 0)
-            fake_srv.server_close.assert_called_once()
+                fake_srv.serve_forever.side_effect = KeyboardInterrupt
+                with mock.patch.object(
+                    live_dashboard.http_server,
+                    "ThreadingHTTPServer",
+                    return_value=fake_srv,
+                    autospec=True,
+                ):
+                    rc = live_dashboard.main(
+                        [
+                            "--port=0",
+                            f"--repo-root={root}",
+                            "--swarm-dir=none",
+                            "--no-colab-probe",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                fake_srv.server_close.assert_called_once()
 
 
 if __name__ == "__main__":

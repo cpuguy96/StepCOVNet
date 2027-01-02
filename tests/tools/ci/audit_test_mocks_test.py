@@ -427,3 +427,86 @@ def test_audit_test_mocks_edge_branches(tmp_path: pathlib.Path, capsys) -> None:
     )
     assert "Top legacy mock-hygiene files:" in capsys.readouterr().out
     assert atm.load_baseline(tmp_path / "does_not_exist.json") == {}
+
+
+def test_scan_source_flags_sync_primitive_patches_and_allows_non_sync_targets(
+    tmp_path: pathlib.Path,
+) -> None:
+    sample = "\n".join(
+        [
+            "from unittest import mock",
+            "def t(monkeypatch, store, stop_event, proc):",
+            '    mock.patch.object(store._stop_event, "wait", autospec=True)',
+            '    mock.patch.object(stop_event, "is_set", autospec=True)',
+            '    mock.patch("threading.Event.wait", autospec=True)',
+            '    mock.patch("wait", autospec=True)',
+            '    mock.patch.object(store.get_event(), "wait", autospec=True)',
+            '    monkeypatch.setattr(stop_event, "clear", lambda: None)',
+            '    monkeypatch.setattr("pkg.mod._lock.acquire", lambda: True)',
+            "    mock.patch.multiple(store._probe_event, wait=lambda: True)",
+            '    mock.patch.object(proc, "wait", autospec=True)',
+            '    mock.patch.object(store._stop_event, "custom_fn", autospec=True)',
+        ]
+    )
+    findings = atm.scan_source(sample, "tests/sync_test.py")
+    by_line = [(f.lineno, f.kind) for f in findings]
+    assert by_line == [
+        (3, "sync_primitive_patches"),
+        (4, "sync_primitive_patches"),
+        (5, "sync_primitive_patches"),
+        (8, "sync_primitive_patches"),
+        (9, "sync_primitive_patches"),
+        (10, "sync_primitive_patches"),
+    ]
+    assert "synchronization primitives" in findings[0].detail
+
+    baseline_path = tmp_path / "configs" / "ci" / "mock_hygiene_baseline.json"
+    _write(
+        tmp_path / "tests" / "bad_sync_test.py",
+        'from unittest import mock\ndef test_s(ev):\n    mock.patch.object(ev._stop_event, "is_set", autospec=True)\n',
+    )
+    assert (
+        atm.main(["--repo-root", str(tmp_path), "--baseline", str(baseline_path)]) == 1
+    )
+    assert (
+        atm.main(
+            [
+                "--repo-root",
+                str(tmp_path),
+                "--baseline",
+                str(baseline_path),
+                "--update-baseline",
+                "--allow-increase",
+            ]
+        )
+        == 0
+    )
+    data = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert data["files"]["tests/bad_sync_test.py"]["sync_primitive_patches"] == 1
+
+    # --report prints sync_primitive counts and direct script execution succeeds.
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_REPO_ROOT / "tools" / "ci" / "audit_test_mocks.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--baseline",
+            str(baseline_path),
+            "--report",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "sync_primitive=1" in proc.stdout
+
+    sentinel_dir = tmp_path / "sys_path_sentinel"
+    try:
+        atm._ensure_repo_on_path(sentinel_dir)
+        assert sys.path[0] == str(sentinel_dir)
+    finally:
+        if str(sentinel_dir) in sys.path:
+            sys.path.remove(str(sentinel_dir))
