@@ -4,7 +4,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
 <BaseLayout
   title="Privacy Policy | StepCOVNet Studio"
-  description="Privacy policy for StepCOVNet Studio desktop app (100% local offline processing), optional ephemeral online uploads on stepcov.net, and the mobile app."
+  description="Privacy policy for the StepCOVNet desktop app (offline by default, with optional online mode), optional web uploads on stepcov.net, and the mobile app."
 >
   <article class="max-w-3xl mx-auto space-y-8 pt-2">
     <header class="space-y-3 border-b border-white/[0.08] pb-6">
@@ -12,7 +12,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
         Privacy Policy
       </h1>
       <p class="text-[15px] sm:text-base text-[#94A3B8] leading-relaxed">
-        StepCOVNet Studio is built to run locally on your machine. It does not collect, store, sell, or transmit personal information.
+        StepCOVNet Studio is built to run locally on your machine, with optional chart uploads through stepcov.net. It does not collect, sell, or share personal profiles or audio files.
       </p>
     </header>
 
@@ -21,7 +21,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
         Local Processing &amp; Zero Telemetry
       </h2>
       <p>
-        All audio files you open and all StepMania charts you generate stay strictly on your own device. StepCOVNet Studio contains no user accounts, no analytics SDKs, no advertising trackers, no crash-reporting telemetry, and no background phone-home services.
+        When running offline on your device, all audio files you open and all StepMania charts you generate stay strictly on your own device. StepCOVNet Studio contains no user accounts, no analytics SDKs, no advertising trackers, no crash-reporting telemetry, and no background phone-home services.
       </p>
     </section>
 
@@ -56,19 +56,19 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 
     <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
       <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
-        Optional Online Upload (<span class="sc-mono">stepcov.net</span>)
+        Optional Web &amp; Desktop Online Uploads (<span class="sc-mono">stepcov.net</span>)
       </h2>
       <p>
-        If you choose to upload an audio file through the optional browser generator on <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> instead of running the offline desktop app, your audio is transmitted over HTTPS to our serverless GPU worker on Modal solely to generate your StepMania chart. Uploaded audio is deleted upon completion (with an automatic 30-minute orphan cleanup sweep if a job is interrupted). To speed up repeat generations without re-running GPU inference, anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with song titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash of the audio. Online uploads use Cloudflare Turnstile for automated abuse protection and temporary per-IP rate-limit counters stored in Cloudflare KV; no user accounts, audio archives, or advertising trackers are kept.
+        We never save your audio. If you upload a song in your browser on <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> or choose Online mode in the desktop app, your audio is sent over HTTPS to our serverless GPU worker on Modal solely to generate your StepMania chart and is discarded immediately upon completion (with an automatic 30-minute cleanup sweep if a run is interrupted). To speed up repeat runs without re-running GPU inference, anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with song titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash of the audio. Web and desktop online uploads use Cloudflare Turnstile for automated abuse protection and temporary per-IP rate-limit counters stored in Cloudflare KV; we keep no user accounts, audio archives, or advertising trackers.
       </p>
     </section>
 
     <section class="space-y-3 text-sm sm:text-[15px] text-[#CBD5E1] leading-relaxed">
       <h2 class="sc-display text-lg font-bold tracking-[-0.015em] text-[#F8FAFC]">
-        Mobile App (Ephemeral Uploads &amp; Google Play Integrity)
+        Mobile App
       </h2>
       <p>
-        When you generate a chart in the StepCOVNet mobile app, your selected audio file is uploaded ephemerally over HTTPS through <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> to our serverless GPU worker on Modal solely to produce your StepMania chart. Uploaded audio is deleted upon completion (with an automatic 30-minute orphan cleanup sweep if a job is interrupted), and generated charts are saved locally on your device. Anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash to speed up repeat generations without storing any audio. On Android, requests are verified using the Google Play Integrity API and short-lived single-use nonces stored in Cloudflare KV to confirm requests come from an unmodified app installation, alongside temporary per-IP rate-limit counters. We keep no user accounts, audio archives, advertising trackers, or personal profiles.
+        We never save your audio. When you make a chart in the StepCOVNet mobile app, your selected audio is sent over HTTPS through <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> to our serverless GPU worker on Modal solely to generate your StepMania chart and is discarded immediately upon completion (with an automatic 30-minute cleanup sweep if a run is interrupted), while the generated chart is saved locally on your device. Anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash of the audio to speed up repeat runs without storing any audio. On Android, requests are verified using the Google Play Integrity API and short-lived single-use nonces stored in Cloudflare KV to confirm requests come from an unmodified app installation, alongside temporary per-IP rate-limit counters stored in Cloudflare KV. We keep no user accounts, audio archives, advertising trackers, or personal profiles.
       </p>
     </section>
 

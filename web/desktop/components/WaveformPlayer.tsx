@@ -239,7 +239,7 @@ export function WaveformPlayer({
     <div className={`rounded-xl bg-[#090D16] border border-white/[0.08] ${compact ? "p-3" : "p-4"}`}>
       <audio
         ref={audioRef}
-        src={authedUrl}
+        src={authedUrl || undefined}
         preload="metadata"
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
@@ -329,7 +329,7 @@ export function WaveformPlayer({
               }
             }
           }}
-          className={`flex-1 min-w-0 flex items-center gap-[2px] rounded-lg ${compact ? "h-11" : "h-16"} ${isSweep ? "" : "cursor-pointer touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"} select-none`}
+          className={`flex-1 min-w-0 flex items-center gap-[2px] rounded-lg ${compact ? "h-11" : "h-16"} ${isSweep ? "" : "cursor-pointer touch-none"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 select-none`}
         >
           {peaks.map((peak, idx) => {
             const barPos = idx / Math.max(1, peaks.length - 1);

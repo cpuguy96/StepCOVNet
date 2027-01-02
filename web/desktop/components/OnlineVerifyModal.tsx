@@ -193,7 +193,7 @@ export function OnlineVerifyModal({
             ref={iframeRef}
             title={IFRAME_TITLE}
             aria-label={IFRAME_TITLE}
-            src={iframeSrc}
+            src={iframeSrc || undefined}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
             className="w-full h-[180px] border-0 rounded-xl bg-[#06080C]"
           />

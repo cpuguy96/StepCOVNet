@@ -996,6 +996,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(mobileColabMatch, "Missing mobile colabCta promotion in download.astro script").not.toBeNull();
     expect(mobileColabMatch![1]).toContain("focus-visible:ring-2");
     expect(mobileColabMatch![1]).toContain("focus-visible:ring-offset-1");
+    expect(mobileColabMatch![1]).toMatch(/(?<![:\w-])focus-visible:ring-offset-\[#0[0-9a-fA-F]{5}\](?=$|[\s"'`])/);
 
     // Lock DifficultyStepper inset focus-visible rings on all 4 buttons inside overflow-hidden wrappers
     const stepperSrc = stripCodeComments(
@@ -1055,7 +1056,14 @@ describe("Customer-facing website copy hygiene", () => {
     };
     const expandWebClassExpr = (node: ts.Expression): string[] => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
-      if (ts.isParenthesizedExpression(node)) return expandWebClassExpr(node.expression);
+      if (
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isSatisfiesExpression(node) ||
+        ts.isNonNullExpression(node)
+      ) {
+        return expandWebClassExpr(node.expression);
+      }
       if (ts.isConditionalExpression(node)) {
         return [...expandWebClassExpr(node.whenTrue), ...expandWebClassExpr(node.whenFalse)];
       }
@@ -1072,6 +1080,18 @@ describe("Customer-facing website copy hygiene", () => {
         for (const el of node.elements) {
           if (ts.isSpreadElement(el)) continue;
           acc = combineWebClasses(acc, expandWebClassExpr(el));
+        }
+        return acc;
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        let acc = [""];
+        for (const prop of node.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const keyText =
+            ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name) || ts.isIdentifier(prop.name)
+              ? prop.name.text
+              : "";
+          if (keyText) acc = combineWebClasses(acc, ["", keyText]);
         }
         return acc;
       }
@@ -1171,37 +1191,76 @@ describe("Customer-facing website copy hygiene", () => {
       return [""];
     };
     const webRingWidthRe =
-      /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/;
+      /(?<![:\w-])focus-visible:ring-(?:[1-9]\d*|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])(?=$|[\s"'`])/;
     const webRingColorRe =
-      /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/;
+      /(?<![:\w-])focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
     const webForbiddenRingRe =
-      /\bfocus-visible:ring-(?:0|transparent|black|\[#0[0-9a-fA-F]{5}\])(?=$|[\s/"'`])/i;
+      /(?<![:\w-])focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const webBtnAccentRe = /(?<![:\w-])btn-accent(?=$|[\s"'`])/;
+    const webInteractiveRoles = new Set([
+      "button",
+      "tab",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "checkbox",
+      "radio",
+      "option",
+      "slider",
+      "switch",
+      "combobox",
+    ]);
 
     // Repo-wide 100% Website + Shared Chart Player TSX AST per-branch focus-visible ratchet
-    // (scans EVERY .tsx file under web/src/ — components, chart overlays/toolbars, and lib)
-    const webTsxFiles = collectSourceFiles(WEB_SRC, "src")
+    // + .btn-accent ring-offset-1 parity + zero ASCII "..." ellipsis in web/src/**/*.{ts,tsx,astro}
+    const webAllFiles = collectSourceFiles(WEB_SRC, "src");
+    const webTsxFiles = webAllFiles
       .filter((f) => f.relPath.endsWith(".tsx"))
       .map((f) => path.relative("src", f.relPath));
     expect(webTsxFiles.length).toBeGreaterThanOrEqual(18);
     let webTsxControlCount = 0;
-    for (const rel of webTsxFiles) {
-      const raw = fs.readFileSync(path.join(WEB_SRC, rel), "utf-8");
-      const sf = ts.createSourceFile(rel, raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let webBtnAccentCount = 0;
+    for (const { relPath, content } of webAllFiles) {
+      if (!/\.(?:tsx|ts)$/.test(relPath)) continue;
+      const sf = ts.createSourceFile(
+        relPath,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const isTsx = relPath.endsWith(".tsx");
       const visit = (node: ts.Node) => {
-        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        if (
+          ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node) ||
+          ts.isJsxText(node)
+        ) {
+          expect(
+            node.text,
+            `ASCII "..." ellipsis found in ${relPath}: ${JSON.stringify(node.text)} (use Unicode "…")`,
+          ).not.toContain("...");
+        }
+        if (isTsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
           const tag = node.tagName.getText(sf);
-          let isRoleButton = false;
+          let hasInteractiveRole = false;
           let branches = [""];
           for (const attr of node.attributes.properties) {
             if (!ts.isJsxAttribute(attr)) continue;
             const name = attr.name.getText(sf);
             if (name === "role" && attr.initializer) {
-              const roleVal = ts.isStringLiteral(attr.initializer)
-                ? attr.initializer.text
+              const roleVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
                 : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
-                  ? attr.initializer.expression.getText(sf).replace(/^['"`]|['"`]$/g, "")
-                  : "";
-              if (roleVal === "button") isRoleButton = true;
+                  ? expandWebClassExpr(attr.initializer.expression)
+                  : [];
+              if (roleVals.some((r) => webInteractiveRoles.has(r.trim()))) {
+                hasInteractiveRole = true;
+              }
             }
             if (name === "className" && attr.initializer) {
               if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
@@ -1210,18 +1269,27 @@ describe("Customer-facing website copy hygiene", () => {
               }
             }
           }
-          if (tag === "button" || tag === "a" || isRoleButton) {
+          if (tag === "button" || tag === "a" || hasInteractiveRole) {
             webTsxControlCount += 1;
             for (const branch of branches) {
-              expect(branch, `${rel} control suppresses focus ring: ${branch}`).not.toMatch(
+              expect(branch, `${relPath} control suppresses focus ring: ${branch}`).not.toMatch(
                 webForbiddenRingRe,
               );
-              expect(branch, `${rel} control missing explicit focus-visible ring width: ${branch}`).toMatch(
+              expect(branch, `${relPath} control missing explicit focus-visible ring width: ${branch}`).toMatch(
                 webRingWidthRe,
               );
-              expect(branch, `${rel} control missing bright focus-visible ring color: ${branch}`).toMatch(
+              expect(branch, `${relPath} control missing bright focus-visible ring color: ${branch}`).toMatch(
                 webRingColorRe,
               );
+              if (webBtnAccentRe.test(branch)) {
+                webBtnAccentCount += 1;
+                expect(branch, `${relPath} .btn-accent missing focus-visible:ring-offset-1: ${branch}`).toMatch(
+                  /(?<![:\w-])focus-visible:ring-offset-1(?=$|[\s"'`])/,
+                );
+                expect(branch, `${relPath} .btn-accent missing dark focus-visible:ring-offset-[#0...]: ${branch}`).toMatch(
+                  /(?<![:\w-])focus-visible:ring-offset-\[#0[0-9a-fA-F]{5}\](?=$|[\s"'`])/,
+                );
+              }
             }
           }
         }
@@ -1230,38 +1298,92 @@ describe("Customer-facing website copy hygiene", () => {
       visit(sf);
     }
     expect(webTsxControlCount).toBeGreaterThanOrEqual(110);
+    expect(webBtnAccentCount).toBeGreaterThanOrEqual(14);
 
-    // Every button/anchor/role="button" across Astro layouts & pages must carry explicit focus-visible ring width + bright color
-    const webAstroFiles = [
-      path.join("layouts", "BaseLayout.astro"),
-      path.join("pages", "index.astro"),
-      path.join("pages", "paper.astro"),
-      path.join("pages", "download.astro"),
-      path.join("pages", "privacy.astro"),
-      path.join("pages", "404.astro"),
-    ];
+    // Auto-discover EVERY .astro layout & page under web/src: enforce focus-visible rings on every
+    // <button>, <a>, or interactive-role element (merging both `class` and `class:list`), plus ban ASCII "..." in Astro HTML/strings
+    const webAstroFiles = webAllFiles
+      .filter((f) => f.relPath.endsWith(".astro"))
+      .map((f) => path.relative("src", f.relPath));
+    expect(webAstroFiles.length).toBeGreaterThanOrEqual(7);
     let webAstroControlCount = 0;
     for (const rel of webAstroFiles) {
       const cleaned = stripCodeComments(
         fs.readFileSync(path.join(WEB_SRC, rel), "utf-8"),
       );
-      const controls = [
-        ...extractJsxTags(cleaned, "button"),
-        ...extractJsxTags(cleaned, "a"),
-        ...extractJsxTags(cleaned, "div").filter((t) => {
-          const role = parseAstroAttrs(t).get("role");
-          return role !== undefined && role.value.replace(/^['"`]|['"`]$/g, "") === "button";
-        }),
-      ];
-      for (const ctrl of controls) {
-        webAstroControlCount += 1;
+      // Strip Astro frontmatter JS/TS (where `...spread` is valid syntax) before checking template HTML & inline scripts for "..."
+      const astroBody = cleaned.replace(/^---[\s\S]*?---/, "");
+      expect(
+        astroBody,
+        `ASCII "..." ellipsis found in Astro template ${rel} (use Unicode "…")`,
+      ).not.toMatch(/(?<![\s([{,])\.\.\.|\.\.\.(?![A-Za-z_$])/);
+
+      const allAstroTags: string[] = [];
+      const openTagRe = /<([a-z][a-z0-9-]*)\b/gi;
+      let tm: RegExpExecArray | null;
+      while ((tm = openTagRe.exec(astroBody)) !== null) {
+        const tagName = tm[1].toLowerCase();
+        if (tagName === "script" || tagName === "style") {
+          const closeRe = new RegExp(`</${tagName}\\s*>`, "i");
+          const closeMatch = closeRe.exec(astroBody.slice(tm.index + tm[0].length));
+          openTagRe.lastIndex = closeMatch
+            ? tm.index + tm[0].length + closeMatch.index + closeMatch[0].length
+            : astroBody.length;
+          continue;
+        }
+        let idx = tm.index + tm[0].length;
+        let quote: string | null = null;
+        let braceDepth = 0;
+        while (idx < astroBody.length) {
+          const ch = astroBody[idx];
+          if (quote) {
+            if (ch === "\\" && idx + 1 < astroBody.length) {
+              idx += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === "{") {
+            braceDepth += 1;
+          } else if (ch === "}") {
+            braceDepth = Math.max(0, braceDepth - 1);
+          } else if (ch === ">" && braceDepth === 0) {
+            allAstroTags.push(astroBody.slice(tm.index, idx + 1));
+            openTagRe.lastIndex = idx + 1;
+            break;
+          }
+          idx += 1;
+        }
+      }
+
+      for (const ctrl of allAstroTags) {
+        const tagMatch = ctrl.match(/^<([a-z][a-z0-9-]*)\b/i);
+        const tagName = tagMatch ? tagMatch[1].toLowerCase() : "";
         const attrs = parseAstroAttrs(ctrl);
-        const classAttr = attrs.get("class") ?? attrs.get("class:list");
-        const branches = !classAttr
+        const roleAttr = attrs.get("role");
+        const roleVals = !roleAttr
+          ? []
+          : roleAttr.kind === "string"
+            ? [roleAttr.value]
+            : expandTsExprText(roleAttr.value);
+        const hasInteractiveRole = roleVals.some((r) => webInteractiveRoles.has(r.trim()));
+        if (tagName !== "button" && tagName !== "a" && !hasInteractiveRole) continue;
+
+        webAstroControlCount += 1;
+        const staticClassAttr = attrs.get("class");
+        const listClassAttr = attrs.get("class:list");
+        const staticBranches = !staticClassAttr
           ? [""]
-          : classAttr.kind === "string"
-            ? [classAttr.value]
-            : expandTsExprText(classAttr.value);
+          : staticClassAttr.kind === "string"
+            ? [staticClassAttr.value]
+            : expandTsExprText(staticClassAttr.value);
+        const listBranches = !listClassAttr
+          ? [""]
+          : listClassAttr.kind === "string"
+            ? [listClassAttr.value]
+            : expandTsExprText(listClassAttr.value);
+        const branches = combineWebClasses(staticBranches, listBranches);
         for (const branch of branches) {
           expect(branch, `${rel} control suppresses focus ring: ${branch}`).not.toMatch(
             webForbiddenRingRe,
@@ -1272,10 +1394,31 @@ describe("Customer-facing website copy hygiene", () => {
           expect(branch, `${rel} control missing bright focus-visible ring color: ${branch}`).toMatch(
             webRingColorRe,
           );
+          if (webBtnAccentRe.test(branch)) {
+            expect(branch, `${rel} .btn-accent missing focus-visible:ring-offset-1: ${branch}`).toMatch(
+              /(?<![:\w-])focus-visible:ring-offset-1(?=$|[\s"'`])/,
+            );
+            expect(branch, `${rel} .btn-accent missing dark focus-visible:ring-offset-[#0...]: ${branch}`).toMatch(
+              /(?<![:\w-])focus-visible:ring-offset-\[#0[0-9a-fA-F]{5}\](?=$|[\s"'`])/,
+            );
+          }
         }
       }
     }
     expect(webAstroControlCount).toBeGreaterThanOrEqual(50);
+
+    // Lock Wave 24B privacy.astro plain-English copy ("We never save your audio." in BOTH upload & mobile sections,
+    // Desktop Online mode disclosed, zero "ephemeral") and download.astro calm obsidian mobile note & neutral 01-03 numerals
+    const privacyClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "privacy.astro"), "utf-8"),
+    );
+    expect(privacyClean.match(/We never save your audio\./g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(privacyClean).toContain("Online mode in the desktop app");
+    expect(privacyClean).not.toMatch(/\bephemeral\b/i);
+    expect(privacyClean).not.toContain("Optional Online Upload");
+    expect(downloadSrc).not.toContain("instant ZIP export");
+    expect(downloadSrc).not.toContain("bg-[#38BDF8]/[0.08]");
+    expect(downloadSrc).not.toContain("text-[#7DD3FC] font-semibold mt-0.5");
 
     // Lock Wave 23A M4A format completeness, calm obsidian toast, calm BenchmarkCharts tabs, and dynamic scroll-spy TOC focus rings
     const indexClean = stripCodeComments(

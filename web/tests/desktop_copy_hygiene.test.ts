@@ -732,13 +732,18 @@ describe("Desktop Studio UI copy hygiene", () => {
           out.push(x && y ? `${x} ${y}` : x || y);
         }
       }
-      return out.slice(0, 64);
+      return out;
     };
     const expandClassExpr = (node: ts.Expression): string[] => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
         return [node.text];
       }
-      if (ts.isParenthesizedExpression(node)) {
+      if (
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isSatisfiesExpression(node) ||
+        ts.isNonNullExpression(node)
+      ) {
         return expandClassExpr(node.expression);
       }
       if (ts.isConditionalExpression(node)) {
@@ -768,61 +773,185 @@ describe("Desktop Studio UI copy hygiene", () => {
       }
       return [""];
     };
-    const ringWidthRe = /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/;
-    const ringColorRe = /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/;
+    const desktopInteractiveRoles = new Set([
+      "button",
+      "tab",
+      "link",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "checkbox",
+      "radio",
+      "option",
+      "slider",
+      "switch",
+      "combobox",
+    ]);
+    const ringWidthRe =
+      /(?<![:\w-])focus-visible:ring-(?:[1-9]\d*|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])(?=$|[\s"'`])/;
+    const ringColorRe =
+      /(?<![:\w-])focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
     const forbiddenRingRe =
-      /\bfocus-visible:ring-(?:0|transparent|black|\[#0[0-9a-fA-F]{5}\])(?=$|[\s/"'`])/i;
+      /(?<![:\w-])focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const peerRingWidthRe =
+      /(?<![:\w-])peer-focus-visible:ring-(?:[1-9]\d*|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])(?=$|[\s"'`])/;
+    const peerRingColorRe =
+      /(?<![:\w-])peer-focus-visible:ring-(?:\[#38BDF8\]|white)(?:\/(?:[4-9]\d|100))?(?=$|[\s"'`])/;
+    const peerForbiddenRingRe =
+      /(?<![:\w-])peer-focus-visible:ring-(?:(?:0|\[0(?:\.0+)?(?:px|rem)?\]|transparent|current|inherit|opacity-0)!?|(?:black|(?:slate|zinc|gray|neutral|stone)-9(?:00|50)|\[#(?:000|0[0-9a-fA-F]{5}|0[0-9a-fA-F]{7})\])(?:\/(?:\d+|\[[^\]]+\]))?!?|(?:white|\[#38BDF8\])\/(?:0+|[1-3]?\d|\[0(?:\.[0-3]\d*)?\])!?)(?=$|[\s"'`])/i;
+    const desktopBtnAccentRe = /(?<![:\w-])btn-accent(?=$|[\s"'`])/;
+
+    const extractClassBranches = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+    ): string[] => {
+      for (const attr of attrs.properties) {
+        if (!ts.isJsxAttribute(attr) || attr.name.getText(sf) !== "className") continue;
+        if (!attr.initializer) return [""];
+        if (ts.isStringLiteral(attr.initializer)) return [attr.initializer.text];
+        if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+          return expandClassExpr(attr.initializer.expression);
+        }
+      }
+      return [""];
+    };
 
     let totalDesktopControls = 0;
+    let totalDesktopBtnAccents = 0;
     for (const { relPath, content } of collectDesktopFiles()) {
-      if (!relPath.endsWith(".tsx")) continue;
-      const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      if (relPath.endsWith(".html")) {
+        expect(
+          stripComments(content),
+          `ASCII "..." ellipsis found in ${relPath} (use Unicode "…")`,
+        ).not.toContain("...");
+        continue;
+      }
+      if (!/\.(?:tsx|ts)$/.test(relPath)) continue;
+      const sfAll = ts.createSourceFile(
+        relPath,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        relPath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const isTsx = relPath.endsWith(".tsx");
       const visit = (node: ts.Node) => {
-        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-          const tagName = node.tagName.getText(sf);
-          let hasButtonRole = false;
-          let classBranches: string[] = [""];
+        if (
+          ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node) ||
+          ts.isJsxText(node)
+        ) {
+          expect(
+            node.text,
+            `ASCII "..." ellipsis found in ${relPath}: ${JSON.stringify(node.text)} (use Unicode "…")`,
+          ).not.toContain("...");
+        }
+        if (isTsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
+          const tagName = node.tagName.getText(sfAll);
+          let hasInteractiveRole = false;
           for (const attr of node.attributes.properties) {
             if (!ts.isJsxAttribute(attr)) continue;
-            const attrName = attr.name.getText(sf);
-            if (attrName === "role" && attr.initializer) {
-              const roleText = ts.isStringLiteral(attr.initializer)
-                ? attr.initializer.text
+            if (attr.name.getText(sfAll) === "role" && attr.initializer) {
+              const roleVals = ts.isStringLiteral(attr.initializer)
+                ? [attr.initializer.text]
                 : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
-                  ? attr.initializer.expression.getText(sf).replace(/['"`]/g, "")
-                  : "";
-              if (roleText === "button") hasButtonRole = true;
-            }
-            if (attrName === "className" && attr.initializer) {
-              if (ts.isStringLiteral(attr.initializer)) {
-                classBranches = [attr.initializer.text];
-              } else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
-                classBranches = expandClassExpr(attr.initializer.expression);
+                  ? expandClassExpr(attr.initializer.expression)
+                  : [];
+              if (roleVals.some((r) => desktopInteractiveRoles.has(r.trim()))) {
+                hasInteractiveRole = true;
               }
             }
           }
-          if (tagName === "button" || tagName === "a" || hasButtonRole) {
+          const classBranches = extractClassBranches(node.attributes, sfAll);
+          if (tagName === "button" || tagName === "a" || hasInteractiveRole) {
             totalDesktopControls += 1;
-            for (const branch of classBranches) {
+            const isPeerSrOnlyInput =
+              tagName === "input" &&
+              classBranches.every((b) => {
+                const tokens = b.trim().split(/\s+/);
+                return tokens.includes("peer") && tokens.includes("sr-only");
+              });
+            if (isPeerSrOnlyInput) {
+              // Verify the immediately following sibling JSX element renders the peer-focus-visible ring
+              const siblingNode = ts.isJsxOpeningElement(node) ? node.parent : node;
+              const container = siblingNode.parent;
+              let nextSiblingBranches: string[] | null = null;
+              if (container && (ts.isJsxElement(container) || ts.isJsxFragment(container))) {
+                const idx = container.children.indexOf(siblingNode as unknown as ts.JsxChild);
+                expect(
+                  idx,
+                  `peer sr-only control failed container child lookup in ${relPath}`,
+                ).toBeGreaterThanOrEqual(0);
+                for (let i = idx + 1; i < container.children.length; i += 1) {
+                  const child = container.children[i];
+                  if (ts.isJsxText(child) && !child.text.trim()) continue;
+                  if (ts.isJsxExpression(child) && !child.expression) continue;
+                  if (ts.isJsxSelfClosingElement(child)) {
+                    nextSiblingBranches = extractClassBranches(child.attributes, sfAll);
+                  } else if (ts.isJsxElement(child)) {
+                    nextSiblingBranches = extractClassBranches(
+                      child.openingElement.attributes,
+                      sfAll,
+                    );
+                  }
+                  break;
+                }
+              }
               expect(
-                branch,
-                `Desktop Studio control suppresses focus ring in ${relPath}: ${branch.slice(0, 140)}`,
-              ).not.toMatch(forbiddenRingRe);
-              expect(
-                branch,
-                `Desktop Studio control branch missing explicit focus-visible ring width in ${relPath}: ${branch.slice(0, 140)}`,
-              ).toMatch(ringWidthRe);
-              expect(
-                branch,
-                `Desktop Studio control branch missing bright focus-visible ring color in ${relPath}: ${branch.slice(0, 140)}`,
-              ).toMatch(ringColorRe);
+                nextSiblingBranches,
+                `peer sr-only control missing immediate visual sibling track in ${relPath}`,
+              ).not.toBeNull();
+              for (const sibBranch of nextSiblingBranches!) {
+                expect(
+                  sibBranch,
+                  `peer sibling suppresses focus ring in ${relPath}: ${sibBranch.slice(0, 140)}`,
+                ).not.toMatch(peerForbiddenRingRe);
+                expect(
+                  sibBranch,
+                  `peer sibling missing peer-focus-visible ring width in ${relPath}: ${sibBranch.slice(0, 140)}`,
+                ).toMatch(peerRingWidthRe);
+                expect(
+                  sibBranch,
+                  `peer sibling missing bright peer-focus-visible ring color in ${relPath}: ${sibBranch.slice(0, 140)}`,
+                ).toMatch(peerRingColorRe);
+              }
+            } else {
+              for (const branch of classBranches) {
+                expect(
+                  branch,
+                  `Desktop Studio control suppresses focus ring in ${relPath}: ${branch.slice(0, 140)}`,
+                ).not.toMatch(forbiddenRingRe);
+                expect(
+                  branch,
+                  `Desktop Studio control branch missing explicit focus-visible ring width in ${relPath}: ${branch.slice(0, 140)}`,
+                ).toMatch(ringWidthRe);
+                expect(
+                  branch,
+                  `Desktop Studio control branch missing bright focus-visible ring color in ${relPath}: ${branch.slice(0, 140)}`,
+                ).toMatch(ringColorRe);
+                if (desktopBtnAccentRe.test(branch)) {
+                  totalDesktopBtnAccents += 1;
+                  expect(
+                    branch,
+                    `Desktop Studio .btn-accent missing focus-visible:ring-offset-1 in ${relPath}: ${branch.slice(0, 140)}`,
+                  ).toMatch(/(?<![:\w-])focus-visible:ring-offset-1(?=$|[\s"'`])/);
+                  expect(
+                    branch,
+                    `Desktop Studio .btn-accent missing dark focus-visible:ring-offset-[#0...] in ${relPath}: ${branch.slice(0, 140)}`,
+                  ).toMatch(/(?<![:\w-])focus-visible:ring-offset-\[#0[0-9a-fA-F]{5}\](?=$|[\s"'`])/);
+                }
+              }
             }
           }
         }
         ts.forEachChild(node, visit);
       };
-      visit(sf);
+      visit(sfAll);
     }
     expect(totalDesktopControls).toBeGreaterThanOrEqual(95);
+    expect(totalDesktopBtnAccents).toBeGreaterThanOrEqual(8);
   });
 });
