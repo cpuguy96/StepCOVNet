@@ -148,14 +148,24 @@ export function HardwareMenu({
         disabled={open}
         className="inline-flex max-w-full min-w-0"
         content={
-          session?.warm_preset
-            ? "Compute device & memory (models loaded). Click to view VRAM, unload, or switch CPU/GPU."
-            : "Compute device & memory. Click to view VRAM or switch CPU/GPU."
+          accelRunning
+            ? "Installing engine…"
+            : isOnlineMode && offlineInstalled
+              ? "Online mode · view hardware"
+              : isOnlineMode
+                ? "Online mode · offline setup"
+                : !offlineInstalled
+                  ? "Offline setup & hardware"
+                  : session?.warm_preset
+                    ? "Models loaded · memory & GPU"
+                    : showForceCpu || hw?.can_install_cuda
+                      ? "Hardware, GPU & memory"
+                      : "Hardware & memory status"
         }
       >
         <button
           type="button"
-          aria-label="Compute hardware and memory controls"
+          aria-label="Hardware and memory controls"
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={onToggle}

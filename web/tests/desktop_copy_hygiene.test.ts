@@ -364,6 +364,13 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(hwSrc).not.toContain("hidden min-[420px]:inline");
     expect(hwSrc).toContain('<div ref={containerRef} className="relative min-w-0">');
     expect(hwSrc).toContain('className="inline-flex max-w-full min-w-0"');
+    const hwTooltipMatch = hwSrc.match(/<Tooltip[\s\S]*?aria-label="Hardware and memory controls"/);
+    expect(hwTooltipMatch, "Missing HardwareMenu trigger Tooltip").not.toBeNull();
+    expect(hwTooltipMatch![0]).toContain('side="bottom"');
+    expect(hwTooltipMatch![0]).not.toMatch(/\b(?:Compute device|VRAM)\b/i);
+    expect(hwTooltipMatch![0]).toContain("Online mode");
+    expect(hwTooltipMatch![0]).toContain("Offline setup & hardware");
+    expect(hwSrc).not.toContain("Compute device");
 
     const logsSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8"),
@@ -678,6 +685,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(queueSrc).not.toMatch(/<main[^>]*role=/);
     expect(queueSrc).not.toContain("hover:border-[#38BDF8]");
     expect(queueSrc).not.toContain("text-[#38BDF8]");
+    expect(queueSrc).not.toMatch(/text-\[#7DD3FC\][^>]*>[\s\S]{0,120}\bBPM\b/);
+    expect(queueSrc).toMatch(/text-\[#CBD5E1\][^>]*>[\s\S]{0,120}\{Math\.round\(item\.chart\.bpm\)\}\s*BPM/);
     expect(queueSrc).not.toContain("text-[#FF5C77]");
     expect(queueSrc).not.toContain("text-[#FF6B84]");
     const queueButtons = extractJsxTags(queueSrc, "button");
@@ -697,6 +706,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(modelsSrc).not.toContain("text-[#FF5C77]");
     expect(modelsSrc).toContain("text-[#FF8FA3]");
     expect(modelsSrc).toMatch(/<div className="flex justify-end">\s*<Tooltip\s+side="bottom"[^>]*content="Delete this preset's downloaded files/);
+    expect(modelsSrc).toMatch(/<div className="flex justify-end">\s*<Tooltip\s+side="bottom"[^>]*content="Shared with Best\./);
+    expect(modelsSrc).toMatch(/<div className="flex justify-end">\s*<Tooltip\s+side="bottom"[^>]*content="Stored in another folder outside StepCOVNet/);
     for (const btnTag of modelsButtons) {
       if (btnTag.includes("#FF3B5C")) {
         expect(btnTag, `Destructive ModelsView button must stay compact (not w-full): ${btnTag}`).not.toMatch(
@@ -965,6 +976,33 @@ describe("Desktop Studio UI copy hygiene", () => {
       };
       visit(sfAll);
     }
+    const desktopCssSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "desktop.css"), "utf-8"),
+    );
+    const reducedMotionIdx = desktopCssSrc.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(reducedMotionIdx).toBeGreaterThan(0);
+    const beforeReduced = desktopCssSrc.slice(0, reducedMotionIdx);
+    expect(beforeReduced).toContain(".sc-toast {");
+    expect(beforeReduced).toContain(".sc-tooltip {");
+    const reducedMotionTail = desktopCssSrc.slice(reducedMotionIdx);
+    const reducedBlockMatch = reducedMotionTail.match(
+      /^@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/,
+    );
+    expect(reducedBlockMatch, "Missing well-formed @media (prefers-reduced-motion: reduce) block").not.toBeNull();
+    const afterReduced = reducedMotionTail.slice(reducedBlockMatch![0].length);
+    expect(afterReduced).not.toMatch(/\.sc-(?:toast|tooltip|spotlight)/);
+    for (const sel of [
+      ".sc-spotlight-ring",
+      ".sc-spotlight-ring::after",
+      ".sc-spotlight-popover",
+      ".sc-tooltip",
+      ".sc-toast",
+      "animation: none;",
+      "transition: none;",
+    ]) {
+      expect(reducedBlockMatch![0]).toContain(sel);
+    }
+
     expect(totalDesktopControls).toBeGreaterThanOrEqual(95);
     expect(totalDesktopBtnAccents).toBeGreaterThanOrEqual(8);
   });

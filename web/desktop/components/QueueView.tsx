@@ -287,7 +287,7 @@ export function QueueView({
                           {item.filename.split(".").pop()?.toUpperCase() || "AUDIO"}
                         </span>
                         {item.chart && (
-                          <span className="text-xs sc-mono text-[#7DD3FC] shrink-0 tabular-nums">
+                          <span className="text-xs sc-mono text-[#CBD5E1] shrink-0 tabular-nums">
                             {Math.round(item.chart.bpm)} BPM
                           </span>
                         )}

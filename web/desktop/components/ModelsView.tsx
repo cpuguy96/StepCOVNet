@@ -304,28 +304,30 @@ export function ModelsView({
                       if (preset.ready) {
                         if (preset.shared_only) {
                           return (
-                            <Tooltip
-                              side="top"
-                              className="block"
-                              content="Shared with Best. Remove Best first to free these files."
-                            >
-                              <p className="py-1.5 text-center text-xs text-[#94A3B8]">
-                                Included with Best
-                              </p>
-                            </Tooltip>
+                            <div className="flex justify-end">
+                              <Tooltip
+                                side="bottom"
+                                content="Shared with Best. Remove Best first to free these files."
+                              >
+                                <p className="min-h-8 flex items-center text-right text-xs text-[#94A3B8]">
+                                  Included with Best
+                                </p>
+                              </Tooltip>
+                            </div>
                           );
                         }
                         if (!hasRemovableFiles) {
                           return (
-                            <Tooltip
-                              side="top"
-                              className="block"
-                              content="Stored in another folder outside StepCOVNet, so these files will not be deleted from here."
-                            >
-                              <p className="py-1.5 text-center text-xs text-[#94A3B8]">
-                                Loaded outside app folder · manage on disk
-                              </p>
-                            </Tooltip>
+                            <div className="flex justify-end">
+                              <Tooltip
+                                side="bottom"
+                                content="Stored in another folder outside StepCOVNet, so these files will not be deleted from here."
+                              >
+                                <p className="min-h-8 flex items-center text-right text-xs text-[#94A3B8]">
+                                  Loaded outside app folder · manage on disk
+                                </p>
+                              </Tooltip>
+                            </div>
                           );
                         }
                         return (

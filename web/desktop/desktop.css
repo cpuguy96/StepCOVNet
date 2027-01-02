@@ -65,16 +65,6 @@ body {
     left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .sc-spotlight-ring,
-  .sc-spotlight-ring::after,
-  .sc-spotlight-popover,
-  .sc-tooltip {
-    animation: none;
-    transition: none;
-  }
-}
-
 @keyframes sc-tooltip-in {
   from {
     opacity: 0;
@@ -107,4 +97,15 @@ body {
 
 .sc-toast {
   animation: sc-toast-in 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-spotlight-ring,
+  .sc-spotlight-ring::after,
+  .sc-spotlight-popover,
+  .sc-tooltip,
+  .sc-toast {
+    animation: none;
+    transition: none;
+  }
 }
