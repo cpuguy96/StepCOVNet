@@ -10,6 +10,7 @@ import pathlib
 import sys
 import time
 import typing
+from typing import TYPE_CHECKING
 
 from stepcovnet.core import pretrained
 from stepcovnet.desktop import accel as desktop_accel
@@ -27,12 +28,14 @@ PRESET_LABELS: dict[str, str] = {
 }
 
 
-class SessionStatusProvider(typing.Protocol):
-    """Minimal protocol satisfied by :class:`ModelSessionCache`."""
+if TYPE_CHECKING:
 
-    def status(self) -> dict[str, typing.Any]:
-        """Return warm cache status payload."""
-        ...
+    class SessionStatusProvider(typing.Protocol):
+        """Minimal protocol satisfied by :class:`ModelSessionCache`."""
+
+        def status(self) -> dict[str, typing.Any]:
+            """Return warm cache status payload."""
+            ...
 
 
 def hardware_probe_cache_key(root: pathlib.Path) -> dict[str, typing.Any]:
@@ -424,7 +427,6 @@ def get_models_overview(
 __all__ = [
     "HARDWARE_PROBE_CACHE_FILENAME",
     "PRESET_LABELS",
-    "SessionStatusProvider",
     "get_models_overview",
     "hardware_probe_cache_key",
     "read_hardware_probe_cache",
