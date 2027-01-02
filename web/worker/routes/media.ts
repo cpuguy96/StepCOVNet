@@ -5,6 +5,23 @@ interface ByteRange {
   end: number;
 }
 
+function parseCappedNonNegativeInt(raw: string, capExclusive: number): number {
+  const stripped = raw.replace(/^0+/, "");
+  if (stripped === "") return 0;
+  if (stripped.length > 16) return capExclusive;
+  const parsed = Number(stripped);
+  if (!Number.isFinite(parsed) || parsed >= capExclusive) return capExclusive;
+  return parsed;
+}
+
+function parseExactContentLength(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 /**
  * Parse a single RFC 9110 byte-range-spec (`bytes=start-end`, `bytes=start-`,
  * or `bytes=-suffix`) against a known `totalSize`.
@@ -33,17 +50,19 @@ export function parseByteRange(
   if (startRaw !== "" && !/^\d+$/.test(startRaw)) return null;
   if (endRaw !== "" && !/^\d+$/.test(endRaw)) return null;
 
-  if (totalSize <= 0) return "unsatisfiable";
+  if (!Number.isSafeInteger(totalSize) || totalSize <= 0) {
+    return "unsatisfiable";
+  }
 
   if (startRaw === "") {
-    const suffixLen = Number.parseInt(endRaw, 10);
-    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return "unsatisfiable";
+    const suffixLen = parseCappedNonNegativeInt(endRaw, totalSize);
+    if (suffixLen <= 0) return "unsatisfiable";
     const start = Math.max(0, totalSize - suffixLen);
     return { start, end: totalSize - 1 };
   }
 
-  const start = Number.parseInt(startRaw, 10);
-  if (!Number.isFinite(start) || start < 0 || start >= totalSize) {
+  const start = parseCappedNonNegativeInt(startRaw, totalSize);
+  if (start >= totalSize) {
     return "unsatisfiable";
   }
 
@@ -51,8 +70,8 @@ export function parseByteRange(
     return { start, end: totalSize - 1 };
   }
 
-  const parsedEnd = Number.parseInt(endRaw, 10);
-  if (!Number.isFinite(parsedEnd) || parsedEnd < start) {
+  const parsedEnd = parseCappedNonNegativeInt(endRaw, totalSize);
+  if (parsedEnd < start) {
     return "unsatisfiable";
   }
 
@@ -83,7 +102,7 @@ export async function handleSampleMedia(
   const assetRes = await env.ASSETS.fetch(assetReq);
   if (!assetRes.ok) {
     if (method === "HEAD") {
-      await assetRes.body?.cancel();
+      await assetRes.body?.cancel().catch(() => {});
       return new Response(null, {
         status: assetRes.status,
         headers: assetRes.headers,
@@ -91,9 +110,6 @@ export async function handleSampleMedia(
     }
     return assetRes;
   }
-
-  const bytes = new Uint8Array(await assetRes.arrayBuffer());
-  const totalSize = bytes.byteLength;
 
   const baseHeaders = new Headers(assetRes.headers);
   if (!baseHeaders.has("Content-Type")) {
@@ -103,7 +119,23 @@ export async function handleSampleMedia(
   if (!baseHeaders.has("Cache-Control")) {
     baseHeaders.set("Cache-Control", "public, max-age=604800");
   }
+  const hasContentEncoding = Boolean(assetRes.headers.get("Content-Encoding"));
   baseHeaders.delete("Content-Encoding");
+
+  let bytes: Uint8Array<ArrayBuffer> | null = null;
+  let totalSize: number;
+  const knownUncompressedLength =
+    method === "HEAD" && !hasContentEncoding
+      ? parseExactContentLength(assetRes.headers.get("Content-Length"))
+      : null;
+
+  if (knownUncompressedLength !== null) {
+    await assetRes.body?.cancel().catch(() => {});
+    totalSize = knownUncompressedLength;
+  } else {
+    bytes = new Uint8Array(await assetRes.arrayBuffer());
+    totalSize = bytes.byteLength;
+  }
 
   const rangeHeader = request.headers.get("Range");
   const parsedRange = parseByteRange(rangeHeader, totalSize);
@@ -119,10 +151,15 @@ export async function handleSampleMedia(
     const chunkLength = end - start + 1;
     baseHeaders.set("Content-Range", `bytes ${start}-${end}/${totalSize}`);
     baseHeaders.set("Content-Length", String(chunkLength));
-    return new Response(method === "HEAD" ? null : bytes.subarray(start, end + 1), {
-      status: 206,
-      headers: baseHeaders,
-    });
+    return new Response(
+      method === "HEAD" || bytes === null
+        ? null
+        : bytes.subarray(start, end + 1),
+      {
+        status: 206,
+        headers: baseHeaders,
+      },
+    );
   }
 
   baseHeaders.set("Content-Length", String(totalSize));

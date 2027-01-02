@@ -5,6 +5,7 @@ export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const PLAY_INTEGRITY_DECODE_URL = `https://playintegrity.googleapis.com/v1/${PLAY_INTEGRITY_PACKAGE_NAME}:decodeIntegrityToken`;
 
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+const MAX_TOKEN_EXPIRES_IN_SEC = 86_400;
 const MAX_INTEGRITY_TOKEN_LENGTH = 16_384;
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const NONCE_BYTE_LENGTH = 32;
@@ -96,6 +97,15 @@ export async function constantTimeEqual(a: string, b: string): Promise<boolean> 
     crypto.subtle.digest("SHA-256", textEncoder.encode(a)),
     crypto.subtle.digest("SHA-256", textEncoder.encode(b)),
   ]);
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (
+      a: ArrayBuffer | ArrayBufferView,
+      b: ArrayBuffer | ArrayBufferView,
+    ) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === "function") {
+    return subtle.timingSafeEqual(digestA, digestB);
+  }
   const bytesA = new Uint8Array(digestA);
   const bytesB = new Uint8Array(digestB);
   if (bytesA.length !== bytesB.length) return false;
@@ -108,9 +118,11 @@ export async function constantTimeEqual(a: string, b: string): Promise<boolean> 
 
 function parseServiceAccount(rawJson: string): ServiceAccountCredentials | null {
   try {
-    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
     if (
       !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
       typeof parsed.client_email !== "string" ||
       !parsed.client_email.trim() ||
       typeof parsed.private_key !== "string" ||
@@ -208,20 +220,29 @@ async function getGoogleAccessToken(
   const data = (await res.json()) as {
     access_token?: unknown;
     expires_in?: unknown;
-  };
-  if (typeof data.access_token !== "string" || !data.access_token.trim()) {
+  } | null;
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    typeof data.access_token !== "string"
+  ) {
+    return null;
+  }
+  const accessToken = data.access_token.trim();
+  if (!accessToken) {
     return null;
   }
   const expiresInSec =
     typeof data.expires_in === "number" &&
     Number.isFinite(data.expires_in) &&
     data.expires_in > 0
-      ? data.expires_in
+      ? Math.min(data.expires_in, MAX_TOKEN_EXPIRES_IN_SEC)
       : 3600;
 
   cachedToken = {
     clientEmail: sa.client_email,
-    accessToken: data.access_token,
+    accessToken,
     expiresAtMs: nowMs + expiresInSec * 1000,
   };
   return cachedToken.accessToken;
@@ -285,15 +306,18 @@ export async function verifyPlayIntegrityToken(
     return { ok: false, reason: `play_integrity_http_${decodeRes.status}` };
   }
 
-  let body: PlayIntegrityDecodeResponse;
+  let body: PlayIntegrityDecodeResponse | null;
   try {
-    body = (await decodeRes.json()) as PlayIntegrityDecodeResponse;
+    body = (await decodeRes.json()) as PlayIntegrityDecodeResponse | null;
   } catch {
     return { ok: false, reason: "play_integrity_invalid_json" };
   }
 
-  const payload = body.tokenPayloadExternal;
-  if (!payload || typeof payload !== "object") {
+  const payload =
+    body && typeof body === "object" && !Array.isArray(body)
+      ? body.tokenPayloadExternal
+      : undefined;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { ok: false, reason: "missing_token_payload" };
   }
 

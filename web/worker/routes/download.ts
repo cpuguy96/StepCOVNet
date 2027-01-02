@@ -357,22 +357,42 @@ export async function handleDownload(
     try {
       const cachedRes = await edgeCache.match(cacheReq);
       if (cachedRes) {
-        const cached = (await cachedRes.json()) as Partial<CachedDownloadMeta>;
-        if (
+        let cached: Partial<CachedDownloadMeta> | null = null;
+        try {
+          cached = (await cachedRes.json()) as Partial<CachedDownloadMeta> | null;
+        } catch {
+          cached = null;
+        }
+        const matchedCandidate =
+          cached &&
+          typeof cached === "object" &&
           typeof cached.url === "string" &&
           typeof cached.filename === "string" &&
           (cached.channel === "stable" || cached.channel === "nightly") &&
           typeof cached.contentType === "string"
-        ) {
+            ? candidates.find(
+                (c) =>
+                  c.url === cached.url &&
+                  c.filename === cached.filename &&
+                  c.channel === cached.channel &&
+                  c.contentType === cached.contentType,
+              )
+            : undefined;
+        if (matchedCandidate) {
+          const cachedLength =
+            typeof cached?.contentLength === "string" &&
+            /^\d+$/.test(cached.contentLength)
+              ? cached.contentLength
+              : undefined;
           if (method === "HEAD") {
             return new Response(null, {
               status: 200,
               headers: buildDownloadResponseHeaders(
                 {
-                  contentType: cached.contentType,
-                  filename: cached.filename,
-                  channel: cached.channel,
-                  contentLength: cached.contentLength,
+                  contentType: matchedCandidate.contentType,
+                  filename: matchedCandidate.filename,
+                  channel: matchedCandidate.channel,
+                  contentLength: cachedLength,
                 },
                 "HIT",
               ),
@@ -382,7 +402,7 @@ export async function handleDownload(
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
           try {
-            const directUpstream = await fetch(cached.url, {
+            const directUpstream = await fetch(matchedCandidate.url, {
               method: "GET",
               redirect: "follow",
               headers: {
@@ -397,12 +417,12 @@ export async function handleDownload(
                 status: 200,
                 headers: buildDownloadResponseHeaders(
                   {
-                    contentType: cached.contentType,
-                    filename: cached.filename,
-                    channel: cached.channel,
+                    contentType: matchedCandidate.contentType,
+                    filename: matchedCandidate.filename,
+                    channel: matchedCandidate.channel,
                     contentLength:
                       directUpstream.headers.get("Content-Length") ??
-                      cached.contentLength,
+                      cachedLength,
                   },
                   "HIT",
                 ),
@@ -419,6 +439,12 @@ export async function handleDownload(
             clearTimeout(timer);
           }
 
+          await runBackgroundOrAwait(
+            ctx,
+            edgeCache.delete(cacheReq),
+            "download_edge_cache_delete_error",
+          );
+        } else {
           await runBackgroundOrAwait(
             ctx,
             edgeCache.delete(cacheReq),

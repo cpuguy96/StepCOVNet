@@ -407,4 +407,71 @@ describe("Direct stable-release desktop download endpoint (/api/download/:platfo
     expect(res.body).toBeNull();
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("evicts and ignores untrusted or stale cached download metadata not in current candidates", async () => {
+    const cacheMap = new Map<string, string>();
+    const deleteSpy = vi.fn(async (req: Request) => cacheMap.delete(req.url));
+    const fakeEdgeCache = {
+      async match(req: Request) {
+        const stored = cacheMap.get(req.url);
+        return stored
+          ? new Response(stored, {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheMap.set(req.url, await res.text());
+      },
+      delete: deleteSpy,
+    };
+    vi.stubGlobal("caches", { default: fakeEdgeCache });
+
+    const cacheKey =
+      "https://stepcov.net/__cache/download/v1/cpuguy96%2FStepCOVNet/macos/default/default";
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        fetchedUrls.push(url);
+        return new Response(new Uint8Array([0x01, 0x02]), {
+          status: 200,
+          headers: { "Content-Length": "2" },
+        });
+      }),
+    );
+
+    for (const badPayload of [
+      JSON.stringify({
+        url: "https://evil.example/payload.dmg",
+        filename: 'evil.dmg"\r\nX-Injected: 1',
+        channel: "stable",
+        contentType: "application/x-apple-diskimage",
+      }),
+      JSON.stringify({
+        url: "https://github.com/cpuguy96/StepCOVNet/releases/latest/download/StepCOVNet-macos-arm64.dmg",
+        filename: "StepCOVNet-macos-arm64.dmg",
+        channel: "nightly",
+        contentType: "application/x-apple-diskimage",
+      }),
+      "null",
+      "{not-json",
+    ]) {
+      fetchedUrls.length = 0;
+      deleteSpy.mockClear();
+      cacheMap.set(cacheKey, badPayload);
+
+      const res = await callDownload("macos");
+      expect(res.status).toBe(200);
+      expect(res.headers.get("X-StepCOVNet-Cache")).toBe("MISS");
+      expect(res.headers.get("Content-Disposition")).toBe(
+        'attachment; filename="StepCOVNet-macos-arm64.dmg"',
+      );
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(fetchedUrls).toEqual([
+        "https://github.com/cpuguy96/StepCOVNet/releases/latest/download/StepCOVNet-macos-arm64.dmg",
+      ]);
+    }
+  });
 });

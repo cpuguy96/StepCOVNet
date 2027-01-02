@@ -805,4 +805,113 @@ describe("Mobile Worker API routes (worker/routes/mobileJobs.ts)", () => {
     expect(pollCancel).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("trims whitespace Modal secrets, rejects 0-byte buffered uploads before quota, and maps 3xx upstream redirects to 502", async () => {
+    for (const badOverride of [
+      { MODAL_INGRESS_URL: "  " },
+      { MODAL_API_SECRET: "  " },
+    ] satisfies Array<Partial<MobileJobsEnv>>) {
+      const wsEnv = fullMobileEnv(testServiceAccountJson, badOverride);
+      expect(
+        (
+          await handleMobileJobCreate(
+            new Request("https://stepcov.net/api/mobile/jobs", {
+              method: "POST",
+              body: new Uint8Array([1, 2, 3]),
+            }),
+            wsEnv,
+          )
+        ).status,
+      ).toBe(503);
+      expect(
+        (
+          await handleMobileJobPoll(
+            new Request("https://stepcov.net/api/mobile/jobs/mob_ws_1"),
+            wsEnv,
+            "mob_ws_1",
+          )
+        ).status,
+      ).toBe(503);
+    }
+
+    const { kv: rateKv, store: rateStore } = createMemoryKv();
+    const { kv: cacheKv } = createMemoryKv();
+    const env = fullMobileEnv(testServiceAccountJson, {
+      RATE_LIMIT_KV: rateKv,
+      CHART_CACHE_KV: cacheKv,
+      MODAL_INGRESS_URL: "  https://modal.example/  ",
+      MODAL_API_SECRET: "  modal-secret-xyz  ",
+    });
+    const redirCreateCancel = vi.fn().mockResolvedValue(undefined);
+    const redirPollCancel = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        "Bearer modal-secret-xyz",
+      );
+      if (String(input) === "https://modal.example/jobs") {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({ "Content-Type": "application/json" }),
+          body: { cancel: redirCreateCancel },
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 301,
+        headers: new Headers({ "Content-Type": "APPLICATION/JSON" }),
+        body: { cancel: redirPollCancel },
+      } as unknown as Response;
+    });
+
+    const emptyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const emptyRes = await handleMobileJobCreate(
+      new Request("https://stepcov.net/api/mobile/jobs", {
+        method: "POST",
+        headers: {
+          "X-Mobile-Dev-Secret": "dev-secret-abc",
+          "CF-Connecting-IP": "198.51.100.89",
+        },
+        body: emptyStream,
+        // @ts-expect-error Node Fetch requires duplex for ReadableStream bodies
+        duplex: "half",
+      }),
+      env,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(emptyRes.status).toBe(400);
+    expect(rateStore.size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const redirCreate = await handleMobileJobCreate(
+      new Request("https://stepcov.net/api/mobile/jobs", {
+        method: "POST",
+        headers: {
+          "X-Mobile-Dev-Secret": "dev-secret-abc",
+          "CF-Connecting-IP": "198.51.100.89",
+        },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+      env,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(redirCreate.status).toBe(502);
+    expect(redirCreateCancel).toHaveBeenCalledTimes(1);
+
+    const redirPoll = await handleMobileJobPoll(
+      new Request("https://stepcov.net/api/mobile/jobs/mob_redir_1", {
+        headers: { "CF-Connecting-IP": "198.51.100.89" },
+      }),
+      env,
+      "mob_redir_1",
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(redirPoll.status).toBe(502);
+    expect(redirPollCancel).toHaveBeenCalledTimes(1);
+  });
 });

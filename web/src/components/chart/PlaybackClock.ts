@@ -31,9 +31,10 @@ export function resetSmoothAudioClock(
   wasPlaying = false,
 ): void {
   const safe = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+  const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   clock.lastAudioTime = safe;
-  clock.lastAudioChangeMs = nowMs;
-  clock.lastPerfMs = nowMs;
+  clock.lastAudioChangeMs = safeNow;
+  clock.lastPerfMs = safeNow;
   clock.smoothedTime = safe;
   clock.pendingDrift = 0;
   clock.wasPlaying = wasPlaying;
@@ -59,19 +60,24 @@ export function advanceSmoothAudioClock(
   const raw = Number.isFinite(rawAudioSec) ? Math.max(0, rawAudioSec) : 0;
   const rate =
     Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+  const safeNow = Number.isFinite(nowMs)
+    ? nowMs
+    : Number.isFinite(clock.lastPerfMs)
+      ? clock.lastPerfMs
+      : 0;
 
   if (pausedOrEnded) {
     // Hold smoothedTime steady on normal pause so arrows never snap backward
     // to a lagging quantized mobile audio.currentTime; snap on larger seek/reset gaps.
     if (Math.abs(raw - clock.smoothedTime) <= 0.25) {
       clock.lastAudioTime = raw;
-      clock.lastAudioChangeMs = nowMs;
-      clock.lastPerfMs = nowMs;
+      clock.lastAudioChangeMs = safeNow;
+      clock.lastPerfMs = safeNow;
       clock.pendingDrift = 0;
       clock.wasPlaying = false;
       return clock.smoothedTime;
     }
-    resetSmoothAudioClock(clock, raw, nowMs, false);
+    resetSmoothAudioClock(clock, raw, safeNow, false);
     return raw;
   }
 
@@ -79,22 +85,33 @@ export function advanceSmoothAudioClock(
     // Smoothly resume from the frozen pause position without a back-and-forth jump
     if (Math.abs(raw - clock.smoothedTime) <= 0.25) {
       clock.lastAudioTime = raw;
-      clock.lastAudioChangeMs = nowMs;
-      clock.lastPerfMs = nowMs;
+      clock.lastAudioChangeMs = safeNow;
+      clock.lastPerfMs = safeNow;
       clock.pendingDrift = raw - clock.smoothedTime;
       clock.wasPlaying = true;
       return clock.smoothedTime;
     }
-    resetSmoothAudioClock(clock, raw, nowMs, true);
+    resetSmoothAudioClock(clock, raw, safeNow, true);
     return raw;
   }
 
-  const dtSec = Math.min(0.1, Math.max(0, (nowMs - clock.lastPerfMs) / 1000));
-  clock.lastPerfMs = nowMs;
+  if (
+    !Number.isFinite(clock.smoothedTime) ||
+    !Number.isFinite(clock.pendingDrift)
+  ) {
+    resetSmoothAudioClock(clock, raw, safeNow, true);
+    return raw;
+  }
+
+  const prevPerfMs = Number.isFinite(clock.lastPerfMs)
+    ? clock.lastPerfMs
+    : safeNow;
+  const dtSec = Math.min(0.1, Math.max(0, (safeNow - prevPerfMs) / 1000));
+  clock.lastPerfMs = safeNow;
 
   if (raw !== clock.lastAudioTime) {
     clock.lastAudioTime = raw;
-    clock.lastAudioChangeMs = nowMs;
+    clock.lastAudioChangeMs = safeNow;
     const predicted = clock.smoothedTime + dtSec * rate;
     const drift = raw - predicted;
 
@@ -113,7 +130,10 @@ export function advanceSmoothAudioClock(
     return clock.smoothedTime;
   } else {
     // Hold steady if audio genuinely stalls/buffers longer than 450 ms
-    const sinceAudioTickSec = (nowMs - clock.lastAudioChangeMs) / 1000;
+    if (!Number.isFinite(clock.lastAudioChangeMs)) {
+      clock.lastAudioChangeMs = safeNow;
+    }
+    const sinceAudioTickSec = (safeNow - clock.lastAudioChangeMs) / 1000;
     if (sinceAudioTickSec > 0.45) {
       return clock.smoothedTime;
     }
@@ -148,7 +168,7 @@ export function startSilentClock(
 ): void {
   clock.active = true;
   clock.anchorTimeSec = Math.max(0, Number.isFinite(startTimeSec) ? startTimeSec : 0);
-  clock.anchorPerfMs = nowMs;
+  clock.anchorPerfMs = Number.isFinite(nowMs) ? nowMs : 0;
 }
 
 export function stopSilentClock(clock: SilentClockState): void {
@@ -169,15 +189,25 @@ export function readSilentClockSec(
   loop: boolean,
 ): number {
   if (!clock.active) return 0;
-  const elapsed = Math.max(0, (nowMs - clock.anchorPerfMs) / 1000);
-  const raw = clock.anchorTimeSec + elapsed;
-  if (loop && durationSec > 0 && raw >= durationSec) {
+  const safeAnchorTime = Number.isFinite(clock.anchorTimeSec)
+    ? Math.max(0, clock.anchorTimeSec)
+    : 0;
+  const safeAnchorPerf = Number.isFinite(clock.anchorPerfMs)
+    ? clock.anchorPerfMs
+    : 0;
+  const safeNow = Number.isFinite(nowMs) ? nowMs : safeAnchorPerf;
+  const rawElapsed = (safeNow - safeAnchorPerf) / 1000;
+  const elapsed =
+    Number.isFinite(rawElapsed) && rawElapsed > 0 ? rawElapsed : 0;
+  const raw = safeAnchorTime + elapsed;
+  const hasFiniteDuration = Number.isFinite(durationSec) && durationSec > 0;
+  if (loop && hasFiniteDuration && raw >= durationSec) {
     const wrapped = raw % durationSec;
     clock.anchorTimeSec = wrapped;
-    clock.anchorPerfMs = nowMs;
+    clock.anchorPerfMs = safeNow;
     return wrapped;
   }
-  return durationSec > 0 ? Math.min(raw, durationSec) : raw;
+  return hasFiniteDuration ? Math.min(raw, durationSec) : raw;
 }
 
 /**

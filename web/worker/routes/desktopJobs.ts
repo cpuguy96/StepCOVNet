@@ -177,10 +177,14 @@ export async function handleDesktopJobCreate(
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
 
+  const modalIngressUrl = env.MODAL_INGRESS_URL?.trim().replace(/\/+$/, "") || "";
+  const modalApiSecret = env.MODAL_API_SECRET?.trim() || "";
+  const turnstileSecretKey = env.TURNSTILE_SECRET_KEY?.trim() || "";
+
   if (
-    !env.MODAL_INGRESS_URL ||
-    !env.MODAL_API_SECRET ||
-    !env.TURNSTILE_SECRET_KEY ||
+    !modalIngressUrl ||
+    !modalApiSecret ||
+    !turnstileSecretKey ||
     configuredHostnames.length === 0 ||
     !env.RATE_LIMIT_KV
   ) {
@@ -232,7 +236,7 @@ export async function handleDesktopJobCreate(
   const expectedHostnames = new Set(configuredHostnames);
 
   const turnstileOk = await verifyTurnstileToken(
-    env.TURNSTILE_SECRET_KEY,
+    turnstileSecretKey,
     turnstileToken,
     clientIp,
     fetch,
@@ -280,6 +284,14 @@ export async function handleDesktopJobCreate(
       }
       return jsonResponse(
         { error: "Failed to read audio payload." },
+        400,
+        cors.headers,
+      );
+    }
+
+    if (bufferedAudio !== null && bufferedAudio.byteLength === 0) {
+      return jsonResponse(
+        { error: "Missing audio payload." },
         400,
         cors.headers,
       );
@@ -338,9 +350,9 @@ export async function handleDesktopJobCreate(
     );
   }
 
-  const targetUrl = `${env.MODAL_INGRESS_URL.replace(/\/+$/, "")}/jobs`;
+  const targetUrl = `${modalIngressUrl}/jobs`;
   const upstreamHeaders = new Headers();
-  upstreamHeaders.set("Authorization", `Bearer ${env.MODAL_API_SECRET}`);
+  upstreamHeaders.set("Authorization", `Bearer ${modalApiSecret}`);
   upstreamHeaders.set(
     "Content-Type",
     request.headers.get("Content-Type") || "application/octet-stream",
@@ -394,8 +406,9 @@ export async function handleDesktopJobCreate(
     );
   }
 
-  const upstreamType = upstreamRes.headers.get("Content-Type") || "";
-  if (upstreamType.includes("application/json")) {
+  const isRedirect = upstreamRes.status >= 300 && upstreamRes.status < 400;
+  const upstreamType = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
+  if (!isRedirect && upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
     if (upstreamRes.ok && audioSha256 && env.CHART_CACHE_KV) {
       try {
@@ -427,11 +440,11 @@ export async function handleDesktopJobCreate(
   return jsonResponse(
     {
       error:
-        upstreamRes.status >= 500
+        upstreamRes.ok || isRedirect || upstreamRes.status >= 500
           ? "Online generation service returned an unexpected error."
           : `Request failed (${upstreamRes.status}).`,
     },
-    upstreamRes.ok ? 502 : upstreamRes.status,
+    upstreamRes.ok || isRedirect ? 502 : upstreamRes.status,
     cors.headers,
   );
 }
@@ -473,7 +486,9 @@ export async function handleDesktopJobPoll(
     );
   }
 
-  if (!env.MODAL_INGRESS_URL || !env.MODAL_API_SECRET || !env.RATE_LIMIT_KV) {
+  const modalIngressUrl = env.MODAL_INGRESS_URL?.trim().replace(/\/+$/, "") || "";
+  const modalApiSecret = env.MODAL_API_SECRET?.trim() || "";
+  if (!modalIngressUrl || !modalApiSecret || !env.RATE_LIMIT_KV) {
     return jsonResponse(
       { error: "Online generation backend is not configured yet." },
       503,
@@ -513,14 +528,14 @@ export async function handleDesktopJobPoll(
     });
   }
 
-  const targetUrl = `${env.MODAL_INGRESS_URL.replace(/\/+$/, "")}/jobs/${encodeURIComponent(rawId)}`;
+  const targetUrl = `${modalIngressUrl}/jobs/${encodeURIComponent(rawId)}`;
 
   let upstreamRes: Response;
   try {
     upstreamRes = await fetch(targetUrl, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${env.MODAL_API_SECRET}`,
+        Authorization: `Bearer ${modalApiSecret}`,
       },
       redirect: "manual",
       signal: AbortSignal.timeout(POLL_UPSTREAM_TIMEOUT_MS),
@@ -533,8 +548,9 @@ export async function handleDesktopJobPoll(
     );
   }
 
-  const upstreamType = upstreamRes.headers.get("Content-Type") || "";
-  if (upstreamType.includes("application/json")) {
+  const isRedirect = upstreamRes.status >= 300 && upstreamRes.status < 400;
+  const upstreamType = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
+  if (!isRedirect && upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
     if (upstreamRes.ok && env.CHART_CACHE_KV) {
       await runBackgroundOrAwait(
@@ -558,7 +574,7 @@ export async function handleDesktopJobPoll(
   await upstreamRes.body?.cancel().catch(() => {});
   return jsonResponse(
     { error: "Online generation service returned an unexpected response." },
-    upstreamRes.ok ? 502 : upstreamRes.status,
+    upstreamRes.ok || isRedirect ? 502 : upstreamRes.status,
     cors.headers,
   );
 }

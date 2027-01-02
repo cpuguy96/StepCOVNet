@@ -301,4 +301,133 @@ describe("Desktop Online Worker routes (/api/desktop/jobs & /desktop-verify)", (
     expect(pollRes.status).toBe(502);
     expect(pollCancel).toHaveBeenCalledTimes(1);
   });
+
+  it("trims whitespace secrets, rejects empty buffered uploads before quota, and maps 3xx upstream redirects to 502", async () => {
+    for (const badOverride of [
+      { MODAL_INGRESS_URL: "   " },
+      { MODAL_API_SECRET: "   " },
+      { TURNSTILE_SECRET_KEY: "   " },
+    ] satisfies Array<Partial<JobsEnv>>) {
+      expect(
+        (
+          await handleDesktopJobCreate(
+            new Request("https://stepcov.net/api/desktop/jobs", {
+              method: "POST",
+              body: new Uint8Array([1, 2, 3]),
+            }),
+            makeEnv(badOverride),
+          )
+        ).status,
+      ).toBe(503);
+    }
+    for (const badPollOverride of [
+      { MODAL_INGRESS_URL: "   " },
+      { MODAL_API_SECRET: "   " },
+    ] satisfies Array<Partial<JobsEnv>>) {
+      expect(
+        (
+          await handleDesktopJobPoll(
+            new Request("https://stepcov.net/api/desktop/jobs/desk_job_1"),
+            makeEnv(badPollOverride),
+            "desk_job_1",
+          )
+        ).status,
+      ).toBe(503);
+    }
+
+    // 0-byte buffered upload with CHART_CACHE_KV rejects with 400 before touching quota or Modal
+    const rateKv = new MemoryKv();
+    const cacheKv = new MemoryKv();
+    const envWithCache = makeEnv({
+      RATE_LIMIT_KV: rateKv as unknown as KVNamespace,
+      CHART_CACHE_KV: cacheKv as unknown as KVNamespace,
+      MODAL_INGRESS_URL: "  https://modal.example.com/  ",
+      MODAL_API_SECRET: "  modal-secret-token  ",
+      TURNSTILE_SECRET_KEY: "  ts-secret  ",
+    });
+    const redirectCancelCreate = vi.fn().mockResolvedValue(undefined);
+    const redirectCancelPoll = vi.fn().mockResolvedValue(undefined);
+    const modalFetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("challenges.cloudflare.com/turnstile")) {
+          const form = new URLSearchParams(String(init?.body ?? ""));
+          expect(form.get("secret")).toBe("ts-secret");
+          return new Response(
+            JSON.stringify({
+              success: true,
+              action: DESKTOP_TURNSTILE_ACTION,
+              hostname: "stepcov.net",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        const hdrs = new Headers(init?.headers);
+        expect(hdrs.get("Authorization")).toBe("Bearer modal-secret-token");
+        if (url === "https://modal.example.com/jobs") {
+          return {
+            ok: false,
+            status: 302,
+            headers: new Headers({
+              "Content-Type": "APPLICATION/JSON",
+              Location: "https://login.example.com",
+            }),
+            body: { cancel: redirectCancelCreate },
+          } as unknown as Response;
+        }
+        return {
+          ok: false,
+          status: 307,
+          headers: new Headers({ "Content-Type": "application/json" }),
+          body: { cancel: redirectCancelPoll },
+        } as unknown as Response;
+      });
+
+    const emptyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const emptyRes = await handleDesktopJobCreate(
+      new Request("https://stepcov.net/api/desktop/jobs", {
+        method: "POST",
+        headers: {
+          "X-Turnstile-Token": "valid-ts",
+          "CF-Connecting-IP": "198.51.100.88",
+        },
+        body: emptyStream,
+        // @ts-expect-error Node Fetch requires duplex for ReadableStream bodies
+        duplex: "half",
+      }),
+      envWithCache,
+    );
+    expect(emptyRes.status).toBe(400);
+    expect(rateKv.store.size).toBe(0);
+    expect(modalFetchSpy).toHaveBeenCalledTimes(1); // Only Turnstile; never Modal
+
+    const redirectCreate = await handleDesktopJobCreate(
+      new Request("https://stepcov.net/api/desktop/jobs", {
+        method: "POST",
+        headers: {
+          "X-Turnstile-Token": "valid-ts",
+          "CF-Connecting-IP": "198.51.100.88",
+        },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+      envWithCache,
+    );
+    expect(redirectCreate.status).toBe(502);
+    expect(redirectCancelCreate).toHaveBeenCalledTimes(1);
+
+    const redirectPoll = await handleDesktopJobPoll(
+      new Request("https://stepcov.net/api/desktop/jobs/desk_job_redir", {
+        headers: { "CF-Connecting-IP": "198.51.100.88" },
+      }),
+      envWithCache,
+      "desk_job_redir",
+    );
+    expect(redirectPoll.status).toBe(502);
+    expect(redirectCancelPoll).toHaveBeenCalledTimes(1);
+  });
 });

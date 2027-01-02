@@ -543,12 +543,119 @@ describe("Cloudflare Worker entrypoint (worker/index.ts)", () => {
     // Direct parseByteRange RFC 9110 edge cases
     expect(parseByteRange("bytes=0-999", 100)).toEqual({ start: 0, end: 99 });
     expect(parseByteRange("bytes=-999", 100)).toEqual({ start: 0, end: 99 });
+    expect(parseByteRange(`bytes=0-${"9".repeat(400)}`, 100)).toEqual({
+      start: 0,
+      end: 99,
+    });
+    expect(parseByteRange(`bytes=-${"9".repeat(400)}`, 100)).toEqual({
+      start: 0,
+      end: 99,
+    });
+    expect(parseByteRange(`bytes=${"9".repeat(400)}-`, 100)).toBe(
+      "unsatisfiable",
+    );
+    expect(parseByteRange("bytes=00000-00005", 100)).toEqual({
+      start: 0,
+      end: 5,
+    });
+    expect(parseByteRange("bytes=-0000", 100)).toBe("unsatisfiable");
     expect(parseByteRange("bytes=50-10", 100)).toBe("unsatisfiable");
     expect(parseByteRange("bytes=-0", 100)).toBe("unsatisfiable");
     expect(parseByteRange("bytes=0-0", 0)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-10", Number.NaN)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-10", Number.POSITIVE_INFINITY)).toBe(
+      "unsatisfiable",
+    );
+    expect(parseByteRange("bytes=0-10", -5)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-10", 12.5)).toBe("unsatisfiable");
+    expect(parseByteRange("bytes=0-10", Number.MAX_SAFE_INTEGER + 1)).toBe(
+      "unsatisfiable",
+    );
+    expect(
+      parseByteRange(
+        `bytes=${Number.MAX_SAFE_INTEGER - 1}-${Number.MAX_SAFE_INTEGER - 1}`,
+        Number.MAX_SAFE_INTEGER,
+      ),
+    ).toEqual({
+      start: Number.MAX_SAFE_INTEGER - 1,
+      end: Number.MAX_SAFE_INTEGER - 1,
+    });
     expect(parseByteRange("bytes=0-1, 2-3", 100)).toBeNull();
     expect(parseByteRange("items=0-10", 100)).toBeNull();
     expect(parseByteRange("bytes=-", 100)).toBeNull();
     expect(parseByteRange("bytes=1-2-3", 100)).toBeNull();
+
+    // Uncompressed HEAD fast path uses Content-Length without buffering full MP3 bytes
+    const headCancelSpy = vi.fn().mockRejectedValue(new Error("already closed"));
+    const headArrayBufSpy = vi.fn(async () => {
+      throw new Error("should not buffer body on uncompressed HEAD");
+    });
+    const headErrCancelSpy = vi.fn().mockRejectedValue(new Error("already locked"));
+    const fastHeadEnv: WorkerEnv = {
+      ASSETS: {
+        fetch: vi.fn(async (req: Request) => {
+          const path = new URL(req.url).pathname;
+          if (path === "/samples/broken.mp3") {
+            return {
+              ok: false,
+              status: 404,
+              headers: new Headers(),
+              body: { cancel: headErrCancelSpy },
+            } as unknown as Response;
+          }
+          if (path === "/samples/bad-cl.mp3") {
+            return new Response(new Uint8Array(64), {
+              status: 200,
+              headers: {
+                "Content-Type": "audio/mpeg",
+                "Content-Length": "12.5",
+              },
+            });
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({
+              "Content-Type": "audio/mpeg",
+              "Content-Length": "4096",
+            }),
+            body: { cancel: headCancelSpy },
+            arrayBuffer: headArrayBufSpy,
+          } as unknown as Response;
+        }),
+      } as unknown as Fetcher,
+    };
+
+    const fastHead = await worker.fetch(
+      new Request("https://stepcov.net/samples/fast.mp3", {
+        method: "HEAD",
+        headers: { Range: "bytes=100-199" },
+      }),
+      fastHeadEnv,
+      ctx,
+    );
+    expect(fastHead.status).toBe(206);
+    expect(fastHead.body).toBeNull();
+    expect(fastHead.headers.get("Content-Range")).toBe("bytes 100-199/4096");
+    expect(fastHead.headers.get("Content-Length")).toBe("100");
+    expect(headCancelSpy).toHaveBeenCalledTimes(1);
+    expect(headArrayBufSpy).not.toHaveBeenCalled();
+
+    // Non-exact Content-Length falls back to arrayBuffer() cleanly
+    const badClHead = await worker.fetch(
+      new Request("https://stepcov.net/samples/bad-cl.mp3", { method: "HEAD" }),
+      fastHeadEnv,
+      ctx,
+    );
+    expect(badClHead.status).toBe(200);
+    expect(badClHead.headers.get("Content-Length")).toBe("64");
+
+    const errHead = await worker.fetch(
+      new Request("https://stepcov.net/samples/broken.mp3", { method: "HEAD" }),
+      fastHeadEnv,
+      ctx,
+    );
+    expect(errHead.status).toBe(404);
+    expect(headErrCancelSpy).toHaveBeenCalledTimes(1);
   });
 });

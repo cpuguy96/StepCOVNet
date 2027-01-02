@@ -149,12 +149,14 @@ export async function handleMobileJobCreate(
     );
   }
 
+  const modalIngressUrl = env.MODAL_INGRESS_URL?.trim().replace(/\/+$/, "") || "";
+  const modalApiSecret = env.MODAL_API_SECRET?.trim() || "";
   const hasMobileAuth = Boolean(
     env.GOOGLE_PLAY_INTEGRITY_SA_JSON?.trim() || env.MOBILE_DEV_SECRET?.trim(),
   );
   if (
-    !env.MODAL_INGRESS_URL ||
-    !env.MODAL_API_SECRET ||
+    !modalIngressUrl ||
+    !modalApiSecret ||
     !env.RATE_LIMIT_KV ||
     !hasMobileAuth
   ) {
@@ -250,6 +252,14 @@ export async function handleMobileJobCreate(
       );
     }
 
+    if (bufferedAudio !== null && bufferedAudio.byteLength === 0) {
+      return jsonResponse(
+        { error: "Missing audio payload." },
+        400,
+        cors.headers,
+      );
+    }
+
     if (audioSha256) {
       const cached = await lookupCachedChart(env, audioSha256);
       if (cached) {
@@ -303,9 +313,9 @@ export async function handleMobileJobCreate(
     );
   }
 
-  const targetUrl = `${env.MODAL_INGRESS_URL.replace(/\/+$/, "")}/jobs`;
+  const targetUrl = `${modalIngressUrl}/jobs`;
   const upstreamHeaders = new Headers();
-  upstreamHeaders.set("Authorization", `Bearer ${env.MODAL_API_SECRET}`);
+  upstreamHeaders.set("Authorization", `Bearer ${modalApiSecret}`);
   upstreamHeaders.set(
     "Content-Type",
     request.headers.get("Content-Type") || "application/octet-stream",
@@ -361,8 +371,9 @@ export async function handleMobileJobCreate(
     );
   }
 
-  const upstreamType = upstreamRes.headers.get("Content-Type") || "";
-  if (upstreamType.includes("application/json")) {
+  const isRedirect = upstreamRes.status >= 300 && upstreamRes.status < 400;
+  const upstreamType = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
+  if (!isRedirect && upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
     if (upstreamRes.ok && audioSha256 && env.CHART_CACHE_KV) {
       try {
@@ -399,11 +410,11 @@ export async function handleMobileJobCreate(
   return jsonResponse(
     {
       error:
-        upstreamRes.status >= 500
+        upstreamRes.ok || isRedirect || upstreamRes.status >= 500
           ? "Generation service returned an unexpected error."
           : `Request failed (${upstreamRes.status}).`,
     },
-    upstreamRes.ok ? 502 : upstreamRes.status,
+    upstreamRes.ok || isRedirect ? 502 : upstreamRes.status,
     cors.headers,
   );
 }
@@ -448,7 +459,9 @@ export async function handleMobileJobPoll(
     );
   }
 
-  if (!env.MODAL_INGRESS_URL || !env.MODAL_API_SECRET || !env.RATE_LIMIT_KV) {
+  const modalIngressUrl = env.MODAL_INGRESS_URL?.trim().replace(/\/+$/, "") || "";
+  const modalApiSecret = env.MODAL_API_SECRET?.trim() || "";
+  if (!modalIngressUrl || !modalApiSecret || !env.RATE_LIMIT_KV) {
     return jsonResponse(
       { error: "Mobile generation backend is not configured yet." },
       503,
@@ -488,14 +501,14 @@ export async function handleMobileJobPoll(
     });
   }
 
-  const targetUrl = `${env.MODAL_INGRESS_URL.replace(/\/+$/, "")}/jobs/${encodeURIComponent(rawId)}`;
+  const targetUrl = `${modalIngressUrl}/jobs/${encodeURIComponent(rawId)}`;
 
   let upstreamRes: Response;
   try {
     upstreamRes = await fetchImpl(targetUrl, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${env.MODAL_API_SECRET}`,
+        Authorization: `Bearer ${modalApiSecret}`,
       },
       redirect: "manual",
       signal: AbortSignal.timeout(POLL_UPSTREAM_TIMEOUT_MS),
@@ -513,8 +526,9 @@ export async function handleMobileJobPoll(
     );
   }
 
-  const upstreamType = upstreamRes.headers.get("Content-Type") || "";
-  if (upstreamType.includes("application/json")) {
+  const isRedirect = upstreamRes.status >= 300 && upstreamRes.status < 400;
+  const upstreamType = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
+  if (!isRedirect && upstreamType.includes("application/json")) {
     const payload = await upstreamRes.text();
     if (upstreamRes.ok && env.CHART_CACHE_KV) {
       await runBackgroundOrAwait(
@@ -543,7 +557,7 @@ export async function handleMobileJobPoll(
   });
   return jsonResponse(
     { error: "Generation service returned an unexpected response." },
-    upstreamRes.ok ? 502 : upstreamRes.status,
+    upstreamRes.ok || isRedirect ? 502 : upstreamRes.status,
     cors.headers,
   );
 }

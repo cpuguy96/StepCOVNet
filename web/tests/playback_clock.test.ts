@@ -284,6 +284,49 @@ describe("SmoothAudioClock PLL (mobile 60/120Hz smoothness)", () => {
     resetSmoothAudioClock(clock, 5.0, 12_000, false);
     expect(advanceSmoothAudioClock(clock, 5.0, 12_050, 1, true, true)).toBe(5.0);
   });
+
+  it("never poisons smooth or silent clocks with NaN/Infinity timestamps or streaming durations", () => {
+    const smooth = createSmoothAudioClock();
+    resetSmoothAudioClock(smooth, 2.5, Number.NaN, true);
+    expect(Number.isFinite(smooth.lastPerfMs)).toBe(true);
+    expect(Number.isFinite(smooth.lastAudioChangeMs)).toBe(true);
+
+    // Non-finite nowMs while playing holds steady without producing NaN
+    expect(advanceSmoothAudioClock(smooth, 2.5, 1000, 1, false, true)).toBeCloseTo(2.5, 5);
+    const nanNow = advanceSmoothAudioClock(smooth, 2.5, Number.NaN, 1, false, true);
+    expect(Number.isFinite(nanNow)).toBe(true);
+    expect(nanNow).toBeCloseTo(2.5, 5);
+    const infNow = advanceSmoothAudioClock(smooth, 2.55, Number.POSITIVE_INFINITY, 1, false, true);
+    expect(Number.isFinite(infNow)).toBe(true);
+    expect(advanceSmoothAudioClock(smooth, 2.6, 1050, 1, false, true)).toBeGreaterThanOrEqual(2.5);
+
+    // Corrupted internal smooth state heals cleanly on next tick
+    smooth.smoothedTime = Number.NaN;
+    smooth.pendingDrift = Number.POSITIVE_INFINITY;
+    expect(advanceSmoothAudioClock(smooth, 3.0, 1100, 1, false, true)).toBeCloseTo(3.0, 5);
+    expect(Number.isFinite(smooth.pendingDrift)).toBe(true);
+
+    // Corrupted lastAudioChangeMs self-heals and still halts after 450ms stall
+    smooth.lastAudioChangeMs = Number.NaN;
+    let stalled = advanceSmoothAudioClock(smooth, 3.0, 1150, 1, false, true);
+    expect(smooth.lastAudioChangeMs).toBe(1150);
+    for (let i = 1; i <= 30; i++) {
+      stalled = advanceSmoothAudioClock(smooth, 3.0, 1150 + i * 25, 1, false, true);
+    }
+    expect(stalled).toBeLessThanOrEqual(3.55);
+
+    // Silent clock handles non-finite nowMs, corrupted anchors, and streaming Infinity duration cleanly
+    const silent = createSilentClock();
+    startSilentClock(silent, 10, Number.NaN);
+    expect(silent.anchorPerfMs).toBe(0);
+    expect(readSilentClockSec(silent, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, true)).toBe(10);
+    expect(readSilentClockSec(silent, Number.NaN, 48, true)).toBe(10);
+    expect(readSilentClockSec(silent, 5000, Number.POSITIVE_INFINITY, true)).toBeCloseTo(15, 5);
+    expect(readSilentClockSec(silent, 5000, Number.POSITIVE_INFINITY, false)).toBeCloseTo(15, 5);
+    silent.anchorTimeSec = Number.NaN;
+    silent.anchorPerfMs = Number.NaN;
+    expect(readSilentClockSec(silent, 2000, 48, true)).toBeCloseTo(2, 5);
+  });
 });
 
 function installMediaConstants(): void {

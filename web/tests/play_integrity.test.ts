@@ -319,4 +319,121 @@ describe("Play Integrity helper (worker/lib/playIntegrity.ts)", () => {
     });
     expect(decodeCancel).toHaveBeenCalledTimes(1);
   });
+
+  it("handles JSON null/array responses cleanly, clamps excessive OAuth TTL, and uses native timingSafeEqual when available", async () => {
+    expect(
+      await verifyPlayIntegrityToken("null", "tok", "nonce-123456789012"),
+    ).toEqual({ ok: false, reason: "invalid_service_account" });
+    expect(
+      await verifyPlayIntegrityToken("[]", "tok", "nonce-123456789012"),
+    ).toEqual({ ok: false, reason: "invalid_service_account" });
+
+    // OAuth JSON null -> clean oauth_exchange_failed (not TypeError)
+    const oauthNullFetch = vi.fn(async () =>
+      new Response("null", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok",
+        "nonce-123456789012",
+        oauthNullFetch as unknown as typeof fetch,
+      ),
+    ).toEqual({ ok: false, reason: "oauth_exchange_failed" });
+
+    // Decode JSON null -> clean missing_token_payload (never uncaught TypeError 500)
+    clearPlayIntegrityTokenCache();
+    let oauthCalls = 0;
+    const nullDecodeAndHugeTtlFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === GOOGLE_OAUTH_TOKEN_URL) {
+          oauthCalls += 1;
+          return new Response(
+            JSON.stringify({
+              access_token: "  ya29.trimmed-token  ",
+              expires_in: 1e30,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        expect(new Headers(init?.headers).get("Authorization")).toBe(
+          "Bearer ya29.trimmed-token",
+        );
+        return new Response("null", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+
+    const t0 = 1_760_000_000_000;
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok",
+        "nonce-123456789012",
+        nullDecodeAndHugeTtlFetch as unknown as typeof fetch,
+        t0,
+      ),
+    ).toEqual({ ok: false, reason: "missing_token_payload" });
+    expect(oauthCalls).toBe(1);
+
+    // Clamped TTL (<= 86_400s) forces refresh after 24h instead of caching forever as Infinity
+    await verifyPlayIntegrityToken(
+      testServiceAccountJson,
+      "tok",
+      "nonce-123456789012",
+      nullDecodeAndHugeTtlFetch as unknown as typeof fetch,
+      t0 + 86_401_000,
+    );
+    expect(oauthCalls).toBe(2);
+
+    // Array tokenPayloadExternal -> clean missing_token_payload
+    const arrayPayloadFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === GOOGLE_OAUTH_TOKEN_URL) {
+        return new Response(
+          JSON.stringify({ access_token: "ya29.arr", expires_in: 3600 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ tokenPayloadExternal: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    expect(
+      await verifyPlayIntegrityToken(
+        testServiceAccountJson,
+        "tok",
+        "nonce-123456789012",
+        arrayPayloadFetch as unknown as typeof fetch,
+        t0 + 180_000_000,
+      ),
+    ).toEqual({ ok: false, reason: "missing_token_payload" });
+
+    // Delegates to Workers-native crypto.subtle.timingSafeEqual with 32-byte SHA-256 digests
+    const subtleWithTse = crypto.subtle as SubtleCrypto & {
+      timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean;
+    };
+    const origTse = subtleWithTse.timingSafeEqual;
+    const tseSpy = vi.fn((a: ArrayBuffer, b: ArrayBuffer) => {
+      expect(a.byteLength).toBe(32);
+      expect(b.byteLength).toBe(32);
+      return true;
+    });
+    subtleWithTse.timingSafeEqual = tseSpy;
+    try {
+      expect(await constantTimeEqual("a", "b")).toBe(true);
+      expect(tseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (origTse === undefined) {
+        delete subtleWithTse.timingSafeEqual;
+      } else {
+        subtleWithTse.timingSafeEqual = origTse;
+      }
+    }
+  });
 });
