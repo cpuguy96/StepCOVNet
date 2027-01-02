@@ -281,9 +281,9 @@ export default function LiveGenerator({
   if (disabled) {
     return (
       <div className="rounded-2xl border border-white/[0.1] bg-[#06080C]/90 px-6 py-8 sm:py-10 text-center space-y-5">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#38BDF8]/[0.1] border border-[#38BDF8]/30 text-xs sc-mono font-medium text-[#7DD3FC]">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.05] border border-white/[0.12] text-xs sc-mono font-medium text-[#CBD5E1]">
           <span
-            className="w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+            className="w-1.5 h-1.5 rounded-full bg-[#94A3B8]"
             aria-hidden="true"
           />
           <span>Coming Soon</span>
@@ -303,7 +303,7 @@ export default function LiveGenerator({
         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-sm">
           <a
             href="/download"
-            className="btn-accent px-4 py-2.5 rounded-xl font-semibold"
+            className="btn-accent px-4 py-2.5 rounded-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Download Desktop App
           </a>
@@ -311,7 +311,7 @@ export default function LiveGenerator({
             href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
             target="_blank"
             rel="noopener noreferrer"
-            className="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.1] hover:border-[#38BDF8]/60 font-semibold transition"
+            className="px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.09] hover:border-white/25 font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Open in Google Colab
           </a>
@@ -323,7 +323,7 @@ export default function LiveGenerator({
             <button
               type="button"
               onClick={onBackToStudio}
-              className="text-[#7DD3FC] hover:text-[#F8FAFC] underline decoration-[#38BDF8]/40 underline-offset-4 font-medium cursor-pointer transition"
+              className="text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/30 hover:decoration-white/60 underline-offset-4 font-medium cursor-pointer transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Play sample tracks
             </button>
@@ -712,6 +712,7 @@ export default function LiveGenerator({
   };
 
   const dropzoneUi = getDropzoneUiState(phase, needsVerificationInteraction);
+  const showPipeline = Boolean(selectedFile || busy || errorMsg || readyResult);
   const openFilePicker = () => {
     if (!canAcceptUpload(phase, inFlightRef.current)) return;
     inputRef.current?.click();
@@ -722,7 +723,7 @@ export default function LiveGenerator({
       <div
         className={
           phase === "verifying" && needsVerificationInteraction
-            ? "mb-4 rounded-xl border border-[#38BDF8]/40 bg-[#0A1122]/90 p-3.5 text-center space-y-2.5"
+            ? "mb-4 rounded-xl border border-white/[0.14] bg-[#0A1122]/90 p-3.5 text-center space-y-2.5"
             : ""
         }
       >
@@ -772,12 +773,12 @@ export default function LiveGenerator({
           const file = e.dataTransfer.files?.[0];
           if (file) void submitFile(file);
         }}
-        className={`rounded-2xl border border-dashed p-6 text-center transition ${
+        className={`rounded-2xl border border-dashed px-6 py-8 text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           busy
             ? "border-white/[0.08] bg-[#06080C]/60 opacity-65 cursor-not-allowed"
             : dragActive
               ? "border-[#38BDF8] bg-[#38BDF8]/10 cursor-pointer"
-              : "border-white/[0.14] bg-[#06080C]/85 hover:border-[#38BDF8] cursor-pointer"
+              : "border-white/[0.14] bg-[#06080C]/85 hover:border-white/30 cursor-pointer"
         }`}
       >
         <input
@@ -795,8 +796,8 @@ export default function LiveGenerator({
           }}
         />
         <div
-          className={`w-11 h-11 mx-auto mb-3 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center ${
-            busy ? "text-[#94A3B8]" : "text-[#38BDF8]"
+          className={`w-11 h-11 mx-auto mb-3.5 rounded-xl bg-white/[0.04] border border-white/[0.09] flex items-center justify-center ${
+            busy ? "text-[#94A3B8]" : "text-[#E2E8F0]"
           }`}
         >
           <svg
@@ -815,133 +816,175 @@ export default function LiveGenerator({
             <line x1="12" y1="3" x2="12" y2="15" />
           </svg>
         </div>
-        <div className="text-sm font-semibold text-[#F8FAFC]">
+        <div className="text-base font-semibold text-[#F8FAFC]">
           {dropzoneUi.headline}
         </div>
-        <div className="text-sm text-[#94A3B8] mt-1">{dropzoneUi.subtext}</div>
+        {!busy ? (
+          <>
+            <ul
+              aria-label="Supported audio formats"
+              className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5"
+            >
+              {(["MP3", "WAV", "OGG", "FLAC", "M4A"] as const).map((fmt) => (
+                <li
+                  key={fmt}
+                  className="px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-xs sc-mono text-[#94A3B8] leading-tight"
+                >
+                  {fmt}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-[#94A3B8] mt-2">
+              Up to 6 minutes · Audio is not kept.
+            </p>
+          </>
+        ) : (
+          <div className="text-sm text-[#94A3B8] mt-1">{dropzoneUi.subtext}</div>
+        )}
         <span
           className={
             busy
-              ? "mt-4 inline-block px-4 py-2 rounded-xl text-xs font-semibold bg-white/[0.06] border border-white/[0.12] text-[#94A3B8]"
-              : "mt-4 inline-block btn-accent px-4 py-2 rounded-xl text-xs font-semibold"
+              ? "mt-4 inline-flex items-center justify-center h-9 px-4 rounded-xl text-xs font-semibold bg-white/[0.06] border border-white/[0.12] text-[#94A3B8]"
+              : "mt-4 inline-flex items-center justify-center h-9 px-4 btn-accent rounded-xl text-xs font-semibold"
           }
         >
           {dropzoneUi.ctaLabel}
         </span>
       </div>
 
-      {/* Progress Pipeline */}
-      <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[#F8FAFC] truncate pr-2">
-            {selectedFile ? selectedFile.name : "Upload a song to begin"}
-          </span>
-          <span
-            className={`sc-mono shrink-0 ${
-              readyResult
-                ? "text-[#10B981] font-semibold"
-                : phase === "verifying" && needsVerificationInteraction
-                  ? "text-[#FBBF24] font-semibold"
-                  : phase === "verifying" || phase === "checking"
-                    ? "text-[#7DD3FC]"
-                    : generating
-                      ? "text-[#3B82F6]"
+      {/* Progress Pipeline — revealed once an upload starts, succeeds, or errors */}
+      {showPipeline && (
+        <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
+          <div className="flex items-center justify-between text-xs gap-2">
+            <span className="font-semibold text-[#F8FAFC] truncate">
+              {selectedFile ? selectedFile.name : "Upload status"}
+            </span>
+            <span
+              className={`sc-mono tabular-nums shrink-0 ${
+                readyResult
+                  ? "text-[#34D399] font-semibold"
+                  : phase === "verifying" && needsVerificationInteraction
+                    ? "text-[#FBBF24] font-semibold"
+                    : phase === "verifying" || phase === "checking" || generating
+                      ? "text-[#7DD3FC] font-medium"
                       : "text-[#94A3B8]"
-            }`}
-          >
-            {generating && elapsedSec > 0
-              ? `${statusLabel} ${elapsedSec}s`
-              : statusLabel}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-          {STAGE_LABELS.map((label, idx) => {
-            const st = stages[idx];
-            const stateText =
-              st === "done"
-                ? "✓ Done"
-                : st === "running"
-                  ? "Running…"
-                  : st === "queued"
-                    ? "Queued"
-                    : "Waiting";
-            const stateClass =
-              st === "done"
-                ? "text-[#10B981] font-semibold"
-                : st === "running"
-                  ? "text-[#3B82F6] font-semibold"
-                  : "text-[#94A3B8]";
-            return (
-              <div
-                key={label}
-                className="p-2.5 rounded-lg bg-white/[0.03] border border-white/[0.08]"
-              >
-                <div className="text-[#94A3B8] text-xs">{label}</div>
-                <div className={`sc-mono mt-1 ${stateClass}`}>{stateText}</div>
-              </div>
-            );
-          })}
-        </div>
-
-        {busy && (
-          <div className="flex items-center justify-between gap-3 text-xs text-[#94A3B8] pt-1">
-            <span>
-              {getBusyStatusHint(
-                elapsedSec,
-                phase,
-                needsVerificationInteraction,
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={resetProgress}
-              className="text-[#F8FAFC] hover:text-[#38BDF8] underline cursor-pointer shrink-0"
+              }`}
             >
-              Cancel
-            </button>
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="rounded-lg bg-[#FF3B5C]/10 border border-[#FF3B5C]/40 p-3 text-xs text-[#F8FAFC] space-y-2">
-            <div>{errorMsg}</div>
-            <div className="flex flex-wrap gap-2">
-              <a
-                href="/download"
-                className="px-3 py-1.5 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#3B82F6] font-medium"
-              >
-                Download Offline App
-              </a>
-            </div>
-          </div>
-        )}
-
-        {readyResult && (
-          <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-[#10B981] font-medium">
-              Chart ready
+              {generating && elapsedSec > 0
+                ? `${statusLabel} ${elapsedSec}s`
+                : statusLabel}
             </span>
-            <div className="flex items-center gap-2">
+          </div>
+
+          <div className="rounded-lg border border-white/[0.08] bg-[#070B12] overflow-hidden grid grid-cols-2 sm:grid-cols-4 text-xs">
+            {STAGE_LABELS.map((label, idx) => {
+              const st = stages[idx];
+              const stateText =
+                st === "done"
+                  ? "Done"
+                  : st === "running"
+                    ? "Running…"
+                    : st === "queued"
+                      ? "Queued"
+                      : "Waiting";
+              const stateClass =
+                st === "done"
+                  ? "text-[#34D399] font-semibold"
+                  : st === "running"
+                    ? "text-[#7DD3FC] font-semibold"
+                    : "text-[#94A3B8]";
+              const cellBorder = [
+                idx % 2 === 1 ? "border-l border-white/[0.08]" : "",
+                idx >= 2 ? "border-t border-white/[0.08] sm:border-t-0" : "",
+                idx > 0 ? "sm:border-l sm:border-white/[0.08]" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              return (
+                <div key={label} className={`p-2.5 ${cellBorder}`}>
+                  <div className="text-[#94A3B8] text-xs">{label}</div>
+                  <div className={`sc-mono mt-1 inline-flex items-center gap-1 ${stateClass}`}>
+                    {st === "done" && (
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                    <span>{stateText}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {busy && (
+            <div className="flex items-center justify-between gap-3 text-xs text-[#94A3B8] pt-1">
+              <span>
+                {getBusyStatusHint(
+                  elapsedSec,
+                  phase,
+                  needsVerificationInteraction,
+                )}
+              </span>
               <button
                 type="button"
-                onClick={handlePlayHandOff}
-                className="btn-accent px-3.5 py-2 rounded-lg font-semibold cursor-pointer"
+                onClick={resetProgress}
+                className="text-[#CBD5E1] hover:text-[#F8FAFC] underline underline-offset-4 cursor-pointer shrink-0 transition"
               >
-                Play Your Song
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDirectDownload()}
-                title="Export this song & chart folder (.zip) for StepMania"
-                className="px-3.5 py-2 rounded-lg sc-card-elev text-[#F8FAFC] hover:border-[#38BDF8] font-semibold cursor-pointer"
-              >
-                Export Chart
+                Cancel
               </button>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-lg bg-[#FF3B5C]/10 border border-[#FF3B5C]/35 p-3 text-xs text-[#F8FAFC] space-y-2">
+              <div>{errorMsg}</div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="/download"
+                  className="px-3 py-1.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-medium transition"
+                >
+                  Download Offline App
+                </a>
+              </div>
+            </div>
+          )}
+
+          {readyResult && (
+            <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#34D399] font-medium">
+                Chart ready
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePlayHandOff}
+                  className="btn-accent h-8 px-3.5 rounded-lg font-semibold cursor-pointer inline-flex items-center justify-center"
+                >
+                  Play Your Song
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDirectDownload()}
+                  title="Export this song & chart folder (.zip) for StepMania"
+                  className="h-8 px-3.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-semibold cursor-pointer inline-flex items-center justify-center transition"
+                >
+                  Export Chart
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       </div>
     </div>
   );

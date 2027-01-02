@@ -792,6 +792,47 @@ describe("Customer-facing website copy hygiene", () => {
     expect(layoutSrc).toContain(
       '<span><span class="hidden sm:inline">Live </span>Studio</span>',
     );
+
+    // Lock Wave 14 listbox keyboard roving, Escape key parity, monochrome static icons, and ControlsHelpButton obsidian toggle
+    for (const fileName of ["TrackSwitcherMenu.tsx", "DifficultySwitcherMenu.tsx"]) {
+      const menuSrc = stripCodeComments(
+        fs.readFileSync(path.join(WEB_SRC, "components", "chart", fileName), "utf-8"),
+      );
+      expect(menuSrc).toContain('e.key === "Escape" || e.code === "Escape"');
+      expect(menuSrc).toContain("getClientRects().length === 0");
+      expect(menuSrc).toContain('e.key === "ArrowDown"');
+      expect(menuSrc).toContain('e.key === "ArrowUp"');
+      expect(menuSrc).toContain("onBlur=");
+    }
+    const trackSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "TrackSwitcherMenu.tsx"), "utf-8"),
+    );
+    expect(trackSrc).not.toContain('stroke="#38BDF8"');
+
+    const controlsHelpSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "ControlsHelpButton.tsx"), "utf-8"),
+    );
+    expect(controlsHelpSrc).not.toContain("bg-[#38BDF8]/15");
+    expect(controlsHelpSrc).not.toContain("#64748B");
+    expect(controlsHelpSrc).toContain('e.key === "Escape" || e.code === "Escape"');
+    expect(controlsHelpSrc).toContain("triggerRef.current?.focus()");
+
+    const indexSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "index.astro"), "utf-8");
+    expect(indexSrc).not.toContain("bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25");
+
+    const liveGenClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "LiveGenerator.tsx"), "utf-8"),
+    );
+    expect(liveGenClean).not.toMatch(/grid-cols-2[^\n]*divide-y/);
+    expect(liveGenClean).toContain("sm:border-t-0");
+
+    const verifyModalSrc = stripCodeComments(
+      fs.readFileSync(
+        path.resolve(WEB_SRC, "..", "desktop", "components", "OnlineVerifyModal.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(verifyModalSrc).toContain('window.addEventListener("keydown", onKeyDown, visible)');
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

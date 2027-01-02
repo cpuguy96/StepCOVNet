@@ -23,12 +23,13 @@ export function ControlsHelpButton({
 }: ControlsHelpButtonProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const sizeClass = "w-8 h-8 rounded-lg";
   const idleClass =
     size === "stage"
-      ? "border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-[#38BDF8]/55"
-      : "border-[#26334A] bg-[#0B0F18] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-[#38BDF8]/55";
+      ? "border-white/[0.1] bg-[#0B0F18] text-[#CBD5E1] hover:text-[#F8FAFC] hover:border-white/[0.22]"
+      : "border-white/[0.12] bg-[#0B0F18] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-white/[0.22]";
 
   // Auto-dismiss as soon as gameplay begins so incoming notes are never obscured
   useEffect(() => {
@@ -71,10 +72,11 @@ export function ControlsHelpButton({
 
     // Capture phase so Escape closes this popover before Full Height's Escape handler fires
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Escape") {
+      if (e.key === "Escape" || e.code === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
 
@@ -87,8 +89,21 @@ export function ControlsHelpButton({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative hidden sm:inline-flex shrink-0">
+    <div
+      ref={rootRef}
+      className="relative hidden sm:inline-flex shrink-0"
+      onBlur={(e) => {
+        if (
+          open &&
+          e.relatedTarget instanceof Node &&
+          !e.currentTarget.contains(e.relatedTarget)
+        ) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         onClick={(e) => {
           if (e.detail > 0) e.currentTarget.blur();
@@ -98,9 +113,9 @@ export function ControlsHelpButton({
         aria-expanded={open}
         aria-controls={panelId}
         title="Keyboard controls"
-        className={`${sizeClass} border inline-flex items-center justify-center shrink-0 transition cursor-pointer ${
+        className={`${sizeClass} border inline-flex items-center justify-center shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open
-            ? "border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]"
+            ? "border-white/[0.16] bg-[#1E293B] text-[#F8FAFC]"
             : idleClass
         }`}
       >
@@ -135,13 +150,28 @@ export function ControlsHelpButton({
             <button
               type="button"
               onClick={(e) => {
-                if (e.detail > 0) e.currentTarget.blur();
+                const isPointer = e.detail > 0;
+                if (isPointer) e.currentTarget.blur();
                 setOpen(false);
+                if (!isPointer) triggerRef.current?.focus();
               }}
               aria-label="Close keyboard controls"
-              className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+              className="w-7 h-7 -mr-1 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.08] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
-              Close
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
           </div>
           <dl className="space-y-2 text-xs">
@@ -177,7 +207,7 @@ export function ControlsHelpButton({
             </div>
             <div className="flex items-center justify-between gap-2">
               <dt className="text-[#94A3B8]">Restart</dt>
-              <dd className="flex items-center gap-1 text-[#64748B]">
+              <dd className="flex items-center gap-1 text-[#94A3B8]">
                 <KeyCap>Shift</KeyCap>
                 <span aria-hidden="true">+</span>
                 <KeyCap>R</KeyCap>
@@ -185,7 +215,7 @@ export function ControlsHelpButton({
             </div>
             <div className="flex items-center justify-between gap-2">
               <dt className="text-[#94A3B8]">Mute</dt>
-              <dd className="flex items-center gap-1 text-[#64748B]">
+              <dd className="flex items-center gap-1 text-[#94A3B8]">
                 <KeyCap>Shift</KeyCap>
                 <span aria-hidden="true">+</span>
                 <KeyCap>M</KeyCap>

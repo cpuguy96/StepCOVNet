@@ -31,6 +31,7 @@ export function OnlineVerifyModal({
   const [interactive, setInteractive] = useState(false);
   const [slowWaiting, setSlowWaiting] = useState(false);
   const settledRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const onTokenRef = useRef(onToken);
   const onErrorRef = useRef(onError);
@@ -104,13 +105,6 @@ export function OnlineVerifyModal({
       }
     };
 
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        settledRef.current = true;
-        onCancelRef.current();
-      }
-    };
-
     const slowTimer = window.setTimeout(() => {
       if (!settledRef.current) setSlowWaiting(true);
     }, SHOW_WAITING_MS);
@@ -125,27 +119,56 @@ export function OnlineVerifyModal({
     }, VERIFY_TIMEOUT_MS);
 
     window.addEventListener("message", onMessage);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.clearTimeout(slowTimer);
       window.clearTimeout(timeoutTimer);
       window.removeEventListener("message", onMessage);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [open, expectedOrigin, requestId]);
 
-  if (!open) return null;
+  const visible = open && (interactive || slowWaiting);
 
-  const visible = interactive || slowWaiting;
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" && ev.code !== "Escape") return;
+      if (visible) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        settledRef.current = true;
+        onCancelRef.current();
+      } else if (!ev.defaultPrevented) {
+        settledRef.current = true;
+        onCancelRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, visible);
+    return () => window.removeEventListener("keydown", onKeyDown, visible);
+  }, [open, visible]);
+
+  useEffect(() => {
+    if (!visible || typeof document === "undefined") return;
+    const prev = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, [visible]);
+
+  if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={visible ? -1 : undefined}
       role={visible ? "dialog" : undefined}
       aria-modal={visible ? true : undefined}
       aria-label={visible ? "Online generation security check" : undefined}
       className={
         visible
-          ? "fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          ? "fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 focus:outline-none"
           : "fixed left-0 top-0 w-[340px] h-[180px] opacity-0 pointer-events-none overflow-hidden -z-10"
       }
     >
@@ -160,7 +183,7 @@ export function OnlineVerifyModal({
               settledRef.current = true;
               onCancel();
             }}
-            className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs text-[#CBD5E1] hover:text-white cursor-pointer"
+            className="h-8 px-3 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.25] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Cancel
           </button>

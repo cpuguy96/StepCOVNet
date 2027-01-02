@@ -46,9 +46,11 @@ export function DifficultySwitcherMenu({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Escape") {
+      const hidden =
+        rootRef.current !== null && rootRef.current.getClientRects().length === 0;
+      if (e.key === "Escape" || e.code === "Escape") {
         // Hidden menus across responsive breakpoints must never swallow Escape
-        if (rootRef.current && rootRef.current.offsetParent === null) {
+        if (hidden) {
           setOpen(false);
           return;
         }
@@ -56,6 +58,53 @@ export function DifficultySwitcherMenu({
         e.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
+        return;
+      }
+      if (
+        !hidden &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === "ArrowDown" ||
+          e.key === "ArrowUp" ||
+          e.key === "Home" ||
+          e.key === "End")
+      ) {
+        const target = e.target as HTMLElement | null;
+        const isEditable =
+          target !== null &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable);
+        if (isEditable) return;
+        if (
+          target instanceof Node &&
+          target !== document.body &&
+          rootRef.current &&
+          !rootRef.current.contains(target)
+        ) {
+          return;
+        }
+        const options = Array.from(
+          rootRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[role="option"]:not(:disabled)',
+          ) ?? [],
+        );
+        if (options.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const curIdx = options.indexOf(document.activeElement as HTMLButtonElement);
+        let nextIdx = 0;
+        if (e.key === "ArrowDown") {
+          nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
+        } else if (e.key === "ArrowUp") {
+          nextIdx = curIdx <= 0 ? options.length - 1 : curIdx - 1;
+        } else if (e.key === "End") {
+          nextIdx = options.length - 1;
+        }
+        options[nextIdx]?.focus();
       }
     };
 
@@ -84,7 +133,19 @@ export function DifficultySwitcherMenu({
   const textCls = "text-xs";
 
   return (
-    <div ref={rootRef} className="relative min-w-[124px] flex-1">
+    <div
+      ref={rootRef}
+      className="relative min-w-[124px] flex-1"
+      onBlur={(e) => {
+        if (
+          open &&
+          e.relatedTarget instanceof Node &&
+          !e.currentTarget.contains(e.relatedTarget)
+        ) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -97,7 +158,7 @@ export function DifficultySwitcherMenu({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
-        className={`w-full min-w-0 overflow-hidden ${heightCls} px-2.5 gap-1.5 rounded-lg border flex items-center justify-between ${textCls} font-semibold transition cursor-pointer ${activeStyle.active}`}
+        className={`w-full min-w-0 overflow-hidden ${heightCls} px-2.5 gap-1.5 rounded-lg border flex items-center justify-between ${textCls} font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${activeStyle.active}`}
       >
         <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
@@ -145,11 +206,13 @@ export function DifficultySwitcherMenu({
                   role="option"
                   aria-selected={selected}
                   onClick={(e) => {
-                    if (e.detail > 0) e.currentTarget.blur();
+                    const isPointer = e.detail > 0;
+                    if (isPointer) e.currentTarget.blur();
                     setOpen(false);
                     onSelectDifficulty(chart.difficulty);
+                    if (!isPointer) triggerRef.current?.focus();
                   }}
-                  className={`w-full min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                  className={`w-full min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     selected
                       ? `${DIFFICULTY_STYLES[chart.difficulty].active} border font-semibold`
                       : "border border-transparent text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC] font-medium"

@@ -85,11 +85,16 @@ describe("LiveGenerator upload lock while generating", () => {
     );
     expect(idleHtml).toContain('aria-disabled="false"');
     expect(idleHtml).toContain("Choose Audio File");
+    expect(idleHtml).toContain('aria-label="Supported audio formats"');
+    expect(idleHtml).toContain(">M4A<");
+    expect(idleHtml).not.toContain("Upload a song to begin");
+    expect(idleHtml).not.toContain(">Waiting<");
 
     const disabledHtml = renderToStaticMarkup(
       createElement(LiveGenerator, { disabled: true, onGenerated: () => {} }),
     );
     expect(disabledHtml).toContain("coming soon");
+    expect(disabledHtml).not.toContain("bg-[#38BDF8]/[0.1]");
   });
 
   it("preserves the user's generated song when switching to samples and back", () => {

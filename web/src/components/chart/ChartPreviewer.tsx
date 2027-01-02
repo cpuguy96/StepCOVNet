@@ -3227,12 +3227,12 @@ export default function ChartPreviewer({
                   height="14"
                   viewBox="0 0 24 24"
                   fill="none"
-                  stroke="#38BDF8"
+                  stroke="currentColor"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
-                  className="shrink-0"
+                  className="shrink-0 text-[#94A3B8]"
                 >
                   <path d="M9 18V5l12-2v13" />
                   <circle cx="6" cy="18" r="3" />
