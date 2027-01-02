@@ -148,6 +148,7 @@ jobs:
               tools/release/portable_templates_windows_gui_ui.py \
               tools/release/portable_templates_windows_gui_worker.py \
               tools/release/windows_installer.py \
+              tools/release/windows_installer_nsis.py \
               tools/release/windows_msix.py \
               tools/release/windows_msix_manifest.py \
               tools/release/windows_signing.py \
