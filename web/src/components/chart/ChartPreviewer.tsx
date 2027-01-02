@@ -135,6 +135,34 @@ export function computeWebPlayPrepSec(mode: StudioPlayMode): number {
   return mode === "play" ? WEB_PLAY_COUNTDOWN_SEC : 0;
 }
 
+export interface AudioPauseEventGuardState {
+  playPending: boolean;
+  primingIntent: number;
+  preRollActive: boolean;
+  silentClockActive: boolean;
+  audioPaused: boolean;
+  audioEnded: boolean;
+}
+
+/**
+ * Returns true when a native `<audio>` `pause` event must not clear `isPlaying`.
+ * Notably, HTMLMediaElement dispatches `pause` with `ended === true` right before
+ * `ended`; ignoring that intermediate `pause` prevents flashing the Before screen
+ * between active play and Results (or a Watch loop restart).
+ */
+export function shouldIgnoreAudioPauseEvent(
+  state: AudioPauseEventGuardState,
+): boolean {
+  return (
+    state.playPending ||
+    state.primingIntent !== 0 ||
+    state.preRollActive ||
+    state.silentClockActive ||
+    !state.audioPaused ||
+    state.audioEnded
+  );
+}
+
 export function computeWebPlayLeadInSec(
   mode: StudioPlayMode,
   chartLeadInSec: number,
@@ -894,38 +922,8 @@ export default function ChartPreviewer({
       audio.muted = startMuted;
       isMutedRef.current = startMuted;
       setIsMuted(startMuted);
+      playPendingRef.current = true;
       try {
-        await audio.play();
-        if (
-          !isMountedRef.current ||
-          playIntentRef.current !== expectedIntent
-        ) {
-          if (!wantAudioPlayingRef.current && !audio.paused) {
-            audio.pause();
-          }
-          return;
-        }
-        isMutedRef.current = audio.muted;
-        setIsMuted(audio.muted);
-        isPlayingRef.current = true;
-        setIsPlaying(true);
-      } catch {
-        if (
-          !isMountedRef.current ||
-          playIntentRef.current !== expectedIntent
-        ) {
-          return;
-        }
-        if (startMuted) {
-          // Browser blocked muted <audio>.play() (Safari/Firefox/Brave/strict Chrome):
-          // keep Watch chart scrolling smoothly on wall-clock until user unmutes.
-          engageSilentWatchFallback(audio, expectedIntent);
-          return;
-        }
-        // Browser blocked unmuted autoplay: fall back to muted showcase
-        audio.muted = true;
-        isMutedRef.current = true;
-        setIsMuted(true);
         try {
           await audio.play();
           if (
@@ -948,7 +946,44 @@ export default function ChartPreviewer({
           ) {
             return;
           }
-          engageSilentWatchFallback(audio, expectedIntent);
+          if (startMuted) {
+            // Browser blocked muted <audio>.play() (Safari/Firefox/Brave/strict Chrome):
+            // keep Watch chart scrolling smoothly on wall-clock until user unmutes.
+            engageSilentWatchFallback(audio, expectedIntent);
+            return;
+          }
+          // Browser blocked unmuted autoplay: fall back to muted showcase
+          audio.muted = true;
+          isMutedRef.current = true;
+          setIsMuted(true);
+          try {
+            await audio.play();
+            if (
+              !isMountedRef.current ||
+              playIntentRef.current !== expectedIntent
+            ) {
+              if (!wantAudioPlayingRef.current && !audio.paused) {
+                audio.pause();
+              }
+              return;
+            }
+            isMutedRef.current = audio.muted;
+            setIsMuted(audio.muted);
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+          } catch {
+            if (
+              !isMountedRef.current ||
+              playIntentRef.current !== expectedIntent
+            ) {
+              return;
+            }
+            engageSilentWatchFallback(audio, expectedIntent);
+          }
+        }
+      } finally {
+        if (playIntentRef.current === expectedIntent) {
+          playPendingRef.current = false;
         }
       }
     },
@@ -1980,6 +2015,19 @@ export default function ChartPreviewer({
       const mediaRunning =
         silentClockRef.current.active || Boolean(audio && !audio.paused);
 
+      // Safety net matching Mobile PlayAlongScreen: if a media pipeline sets
+      // `audio.ended` without dispatching `ended`, finalize cleanly instead of sticking.
+      if (
+        modeRef.current === "play" &&
+        isPlayingRef.current &&
+        !preRollRef.current.active &&
+        !resultsSummaryRef.current &&
+        audio?.ended
+      ) {
+        handleAudioEndedRef.current();
+        return;
+      }
+
       // Update song progress indicator directly at native 60/120Hz via GPU-composited scaleX
       // (zero CSS width transition lurching, zero React re-renders, instant snap on Restart/Seek).
       const totalDur = totalSecRef.current;
@@ -2805,6 +2853,94 @@ export default function ChartPreviewer({
   const exitResultsToStartRef = useRef(exitResultsToStart);
   exitResultsToStartRef.current = exitResultsToStart;
 
+  const handleAudioEndedRef = useRef<() => void>(() => {});
+  handleAudioEndedRef.current = () => {
+    if (modeRef.current === "watch") {
+      const audio = audioRef.current;
+      if (audio) {
+        // Safari / mobile HTTP 206 safety net: seamlessly restart loop if `ended` fires
+        const intent = bumpPlayIntent();
+        clearPreRoll();
+        clearSilentClock();
+        resetAudioToStart(audio);
+        resetSmoothAudioClock(
+          clockRef.current,
+          0,
+          performance.now(),
+          false,
+        );
+        lastUiTimeRef.current = 0;
+        setCurrentTime(0);
+        void attemptAutoplay(audio, intent, isMutedRef.current);
+        return;
+      }
+    }
+    if (modeRef.current === "play") {
+      if (resultsSummaryRef.current) {
+        return;
+      }
+      if (!isPlayingRef.current && !audioRef.current?.ended) {
+        return;
+      }
+    }
+    wantAudioPlayingRef.current = false;
+    clearPreRoll();
+    clearSilentClock();
+    if (modeRef.current === "play") {
+      const audioDur =
+        audioRef.current?.duration &&
+        Number.isFinite(audioRef.current.duration)
+          ? audioRef.current.duration
+          : totalSec;
+      resetSmoothAudioClock(
+        clockRef.current,
+        audioDur,
+        performance.now(),
+        false,
+      );
+      lastUiTimeRef.current = audioDur;
+      setCurrentTime(audioDur);
+      finalizeGame(
+        gameStateRef.current,
+        Math.max(
+          0,
+          applyAudioOffsetSec(audioDur, audioOffsetMsRef.current),
+        ),
+        performance.now(),
+      );
+      releaseAllInputs(true);
+      isPlayingRef.current = false;
+      playPausedRef.current = false;
+      setIsPlaying(false);
+      setPlayPaused(false);
+      renderFrameRef.current();
+      if (progressFillRef.current) {
+        progressFillRef.current.style.transform = "scaleX(1)";
+      }
+      const summary = summarizeGame(gameStateRef.current);
+      if (summary.judgedCount > 0) {
+        resultsSummaryRef.current = summary;
+        setResultsSummary(summary);
+        finishReporterRef.current.emit(
+          summary,
+          {
+            difficulty: activeDiffRef.current,
+            speed: speedRef.current,
+          },
+          onFinishResultRef.current,
+        );
+      } else {
+        exitResultsToStartRef.current(false);
+      }
+    } else {
+      isPlayingRef.current = false;
+      playPausedRef.current = false;
+      setIsPlaying(false);
+      setPlayPaused(false);
+      releaseAllInputs();
+    }
+  };
+
   useEffect(() => {
     if (!fullStageActive) {
       if (wasFullStageRef.current) {
@@ -3008,8 +3144,13 @@ export default function ChartPreviewer({
   useEffect(() => {
     if (fullStageActive || mode === "play") {
       closeMobilePreview();
-      void loadPauseOverlayChunk().catch(() => {});
-      void lazyChartResultsOverlay.load().catch(() => {});
+      void Promise.all([
+        lazyDesktopFullPauseOverlay.load(),
+        lazyDesktopInlinePauseCard.load(),
+        lazyMobileBeforeOverlay.load(),
+        lazyMobilePauseOptionsOverlay.load(),
+        lazyChartResultsOverlay.load(),
+      ]).catch(() => {});
     }
   }, [fullStageActive, mode, closeMobilePreview]);
 
@@ -3110,91 +3251,29 @@ export default function ChartPreviewer({
             if (withinWindow) return;
           }
           if (
-            playPendingRef.current ||
-            primingIntentRef.current !== 0 ||
-            preRollRef.current.active ||
-            silentClockRef.current.active ||
-            !e.currentTarget.paused
+            shouldIgnoreAudioPauseEvent({
+              playPending: playPendingRef.current,
+              primingIntent: primingIntentRef.current,
+              preRollActive: preRollRef.current.active,
+              silentClockActive: silentClockRef.current.active,
+              audioPaused: e.currentTarget.paused,
+              audioEnded: e.currentTarget.ended,
+            })
           ) {
             return;
           }
+          const wasActivePlay =
+            isPlayingRef.current && modeRef.current === "play";
           isPlayingRef.current = false;
           setIsPlaying(false);
-          // HTMLMediaElement fires pause right before ended; keep pressedLanes intact for finalizeGame()
-          if (!e.currentTarget.ended) {
-            releaseAllInputs();
+          if (wasActivePlay && !playPausedRef.current) {
+            playPausedRef.current = true;
+            setPlayPaused(true);
           }
+          releaseAllInputs();
         }}
         onEnded={() => {
-          if (modeRef.current === "watch") {
-            const audio = audioRef.current;
-            if (audio) {
-              // Safari / mobile HTTP 206 safety net: seamlessly restart loop if `ended` fires
-              const intent = bumpPlayIntent();
-              clearPreRoll();
-              clearSilentClock();
-              resetAudioToStart(audio);
-              resetSmoothAudioClock(
-                clockRef.current,
-                0,
-                performance.now(),
-                false,
-              );
-              lastUiTimeRef.current = 0;
-              setCurrentTime(0);
-              void attemptAutoplay(audio, intent, isMutedRef.current);
-              return;
-            }
-          }
-          wantAudioPlayingRef.current = false;
-          clearPreRoll();
-          clearSilentClock();
-          isPlayingRef.current = false;
-          setIsPlaying(false);
-          if (modeRef.current === "play") {
-            const audioDur =
-              audioRef.current?.duration &&
-              Number.isFinite(audioRef.current.duration)
-                ? audioRef.current.duration
-                : totalSec;
-            resetSmoothAudioClock(
-              clockRef.current,
-              audioDur,
-              performance.now(),
-              false,
-            );
-            lastUiTimeRef.current = audioDur;
-            setCurrentTime(audioDur);
-            finalizeGame(
-              gameStateRef.current,
-              Math.max(
-                0,
-                applyAudioOffsetSec(audioDur, audioOffsetMsRef.current),
-              ),
-              performance.now(),
-            );
-            releaseAllInputs();
-            renderFrameRef.current();
-            if (progressFillRef.current) {
-              progressFillRef.current.style.transform = "scaleX(1)";
-            }
-            const summary = summarizeGame(gameStateRef.current);
-            if (summary.judgedCount > 0) {
-              setResultsSummary(summary);
-              finishReporterRef.current.emit(
-                summary,
-                {
-                  difficulty: activeDiffRef.current,
-                  speed: speedRef.current,
-                },
-                onFinishResultRef.current,
-              );
-            } else {
-              exitResultsToStartRef.current(false);
-            }
-          } else {
-            releaseAllInputs();
-          }
+          handleAudioEndedRef.current();
         }}
       />
 
@@ -3609,7 +3688,15 @@ export default function ChartPreviewer({
               onRetry={() => lazyDesktopInlinePauseCard.reset()}
               onDismiss={() => void togglePlayback()}
             >
-              <Suspense fallback={null}>
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    aria-label="Loading pause menu"
+                    className="absolute inset-0 z-20 bg-[#06080C]/82"
+                  />
+                }
+              >
                 <DesktopInlinePauseCard
                   currentTime={currentTime}
                   totalSec={totalSec}
@@ -3629,7 +3716,20 @@ export default function ChartPreviewer({
             onRetry={() => lazyChartResultsOverlay.reset()}
             onDismiss={() => exitResultsToStart(false)}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-label="Loading results"
+                  className="absolute inset-0 z-20 bg-[#06080C] flex items-center justify-center"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-6 h-6 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
+                  />
+                </div>
+              }
+            >
               <ChartResultsOverlay
                 title={title}
                 difficulty={activeChart?.difficulty}
@@ -3668,7 +3768,15 @@ export default function ChartPreviewer({
           onRetry={() => lazyMobileBeforeOverlay.reset()}
           onDismiss={exitFullStage}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                aria-label="Loading ready screen"
+                className="absolute inset-0 z-30 bg-[#06080C]/82"
+              />
+            }
+          >
             <MobileBeforeOverlay
               title={title}
               bpm={bpm}
@@ -3697,7 +3805,15 @@ export default function ChartPreviewer({
             onRetry={() => lazyMobilePauseOptionsOverlay.reset()}
             onDismiss={exitFullStage}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-label="Loading pause menu"
+                  className="absolute inset-0 z-30 bg-[#06080C]/82"
+                />
+              }
+            >
               <MobilePauseOptionsOverlay
                 mode={mobileOptionsSource !== null ? "options" : "pause"}
                 source={mobileOptionsSource ?? "pause"}
@@ -3768,7 +3884,15 @@ export default function ChartPreviewer({
             onRetry={() => lazyDesktopFullPauseOverlay.reset()}
             onDismiss={() => setDesktopFullStage(false)}
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-label="Loading pause menu"
+                  className="absolute inset-0 z-30 bg-[#06080C]/82"
+                />
+              }
+            >
               <DesktopFullPauseOverlay
                 title={title}
                 charts={diffChoices}
@@ -3827,7 +3951,20 @@ export default function ChartPreviewer({
           onRetry={() => lazyChartResultsOverlay.reset()}
           onDismiss={() => exitResultsToStart(mobilePlayStage)}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                aria-label="Loading results"
+                className="absolute inset-0 z-40 bg-[#06080C] flex items-center justify-center"
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-full border-2 border-[#38BDF8]/30 border-t-[#38BDF8] animate-spin"
+                />
+              </div>
+            }
+          >
             <ChartResultsOverlay
               title={title}
               difficulty={activeChart?.difficulty}

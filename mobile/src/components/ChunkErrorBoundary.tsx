@@ -21,21 +21,59 @@ export interface RetryableLazy<T extends ComponentType<any>> {
 /**
  * Wraps React.lazy inside a stable function component so ChunkErrorBoundary
  * retries read the freshly created lazy handle on remount without requiring
- * the parent component to re-render new JSX elements.
+ * the parent component to re-render new JSX elements. Once preloaded via
+ * `.load()` before first mount, renders the resolved component synchronously
+ * with zero Suspense flash, generation-guarded against `.reset()` races.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createRetryableLazy<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
 ): RetryableLazy<T> {
-  let current = lazy(load);
+  let epoch = 0;
+  let resolved: T | null = null;
+  let pending: Promise<{ default: T }> | null = null;
+  let renderedLazy = false;
+  const loadOnce = (): Promise<{ default: T }> => {
+    if (resolved) {
+      return Promise.resolve({ default: resolved });
+    }
+    if (!pending) {
+      const myEpoch = epoch;
+      pending = load().then(
+        (mod) => {
+          if (myEpoch === epoch) {
+            resolved = mod.default;
+            pending = null;
+          }
+          return mod;
+        },
+        (err) => {
+          if (myEpoch === epoch) {
+            pending = null;
+          }
+          throw err;
+        },
+      );
+    }
+    return pending;
+  };
+  let current = lazy(loadOnce);
   function RetryableLazyWrapper(props: ComponentProps<T>) {
+    if (resolved && !renderedLazy) {
+      return createElement(resolved, props);
+    }
+    renderedLazy = true;
     return createElement(current, props);
   }
   return {
-    load,
+    load: loadOnce,
     Component: RetryableLazyWrapper,
     reset: () => {
-      current = lazy(load);
+      epoch += 1;
+      resolved = null;
+      pending = null;
+      renderedLazy = false;
+      current = lazy(loadOnce);
     },
   };
 }

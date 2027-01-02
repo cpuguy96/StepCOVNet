@@ -36,6 +36,7 @@ import ChartPreviewer, {
   computeWebPlayPrepSec,
   resolveExitFullStageFocusTarget,
   resolveWebPreRollFrame,
+  shouldIgnoreAudioPauseEvent,
   type ChartPreviewerProps,
   type FinishResultMeta,
   type GameResultsSummary,
@@ -1653,6 +1654,102 @@ describe("true-mobile auto-Downscroll, beam decay, and hold haptics", () => {
       /canAcceptPlayLaneInput\(mode,\s*isPlaying\)\s*\?\s*"sc-touch-pad cursor-pointer"/,
     );
     expect(canvasMarkup).toContain("if (canAcceptPlayLaneInput(mode, isPlaying)) e.preventDefault();");
+  });
+
+  it("ignores HTMLMediaElement pause-before-ended so song finish never flashes the Before screen", () => {
+    const base = {
+      playPending: false,
+      primingIntent: 0,
+      preRollActive: false,
+      silentClockActive: false,
+      audioPaused: true,
+      audioEnded: false,
+    };
+    expect(shouldIgnoreAudioPauseEvent(base)).toBe(false);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, audioEnded: true })).toBe(true);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, audioPaused: false })).toBe(true);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, playPending: true })).toBe(true);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, primingIntent: 2 })).toBe(true);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, preRollActive: true })).toBe(true);
+    expect(shouldIgnoreAudioPauseEvent({ ...base, silentClockActive: true })).toBe(true);
+
+    const previewerSrc = fs.readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        "..",
+        "src",
+        "components",
+        "chart",
+        "ChartPreviewer.tsx",
+      ),
+      "utf-8",
+    );
+    const onPauseStart = previewerSrc.indexOf("onPause={(e) => {");
+    const onEndedStart = previewerSrc.indexOf("onEnded={() => {");
+    expect(onPauseStart).toBeGreaterThan(-1);
+    expect(onEndedStart).toBeGreaterThan(onPauseStart);
+
+    const onPauseBody = previewerSrc.slice(onPauseStart, onEndedStart);
+    expect(onPauseBody).toContain("shouldIgnoreAudioPauseEvent(");
+    expect(onPauseBody).toContain("audioEnded: e.currentTarget.ended");
+    const guardIdx = onPauseBody.indexOf("shouldIgnoreAudioPauseEvent(");
+    const setPlayFalseIdx = onPauseBody.indexOf("setIsPlaying(false)");
+    const releaseIdx = onPauseBody.indexOf("releaseAllInputs()");
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(guardIdx).toBeLessThan(setPlayFalseIdx);
+    expect(setPlayFalseIdx).toBeLessThan(releaseIdx);
+    expect(onPauseBody).toMatch(
+      /const\s+wasActivePlay\s*=\s*isPlayingRef\.current\s*&&\s*modeRef\.current\s*===\s*"play";/,
+    );
+    expect(onPauseBody).toContain("if (wasActivePlay && !playPausedRef.current)");
+    expect(onPauseBody).toContain("setPlayPaused(true)");
+
+    // Shared handleAudioEndedRef handles both onEnded and rAF audio?.ended safety net idempotently
+    const endedHandlerStart = previewerSrc.indexOf("handleAudioEndedRef.current = () => {");
+    const endedHandlerEnd = previewerSrc.indexOf("if (!fullStageActive)", endedHandlerStart);
+    expect(endedHandlerStart).toBeGreaterThan(-1);
+    expect(endedHandlerEnd).toBeGreaterThan(endedHandlerStart);
+    const endedHandlerBody = previewerSrc.slice(endedHandlerStart, endedHandlerEnd);
+    expect(endedHandlerBody).toContain("if (resultsSummaryRef.current)");
+    expect(endedHandlerBody).toContain("setPlayPaused(false)");
+    expect(endedHandlerBody).toContain("resultsSummaryRef.current = summary;");
+    expect(endedHandlerBody).toContain("setResultsSummary(summary)");
+    expect(endedHandlerBody).toContain("exitResultsToStartRef.current(false)");
+    const releaseTrueIdx = endedHandlerBody.indexOf("releaseAllInputs(true)");
+    const endedPlayFalseIdx = endedHandlerBody.indexOf("isPlayingRef.current = false;");
+    expect(releaseTrueIdx).toBeGreaterThan(-1);
+    expect(releaseTrueIdx).toBeLessThan(endedPlayFalseIdx);
+    expect(previewerSrc.slice(onEndedStart, previewerSrc.indexOf("/>", onEndedStart))).toContain(
+      "handleAudioEndedRef.current()",
+    );
+
+    // rAF renderFrame must include the audio?.ended safety net invoking handleAudioEndedRef
+    const renderFrameStart = previewerSrc.indexOf("const renderFrame = () => {");
+    const renderFrameEnd = previewerSrc.indexOf("renderFrameRef.current = renderFrame;", renderFrameStart);
+    expect(renderFrameStart).toBeGreaterThan(-1);
+    expect(renderFrameEnd).toBeGreaterThan(renderFrameStart);
+    const renderFrameBody = previewerSrc.slice(renderFrameStart, renderFrameEnd);
+    expect(renderFrameBody).toContain("audio?.ended");
+    expect(renderFrameBody).toContain("handleAudioEndedRef.current();");
+
+    // attemptAutoplay guards playPendingRef in try/finally so Watch-mode Restart never flashes on queued pause
+    const autoplayStart = previewerSrc.indexOf("const attemptAutoplay = useCallback(");
+    const autoplayEnd = previewerSrc.indexOf("const launchAudioAtZero = useCallback(", autoplayStart);
+    expect(autoplayStart).toBeGreaterThan(-1);
+    expect(autoplayEnd).toBeGreaterThan(autoplayStart);
+    const autoplayBody = previewerSrc.slice(autoplayStart, autoplayEnd);
+    expect(autoplayBody).toContain("playPendingRef.current = true;");
+    expect(autoplayBody).toMatch(
+      /finally\s*\{\s*if\s*\(playIntentRef\.current\s*===\s*expectedIntent\)\s*\{\s*playPendingRef\.current\s*=\s*false;\s*\}\s*\}/,
+    );
+
+    // Preload all lazy overlay handles and never leave blank fallback={null} on pause/results overlays
+    expect(previewerSrc).toContain("lazyChartResultsOverlay.load()");
+    expect(previewerSrc).toContain("lazyDesktopInlinePauseCard.load()");
+    expect(previewerSrc).toContain("lazyDesktopFullPauseOverlay.load()");
+    expect(previewerSrc).toContain("lazyMobileBeforeOverlay.load()");
+    expect(previewerSrc).toContain("lazyMobilePauseOptionsOverlay.load()");
+    expect(previewerSrc).not.toContain("<Suspense fallback={null}>");
   });
 
   it("fires medium hold-completion haptic callback or navigator.vibrate(14)", () => {

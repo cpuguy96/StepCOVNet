@@ -63,6 +63,147 @@ describe("createRetryableLazy & LazyChunkBoundary", () => {
     );
   });
 
+  it("renders preloaded modules synchronously without Suspense suspension and resets cleanly", async () => {
+    let calls = 0;
+    const handle = createRetryableLazy(() => {
+      calls += 1;
+      const version = calls;
+      return Promise.resolve({
+        default: () => createElement("span", null, `v${version}`),
+      });
+    });
+
+    // Deduplicate concurrent preloads and populate the synchronous component cache
+    await Promise.all([handle.load(), handle.load()]);
+    expect(calls).toBe(1);
+    // Renders immediately via renderToStaticMarkup (no Suspense boundary needed)
+    expect(renderToStaticMarkup(createElement(handle.Component))).toBe(
+      "<span>v1</span>",
+    );
+
+    // reset() clears the synchronous cache so a subsequent preload fetches fresh
+    handle.reset();
+    await handle.load();
+    expect(calls).toBe(2);
+    expect(renderToStaticMarkup(createElement(handle.Component))).toBe(
+      "<span>v2</span>",
+    );
+  });
+
+  it("ignores stale in-flight load() resolve/reject after reset() and preserves Lazy elementType once mounted cold", async () => {
+    // 1. Stale resolve after reset() must never overwrite fresh module
+    let resolveP1!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let resolveP2!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let calls = 0;
+    const staleResolveHandle = createRetryableLazy(() => {
+      calls += 1;
+      return new Promise<{ default: () => ReturnType<typeof createElement> }>(
+        (resolve) => {
+          if (calls === 1) resolveP1 = resolve;
+          else resolveP2 = resolve;
+        },
+      );
+    });
+    const p1 = staleResolveHandle.load();
+    staleResolveHandle.reset();
+    const p2 = staleResolveHandle.load();
+    resolveP1({ default: () => createElement("span", null, "stale") });
+    await p1;
+    // Stale p1 must NOT populate resolved cache for epoch 2: cold mount still uses React.lazy
+    type LazyWrapperFn = (p: Record<string, never>) => {
+      type: {
+        $$typeof?: symbol;
+        _init: (p: unknown) => unknown;
+        _payload: unknown;
+      };
+    };
+    const coldEl = (staleResolveHandle.Component as unknown as LazyWrapperFn)({});
+    expect(coldEl.type.$$typeof).toBe(Symbol.for("react.lazy"));
+    // Simulate React mounting the cold lazy element while p2 is still in-flight
+    let thrownPromise: Promise<unknown> | null = null;
+    try {
+      coldEl.type._init(coldEl.type._payload);
+    } catch (thrown) {
+      if (thrown instanceof Promise) thrownPromise = thrown;
+    }
+    expect(thrownPromise).not.toBeNull();
+    resolveP2({ default: () => createElement("span", null, "fresh") });
+    await Promise.all([p2, thrownPromise]);
+    // Because coldEl already mounted the lazy handle in epoch 2, subsequent renders
+    // stay on the same lazy elementType (never flipping Lazy -> FunctionComponent)
+    const afterResolveEl = (
+      staleResolveHandle.Component as unknown as LazyWrapperFn
+    )({});
+    expect(afterResolveEl.type).toBe(coldEl.type);
+    expect(renderToStaticMarkup(createElement(staleResolveHandle.Component))).toBe(
+      "<span>fresh</span>",
+    );
+
+    // Calling reset() after a cold lazy mount clears renderedLazy so a subsequent
+    // preload returns to synchronous resolved-component rendering.
+    let coldResetCalls = 0;
+    const coldResetHandle = createRetryableLazy(() => {
+      coldResetCalls += 1;
+      const v = coldResetCalls;
+      return Promise.resolve({
+        default: () => createElement("span", null, `cr-${v}`),
+      });
+    });
+    const coldMountFirst = (coldResetHandle.Component as unknown as LazyWrapperFn)({});
+    expect(coldMountFirst.type.$$typeof).toBe(Symbol.for("react.lazy"));
+    coldResetHandle.reset();
+    await coldResetHandle.load();
+    const afterResetPreload = (coldResetHandle.Component as unknown as LazyWrapperFn)({});
+    expect(afterResetPreload.type.$$typeof).toBeUndefined();
+    expect(renderToStaticMarkup(createElement(coldResetHandle.Component))).toBe(
+      "<span>cr-1</span>",
+    );
+
+    // 2. Stale reject after reset() must NOT wipe in-flight p2 pending promise
+    let rejectR1!: (err: Error) => void;
+    let resolveR2!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let rCalls = 0;
+    const staleRejectHandle = createRetryableLazy(() => {
+      rCalls += 1;
+      return new Promise<{ default: () => ReturnType<typeof createElement> }>(
+        (resolve, reject) => {
+          if (rCalls === 1) rejectR1 = reject;
+          else resolveR2 = resolve;
+        },
+      );
+    });
+    const r1 = staleRejectHandle.load();
+    staleRejectHandle.reset();
+    const r2 = staleRejectHandle.load();
+    rejectR1(new Error("stale failure"));
+    await expect(r1).rejects.toThrow("stale failure");
+    // Concurrent .load() must still share r2 instead of firing a 3rd request
+    const r2Dup = staleRejectHandle.load();
+    expect(r2Dup).toBe(r2);
+    expect(rCalls).toBe(2);
+    resolveR2({ default: () => createElement("span", null, "ok-after-stale-reject") });
+    await r2;
+    expect(renderToStaticMarkup(createElement(staleRejectHandle.Component))).toBe(
+      "<span>ok-after-stale-reject</span>",
+    );
+
+    // 3. Direct .load() rejection clears pending so a retry succeeds cleanly
+    let failOnce = 0;
+    const retryLoadHandle = createRetryableLazy(() => {
+      failOnce += 1;
+      if (failOnce === 1) return Promise.reject(new Error("network blip"));
+      return Promise.resolve({
+        default: () => createElement("span", null, "loaded-second-try"),
+      });
+    });
+    await expect(retryLoadHandle.load()).rejects.toThrow("network blip");
+    await retryLoadHandle.load();
+    expect(failOnce).toBe(2);
+    expect(renderToStaticMarkup(createElement(retryLoadHandle.Component))).toBe(
+      "<span>loaded-second-try</span>",
+    );
+  });
+
   it("defers retry while hidden (active=false), retries on reopen/resetKey/dismiss, resets on unmount, and renders fixed/overlay dialogs", () => {
     const onRetry = vi.fn();
     const onDismiss = vi.fn();

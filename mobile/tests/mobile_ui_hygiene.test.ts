@@ -298,6 +298,107 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(renderToStaticMarkup(createElement(StableWrapper))).toBe(
       "<span>recovered</span>",
     );
+
+    // Preloading populates the synchronous cache (zero Suspense flash on first mount)
+    let syncCalls = 0;
+    const preloaded = createRetryableLazy(() => {
+      syncCalls += 1;
+      const ver = syncCalls;
+      return Promise.resolve({
+        default: () => createElement("span", null, `sync-v${ver}`),
+      });
+    });
+    await Promise.all([preloaded.load(), preloaded.load()]);
+    expect(syncCalls).toBe(1);
+    expect(renderToStaticMarkup(createElement(preloaded.Component))).toBe(
+      "<span>sync-v1</span>",
+    );
+    preloaded.reset();
+    await preloaded.load();
+    expect(syncCalls).toBe(2);
+    expect(renderToStaticMarkup(createElement(preloaded.Component))).toBe(
+      "<span>sync-v2</span>",
+    );
+
+    // Generation guard: stale resolve/reject after reset() never clobbers fresh load
+    let resolveStale!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let resolveFresh!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let raceCalls = 0;
+    const raceHandle = createRetryableLazy(() => {
+      raceCalls += 1;
+      return new Promise<{ default: () => ReturnType<typeof createElement> }>(
+        (resolve) => {
+          if (raceCalls === 1) resolveStale = resolve;
+          else resolveFresh = resolve;
+        },
+      );
+    });
+    const staleP = raceHandle.load();
+    raceHandle.reset();
+    const freshP = raceHandle.load();
+    resolveStale({ default: () => createElement("span", null, "stale") });
+    await staleP;
+    type LazyProbeFn = (p: Record<string, never>) => {
+      type: { $$typeof?: symbol; _init: (p: unknown) => unknown; _payload: unknown };
+    };
+    const coldMobileEl = (raceHandle.Component as unknown as LazyProbeFn)({});
+    expect(coldMobileEl.type.$$typeof).toBe(Symbol.for("react.lazy"));
+    let mobileThrown: Promise<unknown> | null = null;
+    try {
+      coldMobileEl.type._init(coldMobileEl.type._payload);
+    } catch (thrown) {
+      if (thrown instanceof Promise) mobileThrown = thrown;
+    }
+    expect(mobileThrown).not.toBeNull();
+    resolveFresh({ default: () => createElement("span", null, "fresh") });
+    await Promise.all([freshP, mobileThrown]);
+    expect((raceHandle.Component as unknown as LazyProbeFn)({}).type).toBe(
+      coldMobileEl.type,
+    );
+    expect(renderToStaticMarkup(createElement(raceHandle.Component))).toBe(
+      "<span>fresh</span>",
+    );
+
+    let rejectStale!: (e: Error) => void;
+    let resolveAfterReject!: (m: { default: () => ReturnType<typeof createElement> }) => void;
+    let rejCalls = 0;
+    const rejHandle = createRetryableLazy(() => {
+      rejCalls += 1;
+      return new Promise<{ default: () => ReturnType<typeof createElement> }>(
+        (resolve, reject) => {
+          if (rejCalls === 1) rejectStale = reject;
+          else resolveAfterReject = resolve;
+        },
+      );
+    });
+    const rejP1 = rejHandle.load();
+    rejHandle.reset();
+    const rejP2 = rejHandle.load();
+    rejectStale(new Error("old chunk error"));
+    await expect(rejP1).rejects.toThrow("old chunk error");
+    expect(rejHandle.load()).toBe(rejP2);
+    expect(rejCalls).toBe(2);
+    resolveAfterReject({ default: () => createElement("span", null, "ok") });
+    await rejP2;
+    expect(renderToStaticMarkup(createElement(rejHandle.Component))).toBe(
+      "<span>ok</span>",
+    );
+
+    // Direct .load() rejection clears pending and recovers on retry
+    let failOnceMobile = 0;
+    const retryMobileHandle = createRetryableLazy(() => {
+      failOnceMobile += 1;
+      if (failOnceMobile === 1) return Promise.reject(new Error("mobile blip"));
+      return Promise.resolve({
+        default: () => createElement("span", null, "mobile-retry-ok"),
+      });
+    });
+    await expect(retryMobileHandle.load()).rejects.toThrow("mobile blip");
+    await retryMobileHandle.load();
+    expect(failOnceMobile).toBe(2);
+    expect(renderToStaticMarkup(createElement(retryMobileHandle.Component))).toBe(
+      "<span>mobile-retry-ok</span>",
+    );
   });
 
   it("renders neutral #1E293B active tabs/filters, >=44px filter pills, and toggles header Add button strictly with user songs", () => {
