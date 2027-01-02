@@ -861,6 +861,74 @@ describe("Customer-facing website copy hygiene", () => {
     expect(indexSrc).toContain("grid-cols-1 min-[440px]:grid-cols-2");
     expect(indexSrc.match(/\bwhitespace-nowrap\b/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
 
+    // Lock global :where(...):focus-visible fallback inside @layer base across Web & Desktop
+    const globalCss = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "styles", "global.css"), "utf-8"),
+    );
+    const webBaseBlocks: string[] = [];
+    const webBaseSpans: Array<[number, number]> = [];
+    const webBaseRe = /@layer\s+base\s*\{/g;
+    let webBaseMatch: RegExpExecArray | null;
+    while ((webBaseMatch = webBaseRe.exec(globalCss)) !== null) {
+      const open = globalCss.indexOf("{", webBaseMatch.index);
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = open; i < globalCss.length; i += 1) {
+        const ch = globalCss[i];
+        if (quote) {
+          if (ch === "\\" && i + 1 < globalCss.length) {
+            i += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "{") {
+          depth += 1;
+        } else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            webBaseBlocks.push(globalCss.slice(open + 1, i));
+            webBaseSpans.push([webBaseMatch.index, i + 1]);
+            webBaseRe.lastIndex = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    expect(webBaseBlocks.length).toBeGreaterThanOrEqual(1);
+    let webOutsideBase = globalCss;
+    for (let i = webBaseSpans.length - 1; i >= 0; i -= 1) {
+      const [s, e] = webBaseSpans[i];
+      webOutsideBase = webOutsideBase.slice(0, s) + webOutsideBase.slice(e);
+    }
+    expect(webBaseBlocks.join("\n")).toMatch(/:where\([^)]*\):focus-visible/);
+    expect(webOutsideBase).not.toContain(":focus-visible");
+    const desktopCssEntry = fs.readFileSync(
+      path.resolve(WEB_SRC, "..", "desktop", "desktop.css"),
+      "utf-8",
+    );
+    expect(desktopCssEntry).toContain('@import "../src/styles/global.css";');
+    expect(desktopCssEntry).not.toContain(":focus-visible");
+
+    // Repo-wide WCAG 2.4.7 guard on web/src: focus-visible:outline-none must always pair a ring or border
+    for (const { relPath, content } of collectSourceFiles(WEB_SRC, "src")) {
+      if (!/\.(?:tsx|astro)$/.test(relPath)) continue;
+      const cleaned = stripCodeComments(content);
+      for (const tag of [
+        ...extractJsxTags(cleaned, "button"),
+        ...extractJsxTags(cleaned, "a"),
+        ...extractJsxTags(cleaned, "div"),
+      ]) {
+        if (/\bfocus-visible:outline-none\b/.test(tag)) {
+          expect(
+            tag,
+            `focus-visible:outline-none without focus-visible:ring-* or border in ${relPath}: ${tag.slice(0, 140)}`,
+          ).toMatch(/\bfocus-visible:(?:ring|border)-/);
+        }
+      }
+    }
+
     // Lock DifficultyStepper inset focus-visible rings on all 4 buttons inside overflow-hidden wrappers
     const stepperSrc = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "chart", "DifficultyStepper.tsx"), "utf-8"),

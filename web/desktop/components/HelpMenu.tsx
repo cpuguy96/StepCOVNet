@@ -154,7 +154,7 @@ export function HelpMenu({
               onClose();
               onStartTour();
             }}
-            className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] flex items-start gap-2.5 cursor-pointer transition"
+            className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 flex items-start gap-2.5 cursor-pointer transition"
           >
             <svg
               width="14"
@@ -185,7 +185,7 @@ export function HelpMenu({
                 onClose();
                 onToggleLogs();
               }}
-              className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] flex items-start gap-2.5 cursor-pointer transition"
+              className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 flex items-start gap-2.5 cursor-pointer transition"
             >
               <svg
                 width="14"
@@ -216,7 +216,7 @@ export function HelpMenu({
             role="menuitem"
             disabled={checkingUpdate}
             onClick={() => onCheckUpdate()}
-            className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] disabled:opacity-60 disabled:cursor-wait flex items-start gap-2.5 cursor-pointer transition"
+            className="group w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 disabled:opacity-60 disabled:cursor-wait flex items-start gap-2.5 cursor-pointer transition"
           >
             <svg
               width="14"
@@ -257,7 +257,7 @@ export function HelpMenu({
                 onClose();
                 onOpenUpdate(updateInfo);
               }}
-              className="w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] flex items-center justify-between gap-2 cursor-pointer transition"
+              className="w-full px-3 py-2 text-left hover:bg-white/[0.06] focus-visible:outline-none focus-visible:bg-white/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 flex items-center justify-between gap-2 cursor-pointer transition"
             >
               <span className="text-xs font-semibold text-[#7DD3FC]">
                 Get v{updateInfo.latest_version}

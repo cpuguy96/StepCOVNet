@@ -549,11 +549,14 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(waveformSrc).not.toContain("#475569");
     expect(waveformSrc).toContain("setPointerCapture");
     expect(waveformSrc).toContain("releasePointerCapture");
+    expect(waveformSrc).toContain("scrubbingPointerIdRef.current !== null");
+    expect(waveformSrc).toContain("scrubbingPointerIdRef.current = null");
     expect(waveformSrc).toContain("onPointerMove={handlePointerMove}");
     expect(waveformSrc).toContain("onLostPointerCapture={handlePointerUpOrCancel}");
     expect(waveformSrc).toContain("touch-none");
     expect(waveformSrc).toContain('e.key === "Home"');
     expect(waveformSrc).toContain('e.key === "End"');
+    expect(waveformSrc).toContain("Number.isFinite(audio.currentTime) ? audio.currentTime : nextSec");
     expect(waveformSrc).toContain("`${formatDurationSec(currentTime)} of ${formatDurationSec(duration)}`");
     const waveformButtons = extractJsxTags(waveformSrc, "button");
     expect(waveformButtons.length).toBeGreaterThanOrEqual(1);
@@ -562,13 +565,41 @@ describe("Desktop Studio UI copy hygiene", () => {
     }
     expect(waveformSrc.match(/focus-visible:ring-\[#38BDF8\]\/70/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
 
+    // Lock EditChartModal typographic minus (−5), monochrome offset input, calm Choose hover, and focus-visible rings on ALL buttons
+    expect(editModalSrc).toContain("−5");
+    expect(editModalSrc).not.toMatch(/>\s*-5\s*</);
+    expect(editModalSrc).not.toContain("text-[#38BDF8]");
+    expect(editModalSrc).not.toContain("hover:border-[#38BDF8]");
+    const editModalButtons = extractJsxTags(editModalSrc, "button");
+    expect(editModalButtons.length).toBeGreaterThanOrEqual(8);
+    for (const btnTag of editModalButtons) {
+      expect(btnTag, `EditChartModal button missing focus-visible ring: ${btnTag}`).toContain(
+        "focus-visible:ring-",
+      );
+    }
+
     // Lock repo-wide Desktop Studio zero raw × close/remove buttons (use crisp inline SVG icons instead)
+    // and WCAG 2.4.7: every focus-visible:outline-none must pair a focus-visible:ring-* or border
     for (const { relPath, content } of collectDesktopFiles()) {
       const cleaned = stripComments(content);
       expect(
         cleaned,
         `Raw Unicode × close/remove glyph found in ${relPath}; render an inline SVG close icon instead`,
-      ).not.toMatch(/>\s*×\s*</);
+      ).not.toMatch(
+        />\s*(?:×|\{\s*["'](?:×|\\u00[dD]7)["']\s*\}|&times;|&#0*215;|&#x0*[dD]7;)\s*</,
+      );
+      for (const tag of [
+        ...extractJsxTags(cleaned, "button"),
+        ...extractJsxTags(cleaned, "a"),
+        ...extractJsxTags(cleaned, "div"),
+      ]) {
+        if (/\bfocus-visible:outline-none\b/.test(tag)) {
+          expect(
+            tag,
+            `focus-visible:outline-none without focus-visible:ring-* or border in ${relPath}: ${tag.slice(0, 140)}`,
+          ).toMatch(/\bfocus-visible:(?:ring|border)-/);
+        }
+      }
     }
 
     // Lock StudioView calm obsidian Recent card + Drop hover, monochrome BPM tile, and tactile switch with ring-offset

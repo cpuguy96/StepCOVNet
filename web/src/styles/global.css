@@ -256,9 +256,11 @@ body {
   background-color: rgba(148, 163, 184, 0.42);
 }
 
-:where(a, button, input, select, summary):focus-visible {
-  outline: 2px solid #38bdf8;
-  outline-offset: 2px;
+@layer base {
+  :where(a, button, input, select, summary):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

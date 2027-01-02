@@ -252,6 +252,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     const componentsBlock = cssSrc.slice(braceStart + 1, braceEnd);
     const outsideComponents = cssSrc.slice(0, layerStart) + cssSrc.slice(braceEnd + 1);
     for (const cls of [
+      ".btn-accent",
+      ".sc-card",
+      ".sc-card-elev",
       ".sc-safe-top-bar",
       ".pb-safe-nav",
       ".pt-safe-top",
@@ -419,13 +422,71 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       ).toContain("focus-visible:ring-");
     }
 
-    // Lock opaque sheet slide-up (no opacity ghosting through solid bottom sheets)
+    // Lock opaque sheet slide-up (no opacity ghosting) & @layer base :where(...):focus-visible cascade
     const indexCssSrc = stripComments(
       fs.readFileSync(path.join(MOBILE_SRC, "index.css"), "utf-8"),
     );
     const slideUpMatch = indexCssSrc.match(/@keyframes\s+scSlideUp\s*\{[\s\S]*?\n\}/);
     expect(slideUpMatch, "Missing @keyframes scSlideUp in mobile/src/index.css").not.toBeNull();
     expect(slideUpMatch![0]).not.toContain("opacity");
+    const mobileBaseBlocks: string[] = [];
+    let mobileOutsideBase = indexCssSrc;
+    const baseRe = /@layer\s+base\s*\{/g;
+    let baseMatch: RegExpExecArray | null;
+    const baseSpans: Array<[number, number]> = [];
+    while ((baseMatch = baseRe.exec(indexCssSrc)) !== null) {
+      const open = indexCssSrc.indexOf("{", baseMatch.index);
+      let d = 0;
+      let quote: string | null = null;
+      for (let i = open; i < indexCssSrc.length; i += 1) {
+        const ch = indexCssSrc[i];
+        if (quote) {
+          if (ch === "\\" && i + 1 < indexCssSrc.length) {
+            i += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "{") {
+          d += 1;
+        } else if (ch === "}") {
+          d -= 1;
+          if (d === 0) {
+            mobileBaseBlocks.push(indexCssSrc.slice(open + 1, i));
+            baseSpans.push([baseMatch.index, i + 1]);
+            baseRe.lastIndex = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    expect(mobileBaseBlocks.length).toBeGreaterThanOrEqual(1);
+    for (let i = baseSpans.length - 1; i >= 0; i -= 1) {
+      const [s, e] = baseSpans[i];
+      mobileOutsideBase = mobileOutsideBase.slice(0, s) + mobileOutsideBase.slice(e);
+    }
+    expect(mobileBaseBlocks.join("\n")).toMatch(/:where\([^)]*\):focus-visible/);
+    expect(mobileOutsideBase).not.toContain(":focus-visible");
+
+    // Lock AudioSyncModal matched corner radii directly on the −5 / +5 stepper buttons
+    const decSyncBtn = audioSyncButtons.find((t) => t.includes("Decrease audio sync"));
+    const incSyncBtn = audioSyncButtons.find((t) => t.includes("Increase audio sync"));
+    expect(decSyncBtn, "Missing Decrease audio sync button").toBeDefined();
+    expect(incSyncBtn, "Missing Increase audio sync button").toBeDefined();
+    expect(decSyncBtn).toContain("rounded-l-xl");
+    expect(incSyncBtn).toContain("rounded-r-xl");
+
+    // Repo-wide WCAG 2.4.7 guard: any element suppressing outline on focus-visible MUST provide a ring or border
+    for (const { relPath, content } of collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/)) {
+      const cleaned = stripComments(content);
+      for (const tag of extractMatchingJsxTags(cleaned, /\bfocus-visible:outline-none\b/g)) {
+        expect(
+          tag,
+          `focus-visible:outline-none without replacement focus-visible:ring-* or border in ${relPath}: ${tag.slice(0, 140)}`,
+        ).toMatch(/\bfocus-visible:(?:ring|border)-/);
+      }
+    }
 
     // Lock SongEditSheet WCAG AA destructive contrast, sole #2563EB Save CTA, canonical #0C1019 surface,
     // monochrome BPM fallback, landscape compaction, input focus polish, and focus-visible rings on all buttons
@@ -440,7 +501,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(editSheetSrc).toContain("text-[#FF8FA3]");
     expect(editSheetSrc).toContain("bg-[#F59E0B]/15 border border-[#F59E0B]/40");
     expect(editSheetSrc).toContain("text-[#FCD34D]");
-    expect(editSheetSrc).toContain('id="sc-song-edit-form" onSubmit={handleSubmit} className="space-y-4 [@media(max-height:500px)]:space-y-2.5"');
+    const editFormTags = extractMatchingJsxTags(editSheetSrc, /<form\b/g);
+    expect(editFormTags.length).toBeGreaterThanOrEqual(1);
+    expect(editFormTags[0]).toContain("[@media(max-height:500px)]:space-y-2.5");
     const editSheetInputs = extractMatchingJsxTags(editSheetSrc, /<input\b/g);
     expect(editSheetInputs.length).toBeGreaterThanOrEqual(2);
     for (const inputTag of editSheetInputs) {

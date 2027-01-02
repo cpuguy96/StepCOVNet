@@ -477,7 +477,7 @@ export function AudioSyncModal({
                   aria-label="Decrease audio sync"
                   disabled={draftOffsetMs <= MIN_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(-CALIBRATION_STEP_MS)}
-                  className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   −5
                 </button>
@@ -489,7 +489,7 @@ export function AudioSyncModal({
                   aria-label="Increase audio sync"
                   disabled={draftOffsetMs >= MAX_AUDIO_OFFSET_MS}
                   onClick={() => stepDraftOffset(CALIBRATION_STEP_MS)}
-                  className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   +5
                 </button>

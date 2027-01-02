@@ -470,14 +470,14 @@ export function EditChartModal({
                     Offset (ms)
                   </label>
                 </Tooltip>
-                <div className="flex items-center rounded-lg border border-white/[0.12] bg-[#06080C] overflow-hidden h-8">
+                <div className="flex items-center rounded-lg border border-white/[0.12] focus-within:border-[#38BDF8] bg-[#06080C] overflow-hidden h-8 transition">
                   <button
                     type="button"
                     aria-label="Decrease offset by 5 ms"
                     onClick={() => nudgeOffset(-5)}
-                    className="px-2 h-full text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition"
+                    className="px-2 h-full rounded-l-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
-                    -5
+                    −5
                   </button>
                   <input
                     id="edit-chart-offset"
@@ -487,13 +487,13 @@ export function EditChartModal({
                     placeholder="0"
                     onChange={(e) => setOffsetMs(e.target.value)}
                     aria-label="Timing offset in milliseconds"
-                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#38BDF8] font-semibold tabular-nums focus:outline-none"
+                    className="flex-1 min-w-0 h-full px-1.5 bg-transparent border-x border-white/[0.08] text-xs sc-mono text-center text-[#F8FAFC] font-semibold tabular-nums focus:outline-none"
                   />
                   <button
                     type="button"
                     aria-label="Increase offset by 5 ms"
                     onClick={() => nudgeOffset(5)}
-                    className="px-2 h-full text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition"
+                    className="px-2 h-full rounded-r-lg text-xs sc-mono text-[#CBD5E1] hover:bg-white/[0.07] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +5
                   </button>
@@ -610,7 +610,7 @@ export function EditChartModal({
                         onClick={() =>
                           void pickArtSlot(slot.key, slot.dialogTitle, slot.setter)
                         }
-                        className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8] text-xs text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+                        className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         {hasExistingOrStaged ? "Change" : "Choose"}
                       </button>
@@ -622,7 +622,7 @@ export function EditChartModal({
                             onClick={() =>
                               resetArtSlot(slot.key, slot.setter, EMPTY_ART)
                             }
-                            className="h-7 px-2 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white cursor-pointer transition"
+                            className="h-7 px-2 rounded-lg border border-white/[0.08] bg-[#131927] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                           >
                             Undo
                           </button>
@@ -681,7 +681,7 @@ export function EditChartModal({
             type="button"
             disabled={busy}
             onClick={() => void handleSubmit()}
-            className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+            className="btn-accent h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#090D16]"
           >
             {busy ? "Saving…" : "Save Changes"}
           </button>
