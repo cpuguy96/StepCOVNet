@@ -338,3 +338,21 @@ def test_rsi_hook_helpers_submodule_facade_parity() -> None:
     assert rh.turn_had_non_doc_code_edit is rsi_hook_turns.turn_had_non_doc_code_edit
     assert rh.unquote_arg is rsi_hook_turns.unquote_arg
     assert rh.unquote_cmd_arg is rsi_hook_turns.unquote_cmd_arg
+
+
+def test_rsi_hook_prose_submodule_facade_parity() -> None:
+    from tools.agent import rsi_hook, rsi_hook_prose
+
+    assert rsi_hook._ASK_INSTEAD_OF_ACT_RE is rsi_hook_prose.ASK_INSTEAD_OF_ACT_RE
+    assert rsi_hook._DEFER_INSTEAD_OF_ACT_RE is rsi_hook_prose.DEFER_INSTEAD_OF_ACT_RE
+    assert rsi_hook._DESTRUCTIVE_ONLY_RE is rsi_hook_prose.DESTRUCTIVE_ONLY_RE
+    assert rsi_hook._INLINE_CODE_SPAN_RE is rsi_hook_prose.INLINE_CODE_SPAN_RE
+    assert rsi_hook._has_unfixed_bug_report is rsi_hook_prose.has_unfixed_bug_report
+    assert (
+        rsi_hook._has_unexempt_ask_instead_of_act
+        is rsi_hook_prose.has_unexempt_ask_instead_of_act
+    )
+    assert (
+        rsi_hook._has_unexempt_self_deferral
+        is rsi_hook_prose.has_unexempt_self_deferral
+    )

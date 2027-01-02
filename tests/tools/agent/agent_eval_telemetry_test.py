@@ -444,6 +444,27 @@ class TelemetrySummaryAndEfficiencyDiffTest(unittest.TestCase):
             empty_tp.write_text("", encoding="utf-8")
             self.assertEqual(tele_mod.resolve_transcript_path(str(empty_tp)), empty_tp)
 
+    def test_agent_eval_policy_submodule_facade_parity(self) -> None:
+        from tools.agent import agent_eval_policy
+
+        self.assertIs(
+            tele_mod.DEFAULT_EVAL_CONFIG_PATH,
+            agent_eval_policy.DEFAULT_EVAL_CONFIG_PATH,
+        )
+        self.assertIs(
+            tele_mod.DEFAULT_GRADER_POLICY,
+            agent_eval_policy.DEFAULT_GRADER_POLICY,
+        )
+        self.assertIs(tele_mod.load_eval_config, agent_eval_policy.load_eval_config)
+        self.assertIs(
+            tele_mod.resolve_pro_medium_model,
+            agent_eval_policy.resolve_pro_medium_model,
+        )
+        self.assertIs(
+            tele_mod.validate_grader_model,
+            agent_eval_policy.validate_grader_model,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
