@@ -1059,5 +1059,19 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       /\[@media\(max-height:500px\)\]:py-1\.5 \[@media\(max-height:500px\)\]:space-y-3/g,
     );
     expect(resultsCompactStacks).toHaveLength(2);
+
+    // Lock Wave 28B narrow-320px & compact-height layout guards on SettingsScreen & PlayAlongScreen
+    expect(settingsSrc.match(/w-\[164px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(2);
+    expect(settingsSrc.match(/\[@media\(max-height:600px\)\]:py-2\.5/g)).toHaveLength(4);
+    const settingsBtns = extractMatchingJsxTags(settingsSrc, /<button\b/g);
+    const clearCacheBtn = settingsBtns.find((t) => t.includes("onClearCache"));
+    expect(clearCacheBtn, "Missing SettingsScreen Clear Cache button").toBeDefined();
+    expect(clearCacheBtn).toContain("shrink-0");
+    expect(playScreenSrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
+    expect(playScreenSrc).toContain("w-full min-[360px]:w-[180px] shrink-0");
+    expect(playScreenSrc).toContain("[@media(max-height:500px)]:space-y-2");
+    const playSteppers = extractMatchingJsxTags(playScreenSrc, /<DifficultyStepper\b/g);
+    expect(playSteppers).toHaveLength(1);
+    expect(playSteppers[0]).toContain('className="w-full"');
   });
 });

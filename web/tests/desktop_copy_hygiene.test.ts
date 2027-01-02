@@ -1127,5 +1127,16 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(filterInput, "Missing ConsoleLogsDrawer filter <input>").toBeDefined();
     expect(filterInput).toContain("focus-visible:ring-2");
     expect(filterInput).toContain("focus-visible:ring-[#38BDF8]/70");
+
+    // Lock player-first preset descriptions in StudioView & ModelsView (zero ML ensemble jargon)
+    for (const file of ["StudioView.tsx", "ModelsView.tsx"]) {
+      const src = stripComments(
+        fs.readFileSync(path.resolve(DESKTOP_DIR, "components", file), "utf-8"),
+      );
+      expect(src, `${file} still contains ML ensemble jargon`).not.toMatch(
+        /Multi-model ensemble|Ensemble\s*·\s*slower|Quick\s*·\s*light|Lighter preset/i,
+      );
+    }
+    expect(modelsSrc).toContain(">Saved Models<");
   });
 });

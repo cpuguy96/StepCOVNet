@@ -696,7 +696,7 @@ describe("Customer-facing website copy hygiene", () => {
     expect(mobilePopoverSrc).toContain("Speed");
     expect(mobilePopoverSrc).toContain("Direction");
     expect(mobilePopoverSrc).toContain("Export (.zip)");
-    expect(mobilePopoverSrc).toContain("w-[180px]");
+    expect(mobilePopoverSrc.match(/w-\[164px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(2);
     expect(mobilePopoverSrc).not.toContain("w-[180px] h-11");
     expect(mobilePopoverSrc).toContain("w-11 h-11 min-h-[44px]");
     expect(mobilePopoverSrc).toContain("min-h-[44px] h-11 rounded-md");
@@ -1708,6 +1708,47 @@ describe("Customer-facing website copy hygiene", () => {
       fs.readFileSync(path.join(WEB_SRC, "styles", "global.css"), "utf-8"),
     );
     expect(globalCssSrc).toContain(":where(a, button, input, select, textarea, summary):focus-visible");
+
+    // Lock Wave 28B 320px zero-overflow guards: BaseLayout <360px nav padding, /download CLI card min-w-0
+    // + break-all URL, ChartPauseOverlay responsive <360px rails + stacked Difficulty stepper, and zero-flash UploadComingSoonCard
+    const baseLayoutClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "layouts", "BaseLayout.astro"), "utf-8"),
+    );
+    expect(baseLayoutClean.match(/px-2 min-\[360px\]:px-2\.5 sm:px-3/g)).toHaveLength(6);
+    expect(downloadSrc).toMatch(/md:col-span-7\s+min-w-0\s+sc-card/);
+    const cliBlockIdx = downloadSrc.indexOf('id="cli-block"');
+    expect(cliBlockIdx).toBeGreaterThan(-1);
+    const cliSlice = downloadSrc.slice(cliBlockIdx, downloadSrc.indexOf("Apache 2.0 code", cliBlockIdx));
+    expect(cliSlice).toContain("overflow-x-auto min-w-0");
+    expect(cliSlice.match(/<div class="flex gap-2\.5 min-w-0">/g)).toHaveLength(3);
+    expect(cliSlice.match(/<code class="min-w-0 flex-1 whitespace-pre-wrap/g)).toHaveLength(3);
+    expect(cliSlice).toContain("min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words");
+    const pauseOverlaySrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "ChartPauseOverlay.tsx"), "utf-8"),
+    );
+    expect(pauseOverlaySrc.match(/w-\[156px\] min-\[360px\]:w-\[180px\]/g)).toHaveLength(3);
+    expect(pauseOverlaySrc).toContain('className="w-full min-[360px]:w-[180px]"');
+    const comingSoonSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "UploadComingSoonCard.tsx"), "utf-8"),
+    );
+    expect(comingSoonSrc.match(/min-h-\[44px\]/g)).toHaveLength(3);
+    for (const [label, src] of [
+      ["UploadComingSoonCard.tsx", comingSoonSrc],
+      ["StudioWidget.tsx", studioWidgetClean],
+      ["LiveGenerator.tsx", liveGenClean],
+      ["index.astro", indexClean],
+    ]) {
+      expect(src, `${label} still uses ambiguous 'Online upload' copy`).not.toMatch(
+        /Online (?:audio )?upload/i,
+      );
+    }
+    expect(liveGenClean).toMatch(/if\s*\(\s*disabled\s*\)\s*\{\s*return\s*<UploadComingSoonCard\b/);
+    const notEnabledIdx = studioWidgetClean.indexOf("{!UPLOAD_ENABLED ?");
+    const comingSoonIdx = studioWidgetClean.indexOf("<UploadComingSoonCard", notEnabledIdx);
+    const lazyBoundaryIdx = studioWidgetClean.indexOf("<LazyChunkBoundary", notEnabledIdx);
+    expect(notEnabledIdx).toBeGreaterThan(-1);
+    expect(comingSoonIdx).toBeGreaterThan(notEnabledIdx);
+    expect(lazyBoundaryIdx).toBeGreaterThan(comingSoonIdx);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

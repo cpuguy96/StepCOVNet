@@ -204,7 +204,7 @@ const msStorePageUrl = msStoreId
       </div>
 
       <!-- Command Line (7 cols, cross-platform terminal card) -->
-      <div class="md:col-span-7 sc-card rounded-2xl overflow-hidden flex flex-col justify-between">
+      <div class="md:col-span-7 min-w-0 sc-card rounded-2xl overflow-hidden flex flex-col justify-between">
         <div class="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="w-8 h-8 rounded-lg bg-[#0F1625] border border-white/[0.1] flex items-center justify-center shrink-0">
@@ -240,20 +240,20 @@ const msStorePageUrl = msStoreId
         <div
           id="cli-block"
           data-copy={cliSnippet}
-          class="p-5 flex-1 flex flex-col justify-center bg-[#070A12] overflow-x-auto"
+          class="p-4 sm:p-5 flex-1 flex flex-col justify-center bg-[#070A12] overflow-x-auto min-w-0"
         >
-          <div class="sc-mono text-xs sm:text-[13px] leading-relaxed space-y-2.5">
-            <div class="flex gap-2.5">
+          <div class="sc-mono text-xs sm:text-[13px] leading-relaxed space-y-2.5 min-w-0">
+            <div class="flex gap-2.5 min-w-0">
               <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
-              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">git</span> clone https://github.com/cpuguy96/StepCOVNet.git</code>
+              <code class="min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">git</span> clone https://github.com/cpuguy96/StepCOVNet.git</code>
             </div>
-            <div class="flex gap-2.5">
+            <div class="flex gap-2.5 min-w-0">
               <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
-              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">cd</span> StepCOVNet &amp;&amp; <span class="text-[#F8FAFC]">pip</span> install <span class="text-[#7DD3FC]">".[omar-rq]"</span></code>
+              <code class="min-w-0 flex-1 whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">cd</span> StepCOVNet &amp;&amp; <span class="text-[#F8FAFC]">pip</span> install <span class="text-[#7DD3FC]">".[omar-rq]"</span></code>
             </div>
-            <div class="flex gap-2.5">
+            <div class="flex gap-2.5 min-w-0">
               <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
-              <code class="whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">stepcovnet-generate</span> <span class="whitespace-nowrap text-[#7DD3FC]">--audio_path</span> song.mp3 <span class="whitespace-nowrap text-[#7DD3FC]">--output_dir</span> out <span class="whitespace-nowrap text-[#7DD3FC]">--all_difficulties</span></code>
+              <code class="min-w-0 flex-1 whitespace-pre-wrap break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">stepcovnet-generate</span> <span class="whitespace-nowrap text-[#7DD3FC]">--audio_path</span> song.mp3 <span class="whitespace-nowrap text-[#7DD3FC]">--output_dir</span> out <span class="whitespace-nowrap text-[#7DD3FC]">--all_difficulties</span></code>
             </div>
           </div>
         </div>

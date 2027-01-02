@@ -880,10 +880,10 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onToast: () => {},
       }),
     );
-    expect(studioHtml).toContain("Quick · light");
-    expect(studioHtml).toContain("Ensemble · slower");
+    expect(studioHtml).toContain("Quicker");
+    expect(studioHtml).toContain("Top quality");
     expect(studioHtml).toContain(
-      "Lighter preset for fast generation and smaller downloads.",
+      "Builds charts faster with a smaller download.",
     );
     expect(studioHtml).toContain('data-walkthrough-target="track"');
     expect(studioHtml).toContain('data-walkthrough-target="options"');
@@ -932,11 +932,12 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(modelsHtml).toContain(
-      "Lighter preset for fast generation and smaller downloads.",
+      "Builds charts faster with a smaller download.",
     );
     expect(modelsHtml).toContain(
-      "Multi-model ensemble for highest chart polish (larger download, slower).",
+      "Highest chart quality; takes longer to generate.",
     );
+    expect(modelsHtml).toContain("Saved Models");
     expect(modelsHtml).toContain("preserved when clearing cache");
     expect(modelsHtml).toContain("installer wheel cache");
     expect(modelsHtml).toContain("disabled:pointer-events-none");
@@ -1178,10 +1179,10 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     // empty Drop audio zone for the visual chart preview during Walkthrough Step 4.
     expect(studioHtml).not.toContain("Ctrl+Enter");
     expect(studioHtml).toContain(
-      'data-tooltip="Lighter preset for fast generation and smaller downloads."',
+      'data-tooltip="Builds charts faster with a smaller download."',
     );
     expect(studioHtml).toContain(
-      'data-tooltip="Multi-model ensemble for highest chart polish (larger download, slower)."',
+      'data-tooltip="Highest chart quality; takes longer to generate."',
     );
     expect(studioHtml).not.toContain(
       "<p class=\"text-[11px] leading-snug text-[#94A3B8]",

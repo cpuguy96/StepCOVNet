@@ -377,10 +377,10 @@ export function MobilePauseOptionsOverlay({
       role="dialog"
       aria-modal="true"
       aria-label="Options"
-      className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] overflow-y-auto"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-[#06080C]/75 backdrop-blur-[2px] px-3 min-[360px]:px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(2.25rem,env(safe-area-inset-bottom))] overflow-y-auto"
       style={{ touchAction: "manipulation" }}
     >
-      <div className="my-auto w-full max-w-[332px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-4 space-y-4 shadow-2xl">
+      <div className="my-auto w-full max-w-[332px] rounded-2xl bg-[#0B101C]/96 border border-white/[0.14] p-3.5 min-[360px]:p-4 space-y-4 shadow-2xl">
         {/* Top bar: ‹ Back morphs to Cancel when dirty (0px shift) */}
         <div className="grid grid-cols-[1fr_auto_1fr] items-center">
           <button
@@ -419,7 +419,7 @@ export function MobilePauseOptionsOverlay({
             <span className="text-sm font-medium text-[#E2E8F0]">
               Scroll Speed
             </span>
-            <div className="shrink-0 w-[180px] flex items-center rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] sc-mono tabular-nums text-xs">
+            <div className="shrink-0 w-[156px] min-[360px]:w-[180px] flex items-center rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] sc-mono tabular-nums text-xs">
               <button
                 type="button"
                 disabled={speed <= MIN_SPEED}
@@ -446,7 +446,7 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Direction</span>
-            <div className="shrink-0 w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
+            <div className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
               <button
                 type="button"
                 aria-pressed={scrollDirection === "up"}
@@ -478,7 +478,7 @@ export function MobilePauseOptionsOverlay({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-[#E2E8F0]">Sound</span>
-            <div className="shrink-0 w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
+            <div className="shrink-0 w-[156px] min-[360px]:w-[180px] grid grid-cols-2 rounded-lg overflow-hidden bg-[#070A10] border border-white/[0.12] divide-x divide-white/[0.08]">
               <button
                 type="button"
                 aria-pressed={!isMuted}
@@ -513,12 +513,12 @@ export function MobilePauseOptionsOverlay({
             {midSong ? (
               <div className="space-y-2">
                 <div
-                  className={`rounded-xl p-3 space-y-3 bg-[#06080C]/75 border transition-colors ${
+                  className={`rounded-xl p-2.5 min-[360px]:p-3 space-y-3 bg-[#06080C]/75 border transition-colors ${
                     willRestart ? "border-[#F59E0B]/50" : "border-white/[0.08]"
                   }`}
                 >
                   {showDifficultyRow && (
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-col gap-1.5 min-[360px]:flex-row min-[360px]:items-center min-[360px]:justify-between min-[360px]:gap-2">
                       <span className="text-sm font-medium text-[#E2E8F0]">
                         Difficulty
                       </span>
@@ -527,6 +527,7 @@ export function MobilePauseOptionsOverlay({
                         selected={stagedDiff}
                         onSelect={setStagedDiff}
                         compact
+                        className="w-full min-[360px]:w-[180px]"
                         dirty={diffChanged}
                       />
                     </div>

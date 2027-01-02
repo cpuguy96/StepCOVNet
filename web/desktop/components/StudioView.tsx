@@ -438,15 +438,14 @@ export function StudioView({
       {
         id: "fast",
         label: "Fast",
-        tag: "Quick · light",
-        detail: "Lighter preset for fast generation and smaller downloads.",
+        tag: "Quicker",
+        detail: "Builds charts faster with a smaller download.",
       },
       {
         id: "champion",
         label: "Best",
-        tag: "Ensemble · slower",
-        detail:
-          "Multi-model ensemble for highest chart polish (larger download, slower).",
+        tag: "Top quality",
+        detail: "Highest chart quality; takes longer to generate.",
       },
     ];
     const hasCustomPreset =

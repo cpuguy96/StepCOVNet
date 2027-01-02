@@ -121,7 +121,7 @@ export function MobilePreviewOptionsPopover({
             Speed
           </span>
           <div
-            className="w-[180px] shrink-0 rounded-lg border border-white/[0.12] bg-[#070A10] flex items-center overflow-hidden sc-mono tabular-nums"
+            className="w-[164px] min-[360px]:w-[180px] shrink-0 rounded-lg border border-white/[0.12] bg-[#070A10] flex items-center overflow-hidden sc-mono tabular-nums"
             role="group"
             aria-label="Scroll speed"
           >
@@ -182,7 +182,7 @@ export function MobilePreviewOptionsPopover({
           <div
             role="group"
             aria-label="Scroll direction"
-            className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-lg bg-[#070A10] border border-white/[0.12]"
+            className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-lg bg-[#070A10] border border-white/[0.12]"
           >
             <button
               type="button"

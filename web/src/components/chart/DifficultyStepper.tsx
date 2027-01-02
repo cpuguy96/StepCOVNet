@@ -14,6 +14,8 @@ export interface DifficultyStepperProps {
   compact?: boolean;
   /** Optional amber highlight when staged mid-song (signals restart from 0:00). */
   dirty?: boolean;
+  /** Optional width override for compact mode (defaults to ``w-[180px]``). */
+  className?: string;
   ariaLabel?: string;
 }
 
@@ -28,6 +30,7 @@ export function DifficultyStepper({
   onSelect,
   compact = false,
   dirty = false,
+  className,
   ariaLabel = "Difficulty",
 }: DifficultyStepperProps) {
   if (charts.length === 0) return null;
@@ -55,7 +58,7 @@ export function DifficultyStepper({
       <div
         role="group"
         aria-label={ariaLabel}
-        className={`shrink-0 flex items-center rounded-lg overflow-hidden border transition-colors w-[180px] ${surfaceCls}`}
+        className={`shrink-0 flex items-center rounded-lg overflow-hidden border transition-colors ${className?.trim() || "w-[180px]"} ${surfaceCls}`}
       >
         <button
           type="button"

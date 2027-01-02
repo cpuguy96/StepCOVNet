@@ -50,19 +50,19 @@ export function SettingsScreen({
   const standaloneModalOpen = !onOpenAudioSync && calibratorOpen;
 
   return (
-    <div className="px-4 pt-3 pb-6 max-w-lg mx-auto">
+    <div className="px-4 pt-3 pb-8 [@media(max-height:600px)]:pt-2 [@media(max-height:600px)]:pb-6 max-w-lg mx-auto">
       <div
         aria-hidden={standaloneModalOpen ? "true" : undefined}
         inert={standaloneModalOpen}
       >
-      <header className="pt-1 pb-4">
+      <header className="pt-1 pb-4 [@media(max-height:600px)]:pb-2.5">
         <h1 className="text-[22px] font-semibold tracking-tight text-[#F8FAFC] leading-tight">
           Settings
         </h1>
       </header>
 
       {/* Frameless Gameplay section */}
-      <section aria-label="Gameplay settings" className="py-4 border-t border-white/[0.08] space-y-4">
+      <section aria-label="Gameplay settings" className="py-4 [@media(max-height:600px)]:py-2.5 border-t border-white/[0.08] space-y-4 [@media(max-height:600px)]:space-y-2.5">
         <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
           Gameplay
         </h2>
@@ -74,7 +74,7 @@ export function SettingsScreen({
           <div
             role="group"
             aria-label="Scroll direction"
-            className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl bg-[#0B0F17] border border-white/[0.1]"
+            className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl bg-[#0B0F17] border border-white/[0.1]"
           >
             {(["down", "up"] as const).map((dir) => {
               const active = settings.scrollDirection === dir;
@@ -102,7 +102,7 @@ export function SettingsScreen({
           <span className="text-[14px] font-medium text-[#E2E8F0]">
             Scroll Speed
           </span>
-          <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#0B0F17] overflow-hidden">
+          <div className="w-[164px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#0B0F17] overflow-hidden">
             <button
               type="button"
               aria-label="Decrease scroll speed"
@@ -160,7 +160,7 @@ export function SettingsScreen({
       </section>
 
       {/* Frameless Audio Sync row -> opens Tap-to-Sync modal */}
-      <section aria-label="Audio sync" className="py-4 border-t border-white/[0.08]">
+      <section aria-label="Audio sync" className="py-4 [@media(max-height:600px)]:py-2.5 border-t border-white/[0.08]">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
@@ -187,7 +187,7 @@ export function SettingsScreen({
       </section>
 
       {/* Frameless Storage section */}
-      <section aria-label="Storage" className="py-4 border-t border-white/[0.08]">
+      <section aria-label="Storage" className="py-4 [@media(max-height:600px)]:py-2.5 border-t border-white/[0.08]">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
@@ -201,7 +201,7 @@ export function SettingsScreen({
             type="button"
             disabled={clearingCache}
             onClick={onClearCache}
-            className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] shrink-0 px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {clearingCache ? "Clearing…" : "Clear Cache"}
           </button>
@@ -209,7 +209,7 @@ export function SettingsScreen({
       </section>
 
       {/* Quiet footer row */}
-      <footer className="py-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
+      <footer className="py-4 [@media(max-height:600px)]:py-2.5 border-t border-white/[0.08] flex items-center justify-between gap-3">
         <a
           href="https://stepcov.net/privacy"
           target="_blank"

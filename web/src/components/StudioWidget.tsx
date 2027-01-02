@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useId, useRef, useState } from "react
 import { LazyChunkBoundary, createRetryableLazy } from "../lib/retryableLazy";
 import ChartPreviewer, { type StudioPlayMode } from "./chart/ChartPreviewer";
 import { TrackSwitcherMenu } from "./chart/TrackSwitcherMenu";
+import { UploadComingSoonCard } from "./UploadComingSoonCard";
 import type { GeneratedChartResult } from "./LiveGenerator";
 
 const lazyLiveGenerator = createRetryableLazy(() => import("./LiveGenerator"));
@@ -188,7 +189,7 @@ export default function StudioWidget({
                   openUploadTab();
                 }}
                 aria-label={UPLOAD_ENABLED ? undefined : "Upload song (coming soon)"}
-                title={UPLOAD_ENABLED ? "Upload your own song" : "Online upload is coming soon"}
+                title={UPLOAD_ENABLED ? "Upload your own song" : "Browser upload is coming soon"}
                 className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
@@ -419,44 +420,48 @@ export default function StudioWidget({
 
       {uploadMounted && (
         <div className={tab === "upload" ? "p-3.5 sm:p-4" : "hidden"}>
-          <LazyChunkBoundary
-            active={tab === "upload"}
-            label="song uploader"
-            onRetry={() => lazyLiveGenerator.reset()}
-            onDismiss={() => {
-              setUploadMounted(false);
-              setTab("studio");
-            }}
-          >
-            <Suspense
-              fallback={
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="py-12 text-center text-xs text-[#94A3B8]"
-                >
-                  Loading uploader…
-                </div>
-              }
+          {!UPLOAD_ENABLED ? (
+            <UploadComingSoonCard onBackToStudio={() => setTab("studio")} />
+          ) : (
+            <LazyChunkBoundary
+              active={tab === "upload"}
+              label="song uploader"
+              onRetry={() => lazyLiveGenerator.reset()}
+              onDismiss={() => {
+                setUploadMounted(false);
+                setTab("studio");
+              }}
             >
-              <LiveGenerator
-                disabled={!UPLOAD_ENABLED}
-                onBackToStudio={() => setTab("studio")}
-                onGenerated={(res, options) => {
-                  if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
-                    setViewingUploaded(true);
-                  } else {
-                    replaceUploadedTrack(res);
-                  }
-                  setPlayMode(options?.startPlay ? "play" : "watch");
-                  setTab("studio");
-                }}
-                onStatusToast={showToast}
-                onBusyChange={setIsGeneratingUpload}
-                onInteractionNeeded={openUploadTab}
-              />
-            </Suspense>
-          </LazyChunkBoundary>
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="py-12 text-center text-xs text-[#94A3B8]"
+                  >
+                    Loading uploader…
+                  </div>
+                }
+              >
+                <LiveGenerator
+                  disabled={false}
+                  onBackToStudio={() => setTab("studio")}
+                  onGenerated={(res, options) => {
+                    if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
+                      setViewingUploaded(true);
+                    } else {
+                      replaceUploadedTrack(res);
+                    }
+                    setPlayMode(options?.startPlay ? "play" : "watch");
+                    setTab("studio");
+                  }}
+                  onStatusToast={showToast}
+                  onBusyChange={setIsGeneratingUpload}
+                  onInteractionNeeded={openUploadTab}
+                />
+              </Suspense>
+            </LazyChunkBoundary>
+          )}
         </div>
       )}
 

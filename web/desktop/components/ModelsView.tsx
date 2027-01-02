@@ -14,9 +14,8 @@ import { Tooltip } from "./Tooltip";
 export { formatLoadedPresetLabel };
 
 const PRESET_SUMMARIES: Record<string, string> = {
-  fast: "Lighter preset for fast generation and smaller downloads.",
-  champion:
-    "Multi-model ensemble for highest chart polish (larger download, slower).",
+  fast: "Builds charts faster with a smaller download.",
+  champion: "Highest chart quality; takes longer to generate.",
 };
 
 export interface ModelsViewProps {
@@ -546,11 +545,11 @@ export function ModelsView({
                 ? "Outside app folder"
                 : formatBytes(0);
           const presetsTooltip =
-            hasLocalPresets && hasExternalPresets
-              ? "Fast / Best chart models in this app folder plus external models loaded from outside this app folder."
+            hasLocalPresets && (hasExternalPresets || hasExternalReady)
+              ? "Saved chart models in this app folder (Fast, Best, and any local checkpoints; preserved when clearing cache) plus external models outside this app folder."
               : !hasLocalPresets && hasExternalReady
                 ? "Fast / Best chart models loaded from outside this app folder (managed on disk; not deleted from here)."
-                : "Installed Fast / Best chart models in this app folder (preserved when clearing cache).";
+                : "Saved chart models in this app folder (Fast, Best, and any local checkpoints; preserved when clearing cache).";
           const removeLocalTooltip = onlyLocalEncoders
             ? hasExternalReady
               ? "Delete downloaded audio encoders (beat tracker, stems) from this app folder without touching external presets."
@@ -575,7 +574,7 @@ export function ModelsView({
                         aria-hidden="true"
                       />
                     )}
-                    <span className="text-[#94A3B8]">Presets</span>
+                    <span className="text-[#94A3B8]">Saved Models</span>
                     <span className="text-[#F8FAFC] font-semibold">
                       {presetsDisplay}
                     </span>

@@ -1179,7 +1179,7 @@ export function PlayAlongScreen({
           role="dialog"
           aria-modal="true"
           aria-label={pauseView === "options" ? "Options" : "Paused"}
-          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
+          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-3 min-[360px]:px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
           {pauseView === "pause" ? (
             <div className="my-auto w-full max-w-[340px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-5 space-y-4 [@media(max-height:500px)]:p-3.5 [@media(max-height:500px)]:space-y-3 shadow-2xl">
@@ -1247,7 +1247,7 @@ export function PlayAlongScreen({
               </div>
             </div>
           ) : (
-            <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
+            <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-3.5 min-[360px]:p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
               <div className="grid grid-cols-[88px_1fr_88px] items-center">
                 <button
                   type="button"
@@ -1267,12 +1267,12 @@ export function PlayAlongScreen({
               </div>
 
               {/* Live playback rows (no orphan Playback header) */}
-              <div className="space-y-3">
+              <div className="space-y-3 [@media(max-height:500px)]:space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[14px] font-medium text-[#E2E8F0]">
                     Scroll Speed
                   </span>
-                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                  <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
                     <button
                       type="button"
                       aria-label="Decrease scroll speed"
@@ -1304,7 +1304,7 @@ export function PlayAlongScreen({
                   <div
                     role="group"
                     aria-label="Scroll direction"
-                    className="w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
+                    className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-2 p-0.5 rounded-xl border border-white/[0.1] bg-[#06080C]"
                   >
                     {(["up", "down"] as const).map((dir) => {
                       const active = liveScrollDirection === dir;
@@ -1334,7 +1334,7 @@ export function PlayAlongScreen({
                   <span className="text-[14px] font-medium text-[#E2E8F0]">
                     Audio Sync
                   </span>
-                  <div className="w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
+                  <div className="w-[156px] min-[360px]:w-[180px] shrink-0 grid grid-cols-[44px_1fr_44px] items-center rounded-xl border border-white/[0.1] bg-[#06080C] overflow-hidden">
                     <button
                       type="button"
                       aria-label="Decrease audio sync"
@@ -1362,8 +1362,8 @@ export function PlayAlongScreen({
 
               {/* 1px hairline separating live rows from restart-triggering Difficulty */}
               {availableDifficulties.length > 1 && onSelectDifficulty && (
-                <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                <div className="pt-3 [@media(max-height:500px)]:pt-2 border-t border-white/[0.08] flex flex-col gap-1.5 min-[360px]:flex-row min-[360px]:items-center min-[360px]:justify-between min-[360px]:gap-2">
+                  <div className="min-w-0 flex items-baseline justify-between gap-2 min-[360px]:block">
                     <div className="text-[14px] font-medium text-[#E2E8F0]">
                       Difficulty
                     </div>
@@ -1377,9 +1377,10 @@ export function PlayAlongScreen({
                       Restarts song
                     </div>
                   </div>
-                  <div className="w-[180px] shrink-0">
+                  <div className="w-full min-[360px]:w-[180px] shrink-0">
                     <DifficultyStepper
                       compact
+                      className="w-full"
                       dirty={difficultyChanged}
                       charts={availableDifficulties}
                       selected={stagedDifficulty}
@@ -1398,7 +1399,7 @@ export function PlayAlongScreen({
                     handleResume();
                   }
                 }}
-                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
+                className="btn-accent w-full h-12 [@media(max-height:500px)]:h-11 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
               >
                 {difficultyChanged ? "Apply & restart" : "Resume"}
               </button>
