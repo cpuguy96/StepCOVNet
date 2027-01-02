@@ -57,7 +57,13 @@ const turnstileSiteKey =
   <body>
     <main class="wrap">
       <h1 class="title">Quick security check</h1>
-      <p id="verify-status" role="status" aria-live="polite" class="hint">
+      <p
+        id="verify-status"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        class="hint"
+      >
         Running a quick security check…
       </p>
       <div id="turnstile-host"></div>

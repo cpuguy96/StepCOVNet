@@ -1666,6 +1666,15 @@ describe("Customer-facing website copy hygiene", () => {
     expect(desktopVerifyClean).not.toMatch(/\b(?:Play Integrity|Finished job)\b/i);
     expect(desktopVerifyClean).not.toContain("...");
 
+    const pauseSongPickerClean = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "DesktopPauseSongPicker.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(pauseSongPickerClean).toContain("songTriggerRef.current?.focus({ preventScroll: true })");
+    expect(pauseSongPickerClean).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
+
     const verifyModalSrc = stripCodeComments(
       fs.readFileSync(
         path.resolve(WEB_SRC, "..", "desktop", "components", "OnlineVerifyModal.tsx"),
@@ -2210,9 +2219,10 @@ describe("Customer-facing website copy hygiene", () => {
         (a) =>
           a.get("id") === "verify-status" &&
           a.get("role") === "status" &&
-          a.get("aria-live") === "polite",
+          a.get("aria-live") === "polite" &&
+          a.get("aria-atomic") === "true",
       ),
-      "Missing order-independent <p id='verify-status' role='status' aria-live='polite'> in desktop-verify.astro",
+      "Missing order-independent <p id='verify-status' role='status' aria-live='polite' aria-atomic='true'> in desktop-verify.astro",
     ).toBe(true);
 
     // Lock Wave 46A ChartTransportRail & ChartControlsBar keyboard/a11y parity (AST):

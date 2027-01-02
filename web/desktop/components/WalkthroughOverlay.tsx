@@ -16,6 +16,7 @@ import {
   resolveNextWalkthroughStep,
   resolvePreviousWalkthroughStep,
   resolveWalkthroughStepCopy,
+  restoreFocusIfSafe,
   type PopoverPlacement,
   type PopoverSide,
   type SpotlightRect,
@@ -32,6 +33,7 @@ export {
   resolveNextWalkthroughStep,
   resolvePreviousWalkthroughStep,
   resolveWalkthroughStepCopy,
+  restoreFocusIfSafe,
   type PopoverPlacement,
   type PopoverSide,
   type SpotlightRect,
@@ -87,7 +89,8 @@ export function WalkthroughOverlay({
     ) {
       restoreFocusRef.current = activeEl;
     }
-    popoverRef.current?.focus({ preventScroll: true });
+    const popoverEl = popoverRef.current;
+    popoverEl?.focus({ preventScroll: true });
     return () => {
       isOpenRef.current = false;
       const prev = restoreFocusRef.current;
@@ -96,15 +99,11 @@ export function WalkthroughOverlay({
           restoreRafRef.current = 0;
           if (isOpenRef.current) return;
           restoreFocusRef.current = null;
-          if (prev && prev.isConnected) {
-            prev.focus({ preventScroll: true });
-          }
+          restoreFocusIfSafe(prev, popoverEl);
         });
       } else {
         restoreFocusRef.current = null;
-        if (prev && prev.isConnected) {
-          prev.focus({ preventScroll: true });
-        }
+        restoreFocusIfSafe(prev, popoverEl);
       }
     };
   }, [open]);

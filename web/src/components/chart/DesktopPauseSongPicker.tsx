@@ -144,7 +144,7 @@ export function DesktopPauseSongPicker({
                     if (e.detail > 0) {
                       songTriggerRef.current?.blur();
                     } else {
-                      songTriggerRef.current?.focus();
+                      songTriggerRef.current?.focus({ preventScroll: true });
                     }
                   }}
                   className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${

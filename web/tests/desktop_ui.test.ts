@@ -63,6 +63,7 @@ import {
   formatWalkthroughAnnouncement,
   resolveNextWalkthroughStep,
   resolvePreviousWalkthroughStep,
+  restoreFocusIfSafe,
 } from "../desktop/components/WalkthroughOverlay";
 import { QueueView } from "../desktop/components/QueueView";
 import {
@@ -4126,5 +4127,76 @@ describe("Waveform peaks and USB dance pad mapping", () => {
     expect(idleStudioHtml).toContain("No track selected");
     expect(idleStudioHtml).toContain("2 levels");
     expect(idleStudioHtml).toContain("max-w-md");
+  });
+
+  it("restoreFocusIfSafe restores focus safely and skips inert, disabled, hidden, or externally-focused targets", () => {
+    const origDocument = globalThis.document;
+    const makeEl = (opts: {
+      isConnected?: boolean;
+      inert?: boolean;
+      disabledAttr?: boolean;
+      disabledMatches?: boolean;
+      ariaDisabled?: string | null;
+      rectCount?: number;
+    } = {}) => {
+      const focusCalls: Array<FocusOptions | undefined> = [];
+      const el = {
+        isConnected: opts.isConnected ?? true,
+        closest: (sel: string) => (sel === "[inert]" && opts.inert ? el : null),
+        hasAttribute: (name: string) => name === "disabled" && Boolean(opts.disabledAttr),
+        matches: (sel: string) => sel === ":disabled" && Boolean(opts.disabledMatches),
+        getAttribute: (name: string) => (name === "aria-disabled" ? (opts.ariaDisabled ?? null) : null),
+        getClientRects: () => ({ length: opts.rectCount ?? 1 }),
+        focus: (arg?: FocusOptions) => {
+          focusCalls.push(arg);
+        },
+        contains: (node: unknown) => node === el,
+      };
+      return { el: el as unknown as HTMLElement, focusCalls };
+    };
+
+    try {
+      const bodyObj = {};
+      const docElObj = {};
+      const boundary = makeEl();
+      const externalEl = {};
+      const fakeDoc: { activeElement: unknown; body: unknown; documentElement: unknown } = {
+        activeElement: bodyObj,
+        body: bodyObj,
+        documentElement: docElObj,
+      };
+      Object.defineProperty(globalThis, "document", { value: fakeDoc, configurable: true });
+
+      // Restores with preventScroll when focus is lost on body or inside boundary
+      const good = makeEl();
+      restoreFocusIfSafe(good.el, boundary.el);
+      expect(good.focusCalls).toEqual([{ preventScroll: true }]);
+
+      fakeDoc.activeElement = boundary.el;
+      restoreFocusIfSafe(good.el, boundary.el);
+      expect(good.focusCalls).toHaveLength(2);
+
+      // Skips disconnected, inert, disabled, aria-disabled, and hidden (0 rects) targets
+      for (const bad of [
+        makeEl({ isConnected: false }),
+        makeEl({ inert: true }),
+        makeEl({ disabledAttr: true }),
+        makeEl({ disabledMatches: true }),
+        makeEl({ ariaDisabled: "true" }),
+        makeEl({ rectCount: 0 }),
+      ]) {
+        fakeDoc.activeElement = bodyObj;
+        restoreFocusIfSafe(bad.el, boundary.el);
+        expect(bad.focusCalls).toHaveLength(0);
+      }
+
+      // Never steals focus when user already moved focus outside boundary
+      fakeDoc.activeElement = externalEl;
+      const other = makeEl();
+      restoreFocusIfSafe(other.el, boundary.el);
+      expect(other.focusCalls).toHaveLength(0);
+    } finally {
+      Object.defineProperty(globalThis, "document", { value: origDocument, configurable: true });
+    }
   });
 });

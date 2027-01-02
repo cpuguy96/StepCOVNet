@@ -1316,9 +1316,24 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(quickPolishSrc).toContain('e.key === "Escape"');
     expect(quickPolishSrc).toContain('e.key === "Tab"');
     expect(quickPolishSrc).toContain("e.target === e.currentTarget");
-    expect(quickPolishSrc).toContain("cancelBtnRef.current?.focus()");
+    expect(quickPolishSrc).toContain("e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey");
+    expect(quickPolishSrc).toContain("if (e.repeat)");
+    expect(quickPolishSrc).toContain("cancelBtnRef.current?.focus({ preventScroll: true })");
     expect(quickPolishSrc).toContain("prevEditOpenRef");
-    expect(quickPolishSrc).toContain("editBtnRef.current?.focus()");
+    expect(quickPolishSrc).toContain("editBtn.focus({ preventScroll: true })");
+    expect(quickPolishSrc).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
+    const qpRestoreFocusIdx = quickPolishSrc.indexOf("editBtn.focus({ preventScroll: true })");
+    for (const guard of [
+      "editBtn.isConnected",
+      "!editBtn.disabled",
+      'editBtn.closest("[inert]") === null',
+      'editBtn.getAttribute("aria-disabled") !== "true"',
+      "editBtn.getClientRects().length > 0",
+    ]) {
+      const idx = quickPolishSrc.indexOf(guard);
+      expect(idx, `QuickPolish focus restore missing ${guard}`).toBeGreaterThan(-1);
+      expect(idx, `QuickPolish guard ${guard} must precede editBtn.focus`).toBeLessThan(qpRestoreFocusIdx);
+    }
     expect(quickPolishSrc).toContain("onDismiss={closeEditModal}");
     expect(quickPolishSrc).toContain("onCancel={closeEditModal}");
     expect(quickPolishSrc).toContain("onClose={closeEditModal}");
@@ -1425,7 +1440,9 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(clearFilterBtn, "Missing Clear log filter button").toBeDefined();
     expect(clearFilterBtn).toContain("right-0.5 w-6 h-6");
     expect(clearFilterBtn).toContain("focus-visible:ring-2");
-    expect(consoleDrawerSrc).toContain("filterInputRef.current?.focus()");
+    expect(consoleDrawerSrc).toContain("filterInputRef.current?.focus({ preventScroll: true })");
+    expect(consoleDrawerSrc).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
+    expect(consoleDrawerSrc).not.toContain("disabled:pointer-events-none");
 
     const recentChartsSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8"),
@@ -1613,11 +1630,15 @@ describe("Desktop Studio UI copy hygiene", () => {
       return [expr.getText(sf).replace(/\s+/g, " ")];
     };
 
-    // 1. ConsoleLogsDrawer: zero aria-live / live roles on or inside <button> or role="button"; outside-button sr-only atomic live region with non-empty copied copy
+    // 1. ConsoleLogsDrawer: zero aria-live / live roles on or inside <button> or role="button"; outside-button sr-only atomic status live region with non-empty copied copy; zero disabled:pointer-events-none; WCAG 2.5.3 Copy/Clear labels
     {
       const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "ConsoleLogsDrawer.tsx"), "utf-8");
+      expect(raw).not.toContain("disabled:pointer-events-none");
       const sf = ts.createSourceFile("ConsoleLogsDrawer.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       let copyLiveCount = 0;
+      let copyBtnChecked = 0;
+      let clearBtnChecked = 0;
+      let disabledBtnsChecked = 0;
       const walk = (n: ts.Node, inButton: boolean): void => {
         let nextInBtn = inButton;
         if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
@@ -1634,10 +1655,24 @@ describe("Desktop Studio UI copy hygiene", () => {
             ).toBe(false);
           }
           if (isBtnEl) nextInBtn = true;
+          if (tag === "button" && attrs.has("disabled")) {
+            disabledBtnsChecked += 1;
+            expect(attrs.get("className") ?? "").toContain("disabled:cursor-not-allowed");
+          }
+          if (
+            tag === "button" &&
+            attrs.get("aria-label") === '{copied ? "Copied console logs" : "Copy console logs"}'
+          ) {
+            copyBtnChecked += 1;
+          }
+          if (tag === "button" && normalizeStringAttr(attrs.get("aria-label")) === "Clear console logs") {
+            clearBtnChecked += 1;
+          }
           const cls = normalizeStringAttr(attrs.get("className")) ?? "";
           if (
             ts.isJsxElement(n) &&
             tag === "span" &&
+            normalizeStringAttr(attrs.get("role")) === "status" &&
             normalizeStringAttr(attrs.get("aria-live")) === "polite" &&
             normalizeStringAttr(attrs.get("aria-atomic")) === "true" &&
             cls.split(/\s+/).includes("sr-only") &&
@@ -1650,6 +1685,9 @@ describe("Desktop Studio UI copy hygiene", () => {
       };
       walk(sf, false);
       expect(copyLiveCount).toBe(1);
+      expect(copyBtnChecked).toBe(1);
+      expect(clearBtnChecked).toBe(1);
+      expect(disabledBtnsChecked).toBe(2);
     }
 
     // 2. RecentChartsMenu: component-scoped useId() panelId + headingId, active-only aria-controls paired with unique open-gated dialog, focus({ preventScroll: true }) + Clear focus handoff, disabled:cursor-not-allowed without pointer-events-none
@@ -1735,6 +1773,7 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(hasUseIdVar(rootComp!, rootSf, "titleId")).toBe(true);
       expect(hasUseIdVar(rootComp!, rootSf, "descId")).toBe(true);
       const rootClean = stripComments(rootRaw);
+      expect(rootClean).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
       expect(rootClean).toContain('prev.closest("[inert]")');
       expect(rootClean).toContain('prev.hasAttribute("disabled")');
       expect(rootClean).toContain('prev.matches?.(":disabled")');
@@ -2779,7 +2818,33 @@ describe("Desktop Studio UI copy hygiene", () => {
         "utf-8",
       );
       expect(raw.split(/\r?\n/).length).toBeLessThanOrEqual(550);
+      expect(stripComments(raw)).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
+      expect(stripComments(layoutRaw)).not.toMatch(/\.focus\((?!\s*\{\s*preventScroll:\s*true\s*\}\s*\))/);
       expect(layoutRaw).toContain("export function computePopoverPlacement");
+      const restoreFnStart = layoutRaw.indexOf("export function restoreFocusIfSafe");
+      expect(restoreFnStart, "walkthroughLayout.ts missing restoreFocusIfSafe").toBeGreaterThan(-1);
+      const restoreFnBody = layoutRaw.slice(restoreFnStart);
+      const restoreFocusCallIdx = restoreFnBody.indexOf("prev.focus({ preventScroll: true })");
+      expect(restoreFocusCallIdx, "restoreFocusIfSafe missing preventScroll focus call").toBeGreaterThan(-1);
+      for (const guard of [
+        "!prev || !prev.isConnected",
+        'typeof document === "undefined"',
+        'prev.closest("[inert]")',
+        'prev.hasAttribute("disabled")',
+        'prev.matches?.(":disabled")',
+        'prev.getAttribute("aria-disabled") === "true"',
+        "prev.getClientRects().length === 0",
+        "cur === null",
+        "cur === document.body",
+        "cur === document.documentElement",
+        "Boolean(boundary?.contains(cur))",
+        "if (focusInsideOrLost)",
+      ]) {
+        const gIdx = restoreFnBody.indexOf(guard);
+        expect(gIdx, `restoreFocusIfSafe missing ${guard}`).toBeGreaterThan(-1);
+        expect(gIdx, `restoreFocusIfSafe guard ${guard} must precede prev.focus`).toBeLessThan(restoreFocusCallIdx);
+      }
+      expect(raw).toContain("restoreFocusIfSafe(prev, popoverEl)");
       const sf = ts.createSourceFile("WalkthroughOverlay.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       const reExportedNames = new Set<string>();
       for (const stmt of sf.statements) {
@@ -2797,6 +2862,7 @@ describe("Desktop Studio UI copy hygiene", () => {
         "resolveNextWalkthroughStep",
         "resolvePreviousWalkthroughStep",
         "resolveWalkthroughStepCopy",
+        "restoreFocusIfSafe",
         "PopoverPlacement",
         "PopoverSide",
         "SpotlightRect",

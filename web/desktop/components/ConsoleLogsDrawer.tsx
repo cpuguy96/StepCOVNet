@@ -236,7 +236,7 @@ export function ConsoleLogsDrawer({
                 aria-label="Clear log filter"
                 onClick={() => {
                   setQuery("");
-                  filterInputRef.current?.focus();
+                  filterInputRef.current?.focus({ preventScroll: true });
                 }}
                 className="absolute right-0.5 w-6 h-6 rounded text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.08] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
@@ -262,8 +262,9 @@ export function ConsoleLogsDrawer({
             <button
               type="button"
               disabled={visibleEntries.length === 0}
+              aria-label={copied ? "Copied console logs" : "Copy console logs"}
               onClick={() => void handleCopy()}
-              className={`h-7 min-w-[58px] px-2.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+              className={`h-7 min-w-[58px] px-2.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 copied
                   ? "border-[#10B981]/50 bg-[#10B981]/10 text-[#34D399]"
                   : "border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-[#E2E8F0]"
@@ -272,7 +273,12 @@ export function ConsoleLogsDrawer({
               <span>{copied ? "Copied" : "Copy"}</span>
             </button>
           </Tooltip>
-          <span className="sr-only" aria-live="polite" aria-atomic="true">
+          <span
+            className="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
             {copied ? "Copied logs to clipboard" : ""}
           </span>
 
@@ -280,8 +286,9 @@ export function ConsoleLogsDrawer({
             <button
               type="button"
               disabled={entries.length === 0}
+              aria-label="Clear console logs"
               onClick={onClear}
-              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Clear
             </button>

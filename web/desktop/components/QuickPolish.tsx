@@ -16,10 +16,13 @@ function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    cancelBtnRef.current?.focus();
+    cancelBtnRef.current?.focus({ preventScroll: true });
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
       if (e.key === "Escape" || e.code === "Escape") {
-        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+        if (e.repeat) {
           return;
         }
         e.preventDefault();
@@ -29,7 +32,7 @@ function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
       }
       if (e.key === "Tab") {
         e.preventDefault();
-        cancelBtnRef.current?.focus();
+        cancelBtnRef.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -115,12 +118,19 @@ export function QuickPolish({
     if (wasOpen && !editModalOpen) {
       const active =
         typeof document !== "undefined" ? document.activeElement : null;
+      const editBtn = editBtnRef.current;
       if (
-        !active ||
-        active === document.body ||
-        active === document.documentElement
+        (!active ||
+          active === document.body ||
+          active === document.documentElement) &&
+        editBtn &&
+        editBtn.isConnected &&
+        !editBtn.disabled &&
+        editBtn.closest("[inert]") === null &&
+        editBtn.getAttribute("aria-disabled") !== "true" &&
+        editBtn.getClientRects().length > 0
       ) {
-        editBtnRef.current?.focus();
+        editBtn.focus({ preventScroll: true });
       }
     }
   }, [editModalOpen]);

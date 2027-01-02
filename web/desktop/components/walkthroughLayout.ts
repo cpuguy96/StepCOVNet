@@ -275,3 +275,28 @@ export function formatWalkthroughAnnouncement(
 ): string {
   return `Walkthrough step ${stepIndex + 1} of ${totalSteps}: ${copy.title}. ${copy.hint}`;
 }
+
+export function restoreFocusIfSafe(
+  prev: HTMLElement | null,
+  boundary: HTMLElement | null,
+): void {
+  if (!prev || !prev.isConnected || typeof document === "undefined") return;
+  if (
+    prev.closest("[inert]") ||
+    prev.hasAttribute("disabled") ||
+    prev.matches?.(":disabled") ||
+    prev.getAttribute("aria-disabled") === "true" ||
+    prev.getClientRects().length === 0
+  ) {
+    return;
+  }
+  const cur = document.activeElement;
+  const focusInsideOrLost =
+    cur === null ||
+    cur === document.body ||
+    cur === document.documentElement ||
+    Boolean(boundary?.contains(cur));
+  if (focusInsideOrLost) {
+    prev.focus({ preventScroll: true });
+  }
+}

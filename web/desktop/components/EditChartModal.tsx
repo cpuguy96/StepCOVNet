@@ -263,7 +263,7 @@ export function EditChartModal({
             !dialogRef.current.contains(active)
           ) {
             e.preventDefault();
-            last.focus();
+            last.focus({ preventScroll: true });
           }
         } else if (
           !active ||
@@ -271,7 +271,7 @@ export function EditChartModal({
           !dialogRef.current.contains(active)
         ) {
           e.preventDefault();
-          first.focus();
+          first.focus({ preventScroll: true });
         }
       }
     };
