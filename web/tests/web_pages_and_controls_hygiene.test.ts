@@ -480,7 +480,7 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
             expect(
               hasAllTokens(cls, [
                 "min-h-[44px]",
-                "sm:min-h-0",
+                "lg:min-h-0",
                 "px-1.5",
                 "min-[360px]:px-2.5",
                 "sm:px-3",
@@ -901,5 +901,27 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(paperClientClean).toContain("event.shiftKey");
     expect(paperClientClean).toMatch(/probe\.onerror\s*=\s*\(\)\s*=>\s*\{[\s\S]*?liveEl\.textContent\s*=\s*""/);
 
+    // Wave 75B: Tablet (768x1024) >=44px touch-target parity across shared chrome, /paper, lightbox, and fallbacks
+    const tabletParityFiles = [
+      "layouts/BaseLayout.astro",
+      "pages/paper.astro",
+      "components/BenchmarkCharts.tsx",
+      "components/PaperFigures.tsx",
+      "components/PaperLightbox.astro",
+      "components/UploadComingSoonCard.tsx",
+      "lib/retryableLazy.tsx",
+    ];
+    for (const relPath of tabletParityFiles) {
+      const src = stripCodeComments(fs.readFileSync(path.join(WEB_SRC, relPath), "utf-8"));
+      expect(src, `${relPath} must use lg:min-h-0 instead of sm:min-h-0 for tablet touch targets`).not.toContain(
+        "sm:min-h-0",
+      );
+      expect(src, `${relPath} must preserve min-h-[44px] mobile/tablet floor`).toContain("min-h-[44px]");
+    }
+    expect(baseLayoutClean).not.toContain("sm:min-w-0");
+    expect(baseLayoutClean).toContain("lg:min-w-0 lg:min-h-0");
+    const githubNavTag =
+      baseLayoutClean.match(/<a\b[^>]*aria-label="StepCOVNet on GitHub"[^>]*>/)?.[0] ?? "";
+    expect(githubNavTag).toContain("min-h-[44px] lg:min-h-0");
   });
 });

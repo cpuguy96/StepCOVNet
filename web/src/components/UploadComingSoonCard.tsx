@@ -33,7 +33,7 @@ export function UploadComingSoonCard({
       <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-sm">
         <a
           href="/download"
-          className="btn-accent min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl font-semibold inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
+          className="btn-accent min-h-[44px] lg:min-h-0 px-4 py-2.5 rounded-xl font-semibold inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
         >
           Download Desktop App
         </a>
@@ -41,7 +41,7 @@ export function UploadComingSoonCard({
           href="https://colab.research.google.com/github/cpuguy96/StepCOVNet/blob/master/notebooks/generate_charts_colab.ipynb"
           target="_blank"
           rel="noopener noreferrer"
-          className="min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.09] hover:border-white/25 font-semibold inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+          className="min-h-[44px] lg:min-h-0 px-4 py-2.5 rounded-xl bg-white/[0.05] border border-white/[0.14] text-[#F8FAFC] hover:bg-white/[0.09] hover:border-white/25 font-semibold inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           Open in Google Colab
         </a>
@@ -53,7 +53,7 @@ export function UploadComingSoonCard({
           <button
             type="button"
             onClick={onBackToStudio}
-            className="min-h-[44px] sm:min-h-0 inline-flex items-center text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/30 hover:decoration-white/60 underline-offset-4 font-medium cursor-pointer transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] lg:min-h-0 inline-flex items-center text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/30 hover:decoration-white/60 underline-offset-4 font-medium cursor-pointer transition rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Play sample tracks
           </button>

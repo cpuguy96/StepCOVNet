@@ -79,8 +79,8 @@ function HeroComparisonGraph() {
                 onKeyDown={(e) => handleBenchTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold leading-tight text-center inline-flex items-center justify-center border border-white/[0.16] shadow-sm transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
-                    : "min-h-[44px] sm:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium leading-tight text-center inline-flex items-center justify-center border border-transparent transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                    ? "min-h-[44px] lg:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#1E293B] text-[#F8FAFC] text-xs font-semibold leading-tight text-center inline-flex items-center justify-center border border-white/[0.16] shadow-sm transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                    : "min-h-[44px] lg:min-h-0 px-1.5 min-[360px]:px-2.5 sm:px-3 py-1.5 rounded-lg text-[#94A3B8] hover:text-[#E2E8F0] text-xs font-medium leading-tight text-center inline-flex items-center justify-center border border-transparent transition cursor-pointer sm:whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
                 }
               >
                 {view.tabLabel}
@@ -349,7 +349,7 @@ export default function BenchmarkCharts() {
           <button
             type="button"
             data-lightbox-index="7"
-            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] lg:min-h-0 px-3.5 py-2 lg:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs sm:text-sm font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="14"

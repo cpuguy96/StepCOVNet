@@ -212,7 +212,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             type="button"
             data-lightbox-index={activeIdx}
             aria-label={`Expand Figure ${activeIdx + 1}: ${activeFig.title}`}
-            className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] lg:min-h-0 px-3 py-2 lg:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="13"
@@ -237,7 +237,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             href={activeFig.src}
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[44px] sm:min-h-0 inline-flex items-center px-1.5 -mx-1.5 py-2 sm:py-1 rounded-md text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/60 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] lg:min-h-0 inline-flex items-center px-1.5 -mx-1.5 py-2 lg:py-1 rounded-md text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/60 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Open full image
           </a>

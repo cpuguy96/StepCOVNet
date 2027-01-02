@@ -223,7 +223,7 @@ function ErrorRecoveryView({
           ref={retryBtnRef}
           type="button"
           onClick={onRetry}
-          className="btn-accent min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
+          className="btn-accent min-h-[44px] lg:min-h-0 px-3.5 py-2 lg:py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
         >
           Try Again
         </button>
@@ -231,7 +231,7 @@ function ErrorRecoveryView({
           <button
             type="button"
             onClick={onDismiss}
-            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/25 hover:text-[#F8FAFC] text-xs font-medium text-[#E2E8F0] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] lg:min-h-0 px-3.5 py-2 lg:py-1.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/25 hover:text-[#F8FAFC] text-xs font-medium text-[#E2E8F0] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Close
           </button>
