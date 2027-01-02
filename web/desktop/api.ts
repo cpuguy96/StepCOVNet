@@ -92,7 +92,7 @@ async function apiRequest<T>(
     try {
       parsed = JSON.parse(text);
     } catch {
-      parsed = { error: text.trim().slice(0, 200) };
+      parsed = null;
     }
   }
   if (!res.ok) {
@@ -114,12 +114,16 @@ async function apiRequest<T>(
       (typeof errObj?.error === "string" && errObj.error) ||
       (typeof errObj?.message === "string" && errObj.message) ||
       (looksLikeHtml
-        ? `Backend offline (${res.status})`
-        : `Request failed (${res.status})`);
+        ? "Could not reach the StepCOVNet app engine. Try restarting the app."
+        : "Could not complete that action. Please try again.");
     throw new ApiError(res.status, msg, errObj);
   }
   if (looksLikeHtml) {
-    throw new ApiError(res.status, `Backend offline (${res.status})`, null);
+    throw new ApiError(
+      res.status,
+      "Could not reach the StepCOVNet app engine. Try restarting the app.",
+      null,
+    );
   }
   return parsed as T;
 }
@@ -701,7 +705,7 @@ export function formatHardwareLabel(
   const typeUpper = (hardware.device_type || "cpu").trim().toUpperCase();
   const rawName = (hardware.device_name || "").trim();
   if (typeUpper === "ONLINE") {
-    return options.compact ? "Online" : "Online · Cloud GPU";
+    return options.compact ? "Online" : "Online · stepcov.net";
   }
   if (typeUpper === "CPU") {
     if (!rawName || rawName.toUpperCase() === "CPU") return "CPU";

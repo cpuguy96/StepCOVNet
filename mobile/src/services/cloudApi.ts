@@ -113,7 +113,7 @@ export async function fetchMobileChallenge(
   if (!res.ok) {
     const msg = await readErrorBody(res);
     throw makeApiError(
-      msg || `Could not start verification (${res.status}). Please retry.`,
+      msg || "Could not verify right now. Please try again.",
       res.status,
       res.status === 429 ? "quota" : "server",
     );
@@ -191,7 +191,7 @@ export async function createMobileJob(
     }
     if (res.status === 401 || res.status === 403) {
       throw makeApiError(
-        apiMsg || "App verification failed. Please update StepCOVNet and retry.",
+        apiMsg || "Could not verify the app. Update StepCOVNet and try again.",
         res.status,
         "auth",
       );
@@ -204,7 +204,7 @@ export async function createMobileJob(
       );
     }
     throw makeApiError(
-      apiMsg || `Upload failed (${res.status}). Please retry.`,
+      apiMsg || "Could not upload your song right now. Please try again.",
       res.status,
       "server",
     );
@@ -212,7 +212,7 @@ export async function createMobileJob(
 
   const body = (await res.json()) as { job_id?: string };
   if (!body.job_id) {
-    throw makeApiError("Could not start chart generation. Please try again.", res.status, "server");
+    throw makeApiError("Could not start making your chart. Please try again.", res.status, "server");
   }
   return { job_id: body.job_id };
 }
@@ -237,7 +237,7 @@ export async function getMobileJobStatus(
   } catch (err) {
     if (signal?.aborted) throw err;
     throw makeApiError(
-      "Lost connection while checking chart status.",
+      "Lost connection while checking your chart. Check your internet and try again.",
       undefined,
       "offline",
     );
@@ -245,7 +245,7 @@ export async function getMobileJobStatus(
   if (!res.ok) {
     const apiMsg = await readErrorBody(res);
     throw makeApiError(
-      apiMsg || `Status check failed (${res.status}).`,
+      apiMsg || "Could not check chart progress right now. Please try again.",
       res.status,
       res.status === 429 ? "quota" : "server",
     );
@@ -300,18 +300,26 @@ export async function pollMobileJobUntilDone(
     options.onProgress?.({ attempt, status: poll.status, stage: poll.stage });
 
     if (poll.status === "failed") {
-      throw makeApiError(poll.error || "Chart generation failed.", undefined, "server");
+      throw makeApiError(
+        poll.error || "Could not make a chart for this song. Please try again.",
+        undefined,
+        "server",
+      );
     }
     if (poll.status === "completed") {
       if (!poll.sm_text) {
-        throw makeApiError("Server returned an empty chart.", undefined, "server");
+        throw makeApiError(
+          "Could not build a chart for this song. Please try again.",
+          undefined,
+          "server",
+        );
       }
       return poll;
     }
   }
 
   throw makeApiError(
-    "Generation timed out after 3 minutes. Check your connection or try again.",
+    "This took longer than expected. Check your connection and try again.",
     undefined,
     "timeout",
   );

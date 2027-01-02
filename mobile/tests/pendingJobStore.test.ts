@@ -203,7 +203,11 @@ describe("pendingJobStore", () => {
           fetchImpl: (async () => new Response("Service Unavailable", { status: 503 })) as typeof fetch,
         },
       }),
-    ).rejects.toThrow("Status check failed (503).");
+    ).rejects.toMatchObject({
+      status: 503,
+      code: "server",
+      message: "Could not check chart progress right now. Please try again.",
+    });
 
     expect(await env.pending.load()).toEqual(record);
     expect(env.fileMap.has(audioPath)).toBe(true);
@@ -218,7 +222,11 @@ describe("pendingJobStore", () => {
           fetchImpl: (async () => new Response("Too Many Requests", { status: 429 })) as typeof fetch,
         },
       }),
-    ).rejects.toThrow("Status check failed (429).");
+    ).rejects.toMatchObject({
+      status: 429,
+      code: "quota",
+      message: "Could not check chart progress right now. Please try again.",
+    });
 
     expect(await env.pending.load()).toEqual(record);
     expect(env.fileMap.has(audioPath)).toBe(true);
@@ -252,7 +260,11 @@ describe("pendingJobStore", () => {
           fetchImpl: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
         },
       }),
-    ).rejects.toThrow("Status check failed (404).");
+    ).rejects.toMatchObject({
+      status: 404,
+      code: "server",
+      message: "Could not check chart progress right now. Please try again.",
+    });
 
     expect(await env.pending.load()).toBeNull();
     expect(env.fileMap.has(audioPath)).toBe(false);

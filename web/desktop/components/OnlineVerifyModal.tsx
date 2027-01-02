@@ -11,7 +11,7 @@ export interface OnlineVerifyModalProps {
 
 const VERIFY_TIMEOUT_MS = 45_000;
 const SHOW_WAITING_MS = 3_500;
-const IFRAME_TITLE = "StepCOVNet online verification";
+const IFRAME_TITLE = "StepCOVNet security check";
 
 /**
  * Embedded Cloudflare Turnstile verification frame for Desktop Online mode.
@@ -100,7 +100,7 @@ export function OnlineVerifyModal({
         settledRef.current = true;
         onErrorRef.current(
           data.message ||
-            "Online verification failed. Check your connection and retry.",
+            "Security check failed. Check your connection and try again.",
         );
       }
     };
@@ -113,7 +113,7 @@ export function OnlineVerifyModal({
       if (!settledRef.current) {
         settledRef.current = true;
         onErrorRef.current(
-          "Online verification timed out. Check your internet connection or switch to Offline mode.",
+          "Security check timed out. Check your internet connection or switch to Offline mode.",
         );
       }
     }, VERIFY_TIMEOUT_MS);
@@ -165,7 +165,7 @@ export function OnlineVerifyModal({
       tabIndex={visible ? -1 : undefined}
       role={visible ? "dialog" : undefined}
       aria-modal={visible ? true : undefined}
-      aria-label={visible ? "Online generation security check" : undefined}
+      aria-label={visible ? "Security check" : undefined}
       className={
         visible
           ? "fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 focus:outline-none"
@@ -175,7 +175,7 @@ export function OnlineVerifyModal({
       <div className="w-full max-w-sm rounded-2xl border border-white/[0.12] bg-[#0C1019] shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="text-xs font-semibold text-[#F8FAFC]">
-            Online Verification
+            Security check
           </div>
           <button
             type="button"

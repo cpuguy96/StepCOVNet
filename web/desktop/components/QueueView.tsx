@@ -105,8 +105,8 @@ export function QueueView({
             </div>
             <div className="text-xs text-[#94A3B8]">
               {!offlineEngineInstalled
-                ? "Install the local PyTorch engine and a model preset in Models to generate unlimited multi-song packs locally."
-                : "Switch from Online mode to Offline mode to process queued songs locally with zero upload limits."}
+                ? "Download the offline engine and a model in Models to build multi-song packs on this PC."
+                : "Switch from Online mode to Offline mode to build multi-song packs on this PC with no upload limits."}
             </div>
           </div>
           {onEnableOfflineMode && (

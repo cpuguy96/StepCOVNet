@@ -433,7 +433,9 @@ export default function DesktopApp() {
       } catch (err) {
         if (mounted) {
           pushToast(
-            err instanceof Error ? err.message : "Backend offline",
+            err instanceof ApiError
+              ? err.message
+              : "Could not reach the StepCOVNet app engine. Try restarting the app.",
             "error",
           );
         }
@@ -1275,7 +1277,7 @@ export default function DesktopApp() {
                   .then(setPrefs)
                   .catch(() => {});
                 pushToast(
-                  "Offline engine installed! Downloading model preset…",
+                  "Offline engine ready. Downloading model…",
                   "success",
                 );
                 void handleDownloadPreset(downloadPreset);
@@ -1287,7 +1289,7 @@ export default function DesktopApp() {
                 pushToast(
                   ev.restart_required
                     ? "Offline engine installed; restart StepCOVNet to apply"
-                    : "Offline AI engine installed and ready",
+                    : "Offline engine ready",
                   "success",
                 );
               }

@@ -28,6 +28,20 @@ export interface LiveGeneratorProps {
 
 export type UploadPhase = "idle" | "checking" | "verifying" | "generating";
 
+export class UserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UserFacingError";
+  }
+}
+
+export function toFriendlyUploadError(err: unknown): string {
+  if (err instanceof UserFacingError && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return "Could not make a chart for this song. Please try again.";
+}
+
 export function canAcceptUpload(
   busyOrPhase: boolean | UploadPhase,
   inFlight: boolean,
@@ -47,12 +61,12 @@ export function getBusyStatusHint(
   needsVerificationInteraction = false,
 ): string {
   if (phase === "checking") {
-    return "Checking audio format and duration...";
+    return "Checking audio format and duration…";
   }
   if (phase === "verifying") {
     return needsVerificationInteraction
       ? "Complete the security check above to start uploading your song."
-      : "Completing quick security check before uploading...";
+      : "Completing quick security check before uploading…";
   }
   if (elapsedSec >= 20) {
     return "Still building your chart. First song can take up to 90s.";
@@ -119,7 +133,7 @@ export function getDropzoneUiState(
     ariaDisabled: false,
     tabIndex: 0,
     headline: "Drop your song here",
-    subtext: "MP3, WAV, OGG, FLAC, or M4A, up to 6 minutes. Audio is deleted right after.",
+    subtext: "MP3, WAV, OGG, FLAC, or M4A, up to 6 minutes. We never save your audio.",
     ctaLabel: "Choose Audio File",
   };
 }
@@ -199,7 +213,10 @@ function loadTurnstileScript(): Promise<void> {
       existing.addEventListener("load", () => resolve(), { once: true });
       existing.addEventListener(
         "error",
-        () => reject(new Error("Turnstile load failed")),
+        () =>
+          reject(
+            new UserFacingError("Could not load the security check. Please try again."),
+          ),
         { once: true },
       );
       return;
@@ -213,7 +230,9 @@ function loadTurnstileScript(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       script.remove();
-      reject(new Error("Turnstile load failed"));
+      reject(
+        new UserFacingError("Could not load the security check. Please try again."),
+      );
     };
     document.head.appendChild(script);
   });
@@ -303,7 +322,7 @@ export default function LiveGenerator({
         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 text-sm">
           <a
             href="/download"
-            className="btn-accent px-4 py-2.5 rounded-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="btn-accent px-4 py-2.5 rounded-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
           >
             Download Desktop App
           </a>
@@ -335,15 +354,21 @@ export default function LiveGenerator({
 
   const obtainTurnstileToken = async (signal: AbortSignal): Promise<string> => {
     if (!TURNSTILE_SITE_KEY) {
-      throw new Error("Bot verification is not configured on this build.");
+      throw new UserFacingError(
+        "Online upload isn't available on this page right now. Try the free offline app instead.",
+      );
     }
     if (!turnstileRef.current) {
-      throw new Error("Bot verification failed to initialize. Please retry.");
+      throw new UserFacingError(
+        "Could not start the security check. Please try again.",
+      );
     }
     await loadTurnstileScript();
     if (signal.aborted) return "";
     if (!window.turnstile || !turnstileRef.current) {
-      throw new Error("Bot verification failed to load. Please retry.");
+      throw new UserFacingError(
+        "Could not load the security check. Please try again.",
+      );
     }
 
     return new Promise((resolve, reject) => {
@@ -410,12 +435,16 @@ export default function LiveGenerator({
             setStatusLabel("Verifying…");
           },
           "error-callback": () =>
-            settleReject(new Error("Bot verification failed. Please retry.")),
+            settleReject(
+              new UserFacingError("Security check failed. Please try again."),
+            ),
           "expired-callback": () =>
-            settleReject(new Error("Verification expired. Please try again.")),
+            settleReject(
+              new UserFacingError("Verification expired. Please try again."),
+            ),
           "timeout-callback": () =>
             settleReject(
-              new Error("Verification timed out. Please try again."),
+              new UserFacingError("Verification timed out. Please try again."),
             ),
         });
         widgetId = renderedId;
@@ -424,11 +453,9 @@ export default function LiveGenerator({
           return;
         }
         window.turnstile!.execute(widgetId);
-      } catch (err) {
+      } catch {
         settleReject(
-          err instanceof Error
-            ? err
-            : new Error("Bot verification failed. Please retry."),
+          new UserFacingError("Security check failed. Please try again."),
         );
       }
     });
@@ -463,11 +490,13 @@ export default function LiveGenerator({
   const submitFile = async (file: File) => {
     if (!canAcceptUpload(busy, inFlightRef.current)) return;
     if (!ALLOWED_EXT_RE.test(file.name)) {
-      setErrorMsg("Please select an MP3, WAV, OGG, FLAC, or M4A audio file.");
+      setErrorMsg("Choose an MP3, WAV, OGG, FLAC, or M4A song.");
       return;
     }
     if (file.size > MAX_BYTES) {
-      setErrorMsg("Audio file exceeds the 25 MB upload limit.");
+      setErrorMsg(
+        "This song is over 25 MB. Choose a smaller file or use the free offline app.",
+      );
       return;
     }
 
@@ -493,7 +522,9 @@ export default function LiveGenerator({
         setSelectedFile(null);
         setStages(["idle", "idle", "idle", "idle"]);
         setStatusLabel("Ready");
-        setErrorMsg("Songs must be 6 minutes or shorter for online generation.");
+        setErrorMsg(
+          "Choose a song that's 6 minutes or shorter, or use the free offline app.",
+        );
         return;
       }
 
@@ -502,7 +533,7 @@ export default function LiveGenerator({
       const turnstileToken = await obtainTurnstileToken(controller.signal);
       if (controller.signal.aborted) return;
       if (!turnstileToken) {
-        throw new Error("Bot verification did not complete. Please retry.");
+        throw new UserFacingError("Security check didn't finish. Please try again.");
       }
 
       const startedAt = performance.now();
@@ -519,12 +550,20 @@ export default function LiveGenerator({
         headers["X-Turnstile-Token"] = turnstileToken;
       }
 
-      const createRes = await fetch("/api/jobs", {
-        method: "POST",
-        headers,
-        body: file,
-        signal: controller.signal,
-      });
+      let createRes: Response;
+      try {
+        createRes = await fetch("/api/jobs", {
+          method: "POST",
+          headers,
+          body: file,
+          signal: controller.signal,
+        });
+      } catch {
+        if (controller.signal.aborted) return;
+        throw new UserFacingError(
+          "Could not reach stepcov.net. Check your connection and try again.",
+        );
+      }
 
       if (!createRes.ok) {
         const body = (await createRes.json().catch(() => ({}))) as {
@@ -533,28 +572,32 @@ export default function LiveGenerator({
         };
         const apiMessage = body.error || body.detail;
         if (createRes.status === 429) {
-          throw new Error(
+          throw new UserFacingError(
             apiMessage ||
               "Hourly online limit reached. Download the free offline app or use Google Colab for unlimited songs.",
           );
         }
         if (createRes.status === 503 || createRes.status === 404) {
-          throw new Error(
+          throw new UserFacingError(
             apiMessage ||
-              "Online generator backend is not connected yet. Use Sample Tracks, the Windows App, or Google Colab.",
+              "Online chart creation isn't available right now. Try a sample song or the free offline app.",
           );
         }
-        throw new Error(
-          apiMessage || `Upload rejected (${createRes.status}). Please retry.`,
+        throw new UserFacingError(
+          apiMessage || "Could not upload your song right now. Please try again.",
         );
       }
 
-      const { job_id: jobId, cached } = (await createRes.json()) as {
+      const createPayload = (await createRes.json().catch(() => null)) as {
         job_id?: string;
         cached?: boolean;
-      };
+      } | null;
+      const jobId = createPayload?.job_id;
+      const cached = Boolean(createPayload?.cached);
       if (!jobId) {
-        throw new Error("Server did not return a job ID.");
+        throw new UserFacingError(
+          "Could not start making your chart. Please try again.",
+        );
       }
 
       let transientErrors = 0;
@@ -573,13 +616,13 @@ export default function LiveGenerator({
           pollRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
             signal: controller.signal,
           });
-        } catch (netErr) {
+        } catch {
           if (controller.signal.aborted) return;
           transientErrors += 1;
           if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
-            throw netErr instanceof Error
-              ? netErr
-              : new Error("Lost connection while checking chart status.");
+            throw new UserFacingError(
+              "Lost connection while checking your chart. Check your internet and try again.",
+            );
           }
           continue;
         }
@@ -596,15 +639,15 @@ export default function LiveGenerator({
             error?: string;
             detail?: string;
           };
-          throw new Error(
+          throw new UserFacingError(
             body.error ||
               body.detail ||
-              `Status check failed (${pollRes.status}).`,
+              "Could not check chart progress right now. Please try again.",
           );
         }
 
         transientErrors = 0;
-        const poll = (await pollRes.json()) as {
+        const poll = (await pollRes.json().catch(() => null)) as {
           status: "queued" | "running" | "completed" | "failed";
           stage?: number;
           error?: string;
@@ -615,11 +658,18 @@ export default function LiveGenerator({
           background_b64?: string | null;
           jacket_b64?: string | null;
           jacket_filename?: string | null;
-        };
+        } | null;
         if (controller.signal.aborted) return;
+        if (!poll) {
+          throw new UserFacingError(
+            "Could not check chart progress right now. Please try again.",
+          );
+        }
 
         if (poll.status === "failed") {
-          throw new Error(poll.error || "Chart generation failed.");
+          throw new UserFacingError(
+            poll.error || "Could not make a chart for this song. Please try again.",
+          );
         }
         if (poll.status === "completed" && poll.sm_text) {
           applyStageIndex(3, true);
@@ -647,7 +697,7 @@ export default function LiveGenerator({
           };
           setErrorMsg(null);
           setReadyResult(result);
-          onStatusToast?.("Your song is ready. Press ▶ Start!");
+          onStatusToast?.("Your song is ready to play.");
           onGenerated(result, { startPlay: true });
           return;
         }
@@ -657,16 +707,14 @@ export default function LiveGenerator({
         applyStageIndex(nextStage);
       }
 
-      throw new Error(
-        "Generation timed out after 3 minutes. Please try again or use the offline app.",
+      throw new UserFacingError(
+        "This took longer than expected. Try again, or use the free offline app.",
       );
     } catch (err) {
       if (controller.signal.aborted) return;
       setStatusLabel("Unavailable");
       setStages(["idle", "idle", "idle", "idle"]);
-      setErrorMsg(
-        err instanceof Error ? err.message : "Could not generate chart.",
-      );
+      setErrorMsg(toFriendlyUploadError(err));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -704,10 +752,8 @@ export default function LiveGenerator({
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       onStatusToast?.(`Downloaded ${zipFilename}`);
-    } catch (err) {
-      onStatusToast?.(
-        err instanceof Error ? err.message : "Could not package song folder.",
-      );
+    } catch {
+      onStatusToast?.("Could not save your chart folder. Please try again.");
     }
   };
 
@@ -835,7 +881,7 @@ export default function LiveGenerator({
               ))}
             </ul>
             <p className="text-xs text-[#94A3B8] mt-2">
-              Up to 6 minutes · Audio is deleted right after.
+              Up to 6 minutes · We never save your audio.
             </p>
           </>
         ) : (
@@ -938,7 +984,7 @@ export default function LiveGenerator({
               <button
                 type="button"
                 onClick={resetProgress}
-                className="text-[#CBD5E1] hover:text-[#F8FAFC] underline underline-offset-4 cursor-pointer shrink-0 transition"
+                className="rounded text-[#CBD5E1] hover:text-[#F8FAFC] underline underline-offset-4 cursor-pointer shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Cancel
               </button>
@@ -951,7 +997,7 @@ export default function LiveGenerator({
               <div className="flex flex-wrap gap-2">
                 <a
                   href="/download"
-                  className="px-3 py-1.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-medium transition"
+                  className="px-3 py-1.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Download Offline App
                 </a>
@@ -968,7 +1014,7 @@ export default function LiveGenerator({
                 <button
                   type="button"
                   onClick={handlePlayHandOff}
-                  className="btn-accent h-8 px-3.5 rounded-lg font-semibold cursor-pointer inline-flex items-center justify-center"
+                  className="btn-accent h-8 px-3.5 rounded-lg font-semibold cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
                 >
                   Play Your Song
                 </button>
@@ -976,7 +1022,7 @@ export default function LiveGenerator({
                   type="button"
                   onClick={() => void handleDirectDownload()}
                   title="Export this song & chart folder (.zip) for StepMania"
-                  className="h-8 px-3.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-semibold cursor-pointer inline-flex items-center justify-center transition"
+                  className="h-8 px-3.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-semibold cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Export Chart
                 </button>

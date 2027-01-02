@@ -90,8 +90,8 @@ export function ModelsView({
               </div>
               <p className="text-xs text-[#94A3B8]">
                 {offlineEngineInstalled
-                  ? "Local PyTorch and audio dependencies are installed for unlimited offline generation and batch packs."
-                  : "Online mode works immediately with no local engine. Install the local AI engine (PyTorch & audio libraries) to run charts offline with zero upload limits."}
+                  ? "Installed on this PC for unlimited offline charts and batch packs."
+                  : "Online mode works right away with no downloads. Install the offline engine to make unlimited charts and batch packs on this PC."}
               </p>
             </div>
             <span

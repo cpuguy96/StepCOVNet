@@ -412,7 +412,7 @@ export function LibraryScreen({
                 onClick={() => setQuery("")}
                 className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] hover:border-white/[0.24] text-[13px] font-medium text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
-                Clear Search
+                Clear search
               </button>
             </div>
           ) : null}

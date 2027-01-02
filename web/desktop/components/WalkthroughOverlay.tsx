@@ -635,7 +635,7 @@ export function WalkthroughOverlay({
                   onStepChange((safeStep + 1) as WalkthroughStep);
                 }
               }}
-              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="btn-accent h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
             >
               {isLast ? "Done" : "Next"}
             </button>

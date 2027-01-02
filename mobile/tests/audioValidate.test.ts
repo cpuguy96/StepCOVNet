@@ -39,26 +39,32 @@ describe("audioValidate", () => {
   });
 
   it("rejects invalid extension, empty file, oversize, spoofed magic, and over-duration", () => {
-    expect(validateAudioCandidate({ filename: "track.exe", sizeBytes: 100 }).ok).toBe(false);
-    expect(validateAudioCandidate({ filename: "track.mp3", sizeBytes: 0 }).ok).toBe(false);
-    expect(
-      validateAudioCandidate({ filename: "track.mp3", sizeBytes: MAX_AUDIO_BYTES + 1 }).ok,
-    ).toBe(false);
-    expect(
-      validateAudioCandidate({
-        filename: "fake.mp3",
-        sizeBytes: 1024,
-        headerBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), // %PDF
-      }).ok,
-    ).toBe(false);
-    expect(
-      validateAudioCandidate({
-        filename: "long.ogg",
-        sizeBytes: 1024,
-        headerBytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
-        durationSec: MAX_AUDIO_DURATION_SEC + 1,
-      }).ok,
-    ).toBe(false);
+    const extRes = validateAudioCandidate({ filename: "track.exe", sizeBytes: 100 });
+    expect(extRes.ok).toBe(false);
+    expect(extRes.error).toBe("Choose an MP3, M4A, WAV, FLAC, or OGG song.");
+    const emptyRes = validateAudioCandidate({ filename: "track.mp3", sizeBytes: 0 });
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error).toBe("This file is empty. Choose another song.");
+    const oversizeRes = validateAudioCandidate({ filename: "track.mp3", sizeBytes: MAX_AUDIO_BYTES + 1 });
+    expect(oversizeRes.ok).toBe(false);
+    expect(oversizeRes.error).toBe("This song is over 25 MB. Choose a smaller file.");
+    const spoofedRes = validateAudioCandidate({
+      filename: "fake.mp3",
+      sizeBytes: 1024,
+      headerBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), // %PDF
+    });
+    expect(spoofedRes.ok).toBe(false);
+    expect(spoofedRes.error).toBe(
+      "We couldn't read this audio file. Choose an MP3, M4A, WAV, FLAC, or OGG song.",
+    );
+    const longRes = validateAudioCandidate({
+      filename: "long.ogg",
+      sizeBytes: 1024,
+      headerBytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]),
+      durationSec: MAX_AUDIO_DURATION_SEC + 1,
+    });
+    expect(longRes.ok).toBe(false);
+    expect(longRes.error).toBe("Choose a song that's 6 minutes or shorter.");
   });
 
   it("accepts valid audio candidates and formats labels cleanly", () => {

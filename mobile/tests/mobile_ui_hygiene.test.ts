@@ -165,6 +165,14 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       ["seamlessly", /\bseamlessly\b/i],
       ["effortlessly", /\beffortlessly\b/i],
       ["insider simfile copy", /["'][^"'\n]*\bsimfiles?\b[^"'\n]*["']/i],
+      ["raw HTTP status code in user message", /\$\{[^}]*\.status\}/],
+      ["concatenated HTTP status code", /["']\(\s*["']\s*\+\s*[^+]*\.status/],
+      ["server returned error leak", /["'`][^"'`\n]*\bServer returned\b[^"'`\n]*["'`]/i],
+      ["online generation jargon", /["'`][^"'`\n]*\bonline generation\b[^"'`\n]*["'`]/i],
+      [
+        "ambiguous upload privacy wording",
+        /\b(?:Your\s+)?(?:audio|files?|songs?|uploads?)\s+(?:is|are|isn['’]t|aren['’]t|gets?|will\s+be)\s+(?:(?:immediately|automatically|never|not)\s+)?(?:removed|kept|saved|stored|deleted|erased|wiped)(?:\s+online)?\b|\bnever\s+stored\s+online\b/i,
+      ],
     ];
 
     for (const { relPath, content } of files) {
@@ -502,8 +510,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       expect(cleaned, `Decorative 01-03 badge found in ${relPath}`).not.toMatch(
         />\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</,
       );
-      expect(cleaned, `Vague upload deletion copy found in ${relPath}`).not.toMatch(
-        /\bAudio is (?:removed|not kept)\b/i,
+      expect(cleaned, `Ambiguous upload privacy wording found in ${relPath}; use "We never save your audio."`).not.toMatch(
+        /\b(?:Your\s+)?(?:audio|files?|songs?|uploads?)\s+(?:is|are|isn['’]t|aren['’]t|gets?|will\s+be)\s+(?:(?:immediately|automatically|never|not)\s+)?(?:removed|kept|saved|stored|deleted|erased|wiped)(?:\s+online)?\b|\bnever\s+stored\s+online\b/i,
       );
     }
 
@@ -755,6 +763,8 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(libPlayBtn, "Missing LibraryScreen row Play button").toBeDefined();
     expect(libPlayBtn).toContain("focus-visible:z-10");
     const libInputs = extractMatchingJsxTags(libSrc, /<input\b/g);
+    expect(libSrc).toContain("Clear search");
+    expect(libSrc).not.toContain("Clear Search");
     expect(libInputs.length).toBe(1);
     expect(libInputs[0]).toContain("focus:border-[#38BDF8] focus:outline-none");
 

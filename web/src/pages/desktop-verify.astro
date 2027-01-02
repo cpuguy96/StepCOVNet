@@ -116,22 +116,22 @@ const turnstileSiteKey =
               post({ type: "stepcovnet:turnstile:token", token: token });
             },
             "before-interactive-callback": function () {
-              setStatus("Complete the check below to start online generation.");
+              setStatus("Complete the check below to continue.");
               post({ type: "stepcovnet:turnstile:interactive" });
             },
             "after-interactive-callback": function () {
-              setStatus("Finishing verification...");
+              setStatus("Finishing security check…");
             },
             "error-callback": function (code) {
-              setStatus("Verification failed. Please retry.");
+              setStatus("Security check failed. Please try again.");
               post({
                 type: "stepcovnet:turnstile:error",
                 code: String(code || "turnstile_error"),
-                message: "Verification failed. Check your connection and retry.",
+                message: "Security check failed. Check your connection and try again.",
               });
             },
             "expired-callback": function () {
-              setStatus("Verification expired. Please retry.");
+              setStatus("Security check expired. Please try again.");
               post({
                 type: "stepcovnet:turnstile:error",
                 code: "expired",

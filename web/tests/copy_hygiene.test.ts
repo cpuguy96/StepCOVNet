@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const WEB_SRC = path.resolve(process.cwd(), "src");
@@ -1009,19 +1010,128 @@ describe("Customer-facing website copy hygiene", () => {
       expect(btn).toContain("focus-visible:ring-[#38BDF8]/70");
     }
 
-    const liveGenClean = stripCodeComments(
-      fs.readFileSync(path.join(WEB_SRC, "components", "LiveGenerator.tsx"), "utf-8"),
+    const liveGenRaw = fs.readFileSync(
+      path.join(WEB_SRC, "components", "LiveGenerator.tsx"),
+      "utf-8",
     );
+    const liveGenClean = stripCodeComments(liveGenRaw);
     expect(liveGenClean).not.toMatch(/grid-cols-2[^\n]*divide-y/);
     expect(liveGenClean).toContain("sm:border-t-0");
-    // Ban landing-page marketing feature strips, fake 01-03 slogans, and vague upload deletion wording across interactive upload tools
+    // Lock LiveGenerator plain-English error copy (zero Bot verification, Turnstile load failed, raw Error pass-through,
+    // job ID, raw HTTP status leaks, or mismatched Start toast) and AST per-branch focus-visible rings on every interactive control
+    expect(liveGenClean).not.toMatch(/\bBot verification\b/i);
+    expect(liveGenClean).not.toMatch(/\bTurnstile load failed\b/i);
+    expect(liveGenClean).not.toMatch(/\berr\s+instanceof\s+Error\s*\?\s*err\.message\b/);
+    expect(liveGenClean).not.toMatch(/\bjob ID\b/i);
+    expect(liveGenClean).not.toContain("Press ▶ Start!");
+    expect(liveGenClean).not.toMatch(/\bbackend is not connected\b/i);
+    expect(liveGenClean).not.toMatch(/\bonline generation\b/i);
+    expect(liveGenClean).toContain("toFriendlyUploadError(err)");
+
+    // Repo-wide user-facing web files: ban raw HTTP status code leaks and online generation jargon
+    const rawHttpStatusRe =
+      /\$\{[^}]*\b(?:res|response|createRes|pollRes)\.(?:status|statusText)\b[^}]*\}|["'(]\s*\+\s*(?:String\()?\s*(?:res|response|createRes|pollRes)\.(?:status|statusText)\b/;
+    const ambiguousPrivacyRe =
+      /\b(?:Your\s+)?(?:audio|files?|songs?|uploads?)\s+(?:is|are|isn['’]t|aren['’]t|gets?|will\s+be)\s+(?:(?:immediately|automatically|never|not)\s+)?(?:removed|kept|saved|stored|deleted|erased|wiped)(?:\s+online)?\b|\bnever\s+stored\s+online\b/i;
+    for (const { relPath, content } of readUserFacingFiles()) {
+      const cleaned = stripCodeComments(content);
+      expect(cleaned, `Raw HTTP status code leak in ${relPath}`).not.toMatch(rawHttpStatusRe);
+      expect(cleaned, `Insider "online generation" wording in ${relPath}`).not.toMatch(
+        /["'`][^"'`\n]*\bonline generation\b[^"'`\n]*["'`]/i,
+      );
+      if (relPath !== path.join("src", "pages", "privacy.astro")) {
+        expect(cleaned, `Ambiguous upload privacy wording in ${relPath}`).not.toMatch(
+          ambiguousPrivacyRe,
+        );
+      }
+    }
+
+    // TypeScript AST per-branch focus-visible ratchet for every interactive control in LiveGenerator.tsx
+    const combineWebClasses = (a: string[], b: string[]): string[] => {
+      const out: string[] = [];
+      for (const x of a) for (const y of b) out.push(x && y ? `${x} ${y}` : x || y);
+      return out.slice(0, 64);
+    };
+    const expandWebClassExpr = (node: ts.Expression): string[] => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+      if (ts.isParenthesizedExpression(node)) return expandWebClassExpr(node.expression);
+      if (ts.isConditionalExpression(node)) {
+        return [...expandWebClassExpr(node.whenTrue), ...expandWebClassExpr(node.whenFalse)];
+      }
+      if (ts.isTemplateExpression(node)) {
+        let acc = [node.head.text];
+        for (const span of node.templateSpans) {
+          acc = combineWebClasses(acc, expandWebClassExpr(span.expression));
+          if (span.literal.text) acc = combineWebClasses(acc, [span.literal.text]);
+        }
+        return acc;
+      }
+      if (ts.isBinaryExpression(node)) {
+        if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          return ["", ...expandWebClassExpr(node.right)];
+        }
+        if (
+          node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        ) {
+          return [...expandWebClassExpr(node.left), ...expandWebClassExpr(node.right)];
+        }
+      }
+      return [""];
+    };
+    const liveGenSf = ts.createSourceFile(
+      "LiveGenerator.tsx",
+      liveGenRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let liveGenControlCount = 0;
+    const visitLiveGen = (node: ts.Node) => {
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const tag = node.tagName.getText(liveGenSf);
+        let isRoleButton = false;
+        let branches = [""];
+        for (const attr of node.attributes.properties) {
+          if (!ts.isJsxAttribute(attr)) continue;
+          const name = attr.name.getText(liveGenSf);
+          if (name === "role" && attr.initializer && ts.isStringLiteral(attr.initializer) && attr.initializer.text === "button") {
+            isRoleButton = true;
+          }
+          if (name === "className" && attr.initializer) {
+            if (ts.isStringLiteral(attr.initializer)) branches = [attr.initializer.text];
+            else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+              branches = expandWebClassExpr(attr.initializer.expression);
+            }
+          }
+        }
+        if (tag === "button" || tag === "a" || isRoleButton) {
+          liveGenControlCount += 1;
+          for (const branch of branches) {
+            expect(branch, `LiveGenerator control suppresses focus ring: ${branch}`).not.toMatch(
+              /\bfocus-visible:ring-(?:0|transparent|\[#0[0-9a-fA-F]{5}\])\b/i,
+            );
+            expect(branch, `LiveGenerator control missing explicit focus-visible ring width: ${branch}`).toMatch(
+              /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/,
+            );
+            expect(branch, `LiveGenerator control missing bright focus-visible ring color: ${branch}`).toMatch(
+              /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/,
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, visitLiveGen);
+    };
+    visitLiveGen(liveGenSf);
+    expect(liveGenControlCount).toBeGreaterThanOrEqual(8);
+
+    // Ban landing-page marketing feature strips & fake 01-03 slogans across interactive upload tools
     const studioWidgetClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "StudioWidget.tsx"), "utf-8"),
     );
     for (const toolSrc of [liveGenClean, studioWidgetClean]) {
       expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
       expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);
-      expect(toolSrc).not.toMatch(/\bAudio is (?:removed|not kept)\b/i);
     }
 
     const verifyModalSrc = stripCodeComments(

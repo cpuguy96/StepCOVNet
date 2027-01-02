@@ -890,8 +890,8 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Chart ready to resume");
     expect(html).toContain("Pending Track");
     expect(html).toContain("Select Audio File");
-    expect(html).toContain("Your audio is deleted right after your chart is made.");
-    expect(html).not.toMatch(/Audio is (?:removed|not kept)/i);
+    expect(html).toContain("We never save your audio.");
+    expect(html).not.toMatch(/(?:Your )?audio is (?:removed|not kept|deleted|never stored online)/i);
     expect(html).not.toMatch(/ephemerally|storage permission|system picker|our servers/i);
 
     // Pure idle Add Song screen stays calm and task-focused: zero marketing pitch strips, fake 01-03 <ol>, or idle cyan chrome
@@ -917,8 +917,8 @@ describe("mobile screen smoke renders", () => {
       }),
     );
     expect(idleHtml).toContain("Select Audio File");
-    expect(idleHtml).toContain("Your audio is deleted right after your chart is made.");
-    expect(idleHtml).not.toMatch(/Audio is (?:removed|not kept)/i);
+    expect(idleHtml).toContain("We never save your audio.");
+    expect(idleHtml).not.toMatch(/(?:Your )?audio is (?:removed|not kept|deleted|never stored online)/i);
     expect(idleHtml).not.toContain("<ol");
     expect(idleHtml).not.toContain("<dl");
     expect(idleHtml).not.toMatch(/\b(?:Any song|Beat-synced|5 levels|5 difficulties)\b/i);

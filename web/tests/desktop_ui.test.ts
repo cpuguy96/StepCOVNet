@@ -48,6 +48,7 @@ import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { HardwareMenu } from "../desktop/components/HardwareMenu";
 import { HelpMenu } from "../desktop/components/HelpMenu";
 import { ModelsView, formatLoadedPresetLabel } from "../desktop/components/ModelsView";
+import { OnlineVerifyModal } from "../desktop/components/OnlineVerifyModal";
 import { QuickPolish } from "../desktop/components/QuickPolish";
 import { RecentChartsMenu } from "../desktop/components/RecentChartsMenu";
 import {
@@ -257,21 +258,38 @@ describe("Desktop API auth and guards", () => {
       expect.objectContaining({ method: "POST" }),
     );
 
-    // Non-JSON HTML error pages or 200 SPA fallbacks sanitize cleanly instead of returning null or raw markup
+    // Non-JSON HTML error pages or 200 SPA fallbacks sanitize cleanly without leaking raw HTTP codes
     fetchSpy.mockResolvedValueOnce(
       new Response("<!DOCTYPE HTML><html><body>Not found</body></html>", {
         status: 404,
         headers: { "Content-Type": "text/html; charset=utf-8" },
       }),
     );
-    await expect(getConsoleLogs(0)).rejects.toThrow("Backend offline (404)");
+    await expect(getConsoleLogs(0)).rejects.toMatchObject({
+      status: 404,
+      message: "Could not reach the StepCOVNet app engine. Try restarting the app.",
+    });
     fetchSpy.mockResolvedValueOnce(
       new Response("<!DOCTYPE html><html><body>SPA</body></html>", {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
       }),
     );
-    await expect(getConsoleLogs(0)).rejects.toThrow("Backend offline (200)");
+    await expect(getConsoleLogs(0)).rejects.toMatchObject({
+      status: 200,
+      message: "Could not reach the StepCOVNet app engine. Try restarting the app.",
+    });
+    // Raw plain-text proxy errors (e.g. 502 Bad Gateway) must never leak verbatim into user toasts
+    fetchSpy.mockResolvedValueOnce(
+      new Response("502 Bad Gateway", {
+        status: 502,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    );
+    await expect(getConsoleLogs(0)).rejects.toMatchObject({
+      status: 502,
+      message: "Could not complete that action. Please try again.",
+    });
   });
 
   it("formats Quick Polish offset math and path helpers accurately", () => {
@@ -2198,7 +2216,7 @@ describe("Waveform peaks and USB dance pad mapping", () => {
         device_type: "online",
         device_name: "Online only",
       }),
-    ).toBe("Online · Cloud GPU");
+    ).toBe("Online · stepcov.net");
 
     const onlineOnlyModels = {
       hardware: {
@@ -2500,8 +2518,22 @@ describe("Waveform peaks and USB dance pad mapping", () => {
       }),
     );
     expect(hwOnlineHtml).toContain("Online");
-    expect(hwOnlineHtml).toContain("Cloud GPU");
+    expect(hwOnlineHtml).toContain("stepcov.net");
     expect(hwOnlineHtml).toContain("Download for Offline Use");
+
+    const verifyHtml = renderToStaticMarkup(
+      createElement(OnlineVerifyModal, {
+        open: true,
+        cloudApiUrl: "https://stepcov.net",
+        requestId: "req-1",
+        onToken: () => {},
+        onError: () => {},
+        onCancel: () => {},
+      }),
+    );
+    expect(verifyHtml).toContain("Security check");
+    expect(verifyHtml).not.toMatch(/online generation/i);
+    expect(verifyHtml).not.toContain("Online Verification");
   });
 
   it("renders QueueView action bar states, ModelsView clamped storage bar, and StudioView Idle/Recent craft accurately", () => {

@@ -2538,7 +2538,7 @@ export default function ChartPreviewer({
             ? Promise.resolve(audioBlob)
             : fetch(audioUrl).then((res) => {
                 if (!res.ok)
-                  throw new Error(`Audio fetch failed (${res.status})`);
+                  throw new Error("Could not load the song audio. Please try again.");
                 return res.blob();
               }),
           bannerData ? Promise.resolve(bannerData) : fetchOptionalBlob(bannerUrl),

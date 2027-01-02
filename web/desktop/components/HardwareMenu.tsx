@@ -94,7 +94,7 @@ export function HardwareMenu({
         ? "Offline Setup"
         : formatHardwareLabel(hw, { compact: true });
   const fullDevice = isOnlineMode
-    ? "Online · Cloud GPU"
+    ? formatHardwareLabel({ device_type: "online", device_name: "" })
     : hwProbing
       ? "Detecting hardware…"
       : !offlineInstalled
@@ -212,18 +212,16 @@ export function HardwareMenu({
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs sc-mono text-[#94A3B8] tabular-nums pl-4">
               {isOnlineMode ? (
                 <>
-                  <span>Cloud GPU · Fast</span>
+                  <span>Online · Fast</span>
                   <span>
                     {offlineInstalled ? "Offline ready" : "Offline not installed"}
                   </span>
                 </>
               ) : !offlineInstalled ? (
-                <span>Install local PyTorch &amp; models in Models tab</span>
+                <span>Download the offline engine in Models</span>
               ) : (
                 <>
-                  <span>
-                    PyTorch {hw?.torch_version || (hwProbing ? "Detecting…" : "...")}
-                  </span>
+                  <span>{hwProbing ? "Detecting…" : "Local engine"}</span>
                   <span>
                     {session?.warm_preset
                       ? `Loaded: ${formatLoadedPresetLabel(session.warm_preset)}`
@@ -322,7 +320,7 @@ export function HardwareMenu({
                       setConfirmGpu(false);
                       onEnableGpu();
                     }}
-                    className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:pointer-events-none inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    className="btn-accent h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:pointer-events-none inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                   >
                     Install CUDA (~2.5 GB)
                   </button>

@@ -435,7 +435,7 @@ export function StudioView({
         id: "custom",
         label: "Custom",
         tag: "Local .pt",
-        detail: "Uses your local custom onset and arrow checkpoints.",
+        detail: "Uses your own custom timing and step models.",
       });
     }
     return opts;
@@ -751,7 +751,7 @@ export function StudioView({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#94A3B8]">Run Mode</span>
             <span className="text-xs sc-mono text-[#94A3B8]">
-              {isOnlineMode ? "Cloud GPU" : offlineEngineInstalled ? "Local" : "Setup needed"}
+              {isOnlineMode ? "stepcov.net" : offlineEngineInstalled ? "On this PC" : "Setup needed"}
             </span>
           </div>
           <div
@@ -765,8 +765,8 @@ export function StudioView({
               onClick={() => onUpdateSettings({ run_mode: "online" })}
               className={
                 isOnlineMode
-                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center"
-                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
               }
             >
               Online
@@ -777,8 +777,8 @@ export function StudioView({
               onClick={() => onUpdateSettings({ run_mode: "offline" })}
               className={
                 !isOnlineMode
-                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center"
-                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center"
+                  ? "h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-semibold cursor-pointer transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+                  : "h-8 rounded-lg border border-transparent text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05] text-xs font-medium cursor-pointer transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
               }
             >
               Offline
@@ -797,7 +797,7 @@ export function StudioView({
                 onClick={() =>
                   onUpdateSettings({ difficulties: [...ALL_DIFFICULTIES] })
                 }
-                className="h-7 px-2 rounded-lg text-xs font-medium text-[#7DD3FC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition"
+                className="h-7 px-2 rounded-lg text-xs font-medium text-[#7DD3FC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 All
               </button>
@@ -819,8 +819,8 @@ export function StudioView({
                   onClick={() => toggleDifficulty(name)}
                   className={
                     active
-                      ? `h-7 px-2.5 rounded-lg border text-xs cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${tone.active}`
-                      : "h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-[#F8FAFC] text-xs font-medium cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+                      ? `h-7 px-2.5 rounded-lg border text-xs cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${tone.active}`
+                      : "h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-[#F8FAFC] text-xs font-medium cursor-pointer transition whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   }
                 >
                   <span
@@ -836,12 +836,12 @@ export function StudioView({
           </div>
         </section>
 
-        {/* 3. Quality / Cloud info */}
+        {/* 3. Quality / Online info */}
         {isOnlineMode ? (
           <section className="rounded-xl border border-white/[0.08] bg-[#06080C]/80 p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#F8FAFC]">
-                Cloud GPU · Fast
+                Online · Fast
               </span>
               <span className="text-xs sc-mono text-[#7DD3FC]">
                 {allDiffsSelected
@@ -850,7 +850,7 @@ export function StudioView({
               </span>
             </div>
             <p className="text-xs leading-relaxed text-[#94A3B8]">
-              Generates online via stepcov.net with zero local downloads (up to 25 MB / 6 min). Audio is deleted immediately.
+              Makes your chart online via stepcov.net with no downloads (up to 25 MB / 6 min). We never save your audio.
             </p>
             {onlineDurationTooLong && (
               <div
@@ -861,7 +861,7 @@ export function StudioView({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ run_mode: "offline" })}
-                  className="text-xs font-semibold text-[#FDE68A] underline underline-offset-2 cursor-pointer"
+                  className="rounded text-xs font-semibold text-[#FDE68A] underline underline-offset-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Switch to Offline
                 </button>
@@ -876,7 +876,7 @@ export function StudioView({
               <button
                 type="button"
                 onClick={() => onNavigate("models")}
-                className="h-7 px-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-xs font-medium text-[#FBBF24] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
+                className="h-7 px-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:border-[#F59E0B]/70 text-xs font-medium text-[#FBBF24] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Models
               </button>
@@ -916,8 +916,8 @@ export function StudioView({
                     onClick={() => onUpdateSettings({ preset: opt.id })}
                     className={
                       active
-                        ? "w-full px-2.5 py-2 rounded-xl border border-white/[0.22] bg-[#1E293B] text-left cursor-pointer transition min-w-0"
-                        : "w-full px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0"
+                        ? "w-full px-2.5 py-2 rounded-xl border border-white/[0.22] bg-[#1E293B] text-left cursor-pointer transition min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        : "w-full px-2.5 py-2 rounded-xl border border-white/[0.08] bg-[#06080C]/80 hover:border-white/[0.18] text-left cursor-pointer transition min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     }
                   >
                     <div className="flex items-center justify-between gap-1.5">
@@ -983,8 +983,8 @@ export function StudioView({
                 Download for Offline Run
               </div>
               <p className="text-xs leading-relaxed text-[#94A3B8]">
-                Installs the local AI engine (PyTorch &amp; audio dependencies) plus the{" "}
-                {prefs.settings.preset === "champion" ? "Best" : "Fast"} model for unlimited offline charts and batch packs.
+                Downloads the offline chart engine and the{" "}
+                {prefs.settings.preset === "champion" ? "Best" : "Fast"} model so you can make unlimited charts and batch packs on this PC.
               </p>
               {hw?.nvidia_gpu_name && (
                 <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#06080C] text-xs text-[#CBD5E1] cursor-pointer select-none">
@@ -1024,9 +1024,9 @@ export function StudioView({
                       prefs.settings.preset === "champion" ? "champion" : "fast",
                     )
                   }
-                  className={`w-full h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center cursor-pointer disabled:opacity-45 transition ${
+                  className={`w-full h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center cursor-pointer disabled:opacity-45 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     stageState !== "ready" || sidebarOwnsPrimaryCta
-                      ? "btn-accent text-white"
+                      ? "btn-accent text-white focus-visible:ring-offset-1 focus-visible:ring-offset-[#0A1120]"
                       : "bg-[#1E293B] border border-white/[0.16] hover:border-white/[0.28] text-[#F8FAFC]"
                   }`}
                 >
@@ -1038,7 +1038,7 @@ export function StudioView({
                 <button
                   type="button"
                   onClick={() => onNavigate("models")}
-                  className="w-full h-9 px-3 rounded-lg border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#7DD3FC] flex items-center justify-center cursor-pointer transition"
+                  className="w-full h-9 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-white/[0.28] hover:bg-white/[0.06] text-xs font-semibold text-[#F8FAFC] flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Open Offline Setup in Models
                 </button>
@@ -1051,7 +1051,7 @@ export function StudioView({
                   <button
                     type="button"
                     onClick={handleResetGenerateSettings}
-                    className="h-10 px-3 rounded-xl border border-white/[0.12] bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer transition shrink-0"
+                    className="h-10 px-3 rounded-xl border border-white/[0.12] bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Reset
                   </button>
@@ -1060,9 +1060,9 @@ export function StudioView({
                   type="button"
                   disabled={!canRegenerate}
                   onClick={() => onRegenerateChart(activeChart)}
-                  className={`flex-1 h-10 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition ${
+                  className={`flex-1 h-10 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     sidebarOwnsPrimaryCta
-                      ? "btn-accent text-white"
+                      ? "btn-accent text-white focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
                       : "bg-[#1E293B] border border-white/[0.16] hover:border-white/[0.28] text-[#F8FAFC]"
                   }`}
                 >
@@ -1081,7 +1081,7 @@ export function StudioView({
             type="button"
             disabled={!canGenerate}
             onClick={onStartGenerate}
-            className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none"
+            className="w-full h-10 px-4 rounded-xl btn-accent text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:filter-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
           >
             <span>
               {verifyingOnline
@@ -1122,7 +1122,7 @@ export function StudioView({
             type="button"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full min-h-[32px] flex items-center justify-between gap-2 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+            className="w-[calc(100%+12px)] -mx-1.5 px-1.5 min-h-[32px] rounded-lg flex items-center justify-between gap-2 py-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <span className="inline-flex items-center gap-1.5">
               <svg
@@ -1491,7 +1491,7 @@ export function StudioView({
                               type="button"
                               aria-label={`Remove ${item.title} from recent`}
                               onClick={() => onRemoveRecent(item.id)}
-                              className="mr-2 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                              className="mr-2 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF8FA3] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
                               <svg
                                 width="13"
@@ -1596,7 +1596,7 @@ export function StudioView({
                 <button
                   type="button"
                   onClick={onCancelJob}
-                  className="px-3 py-1.5 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#FF3B5C]/60 hover:text-[#FF6B84] text-xs font-medium text-[#E2E8F0] cursor-pointer transition"
+                  className="h-8 px-3 rounded-lg border border-white/[0.14] bg-[#131927] hover:border-[#FF3B5C]/60 hover:text-[#FF8FA3] text-xs font-medium text-[#E2E8F0] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Cancel
                 </button>

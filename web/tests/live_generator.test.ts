@@ -4,10 +4,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildStepManiaZip } from "../src/components/chart/SmPackager";
 import LiveGenerator, {
+  UserFacingError,
   canAcceptUpload,
   getBusyStatusHint,
   getDropzoneUiState,
   isGenerationActive,
+  toFriendlyUploadError,
   type GeneratedChartResult,
 } from "../src/components/LiveGenerator";
 import { selectStudioTrack } from "../src/components/StudioWidget";
@@ -65,7 +67,7 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(idle.tabIndex).toBe(0);
     expect(idle.headline).toBe("Drop your song here");
     expect(idle.subtext).toContain("M4A");
-    expect(idle.subtext).toContain("Audio is deleted right after.");
+    expect(idle.subtext).toContain("We never save your audio.");
     expect(idle.ctaLabel).toBe("Choose Audio File");
 
     const busy = getDropzoneUiState(true);
@@ -75,10 +77,27 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(busy.subtext).toContain("Cancel");
     expect(busy.ctaLabel).toBe("Generating…");
 
+    expect(getBusyStatusHint(0, "checking")).toBe(
+      "Checking audio format and duration…",
+    );
+    expect(getBusyStatusHint(0, "verifying", false)).toBe(
+      "Completing quick security check before uploading…",
+    );
     expect(getBusyStatusHint(0)).toContain("15-30s");
     expect(getBusyStatusHint(19)).toContain("15-30s");
     expect(getBusyStatusHint(20)).toContain("Still building your chart");
-    expect(getBusyStatusHint(20)).not.toMatch(/cloud GPU/i);
+    expect(getBusyStatusHint(20)).not.toMatch(/cloud\s+GPU/i);
+
+    // Never expose raw browser TypeError/SyntaxError messages to players; only intentional UserFacingError messages pass through
+    expect(toFriendlyUploadError(new TypeError("Failed to fetch"))).toBe(
+      "Could not make a chart for this song. Please try again.",
+    );
+    expect(toFriendlyUploadError(new SyntaxError("Unexpected token '<'"))).toBe(
+      "Could not make a chart for this song. Please try again.",
+    );
+    expect(toFriendlyUploadError(new UserFacingError("Security check failed. Please try again."))).toBe(
+      "Security check failed. Please try again.",
+    );
   });
 
   it("renders enabled dropzone when idle and coming-soon gate when disabled", () => {
@@ -89,9 +108,8 @@ describe("LiveGenerator upload lock while generating", () => {
     expect(idleHtml).toContain("Choose Audio File");
     expect(idleHtml).toContain('aria-label="Supported audio formats"');
     expect(idleHtml).toContain(">M4A<");
-    expect(idleHtml).toContain("Audio is deleted right after.");
-    expect(idleHtml).not.toContain("Audio is not kept");
-    expect(idleHtml).not.toContain("Audio is removed");
+    expect(idleHtml).toContain("We never save your audio.");
+    expect(idleHtml).not.toMatch(/(?:Your )?audio is (?:not kept|removed|deleted|never stored online)/i);
     expect(idleHtml).not.toContain("Upload a song to begin");
     expect(idleHtml).not.toContain(">Waiting<");
 

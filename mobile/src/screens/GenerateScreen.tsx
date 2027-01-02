@@ -520,7 +520,7 @@ export function GenerateScreen({
       </div>
 
       <p className="text-[12px] text-[#94A3B8] text-center px-2 shrink-0">
-        Your audio is deleted right after your chart is made.
+        We never save your audio.
       </p>
     </div>
   );

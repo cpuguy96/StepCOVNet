@@ -45,7 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
-| [JRN-20270101-03](journal/2027-01-01/JRN-20270101-03.md) | 2027-01-01 21:33:00 | steering | Ban decorative marketing strips in app tool screens and standardize plain 'deleted' upload privacy copy |
+| [JRN-20270101-03](journal/2027-01-01/JRN-20270101-03.md) | 2027-01-01 21:33:00 | steering | Ban decorative marketing strips in app tool screens and standardize upload privacy copy |
 | [JRN-20270101-02](journal/2027-01-01/JRN-20270101-02.md) | 2027-01-01 19:19:30 | steering | Enforce red-CI fast-track isolation, immediate user alert, and Pre-Submit duration-warning preservation |
 | [JRN-20270101-01](journal/2027-01-01/JRN-20270101-01.md) | 2027-01-01 14:15:00 | fix | Prevent stuck pressed arrows on website Before Play / Paused screens and unpressed-lane flashes on release |
 | [JRN-20261231-05](journal/2026-12-31/JRN-20261231-05.md) | 2026-12-31 21:55:00 | fix | Centralize Android swipe-back navigation across all mobile screens, sheets, modals, and root tabs |

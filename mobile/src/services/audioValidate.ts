@@ -100,16 +100,16 @@ export function validateAudioCandidate(input: {
   if (!ext) {
     return {
       ok: false,
-      error: "Please choose an MP3, M4A, WAV, FLAC, or OGG audio file.",
+      error: "Choose an MP3, M4A, WAV, FLAC, or OGG song.",
     };
   }
 
   if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) {
-    return { ok: false, error: "Selected audio file is empty." };
+    return { ok: false, error: "This file is empty. Choose another song." };
   }
 
   if (input.sizeBytes > MAX_AUDIO_BYTES) {
-    return { ok: false, error: "Audio file exceeds the 25 MB upload limit." };
+    return { ok: false, error: "This song is over 25 MB. Choose a smaller file." };
   }
 
   let detectedFormat: AllowedAudioExt | undefined;
@@ -118,7 +118,7 @@ export function validateAudioCandidate(input: {
     if (!detected) {
       return {
         ok: false,
-        error: "File contents do not match a supported audio format (MP3, M4A, WAV, FLAC, or OGG).",
+        error: "We couldn't read this audio file. Choose an MP3, M4A, WAV, FLAC, or OGG song.",
       };
     }
     detectedFormat = detected;
@@ -131,7 +131,7 @@ export function validateAudioCandidate(input: {
   ) {
     return {
       ok: false,
-      error: "Songs must be 6 minutes or shorter for online generation.",
+      error: "Choose a song that's 6 minutes or shorter.",
     };
   }
 

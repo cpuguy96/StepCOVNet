@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const DESKTOP_DIR = path.resolve(process.cwd(), "desktop");
@@ -92,6 +93,16 @@ describe("Desktop Studio UI copy hygiene", () => {
       ["removed raw .txt export label", /\bSave \.txt\b/i],
       ["removed raw onset threshold slider", /\bOnset Threshold\b/i],
       ["removed raw roll threshold slider", /\bRoll Threshold\b/i],
+      ["backend Cloud GPU leak", /\bcloud[\s-]+GPUs?\b/i],
+      ["user-facing PyTorch leak", /\bPyTorch\b/i],
+      ["raw HTTP status code in template", /\$\{[^}]*\b(?:res|response|createRes|pollRes)\.(?:status|statusText)\b[^}]*\}/],
+      ["concatenated HTTP status code", /["'(]\s*\+\s*(?:String\()?\s*(?:res|response|createRes|pollRes)\.(?:status|statusText)\b/],
+      ["online generation jargon", /["'`][^"'`\n]*\bonline generation\b[^"'`\n]*["'`]/i],
+      ["internal onset/checkpoint tooltip jargon", /\bonset and arrow checkpoints\b/i],
+      [
+        "ambiguous upload privacy wording",
+        /\b(?:Your\s+)?(?:audio|files?|songs?|uploads?)\s+(?:is|are|isn['’]t|aren['’]t|gets?|will\s+be)\s+(?:(?:immediately|automatically|never|not)\s+)?(?:removed|kept|saved|stored|deleted|erased|wiped)(?:\s+online)?\b|\bnever\s+stored\s+online\b/i,
+      ],
     ];
 
     const files = collectDesktopFiles();
@@ -411,7 +422,6 @@ describe("Desktop Studio UI copy hygiene", () => {
     for (const toolSrc of [studioSrc, queueSrc, modelsSrc]) {
       expect(toolSrc).not.toMatch(/\b(?:Any song|Beat-synced|5 levels)\b/i);
       expect(toolSrc).not.toMatch(/>\s*(?:0[1-3]|\{\s*["'`]0[1-3]["'`]\s*\})\s*</);
-      expect(toolSrc).not.toMatch(/\bAudio is (?:removed|not kept)\b/i);
     }
 
     // Lock EditChartModal unified divide-y Artwork container + WCAG AA contrast & ConsoleLogsDrawer timestamp contrast
@@ -712,5 +722,106 @@ describe("Desktop Studio UI copy hygiene", () => {
       const end = studioSrc.indexOf("</button>", start);
       expect(studioSrc.slice(start, end)).toContain("<svg");
     }
+
+    // Repo-wide 100% Desktop Studio interactive control (<button>, <a>, or any element with role="button")
+    // TypeScript AST per-branch focus-visible ring width + bright color ratchet (expands ternaries, template literals, &&/||, and parens)
+    const combineClasses = (a: string[], b: string[]): string[] => {
+      const out: string[] = [];
+      for (const x of a) {
+        for (const y of b) {
+          out.push(x && y ? `${x} ${y}` : x || y);
+        }
+      }
+      return out.slice(0, 64);
+    };
+    const expandClassExpr = (node: ts.Expression): string[] => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        return [node.text];
+      }
+      if (ts.isParenthesizedExpression(node)) {
+        return expandClassExpr(node.expression);
+      }
+      if (ts.isConditionalExpression(node)) {
+        return [...expandClassExpr(node.whenTrue), ...expandClassExpr(node.whenFalse)];
+      }
+      if (ts.isTemplateExpression(node)) {
+        let acc = [node.head.text];
+        for (const span of node.templateSpans) {
+          acc = combineClasses(acc, expandClassExpr(span.expression));
+          if (span.literal.text) acc = combineClasses(acc, [span.literal.text]);
+        }
+        return acc;
+      }
+      if (ts.isBinaryExpression(node)) {
+        if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          return ["", ...expandClassExpr(node.right)];
+        }
+        if (
+          node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        ) {
+          return [...expandClassExpr(node.left), ...expandClassExpr(node.right)];
+        }
+        if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          return combineClasses(expandClassExpr(node.left), expandClassExpr(node.right));
+        }
+      }
+      return [""];
+    };
+    const ringWidthRe = /\bfocus-visible:ring-(?:[1-9]\d*\b|\[(?:[1-9]\d*(?:\.\d+)?|0?\.[1-9]\d*)(?:px|rem)\])/;
+    const ringColorRe = /\bfocus-visible:ring-(?:\[#38BDF8\]|white\b)(?:\/(?:[4-9]\d|100)\b)?(?!\/)/;
+    const forbiddenRingRe = /\bfocus-visible:ring-(?:0|transparent|\[#0[0-9a-fA-F]{5}\])\b/i;
+
+    let totalDesktopControls = 0;
+    for (const { relPath, content } of collectDesktopFiles()) {
+      if (!relPath.endsWith(".tsx")) continue;
+      const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const tagName = node.tagName.getText(sf);
+          let hasButtonRole = false;
+          let classBranches: string[] = [""];
+          for (const attr of node.attributes.properties) {
+            if (!ts.isJsxAttribute(attr)) continue;
+            const attrName = attr.name.getText(sf);
+            if (attrName === "role" && attr.initializer) {
+              const roleText = ts.isStringLiteral(attr.initializer)
+                ? attr.initializer.text
+                : ts.isJsxExpression(attr.initializer) && attr.initializer.expression
+                  ? attr.initializer.expression.getText(sf).replace(/['"`]/g, "")
+                  : "";
+              if (roleText === "button") hasButtonRole = true;
+            }
+            if (attrName === "className" && attr.initializer) {
+              if (ts.isStringLiteral(attr.initializer)) {
+                classBranches = [attr.initializer.text];
+              } else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+                classBranches = expandClassExpr(attr.initializer.expression);
+              }
+            }
+          }
+          if (tagName === "button" || tagName === "a" || hasButtonRole) {
+            totalDesktopControls += 1;
+            for (const branch of classBranches) {
+              expect(
+                branch,
+                `Desktop Studio control suppresses focus ring in ${relPath}: ${branch.slice(0, 140)}`,
+              ).not.toMatch(forbiddenRingRe);
+              expect(
+                branch,
+                `Desktop Studio control branch missing explicit focus-visible ring width in ${relPath}: ${branch.slice(0, 140)}`,
+              ).toMatch(ringWidthRe);
+              expect(
+                branch,
+                `Desktop Studio control branch missing bright focus-visible ring color in ${relPath}: ${branch.slice(0, 140)}`,
+              ).toMatch(ringColorRe);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+    expect(totalDesktopControls).toBeGreaterThanOrEqual(95);
   });
 });

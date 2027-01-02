@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createMobileJob,
+  fetchMobileChallenge,
+  getMobileJobStatus,
   pollMobileJobUntilDone,
   resolveDevSecret,
   type CloudApiError,
@@ -143,6 +145,122 @@ describe("cloudApi", () => {
     expect(result.status).toBe("completed");
     expect(result.bpm).toBe(140);
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps err.status intact without leaking raw HTTP codes into fallback user messages", async () => {
+    await expect(
+      fetchMobileChallenge({
+        fetchImpl: (async () => new Response("Unavailable", { status: 503 })) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: "server",
+      message: "Could not verify right now. Please try again.",
+    });
+
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () => new Response("Forbidden", { status: 403 })) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: "auth",
+      message: "Could not verify the app. Update StepCOVNet and try again.",
+    });
+
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () => new Response("Internal Error", { status: 500 })) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 500,
+      code: "server",
+      message: "Could not upload your song right now. Please try again.",
+    });
+
+    await expect(
+      createMobileJob(
+        {
+          audioBlob: new Blob([new Uint8Array([1])]),
+          filename: "a.mp3",
+          title: "A",
+          mimeType: "audio/mpeg",
+        },
+        {
+          fetchImpl: (async () => jsonResponse({})) as typeof fetch,
+          isReleaseBuildOverride: false,
+          devSecretOverride: "dev",
+        },
+      ),
+    ).rejects.toMatchObject({
+      status: 200,
+      code: "server",
+      message: "Could not start making your chart. Please try again.",
+    });
+
+    await expect(
+      getMobileJobStatus("job-offline", {
+        fetchImpl: (async () => {
+          throw new TypeError("Failed to fetch");
+        }) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({
+      code: "offline",
+      message: "Lost connection while checking your chart. Check your internet and try again.",
+    });
+
+    await expect(
+      pollMobileJobUntilDone("job-failed", {
+        fetchImpl: (async () => jsonResponse({ status: "failed" })) as typeof fetch,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "server",
+      message: "Could not make a chart for this song. Please try again.",
+    });
+
+    await expect(
+      pollMobileJobUntilDone("job-empty", {
+        fetchImpl: (async () => jsonResponse({ status: "completed" })) as typeof fetch,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "server",
+      message: "Could not build a chart for this song. Please try again.",
+    });
+
+    await expect(
+      pollMobileJobUntilDone("job-timeout", {
+        fetchImpl: (async () => jsonResponse({ status: "running" })) as typeof fetch,
+        sleepFn: async () => {},
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "timeout",
+      message: "This took longer than expected. Check your connection and try again.",
+    });
   });
 
   it("surfaces offline errors when fetch rejects", async () => {
