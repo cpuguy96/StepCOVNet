@@ -1205,8 +1205,9 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(waveformSrc).not.toContain("instanceof DOMException");
     expect(waveformSrc).toContain('name === "AbortError"');
     expect(waveformSrc).toContain("{!isSweep && authedUrl && (");
-    expect(waveformSrc).toContain("audioEl?.pause()");
-    expect(waveformSrc).toContain("setCurrentTime(0)");
+    expect(waveformSrc).toMatch(
+      /if\s*\(\s*isSweep\s*\)\s*\{[^}]*setCurrentTime\(0\);\s*\}\s*return\s*\(\)\s*=>\s*\{\s*audioEl\?\.pause\(\);/,
+    );
     expect(waveformSrc).toContain('role="alert"');
     expect(waveformSrc).toContain("Preview unavailable for this audio format");
     expect(waveformSrc).toContain("duration > 0");

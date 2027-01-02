@@ -64,7 +64,7 @@ class DownloadCancelScopeTest(unittest.TestCase):
             with mock.patch.object(
                 time,
                 "monotonic",
-                side_effect=[1.0, 1.05, 1.18, 1.32, 1.33, 1.7],
+                side_effect=[1.0, 1.05, 1.18, 1.20, 1.21, 1.50, 1.51],
                 autospec=True,
             ):
                 scope.report_progress("MERT", 10, 100)
@@ -72,14 +72,14 @@ class DownloadCancelScopeTest(unittest.TestCase):
                 scope.report_progress("MERT", 20, 100)
                 # Mid-threshold (dt=0.18s in [0.12, 0.24)): same pct -> skipped
                 scope.report_progress("MERT", 10, 100)
-                # Mid-threshold (dt=0.32s): pct changed -> flushed
+                # Mid-threshold (dt=0.20s in [0.12, 0.24)): pct changed -> flushed
                 scope.report_progress("MERT", 25, 100)
                 # Label change flushes immediately even inside throttle window
                 scope.report_progress("MuQ", 1, None)
                 # Elapsed >= 2 * throttle interval flushes and handles total=0
                 scope.report_progress("MuQ", 5, 0)
-            # Final completion (done >= total) flushes immediately
-            scope.report_progress("MuQ", 10, 10)
+                # Final completion (done >= total) flushes inside throttle window
+                scope.report_progress("MuQ", 10, 10)
             self.assertEqual(
                 events,
                 [
