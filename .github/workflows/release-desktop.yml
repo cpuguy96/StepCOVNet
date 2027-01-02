@@ -142,6 +142,11 @@ jobs:
               tools/release/build_portable_bundle.py \
               tools/release/license_compliance.py \
               tools/release/portable_templates.py \
+              tools/release/portable_templates_common.py \
+              tools/release/portable_templates_posix.py \
+              tools/release/portable_templates_windows.py \
+              tools/release/portable_templates_windows_gui_ui.py \
+              tools/release/portable_templates_windows_gui_worker.py \
               tools/release/windows_installer.py \
               tools/release/windows_msix.py \
               tools/release/windows_msix_manifest.py \

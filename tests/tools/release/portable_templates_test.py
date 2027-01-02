@@ -9,7 +9,14 @@ import unittest
 
 import pytest
 
-from tools.release import portable_templates
+from tools.release import (
+    portable_templates,
+    portable_templates_common,
+    portable_templates_posix,
+    portable_templates_windows,
+    portable_templates_windows_gui_ui,
+    portable_templates_windows_gui_worker,
+)
 
 
 class PortableTemplatesTest(unittest.TestCase):
@@ -247,6 +254,113 @@ class PortableTemplatesTest(unittest.TestCase):
                 uv_version="0.11.26",
                 default_preset="fast",
                 uv_archive_sha256="not-hex",
+            )
+
+    def test_extracted_submodules_public_api_and_facade_parity(self) -> None:
+        sha = "c" * 64
+        self.assertIs(
+            portable_templates.validate_optional_sha256,
+            portable_templates_common.validate_optional_sha256,
+        )
+        self.assertIs(
+            portable_templates._validate_optional_sha256,
+            portable_templates_common.validate_optional_sha256,
+        )
+        self.assertEqual(
+            portable_templates_common.validate_optional_sha256("  " + sha.upper()),
+            sha,
+        )
+        self.assertEqual(portable_templates_common.validate_optional_sha256("  "), "")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            portable_templates_common.validate_optional_sha256("xyz")
+
+        ui_part = portable_templates_windows_gui_ui.render_windows_first_run_gui_ui(
+            wheel_filename="stepcovnet-2.2.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.2.0_py3.13_abc123_def456",
+            uv_version="0.11.26",
+            uv_archive_sha256=sha,
+            release_channel="nightly",
+        )
+        with self.assertRaisesRegex(ValueError, "Unsafe characters"):
+            portable_templates_windows_gui_ui.render_windows_first_run_gui_ui(
+                wheel_filename="../evil.whl",
+                python_version="3.13",
+                stamp_id="2.2.0_py3.13_abc123_def456",
+                uv_version="0.11.26",
+            )
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            portable_templates_windows_gui_ui.render_windows_first_run_gui_ui(
+                wheel_filename="stepcovnet-2.2.0-py3-none-any.whl",
+                python_version="3.13",
+                stamp_id="2.2.0_py3.13_abc123_def456",
+                uv_version="0.11.26",
+                uv_archive_sha256="bad-sha",
+            )
+        worker_part = (
+            portable_templates_windows_gui_worker.render_windows_first_run_gui_worker(
+                wheel_filename="stepcovnet-2.2.0-py3-none-any.whl",
+                release_channel="nightly",
+            )
+        )
+        full_ps1 = (
+            portable_templates_windows_gui_worker.render_windows_first_run_gui_ps1(
+                wheel_filename="stepcovnet-2.2.0-py3-none-any.whl",
+                python_version="3.13",
+                stamp_id="2.2.0_py3.13_abc123_def456",
+                uv_version="0.11.26",
+                uv_archive_sha256=sha,
+                release_channel="nightly",
+            )
+        )
+        self.assertEqual(ui_part + worker_part, full_ps1)
+        self.assertIn("StepCOVNet Nightly Setup", ui_part)
+        self.assertIn("Waiting for StepCOVNet Nightly to close...", worker_part)
+        with self.assertRaisesRegex(ValueError, "Unsafe characters"):
+            portable_templates_windows_gui_worker.render_windows_first_run_gui_worker(
+                wheel_filename="../evil.whl",
+            )
+
+        self.assertEqual(
+            portable_templates.render_windows_cli_wrapper(),
+            portable_templates_windows.render_windows_cli_wrapper(),
+        )
+        self.assertEqual(
+            portable_templates.render_posix_cli_wrapper(),
+            portable_templates_posix.render_posix_cli_wrapper(),
+        )
+        posix_no_sha = portable_templates_posix.render_posix_launcher(
+            platform_id="linux-x64",
+            wheel_filename="stepcovnet-2.2.0-py3-none-any.whl",
+            python_version="3.13",
+            stamp_id="2.2.0_py3.13_abc123_def456",
+            uv_version="0.11.26",
+            default_preset="fast",
+            uv_archive_sha256="",
+        )
+        self.assertNotIn("expected_sha=", posix_no_sha)
+        self.assertIn(
+            "StepCOVNet Portable 2.2.0 (linux-x64)",
+            portable_templates_posix.render_portable_readme(
+                version="2.2.0",
+                platform_id="linux-x64",
+                python_version="3.13",
+                default_preset="fast",
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "Unsupported platform"):
+            portable_templates_posix.render_portable_readme(
+                version="2.2.0",
+                platform_id="freebsd-x64",
+                python_version="3.13",
+                default_preset="fast",
+            )
+        with self.assertRaisesRegex(ValueError, "Unsafe characters"):
+            portable_templates_posix.render_portable_readme(
+                version="2.2.0;rm -rf /",
+                platform_id="linux-x64",
+                python_version="3.13",
+                default_preset="fast",
             )
 
 
