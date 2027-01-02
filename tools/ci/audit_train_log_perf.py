@@ -14,519 +14,59 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import re
 import statistics
 from typing import Any
 
-_EPOCH_TIMING_RE = re.compile(
-    r"\[ep\s+(\d+)/(\d+)\].*?"
-    r"\(([\d.]+)s\s+data=([\d.]+)s\s+gpu=([\d.]+)s\s+val=([\d.]+)s\)"
-)
-_RECOMPILE_RE = re.compile(r"recompile_limit", re.IGNORECASE)
-_EAGER_FALLBACK_RE = re.compile(r"falling back to eager", re.IGNORECASE)
-_PERF_WARNING_RE = re.compile(r"\[PERF WARNING\]", re.IGNORECASE)
-_PERF_META_RE = re.compile(r"^\[perf-meta\]\s+(.*)$", re.MULTILINE)
-_PERF_STEADY_RE = re.compile(r"^\[perf-steady\]\s+(.*)$", re.MULTILINE)
-_AUX_EVENT_RE = re.compile(
-    r"(?:^|\r)[ \t]*\[selection_aux\][ \t]+(?:"
-    r"cache[ \t]+MISS[ \t]+\((?:[^)\r\n]*,[ \t]*)?(?P<miss_s>\d+(?:\.\d+)?)s\)"
-    r"|warmed[ \t]+(?P<done>\d+)/(?P<total>\d+)[ \t]+songs[ \t]+\((?P<elap_s>\d+(?:\.\d+)?)s\)"
-    r")",
-    re.MULTILINE,
+from tools.ci import (
+    audit_train_log_overtrain,
+    audit_train_log_parse,
+    audit_train_log_ratchet,
 )
 
-GPU_ROOFLINE_FLOOR_S = 25.0
-TPU_ROOFLINE_FLOOR_S = 45.0
-GPU_UTIL_FLOOR_PCT = 85.0
-GPU_UTIL_CEILING_PCT = 95.0
-GPU_UTIL_STEP_PCT = 3.0
-RATCHET_SPEEDUP_FACTOR = 0.85
+GPU_ROOFLINE_FLOOR_S = audit_train_log_ratchet.GPU_ROOFLINE_FLOOR_S
+TPU_ROOFLINE_FLOOR_S = audit_train_log_ratchet.TPU_ROOFLINE_FLOOR_S
+GPU_UTIL_FLOOR_PCT = audit_train_log_ratchet.GPU_UTIL_FLOOR_PCT
+GPU_UTIL_CEILING_PCT = audit_train_log_ratchet.GPU_UTIL_CEILING_PCT
+GPU_UTIL_STEP_PCT = audit_train_log_ratchet.GPU_UTIL_STEP_PCT
+RATCHET_SPEEDUP_FACTOR = audit_train_log_ratchet.RATCHET_SPEEDUP_FACTOR
 
-OVERTRAIN_LIVE_PATIENCE_EPOCHS = 5
-OVERTRAIN_LIVE_REL_DELTA = 0.03
-OVERTRAIN_LIVE_ABS_DELTA = 0.01
-OVERTRAIN_POST_MIN_EPOCHS = 8
-OVERTRAIN_POST_TAIL_FRAC = 0.35
-OVERTRAIN_POST_REL_DELTA = 0.02
-OVERTRAIN_POST_ABS_DELTA = 0.008
-
-_VAL_EPOCH_LINE_RE = re.compile(
-    r"(?:\[ep\s+(\d+)/(\d+)\]|^\s*epoch\s+(\d+)/(\d+):)([^\n]*)",
-    re.MULTILINE,
+OVERTRAIN_LIVE_PATIENCE_EPOCHS = (
+    audit_train_log_overtrain.OVERTRAIN_LIVE_PATIENCE_EPOCHS
 )
-_VAL_METRIC_RE = re.compile(
-    r"\b(ema_val_loss|val_loss|val_nll|OOF NLL)=([0-9]+(?:\.[0-9]+)?)"
-)
-_PRIMARY_METRIC_RE = re.compile(
-    r"\b(ema_acc|val_slot_f1|kind|KindAcc)=([0-9]+(?:\.[0-9]+)?)"
-)
-_OVERTRAIN_COMPLETE_RE = re.compile(
-    r"Remote training completed with exit code 0\.|"
-    r"Saved locally:|"
-    r"\[stage2a DONE\]|"
-    r"Saved meta-stacker checkpoint to"
-)
-_VAL_METRIC_PRIORITY: tuple[str, ...] = ("val_loss", "val_nll", "OOF NLL")
-_PRIMARY_METRIC_PRIORITY: tuple[str, ...] = (
-    "ema_acc",
-    "val_slot_f1",
-    "kind",
-    "KindAcc",
-)
+OVERTRAIN_LIVE_REL_DELTA = audit_train_log_overtrain.OVERTRAIN_LIVE_REL_DELTA
+OVERTRAIN_LIVE_ABS_DELTA = audit_train_log_overtrain.OVERTRAIN_LIVE_ABS_DELTA
+OVERTRAIN_POST_MIN_EPOCHS = audit_train_log_overtrain.OVERTRAIN_POST_MIN_EPOCHS
+OVERTRAIN_POST_TAIL_FRAC = audit_train_log_overtrain.OVERTRAIN_POST_TAIL_FRAC
+OVERTRAIN_POST_REL_DELTA = audit_train_log_overtrain.OVERTRAIN_POST_REL_DELTA
+OVERTRAIN_POST_ABS_DELTA = audit_train_log_overtrain.OVERTRAIN_POST_ABS_DELTA
 
+compute_ratchet_headroom = audit_train_log_ratchet.compute_ratchet_headroom
+detect_overtrain_in_text = audit_train_log_overtrain.detect_overtrain_in_text
+_compute_ms_per_sample = audit_train_log_ratchet.compute_ms_per_sample
+_parse_kv_tokens = audit_train_log_parse.parse_kv_tokens
+_parse_optional_float = audit_train_log_parse.parse_optional_float
+_parse_optional_int = audit_train_log_parse.parse_optional_int
 
-def _no_overtrain_result() -> dict[str, Any]:
-    return {
-        "detected": False,
-        "mode": None,
-        "metric": None,
-        "best_epoch": None,
-        "best_val": None,
-        "latest_epoch": None,
-        "latest_val": None,
-        "total_epochs": None,
-        "ep_gap": 0,
-        "consec_rising": 0,
-        "tail_frac": 0.0,
-        "rel_delta": 0.0,
-        "abs_delta": 0.0,
-        "reason": None,
-        "message": None,
-    }
-
-
-def detect_overtrain_in_text(
-    text: str,
-    *,
-    include_post_run: bool | None = None,
-) -> dict[str, Any]:
-    """Detect live validation divergence or post-run overtraining tail waste.
-
-    Parses epoch-by-epoch validation lines across Stage-1, Stage-2A, Stage-2B,
-    and MetaStacker logs. When multiple runs are concatenated in one log file
-    (epoch counter resets), evaluates the latest run segment. Prefers
-    ``ema_val_loss`` whenever present in the segment so healthy EMA runs are
-    not flagged on raw-weight oscillation.
-
-    Args:
-        text: Raw training log text (full file or live accumulated text).
-        include_post_run: Override completion check for post-run tail waste.
-            When ``None`` (default), auto-detects completion from reaching the
-            planned final epoch or standard completion markers.
-
-    Returns:
-        Structured dict with ``detected``, ``mode`` (``"live"``,
-        ``"post_run"``, or ``None``), metric details, ``reason``, and an
-        actionable ``message`` prefixed with ``"[OVERTRAIN-WARN]"`` when
-        triggered.
-    """
-    segments: list[
-        tuple[int, list[tuple[int, int, dict[str, float], dict[str, float]]]]
-    ] = []
-    cur: list[tuple[int, int, dict[str, float], dict[str, float]]] = []
-    cur_start = 0
-    prev_ep: int | None = None
-    for match in _VAL_EPOCH_LINE_RE.finditer(text):
-        ep_num = int(match.group(1) or match.group(3))
-        total_ep = int(match.group(2) or match.group(4))
-        tail = match.group(5)
-        vals = {k: float(v) for k, v in _VAL_METRIC_RE.findall(tail)}
-        if not vals:
-            continue
-        prim = {k: float(v) for k, v in _PRIMARY_METRIC_RE.findall(tail)}
-        if prev_ep is not None and ep_num <= prev_ep:
-            segments.append((cur_start, cur))
-            cur = []
-            cur_start = match.start()
-        elif not cur:
-            cur_start = match.start()
-        prev_ep = ep_num
-        cur.append((ep_num, total_ep, vals, prim))
-    if cur:
-        segments.append((cur_start, cur))
-    if not segments:
-        return _no_overtrain_result()
-
-    seg_start, seg = segments[-1]
-    has_ema = any("ema_val_loss" in vals for _, _, vals, _ in seg)
-    points: list[tuple[int, int, float, str]] = []
-    if has_ema:
-        points = [
-            (ep_num, total_ep, vals["ema_val_loss"], "ema_val_loss")
-            for ep_num, total_ep, vals, _ in seg
-            if "ema_val_loss" in vals
-        ]
-    else:
-        for ep_num, total_ep, vals, _ in seg:
-            key = next(k for k in _VAL_METRIC_PRIORITY if k in vals)
-            points.append((ep_num, total_ep, vals[key], key))
-
-    primary_points: list[tuple[int, float]] = []
-    for p_key in _PRIMARY_METRIC_PRIORITY:
-        matched = [(ep_num, prim[p_key]) for ep_num, _, _, prim in seg if p_key in prim]
-        if matched:
-            primary_points = matched
-            break
-
-    best_ep, _best_tot, best_val, metric_name = min(points, key=lambda p: p[2])
-    last_ep, last_tot, last_val, _ = points[-1]
-    ep_gap = last_ep - best_ep
-    consec_rising = 0
-    for idx in range(len(points) - 1, 0, -1):
-        if points[idx][2] > points[idx - 1][2] and points[idx - 1][0] >= best_ep:
-            consec_rising += 1
-        else:
-            break
-    live_window_start_ep = (
-        points[len(points) - 1 - min(consec_rising, OVERTRAIN_LIVE_PATIENCE_EPOCHS)][0]
-        if consec_rising > 0
-        else last_ep
-    )
-    prim_improved_live = False
-    prim_peaked_in_tail = False
-    if primary_points:
-        best_prim_ep, _best_prim_val = max(primary_points, key=lambda p: p[1])
-        prim_improved_live = consec_rising > 0 and best_prim_ep > live_window_start_ep
-        prim_peaked_in_tail = last_tot > 0 and best_prim_ep > last_tot * (
-            1.0 - OVERTRAIN_POST_TAIL_FRAC
-        )
-    abs_delta = last_val - best_val
-    rel_delta = abs_delta / max(best_val, 1e-12)
-    tail_frac = ep_gap / max(last_tot, 1)
-
-    if include_post_run is None:
-        is_complete = (last_tot > 0 and last_ep >= last_tot) or bool(
-            _OVERTRAIN_COMPLETE_RE.search(text[seg_start:])
-        )
-    else:
-        is_complete = bool(include_post_run)
-
-    live_hit = (
-        consec_rising >= OVERTRAIN_LIVE_PATIENCE_EPOCHS
-        and rel_delta >= OVERTRAIN_LIVE_REL_DELTA
-        and abs_delta >= OVERTRAIN_LIVE_ABS_DELTA
-        and not prim_improved_live
-    )
-    post_hit = (
-        is_complete
-        and last_ep >= OVERTRAIN_POST_MIN_EPOCHS
-        and tail_frac > OVERTRAIN_POST_TAIL_FRAC
-        and last_val > best_val * (1.0 + OVERTRAIN_POST_REL_DELTA)
-        and abs_delta >= OVERTRAIN_POST_ABS_DELTA
-        and not prim_peaked_in_tail
-    )
-    if not live_hit and not post_hit:
-        return {
-            **_no_overtrain_result(),
-            "metric": metric_name,
-            "best_epoch": best_ep,
-            "best_val": best_val,
-            "latest_epoch": last_ep,
-            "latest_val": last_val,
-            "total_epochs": last_tot,
-            "ep_gap": ep_gap,
-            "consec_rising": consec_rising,
-            "tail_frac": tail_frac,
-            "rel_delta": rel_delta,
-            "abs_delta": abs_delta,
-        }
-
-    if post_hit:
-        mode = "post_run"
-        reason = (
-            f"overtrain_tail({metric_name} best@{best_ep}/{last_tot} "
-            f"{best_val:.4f}->{last_val:.4f} +{rel_delta * 100.0:.1f}% "
-            f"tail={tail_frac * 100.0:.0f}%)"
-        )
-        message = (
-            f"[OVERTRAIN-WARN] post-run overtraining tail: {metric_name} peaked at "
-            f"ep {best_ep}/{last_tot} ({best_val:.4f}) and ended at {last_val:.4f} "
-            f"(+{rel_delta * 100.0:.1f}%, +{abs_delta:.4f}, "
-            f"tail={tail_frac * 100.0:.0f}% wasted)."
-        )
-    else:
-        mode = "live"
-        reason = (
-            f"overtrain_tail(live:{metric_name} best@{best_ep}/{last_tot} "
-            f"{best_val:.4f}->{last_val:.4f} +{rel_delta * 100.0:.1f}% "
-            f"rising={consec_rising}ep)"
-        )
-        message = (
-            f"[OVERTRAIN-WARN] live divergence: {metric_name} peaked at "
-            f"ep {best_ep}/{last_tot} ({best_val:.4f}) and rose strictly to "
-            f"{last_val:.4f} (+{rel_delta * 100.0:.1f}%, +{abs_delta:.4f}) over "
-            f"{consec_rising} consecutive rising epochs — abort or enable "
-            "--early_stopping_patience."
-        )
-    return {
-        "detected": True,
-        "mode": mode,
-        "metric": metric_name,
-        "best_epoch": best_ep,
-        "best_val": best_val,
-        "latest_epoch": last_ep,
-        "latest_val": last_val,
-        "total_epochs": last_tot,
-        "ep_gap": ep_gap,
-        "consec_rising": consec_rising,
-        "tail_frac": tail_frac,
-        "rel_delta": rel_delta,
-        "abs_delta": abs_delta,
-        "reason": reason,
-        "message": message,
-    }
-
-
-def compute_ratchet_headroom(
-    *,
-    med_gpu_s: float,
-    best_gpu_s: float | None = None,
-    is_tpu: bool = False,
-    gpu_util_pct: float | None = None,
-    best_gpu_util_pct: float | None = None,
-) -> dict[str, Any]:
-    """Compute downward-ratchet targets and remaining hardware-ceiling headroom.
-
-    Args:
-        med_gpu_s: Current run median steady-state step/epoch seconds.
-        best_gpu_s: Optional historical best seconds for the same device class.
-        is_tpu: Whether the run executed on TPU/XLA rather than GPU.
-        gpu_util_pct: Current run CUDA compute utilization percentage, if reported.
-        best_gpu_util_pct: Optional historical best utilization percentage.
-
-    Returns:
-        Dictionary with ``roofline_floor_s``, ``ratchet_target_s``,
-        ``ratchet_headroom_s``, ``util_target_pct``, ``util_gap_pct``, and
-        ``ratchet_summary``.
-    """
-    floor_s = TPU_ROOFLINE_FLOOR_S if is_tpu else GPU_ROOFLINE_FLOOR_S
-    candidates = [v for v in (med_gpu_s, best_gpu_s) if v is not None and v > 0.0]
-    effective_best_s = min(candidates) if candidates else None
-    ratchet_target_s = (
-        round(max(floor_s, RATCHET_SPEEDUP_FACTOR * effective_best_s), 2)
-        if effective_best_s is not None
-        else None
-    )
-    ratchet_headroom_s = (
-        round(max(0.0, float(med_gpu_s) - floor_s), 2) if med_gpu_s > 0.0 else None
-    )
-
-    util_candidates = [
-        float(v) for v in (gpu_util_pct, best_gpu_util_pct) if v is not None
-    ]
-    best_util = max(util_candidates) if util_candidates else None
-    util_target_pct = (
-        round(
-            min(
-                GPU_UTIL_CEILING_PCT,
-                max(GPU_UTIL_FLOOR_PCT, best_util + GPU_UTIL_STEP_PCT),
-            ),
-            1,
-        )
-        if best_util is not None
-        else None
-    )
-    util_gap_pct = (
-        round(max(0.0, GPU_UTIL_CEILING_PCT - float(gpu_util_pct)), 1)
-        if gpu_util_pct is not None
-        else None
-    )
-
-    parts: list[str] = []
-    if ratchet_target_s is not None and ratchet_headroom_s is not None:
-        parts.append(
-            f"ratchet<={ratchet_target_s:.1f}s"
-            f"(floor={floor_s:.0f}s,+{ratchet_headroom_s:.1f}s)"
-        )
-    if util_gap_pct is not None:
-        parts.append(f"util_gap={util_gap_pct:.1f}%<{GPU_UTIL_CEILING_PCT:.0f}%")
-    return {
-        "roofline_floor_s": floor_s,
-        "ratchet_target_s": ratchet_target_s,
-        "ratchet_headroom_s": ratchet_headroom_s,
-        "util_target_pct": util_target_pct,
-        "util_gap_pct": util_gap_pct,
-        "ratchet_summary": " ".join(parts) if parts else None,
-    }
-
-
-def _parse_kv_tokens(blob: str) -> dict[str, str]:
-    """Parse space-separated ``key=value`` tokens from a perf telemetry line."""
-    parsed: dict[str, str] = {}
-    for token in blob.split():
-        key, sep, val = token.partition("=")
-        if sep and key:
-            parsed[key.strip()] = val.strip()
-    return parsed
-
-
-def _parse_optional_float(raw: str | None) -> float | None:
-    """Parse a float value or return ``None`` for missing/``na`` strings."""
-    if raw is None or raw.lower() == "na":
-        return None
-    try:
-        return float(raw)
-    except ValueError:
-        return None
-
-
-def _parse_optional_int(raw: str | None) -> int | None:
-    """Parse an integer value or return ``None`` for missing/``na`` strings."""
-    if raw is None or raw.lower() == "na":
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        return None
-
-
-def _compute_ms_per_sample(
-    *,
-    med_gpu_s: float,
-    ms_per_step: float | None,
-    samples_per_s: float | None,
-    batch_size: int | None,
-    steps_per_epoch: int | None,
-) -> float | None:
-    """Compute steady-state milliseconds per training sample when metrics allow."""
-    if samples_per_s is not None and samples_per_s > 0.0:
-        return 1000.0 / float(samples_per_s)
-    if ms_per_step is not None and batch_size is not None and batch_size > 0:
-        return float(ms_per_step) / float(batch_size)
-    if (
-        med_gpu_s > 0.0
-        and batch_size is not None
-        and batch_size > 0
-        and steps_per_epoch is not None
-        and steps_per_epoch > 0
-    ):
-        return 1000.0 * float(med_gpu_s) / float(batch_size * steps_per_epoch)
-    return None
-
-
-def _find_ratchet_baseline_details(
-    log_path: pathlib.Path,
-    *,
-    meta_stage: str | None,
-    meta_device: str | None,
-    meta_gpu_name: str | None,
-    cur_params: int | None,
-    cur_med_gpu_s: float,
-    cur_ms_per_sample: float | None,
-    baseline_log_path: str | pathlib.Path | None,
-    compare_dir: str | pathlib.Path | None,
-    auto_ratchet: bool,
-) -> tuple[str | None, float | None, float | None, float | None]:
-    """Compare a run against an explicit baseline or fastest comparable sibling.
-
-    Args:
-        log_path: Current audited ``train.log`` path.
-        meta_stage: Parsed ``[perf-meta]`` stage label.
-        meta_device: Parsed ``[perf-meta]`` device type.
-        meta_gpu_name: Parsed ``[perf-meta]`` GPU device name.
-        cur_params: Parsed parameter count of the current model.
-        cur_med_gpu_s: Median steady-state GPU seconds for the current log.
-        cur_ms_per_sample: Current milliseconds per training sample, if known.
-        baseline_log_path: Optional explicit baseline ``train.log`` path.
-        compare_dir: Optional directory containing sibling ``<run>/train.log`` dirs.
-        auto_ratchet: Whether to scan comparable siblings when no baseline is given.
-
-    Returns:
-        ``(best_run_name, best_metric_val, cur_over_best_ratio, best_gpu_s)`` tuple.
-    """
-    resolved_cur = log_path.resolve()
-    if baseline_log_path is not None:
-        base_p = pathlib.Path(baseline_log_path)
-        if not base_p.is_file() or base_p.resolve() == resolved_cur:
-            return None, None, None, None
-        base_rep = audit_train_log_perf(base_p, auto_ratchet=False)
-        base_name = base_p.parent.name or base_p.name
-        base_gpu = float(base_rep.get("median_steady_gpu_s", 0.0))
-        base_gpu_opt = (
-            base_gpu
-            if int(base_rep.get("steady_epochs", 0)) > 0 and base_gpu > 0.0
-            else None
-        )
-        base_ms = base_rep.get("ms_per_sample")
-        if (
-            cur_ms_per_sample is not None
-            and isinstance(base_ms, (int, float))
-            and float(base_ms) > 0.0
-        ):
-            ratio = float(cur_ms_per_sample) / float(base_ms)
-            return base_name, float(base_ms), ratio, base_gpu_opt
-        if base_gpu_opt is not None and cur_med_gpu_s > 0.0:
-            ratio = float(cur_med_gpu_s) / base_gpu_opt
-            return base_name, base_gpu_opt, ratio, base_gpu_opt
-        return None, None, None, None
-
-    if (
-        not auto_ratchet
-        or not meta_stage
-        or not meta_device
-        or not meta_gpu_name
-        or cur_ms_per_sample is None
-        or cur_med_gpu_s < 2.0
-    ):
-        return None, None, None, None
-
-    scan_root = (
-        pathlib.Path(compare_dir) if compare_dir is not None else log_path.parent.parent
-    )
-    sib_logs = sorted(scan_root.glob("*/train.log")) if scan_root.is_dir() else []
-    if not sib_logs and compare_dir is None:
-        # Live Colab logs live directly under logs/<run>_colab.log (parent.parent =
-        # repo root), so fall back to experiments/colab/*/train.log for Epoch 2-3
-        # sibling ratcheting before the run finishes and pulls.
-        colab_root = resolved_cur.parent.parent / "experiments" / "colab"
-        if colab_root.is_dir():
-            sib_logs = sorted(colab_root.glob("*/train.log"))
-    if not sib_logs:
-        return None, None, None, None
-
-    best_name: str | None = None
-    best_ms: float | None = None
-    best_gpu_s: float | None = None
-    for sib_log in sib_logs:
-        try:
-            if sib_log.resolve() == resolved_cur or not sib_log.is_file():
-                continue
-            sib_rep = audit_train_log_perf(sib_log, auto_ratchet=False)
-        except OSError:
-            continue
-        if (
-            sib_rep.get("stage") != meta_stage
-            or sib_rep.get("device") != meta_device
-            or sib_rep.get("gpu_name") != meta_gpu_name
-        ):
-            continue
-        if int(sib_rep.get("steady_epochs", 0)) < 1:
-            continue
-        sib_gpu = float(sib_rep.get("median_steady_gpu_s", 0.0))
-        if sib_gpu < 2.0:
-            continue
-        sib_ms = sib_rep.get("ms_per_sample")
-        if not isinstance(sib_ms, (int, float)) or float(sib_ms) <= 0.0:
-            continue
-        sib_params = sib_rep.get("params")
-        if (
-            cur_params is not None
-            and cur_params > 0
-            and isinstance(sib_params, int)
-            and sib_params > 0
-            and not (0.5 * cur_params <= sib_params <= 2.0 * cur_params)
-        ):
-            continue
-        sib_ms_f = float(sib_ms)
-        if best_gpu_s is None or sib_gpu < best_gpu_s:
-            best_gpu_s = sib_gpu
-        if best_ms is None or sib_ms_f < best_ms:
-            best_ms = sib_ms_f
-            best_name = sib_log.parent.name or sib_log.name
-
-    if best_name is None or best_ms is None or best_ms <= 0.0:
-        return None, None, None, None
-    return best_name, best_ms, float(cur_ms_per_sample) / best_ms, best_gpu_s
+__all__ = [
+    "GPU_ROOFLINE_FLOOR_S",
+    "GPU_UTIL_CEILING_PCT",
+    "GPU_UTIL_FLOOR_PCT",
+    "GPU_UTIL_STEP_PCT",
+    "OVERTRAIN_LIVE_ABS_DELTA",
+    "OVERTRAIN_LIVE_PATIENCE_EPOCHS",
+    "OVERTRAIN_LIVE_REL_DELTA",
+    "OVERTRAIN_POST_ABS_DELTA",
+    "OVERTRAIN_POST_MIN_EPOCHS",
+    "OVERTRAIN_POST_REL_DELTA",
+    "OVERTRAIN_POST_TAIL_FRAC",
+    "RATCHET_SPEEDUP_FACTOR",
+    "TPU_ROOFLINE_FLOOR_S",
+    "audit_train_log_perf",
+    "compute_ratchet_headroom",
+    "detect_overtrain_in_text",
+    "format_perf_audit_line",
+    "main",
+]
 
 
 def audit_train_log_perf(
@@ -601,53 +141,43 @@ def audit_train_log_perf(
         raise FileNotFoundError(f"Training log not found: {path}")
 
     text = path.read_text(encoding="utf-8", errors="replace")
-    recompile_hits = len(_RECOMPILE_RE.findall(text))
-    eager_fallbacks = len(_EAGER_FALLBACK_RE.findall(text))
-    perf_warnings = len(_PERF_WARNING_RE.findall(text))
-    aux_warmup_s = 0.0
-    aux_warmup_projected_s = 0.0
-    for m_aux in _AUX_EVENT_RE.finditer(text):
-        miss_raw = m_aux.group("miss_s")
-        if miss_raw is not None:
-            aux_warmup_s = max(aux_warmup_s, float(miss_raw))
-            aux_warmup_projected_s = 0.0
-            continue
-        done_n = int(m_aux.group("done"))
-        total_n = int(m_aux.group("total"))
-        elap_s = float(m_aux.group("elap_s"))
-        aux_warmup_s = max(aux_warmup_s, elap_s)
-        if total_n > 0 and done_n >= total_n:
-            aux_warmup_projected_s = 0.0
-        elif done_n >= 50 and total_n > done_n and elap_s >= 180.0:
-            aux_warmup_projected_s = max(
-                aux_warmup_projected_s, elap_s * total_n / done_n
-            )
-    meta_matches = _PERF_META_RE.findall(text)
-    meta = _parse_kv_tokens(meta_matches[-1]) if meta_matches else {}
-    steady_matches = _PERF_STEADY_RE.findall(text)
-    steady_meta = _parse_kv_tokens(steady_matches[-1]) if steady_matches else {}
+    recompile_hits = len(audit_train_log_parse.RECOMPILE_RE.findall(text))
+    eager_fallbacks = len(audit_train_log_parse.EAGER_FALLBACK_RE.findall(text))
+    perf_warnings = len(audit_train_log_parse.PERF_WARNING_RE.findall(text))
+    aux_warmup_s, aux_warmup_projected_s = (
+        audit_train_log_parse.parse_aux_warmup_seconds(text)
+    )
+    meta_matches = audit_train_log_parse.PERF_META_RE.findall(text)
+    meta = (
+        audit_train_log_parse.parse_kv_tokens(meta_matches[-1]) if meta_matches else {}
+    )
+    steady_matches = audit_train_log_parse.PERF_STEADY_RE.findall(text)
+    steady_meta = (
+        audit_train_log_parse.parse_kv_tokens(steady_matches[-1])
+        if steady_matches
+        else {}
+    )
     meta_stage = meta.get("stage")
     meta_device = meta.get("device")
     meta_gpu_name = meta.get("gpu_name")
     meta_amp = meta.get("amp")
     meta_compile = meta.get("compile")
-    meta_batch_size = _parse_optional_int(meta.get("batch_size"))
-    meta_steps_per_epoch = _parse_optional_int(meta.get("steps_per_epoch"))
-    meta_params = _parse_optional_int(meta.get("params"))
-    ms_per_step = _parse_optional_float(steady_meta.get("ms_per_step"))
-    samples_per_s = _parse_optional_float(steady_meta.get("samples_per_s"))
-    gpu_util_pct = _parse_optional_float(steady_meta.get("gpu_util_pct"))
+    meta_batch_size = audit_train_log_parse.parse_optional_int(meta.get("batch_size"))
+    meta_steps_per_epoch = audit_train_log_parse.parse_optional_int(
+        meta.get("steps_per_epoch")
+    )
+    meta_params = audit_train_log_parse.parse_optional_int(meta.get("params"))
+    ms_per_step = audit_train_log_parse.parse_optional_float(
+        steady_meta.get("ms_per_step")
+    )
+    samples_per_s = audit_train_log_parse.parse_optional_float(
+        steady_meta.get("samples_per_s")
+    )
+    gpu_util_pct = audit_train_log_parse.parse_optional_float(
+        steady_meta.get("gpu_util_pct")
+    )
 
-    parsed_epochs: list[tuple[int, float, float, float, float, bool]] = []
-    for match in _EPOCH_TIMING_RE.finditer(text):
-        ep_num = int(match.group(1))
-        ep_total = float(match.group(3))
-        data_s = float(match.group(4))
-        gpu_s = float(match.group(5))
-        val_s = float(match.group(6))
-        has_slot_f1 = "val_slot_f1=" in match.group(0)
-        parsed_epochs.append((ep_num, ep_total, data_s, gpu_s, val_s, has_slot_f1))
-
+    parsed_epochs = audit_train_log_parse.parse_epoch_timings(text)
     ep1_rows = [row for row in parsed_epochs if row[0] == 1]
     ep1_gpu_s = float(ep1_rows[0][3]) if ep1_rows else 0.0
     ep1_val_s = float(ep1_rows[0][4]) if ep1_rows else 0.0
@@ -824,7 +354,7 @@ def audit_train_log_perf(
             f"({gpu_util_pct:.0f}%)"
         )
 
-    ms_per_sample = _compute_ms_per_sample(
+    ms_per_sample = audit_train_log_ratchet.compute_ms_per_sample(
         med_gpu_s=med_gpu_s,
         ms_per_step=ms_per_step,
         samples_per_s=samples_per_s,
@@ -836,8 +366,9 @@ def audit_train_log_perf(
         ratchet_best_metric,
         ratchet_ratio,
         ratchet_best_gpu_s,
-    ) = _find_ratchet_baseline_details(
+    ) = audit_train_log_ratchet.find_ratchet_baseline_details(
         path,
+        audit_fn=audit_train_log_perf,
         meta_stage=meta_stage,
         meta_device=meta_device,
         meta_gpu_name=meta_gpu_name,
@@ -857,13 +388,13 @@ def audit_train_log_perf(
             f"perf_regression(+{(ratchet_ratio - 1.0) * 100.0:.0f}%_vs_{ratchet_best_run})"
         )
 
-    headroom = compute_ratchet_headroom(
+    headroom = audit_train_log_ratchet.compute_ratchet_headroom(
         med_gpu_s=med_gpu_s,
         best_gpu_s=ratchet_best_gpu_s,
         is_tpu=is_tpu_log,
         gpu_util_pct=gpu_util_pct,
     )
-    overtrain = detect_overtrain_in_text(text)
+    overtrain = audit_train_log_overtrain.detect_overtrain_in_text(text)
     if overtrain["detected"] and overtrain["reason"]:
         reasons.append(str(overtrain["reason"]))
     status = "WARN" if reasons else "PASS"
@@ -911,7 +442,14 @@ def audit_train_log_perf(
 
 
 def format_perf_audit_line(report: dict[str, Any]) -> str:
-    """Format a concise 1-line summary string from :func:`audit_train_log_perf`."""
+    """Format a concise 1-line summary string from :func:`audit_train_log_perf`.
+
+    Args:
+        report: Dictionary returned by :func:`audit_train_log_perf`.
+
+    Returns:
+        Formatted ``[perf-audit]`` summary line (plus optional overtrain line).
+    """
     name = pathlib.Path(str(report["log_path"])).parent.name or str(report["log_path"])
     base = (
         f"[perf-audit] {report['status']} "
@@ -945,6 +483,7 @@ def format_perf_audit_line(report: dict[str, Any]) -> str:
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Return the CLI argument parser for ``audit_train_log_perf``."""
     parser = argparse.ArgumentParser(
         description="Audit train.log for compile/data/val performance regressions."
     )
