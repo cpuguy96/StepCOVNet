@@ -10,7 +10,7 @@ interface Props {
 
 const {
   title,
-  description = "Play any song on your dance pad in seconds. AI-generated 4-panel StepMania & ITGmania charts from raw audio.",
+  description = "Play any song on your dance pad in seconds. Turn any song into a playable 4-panel StepMania & ITGmania chart.",
   activeNav,
   noindex = false,
 } = Astro.props;
@@ -27,6 +27,7 @@ const analyticsToken = import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN;
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
+    <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#06080C" />
     {noindex ? (
       <meta name="robots" content="noindex, nofollow" />

@@ -150,6 +150,26 @@ describe("Customer-facing website copy hygiene", () => {
     expect(layoutSrc, "BaseLayout.astro must define og:description").toMatch(
       /\bproperty=["']og:description["']/,
     );
+    expect(layoutSrc, "BaseLayout.astro must declare dark color-scheme").toMatch(
+      /<meta\b[^>]*\bname=["']color-scheme["'][^>]*\bcontent=["']dark["']/,
+    );
+    expect(layoutSrc, "BaseLayout.astro default description should avoid 'raw audio'").not.toMatch(
+      /\braw audio\b/i,
+    );
+    const manifestSrc = fs.readFileSync(
+      path.resolve(WEB_SRC, "..", "public", "manifest.webmanifest"),
+      "utf-8",
+    );
+    expect(manifestSrc, "manifest.webmanifest should avoid 'raw audio'").not.toMatch(
+      /\braw audio\b/i,
+    );
+    const verifySrc = fs.readFileSync(
+      path.join(WEB_SRC, "pages", "desktop-verify.astro"),
+      "utf-8",
+    );
+    expect(verifySrc).toContain('<meta name="theme-color" content="#06080C" />');
+    expect(verifySrc).toContain("port >= 1 && port <= 65535");
+    expect(verifySrc).toContain('code: "render_error"');
 
     const extractDescription = (pageFile: string): string => {
       const src = fs.readFileSync(path.join(WEB_SRC, "pages", pageFile), "utf-8");

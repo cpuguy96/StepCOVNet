@@ -11,6 +11,7 @@ const turnstileSiteKey =
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#06080C" />
     <title>StepCOVNet Security Check</title>
     <style>
       :root {
@@ -71,11 +72,20 @@ const turnstileSiteKey =
 
     <script is:inline define:vars={{ turnstileSiteKey }}>
       (function () {
-        var LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/;
+        function parseLoopbackOrigin(raw) {
+          var m = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/.exec(raw);
+          if (!m) return null;
+          if (m[1] !== undefined) {
+            if (m[1].charAt(0) === "0") return null;
+            var port = parseInt(m[1], 10);
+            if (!(port >= 1 && port <= 65535)) return null;
+          }
+          return raw;
+        }
         var params = new URLSearchParams(window.location.search);
         var rawOrigin = (params.get("origin") || "").trim();
         var requestId = (params.get("req") || "").trim();
-        var targetOrigin = LOOPBACK_RE.test(rawOrigin) ? rawOrigin : null;
+        var targetOrigin = parseLoopbackOrigin(rawOrigin);
         var statusEl = document.getElementById("verify-status");
         var hostEl = document.getElementById("turnstile-host");
 
@@ -111,48 +121,57 @@ const turnstileSiteKey =
         function renderWidget() {
           if (!window.turnstile || !hostEl) return;
           post({ type: "stepcovnet:turnstile:ready" });
-          window.turnstile.render(hostEl, {
-            sitekey: turnstileSiteKey,
-            action: "desktop_generate",
-            theme: "dark",
-            appearance: "interaction-only",
-            execution: "render",
-            callback: function (token) {
-              setStatus("Verified.");
-              post({ type: "stepcovnet:turnstile:token", token: token });
-            },
-            "before-interactive-callback": function () {
-              setStatus("Complete the check below to continue.");
-              post({ type: "stepcovnet:turnstile:interactive" });
-            },
-            "after-interactive-callback": function () {
-              setStatus("Finishing security check…");
-            },
-            "error-callback": function (code) {
-              setStatus("Security check failed. Please try again.");
-              post({
-                type: "stepcovnet:turnstile:error",
-                code: String(code || "turnstile_error"),
-                message: "Security check failed. Check your connection and try again.",
-              });
-            },
-            "expired-callback": function () {
-              setStatus("Security check expired. Please try again.");
-              post({
-                type: "stepcovnet:turnstile:error",
-                code: "expired",
-                message: "Security check expired. Please try again.",
-              });
-            },
-            "timeout-callback": function () {
-              setStatus("Security check timed out. Please try again.");
-              post({
-                type: "stepcovnet:turnstile:error",
-                code: "timeout",
-                message: "Security check timed out. Please try again.",
-              });
-            },
-          });
+          try {
+            window.turnstile.render(hostEl, {
+              sitekey: turnstileSiteKey,
+              action: "desktop_generate",
+              theme: "dark",
+              appearance: "interaction-only",
+              execution: "render",
+              callback: function (token) {
+                setStatus("Verified.");
+                post({ type: "stepcovnet:turnstile:token", token: token });
+              },
+              "before-interactive-callback": function () {
+                setStatus("Complete the check below to continue.");
+                post({ type: "stepcovnet:turnstile:interactive" });
+              },
+              "after-interactive-callback": function () {
+                setStatus("Finishing security check…");
+              },
+              "error-callback": function (code) {
+                setStatus("Security check failed. Please try again.");
+                post({
+                  type: "stepcovnet:turnstile:error",
+                  code: String(code || "turnstile_error"),
+                  message: "Security check failed. Check your connection and try again.",
+                });
+              },
+              "expired-callback": function () {
+                setStatus("Security check expired. Please try again.");
+                post({
+                  type: "stepcovnet:turnstile:error",
+                  code: "expired",
+                  message: "Security check expired. Please try again.",
+                });
+              },
+              "timeout-callback": function () {
+                setStatus("Security check timed out. Please try again.");
+                post({
+                  type: "stepcovnet:turnstile:error",
+                  code: "timeout",
+                  message: "Security check timed out. Please try again.",
+                });
+              },
+            });
+          } catch (_err) {
+            setStatus("Security check failed. Please try again.");
+            post({
+              type: "stepcovnet:turnstile:error",
+              code: "render_error",
+              message: "Security check failed. Please try again.",
+            });
+          }
         }
 
         var script = document.createElement("script");
