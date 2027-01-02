@@ -254,7 +254,7 @@ export function SongPrepSheet({
       </header>
 
       {/* Vertically balanced calm Ready Card body */}
-      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-safe-nav [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
+      <div className="relative z-10 flex-1 min-h-0 sc-scroll px-4 pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
         <div className="my-auto w-full max-w-md [@media(max-height:500px)]:max-w-lg mx-auto pt-2 pb-4 space-y-5 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-2">
           {/* Song identity (compact horizontal row in landscape so Play + Options sit cleanly above 390px) */}
           <section className="flex flex-col items-center text-center gap-3 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:items-center [@media(max-height:500px)]:text-left [@media(max-height:500px)]:gap-3.5">
@@ -386,7 +386,7 @@ export function SongPrepSheet({
           role="dialog"
           aria-modal="true"
           aria-label="Options"
-          className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
+          className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
           <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-3.5 min-[360px]:p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">

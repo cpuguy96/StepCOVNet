@@ -1,4 +1,5 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   LazyChunkBoundary,
   createRetryableLazy,
@@ -10,6 +11,65 @@ const lazyEditChartModal = createRetryableLazy(() =>
   import("./EditChartModal").then((m) => ({ default: m.EditChartModal })),
 );
 const EditChartModal = lazyEditChartModal.Component;
+
+function EditChartLoadingFallback({ onCancel }: { onCancel: () => void }) {
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    cancelBtnRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        cancelBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onCancel]);
+
+  const content = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Loading chart editor"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+      className="fixed inset-0 z-[75] flex items-center justify-center p-3 sm:p-4 bg-[#03050A]/75 backdrop-blur-sm"
+    >
+      <div className="px-4 py-3 rounded-xl border border-white/[0.12] bg-[#0C1019] shadow-2xl flex items-center gap-3">
+        <span
+          role="status"
+          aria-live="polite"
+          className="text-xs font-medium text-[#CBD5E1]"
+        >
+          Loading chart editor…
+        </span>
+        <button
+          ref={cancelBtnRef}
+          type="button"
+          onClick={onCancel}
+          className="h-7 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.26] text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined"
+    ? createPortal(content, document.body)
+    : content;
+}
 
 export interface QuickPolishProps {
   chart: ChartPayload;
@@ -36,6 +96,33 @@ export function QuickPolish({
 }: QuickPolishProps) {
   const isSaved = chart.saved !== false;
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const editBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevEditOpenRef = useRef(false);
+
+  const preloadEditModal = () => {
+    if (busy) return;
+    void lazyEditChartModal.load().catch(() => {});
+  };
+
+  const closeEditModal = useCallback(() => {
+    setEditModalOpen(false);
+  }, []);
+
+  useEffect(() => {
+    const wasOpen = prevEditOpenRef.current;
+    prevEditOpenRef.current = editModalOpen;
+    if (wasOpen && !editModalOpen) {
+      const active =
+        typeof document !== "undefined" ? document.activeElement : null;
+      if (
+        !active ||
+        active === document.body ||
+        active === document.documentElement
+      ) {
+        editBtnRef.current?.focus();
+      }
+    }
+  }, [editModalOpen]);
 
   useEffect(() => {
     setEditModalOpen(false);
@@ -152,8 +239,11 @@ export function QuickPolish({
             content="Edit song details, timing offset, preview clip, and cover, banner, or background art."
           >
             <button
+              ref={editBtnRef}
               type="button"
               disabled={busy}
+              onMouseEnter={preloadEditModal}
+              onFocus={preloadEditModal}
               onClick={() => setEditModalOpen(true)}
               className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
@@ -216,14 +306,16 @@ export function QuickPolish({
           label="chart editor"
           variant="fixed"
           onRetry={() => lazyEditChartModal.reset()}
-          onDismiss={() => setEditModalOpen(false)}
+          onDismiss={closeEditModal}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={<EditChartLoadingFallback onCancel={closeEditModal} />}
+          >
             <EditChartModal
               open={true}
               chart={chart}
               busy={busy}
-              onClose={() => setEditModalOpen(false)}
+              onClose={closeEditModal}
               onSave={onPolish}
             />
           </Suspense>

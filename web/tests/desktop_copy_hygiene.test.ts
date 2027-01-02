@@ -362,7 +362,13 @@ describe("Desktop Studio UI copy hygiene", () => {
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "HardwareMenu.tsx"), "utf-8"),
     );
     expect(hwSrc).not.toContain("hidden min-[420px]:inline");
-    expect(hwSrc).toContain('<div ref={containerRef} className="relative min-w-0">');
+    expect(
+      extractJsxTags(hwSrc, "div").some(
+        (t) =>
+          t.includes("ref={containerRef}") &&
+          t.includes('className="relative min-w-0"'),
+      ),
+    ).toBe(true);
     expect(hwSrc).toContain('className="inline-flex max-w-full min-w-0"');
     const hwTooltipMatch = hwSrc.match(/<Tooltip[\s\S]*?aria-label="Hardware and memory controls"/);
     expect(hwTooltipMatch, "Missing HardwareMenu trigger Tooltip").not.toBeNull();
@@ -1212,5 +1218,42 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(waveformSrc).toContain("Preview unavailable for this audio format");
     expect(waveformSrc).toContain("duration > 0");
     expect(waveformSrc).toContain("(unknown duration)");
+
+    // Lock Wave 36B QuickPolish guarded hover/focus preload + portaled cancellable Suspense fallback
+    // + post-commit focus restore, and HardwareMenu onBlur close + tooltip-aware Escape + confirmGpu focus handoff + keyed AAA alert role
+    expect(quickPolishSrc).toContain("if (busy) return;");
+    expect(quickPolishSrc).toContain("lazyEditChartModal.load().catch(() => {})");
+    expect(quickPolishSrc).toContain("onMouseEnter={preloadEditModal}");
+    expect(quickPolishSrc).toContain("onFocus={preloadEditModal}");
+    expect(quickPolishSrc).toContain("useCallback(");
+    expect(quickPolishSrc).not.toContain("fallback={null}");
+    expect(quickPolishSrc).toContain('typeof document !== "undefined"');
+    expect(quickPolishSrc).toContain("createPortal(content, document.body)");
+    expect(quickPolishSrc).toContain('role="dialog"');
+    expect(quickPolishSrc).toContain('aria-modal="true"');
+    expect(quickPolishSrc).toContain("Loading chart editor…");
+    expect(quickPolishSrc).toContain('e.key === "Escape"');
+    expect(quickPolishSrc).toContain('e.key === "Tab"');
+    expect(quickPolishSrc).toContain("e.target === e.currentTarget");
+    expect(quickPolishSrc).toContain("cancelBtnRef.current?.focus()");
+    expect(quickPolishSrc).toContain("prevEditOpenRef");
+    expect(quickPolishSrc).toContain("editBtnRef.current?.focus()");
+    expect(quickPolishSrc).toContain("onDismiss={closeEditModal}");
+    expect(quickPolishSrc).toContain("onCancel={closeEditModal}");
+    expect(quickPolishSrc).toContain("onClose={closeEditModal}");
+
+    expect(hwSrc).toContain("onBlur={(e) => {");
+    expect(hwSrc).toContain('[role="tooltip"]');
+    expect(hwSrc).toContain("triggerRef.current?.focus()");
+    expect(hwSrc).toContain("prevConfirmGpuRef");
+    expect(hwSrc).toContain("cancelGpuBtnRef.current?.focus()");
+    expect(hwSrc).toContain("!enableGpuBtnRef.current.disabled");
+    expect(hwSrc).toContain("enableGpuBtnRef.current.focus()");
+    expect(hwSrc).toContain("panelRef.current?.focus()");
+    expect(hwSrc).toContain("tabIndex={-1}");
+    expect(hwSrc).toContain('key={acceleration.status === "error" ? "error" : "status"}');
+    expect(hwSrc).toContain('role={acceleration.status === "error" ? "alert" : "status"}');
+    expect(hwSrc).toContain('aria-live={acceleration.status === "error" ? undefined : "polite"}');
+    expect(hwSrc).toContain("text-[#FF8FA3]");
   });
 });

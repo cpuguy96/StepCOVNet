@@ -182,7 +182,7 @@ export function PlayResultsView({
       </header>
 
       {/* Frameless vertical stack */}
-      <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-safe-nav [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
+      <div className="flex-1 min-h-0 sc-scroll px-4 pt-1 pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)] flex flex-col">
         {autoplay ? (
           /* Honest Autoplay completion view (never shows a fake S / 100% player win screen) */
           <div className="my-auto w-full max-w-md mx-auto py-2 space-y-6 [@media(max-height:500px)]:py-1.5 [@media(max-height:500px)]:space-y-3">
@@ -319,22 +319,22 @@ export function PlayResultsView({
 
           {/* 2-col Hero Metrics */}
           <section className="grid grid-cols-2 py-3 border-y border-white/[0.08]">
-            <div className="pr-3">
+            <div className="pr-3 min-w-0">
               <div className="text-[12px] font-medium text-[#94A3B8]">
                 Accuracy
               </div>
-              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none">
+              <div className="mt-0.5 text-[24px] min-[360px]:text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none">
                 {clampedAcc.toFixed(1)}%
               </div>
             </div>
-            <div className="pl-3 border-l border-white/[0.08]">
+            <div className="pl-3 min-w-0 border-l border-white/[0.08]">
               <div className="text-[12px] font-medium text-[#94A3B8]">
                 Max Combo
               </div>
-              <div className="mt-0.5 text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none whitespace-nowrap">
+              <div className="mt-0.5 text-[24px] min-[360px]:text-[28px] font-bold text-[#F8FAFC] sc-mono tabular-nums leading-none whitespace-nowrap">
                 {summary.maxCombo}
                 {breakdown.totalNotes > 0 && (
-                  <span className="text-[13px] font-medium text-[#94A3B8] ml-1">
+                  <span className="text-[12px] min-[360px]:text-[13px] font-medium text-[#94A3B8] ml-1">
                     / {breakdown.totalNotes}
                   </span>
                 )}
@@ -364,22 +364,22 @@ export function PlayResultsView({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-x-5 gap-y-2">
+            <div className="grid grid-cols-2 gap-x-3 min-[360px]:gap-x-5 gap-y-2">
               {segments.map((seg) => (
                 <div
                   key={seg.key}
                   title={seg.key === "miss" ? missDetail : undefined}
-                  className="flex items-center justify-between gap-2 text-[14px]"
+                  className="flex items-center justify-between gap-1.5 min-[360px]:gap-2 text-[13px] min-[360px]:text-[14px] min-w-0"
                 >
-                  <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+                  <span className="inline-flex items-center gap-1.5 min-[360px]:gap-2 text-[#CBD5E1] min-w-0 truncate">
                     <span
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: seg.color }}
                       aria-hidden="true"
                     />
-                    <span>{seg.label}</span>
+                    <span className="truncate">{seg.label}</span>
                   </span>
-                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC]">
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] shrink-0">
                     {seg.count}
                     {seg.key === "miss" && missDetail && (
                       <span className="sr-only"> ({missDetail})</span>
@@ -388,25 +388,27 @@ export function PlayResultsView({
                 </div>
               ))}
 
-              <div className="flex items-center justify-between gap-2 text-[14px]">
-                <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+              <div className="col-span-2 pt-2 mt-0.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[13px] min-[360px]:text-[14px] min-w-0">
+                <span className="inline-flex items-center gap-1.5 min-[360px]:gap-2 text-[#CBD5E1] min-w-0 truncate">
                   <span
                     className="w-2 h-2 rounded-full shrink-0 border border-[#94A3B8]"
                     aria-hidden="true"
                   />
-                  <span>{totalHolds > 0 ? "Holds" : "Notes Hit"}</span>
+                  <span className="truncate">
+                    {totalHolds > 0 ? "Holds" : "Notes Hit"}
+                  </span>
                 </span>
                 {totalHolds > 0 ? (
-                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap shrink-0">
                     {summary.holdOkCount} OK
                     {summary.holdNgCount > 0 && (
-                      <span className="text-[#FF8FA3] ml-1.5">
+                      <span className="text-[#FF8FA3] ml-1">
                         {summary.holdNgCount} NG
                       </span>
                     )}
                   </span>
                 ) : (
-                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
+                  <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap shrink-0">
                     {breakdown.notesHit}
                     <span className="text-[#94A3B8] font-normal">
                       {" "}

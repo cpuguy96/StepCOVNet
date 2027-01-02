@@ -45,7 +45,25 @@ export function HardwareMenu({
   onOpenModels,
 }: HardwareMenuProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const cancelGpuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const enableGpuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [confirmGpu, setConfirmGpu] = useState(false);
+  const prevConfirmGpuRef = useRef(false);
+
+  useEffect(() => {
+    const prev = prevConfirmGpuRef.current;
+    prevConfirmGpuRef.current = confirmGpu;
+    if (!open || prev === confirmGpu) return;
+    if (confirmGpu) {
+      cancelGpuBtnRef.current?.focus();
+    } else if (enableGpuBtnRef.current && !enableGpuBtnRef.current.disabled) {
+      enableGpuBtnRef.current.focus();
+    } else {
+      panelRef.current?.focus();
+    }
+  }, [confirmGpu, open]);
 
   useEffect(() => {
     if (!open) {
@@ -63,11 +81,23 @@ export function HardwareMenu({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        // Let an open tooltip (e.g. focused Unload Models button) dismiss first.
+        if (
+          typeof document !== "undefined" &&
+          Array.from(document.querySelectorAll('[role="tooltip"]')).some(
+            (el) => el.getClientRects().length > 0,
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onClose();
-        containerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        triggerRef.current?.focus();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -142,7 +172,19 @@ export function HardwareMenu({
               : "CPU";
 
   return (
-    <div ref={containerRef} className="relative min-w-0">
+    <div
+      ref={containerRef}
+      className="relative min-w-0"
+      onBlur={(e) => {
+        if (
+          open &&
+          e.relatedTarget instanceof Node &&
+          !e.currentTarget.contains(e.relatedTarget)
+        ) {
+          onClose();
+        }
+      }}
+    >
       <Tooltip
         side="bottom"
         disabled={open}
@@ -164,6 +206,7 @@ export function HardwareMenu({
         }
       >
         <button
+          ref={triggerRef}
           type="button"
           aria-label="Hardware and memory controls"
           aria-haspopup="dialog"
@@ -203,9 +246,11 @@ export function HardwareMenu({
 
       {open && (
         <div
+          ref={panelRef}
+          tabIndex={-1}
           role="dialog"
           aria-label="Hardware and memory"
-          className="fixed right-3 top-14 sm:absolute sm:top-auto sm:right-0 sm:mt-2 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl p-3.5 z-50 space-y-3"
+          className="fixed right-3 top-14 sm:absolute sm:top-auto sm:right-0 sm:mt-2 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-white/[0.12] bg-[#0C1019]/98 backdrop-blur-md shadow-2xl p-3.5 z-50 space-y-3 focus:outline-none"
         >
           {/* Device summary */}
           <div className="space-y-1">
@@ -284,9 +329,12 @@ export function HardwareMenu({
                 </div>
               )}
               <div
+                key={acceleration.status === "error" ? "error" : "status"}
+                role={acceleration.status === "error" ? "alert" : "status"}
+                aria-live={acceleration.status === "error" ? undefined : "polite"}
                 className={`text-xs sc-mono ${
                   acceleration.status === "error"
-                    ? "text-[#FF6B84]"
+                    ? "text-[#FF8FA3]"
                     : acceleration.status === "done"
                       ? "text-[#34D399]"
                       : "text-[#94A3B8]"
@@ -317,6 +365,7 @@ export function HardwareMenu({
               (confirmGpu ? (
                 <div className="flex items-center justify-end gap-2">
                   <button
+                    ref={cancelGpuBtnRef}
                     type="button"
                     onClick={() => setConfirmGpu(false)}
                     className="h-8 px-2.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
@@ -337,6 +386,7 @@ export function HardwareMenu({
                 </div>
               ) : (
                 <button
+                  ref={enableGpuBtnRef}
                   type="button"
                   disabled={busy || accelRunning}
                   onClick={() => setConfirmGpu(true)}

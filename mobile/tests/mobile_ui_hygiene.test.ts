@@ -1130,5 +1130,32 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(syncNarrowSrc).toContain("p-3.5 min-[360px]:p-4");
     expect(syncNarrowSrc).toContain("grid-cols-[1fr_auto_1fr]");
     expect(syncNarrowSrc).toContain("w-[164px] min-[360px]:w-[180px]");
+
+    // Lock Wave 36B: full-screen overlays covering BottomNav use uniform +1rem bottom
+    // breathing room (matching AudioSyncModal) instead of BottomNav's tighter pb-safe-nav (+0.5rem),
+    // and PlayResultsView scales hero metrics + spans Holds/Notes Hit full-width to prevent 320px/360px label crushes
+    expect(prepNarrowSrc).not.toContain("pb-safe-nav");
+    expect(
+      prepNarrowSrc.match(/pb-\[calc\(var\(--sc-safe-bottom\)\+1rem\)\]/g),
+    ).toHaveLength(2);
+    expect(prepNarrowSrc).toContain(
+      "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.25rem)]",
+    );
+    expect(prepNarrowSrc).toContain(
+      "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)]",
+    );
+    expect(playScreenSrc).not.toContain("pb-safe-nav");
+    expect(playScreenSrc).toContain("pb-[calc(var(--sc-safe-bottom)+1rem)]");
+    expect(playScreenSrc).toContain(
+      "[@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)]",
+    );
+    expect(resultsSrc).not.toContain("pb-safe-nav");
+    expect(resultsSrc).toContain("pb-[calc(var(--sc-safe-bottom)+1rem)]");
+    expect(resultsSrc.match(/text-\[24px\] min-\[360px\]:text-\[28px\]/g)).toHaveLength(2);
+    expect(resultsSrc).toContain("gap-x-3 min-[360px]:gap-x-5");
+    expect(resultsSrc).toContain("text-[13px] min-[360px]:text-[14px]");
+    expect(resultsSrc).toContain(
+      'col-span-2 pt-2 mt-0.5 border-t border-white/[0.06] flex items-center justify-between',
+    );
   });
 });

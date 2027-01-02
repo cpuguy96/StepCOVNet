@@ -1179,7 +1179,7 @@ export function PlayAlongScreen({
           role="dialog"
           aria-modal="true"
           aria-label={pauseView === "options" ? "Options" : "Paused"}
-          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-3 min-[360px]:px-4 pt-safe-top pb-safe-nav [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
+          className="absolute inset-0 z-30 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-3 min-[360px]:px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
           {pauseView === "pause" ? (
             <div className="my-auto w-full max-w-[340px] mx-auto rounded-2xl bg-[#0C1019] border border-white/[0.12] p-5 space-y-4 [@media(max-height:500px)]:p-3.5 [@media(max-height:500px)]:space-y-3 shadow-2xl">
