@@ -2,7 +2,14 @@ import JSZip from "jszip";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { buildStepManiaZip } from "../src/components/chart/SmPackager";
+import {
+  buildStepManiaSmFile,
+  buildStepManiaZip,
+} from "../src/components/chart/SmPackager";
+import {
+  formatTrackDuration,
+  isAudiusLinkInput,
+} from "../src/components/AudiusSongBrowser";
 import LiveGenerator, {
   UserFacingError,
   canAcceptUpload,
@@ -100,24 +107,66 @@ describe("LiveGenerator upload lock while generating", () => {
     );
   });
 
-  it("renders enabled dropzone when idle and coming-soon gate when disabled", () => {
-    const idleHtml = renderToStaticMarkup(
+  it("renders Audius search by default, enabled dropzone in upload tab, and coming-soon gate when disabled", () => {
+    const browseHtml = renderToStaticMarkup(
       createElement(LiveGenerator, { onGenerated: () => {} }),
     );
-    expect(idleHtml).toContain('aria-disabled="false"');
-    expect(idleHtml).toContain("Choose Audio File");
-    expect(idleHtml).toContain('aria-label="Supported audio formats"');
-    expect(idleHtml).toContain(">M4A<");
-    expect(idleHtml).toContain("We never save your audio.");
-    expect(idleHtml).not.toMatch(/(?:Your )?audio is (?:not kept|removed|deleted|never stored online)/i);
-    expect(idleHtml).not.toContain("Upload a song to begin");
-    expect(idleHtml).not.toContain(">Waiting<");
+    expect(browseHtml).toContain('role="tablist"');
+    expect(browseHtml).toContain("Search songs");
+    expect(browseHtml).toContain("Upload file");
+    expect(browseHtml).toContain("Search or paste Audius link");
+    expect(browseHtml).toContain("Streamed via");
+    expect(browseHtml).toContain('rel="noopener noreferrer"');
+    expect(browseHtml).toContain("Electronic");
+    expect(browseHtml).toContain('aria-busy="true"');
+    expect(browseHtml).toContain("<audio");
+
+    const uploadHtml = renderToStaticMarkup(
+      createElement(LiveGenerator, {
+        initialSource: "upload",
+        onGenerated: () => {},
+      }),
+    );
+    expect(uploadHtml).toContain('aria-disabled="false"');
+    expect(uploadHtml).toContain("Choose Audio File");
+    expect(uploadHtml).toContain('aria-label="Supported audio formats"');
+    expect(uploadHtml).toContain(">M4A<");
+    expect(uploadHtml).toContain("We never save your audio.");
+    expect(uploadHtml).not.toMatch(/(?:Your )?audio is (?:not kept|removed|deleted|never stored online)/i);
+    expect(uploadHtml).not.toContain("Upload a song to begin");
+    expect(uploadHtml).not.toContain(">Waiting<");
 
     const disabledHtml = renderToStaticMarkup(
       createElement(LiveGenerator, { disabled: true, onGenerated: () => {} }),
     );
     expect(disabledHtml).toContain("coming soon");
     expect(disabledHtml).not.toContain("bg-[#38BDF8]/[0.1]");
+  });
+
+  it("detects Audius links, formats durations, and builds .sm-only chart exports for streamed songs", async () => {
+    expect(isAudiusLinkInput("https://audius.co/artist/my-song")).toBe(true);
+    expect(isAudiusLinkInput("audius.co/artist/my-song")).toBe(true);
+    expect(isAudiusLinkInput("https://youtube.com/watch?v=123")).toBe(false);
+    expect(isAudiusLinkInput("electronic dance")).toBe(false);
+
+    expect(formatTrackDuration(199)).toBe("3:19");
+    expect(formatTrackDuration(65)).toBe("1:05");
+    expect(formatTrackDuration(0)).toBe("0:00");
+    expect(formatTrackDuration(-5)).toBe("0:00");
+
+    const { smBlob, smFilename, folderName } = buildStepManiaSmFile({
+      title: "Golden Skin: Remix",
+      smText:
+        "#TITLE:Old;\n#MUSIC:tmp.mp3;\n#BANNER:old.png;\n#BACKGROUND:oldbg.png;\n#NOTES:\n",
+      audioFilename: "golden_skin.mp3",
+    });
+    expect(folderName).toBe("Golden Skin_ Remix");
+    expect(smFilename).toBe("Golden Skin_ Remix.sm");
+    const smOut = await smBlob.text();
+    expect(smOut).toContain("#TITLE:Golden Skin Remix;");
+    expect(smOut).toContain(`#MUSIC:${folderName}.mp3;`);
+    expect(smOut).toContain("#BANNER:;");
+    expect(smOut).toContain("#BACKGROUND:;");
   });
 
   it("preserves the user's generated song when switching to samples and back", () => {

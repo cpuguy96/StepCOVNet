@@ -317,6 +317,7 @@ export default function ChartPreviewer({
   mobileOptionsTriggerRef,
   mobileOptionsOpen: controlledMobileOptionsOpen,
   onMobileOptionsOpenChange,
+  mobileExportLabel,
 }: ChartPreviewerProps) {
   const simfile: ParsedSimfile = useMemo(() => parseSm(smText), [smText]);
   const trackResetKey = chartId ? `${chartId}\0${audioUrl}` : `${audioUrl}\0${smText}`;
@@ -3206,6 +3207,18 @@ export default function ChartPreviewer({
             flushPendingAudioSeek(e.currentTarget);
           }
         }}
+        onError={(e) => {
+          if (!audioUrl || primingIntentRef.current !== 0) return;
+          if (!e.currentTarget.error) return;
+          playPendingRef.current = false;
+          clearPreRoll();
+          clearSilentClock();
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          onStatusToastRef.current?.(
+            "Could not stream this song's audio. Try another track or retry.",
+          );
+        }}
         onPlaying={(e) => {
           if (primingIntentRef.current !== 0 || e.currentTarget.paused) return;
           suppressPrimePauseUntilMsRef.current = 0;
@@ -3369,6 +3382,7 @@ export default function ChartPreviewer({
           speed={speed}
           scrollDirection={scrollDirection}
           downloading={downloading}
+          exportLabel={mobileExportLabel}
           onClose={closeMobilePreview}
           onSelectDifficulty={(diff) => handleSelectDifficulty(diff, false)}
           onStepSpeed={(delta) => setSpeed((s) => clampSpeed(s + delta))}
@@ -3739,6 +3753,11 @@ export default function ChartPreviewer({
                 fullStage={false}
                 compactInline={inlineLayout === "web"}
                 hideExport={hideDesktopExport}
+                exportTitle={
+                  mobileExportLabel?.includes(".sm")
+                    ? "Export StepMania chart (.sm)"
+                    : undefined
+                }
                 isMobile={isTouchStage}
                 exitLabel="Back"
                 availableDifficulties={diffChoices}
@@ -3973,6 +3992,11 @@ export default function ChartPreviewer({
               downloading={downloading}
               fullStage={true}
               compactInline={false}
+              exportTitle={
+                mobileExportLabel?.includes(".sm")
+                  ? "Export StepMania chart (.sm)"
+                  : undefined
+              }
               isMobile={mobilePlayStage}
               exitLabel={mobilePlayStage ? "Exit Play Along" : "Back"}
               availableDifficulties={diffChoices}

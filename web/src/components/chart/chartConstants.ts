@@ -110,6 +110,8 @@ export interface ChartPreviewerProps {
   mobileOptionsTriggerRef?: RefObject<HTMLButtonElement | null>;
   mobileOptionsOpen?: boolean;
   onMobileOptionsOpenChange?: (open: boolean) => void;
+  /** Optional override for the mobile preview popover Export button label (defaults to "Export (.zip)"). */
+  mobileExportLabel?: string;
 }
 
 export const MIN_SPEED = 0.5;

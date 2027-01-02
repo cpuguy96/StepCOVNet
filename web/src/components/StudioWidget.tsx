@@ -89,9 +89,13 @@ export default function StudioWidget({
       setViewingUploaded(false);
       return;
     }
-    const ownedUrl = URL.createObjectURL(next.audioBlob);
-    uploadedUrlRef.current = ownedUrl;
-    setUploadedTrack({ ...next, audioUrl: ownedUrl });
+    if (next.audioBlob) {
+      const ownedUrl = URL.createObjectURL(next.audioBlob);
+      uploadedUrlRef.current = ownedUrl;
+      setUploadedTrack({ ...next, audioUrl: ownedUrl });
+    } else {
+      setUploadedTrack(next);
+    }
     setViewingUploaded(true);
   };
 
@@ -148,13 +152,35 @@ export default function StudioWidget({
       ? [
           {
             id: "__uploaded__",
-            title: `Your song: ${uploadedTrack.title}`,
+            title:
+              uploadedTrack.source === "audius"
+                ? uploadedTrack.title
+                : `Your song: ${uploadedTrack.title}`,
             bpm: uploadedTrack.bpm,
           },
         ]
       : []),
     ...samples.map((s) => ({ id: s.id, title: s.title, bpm: s.bpm })),
   ];
+  const activeIsAudius = activeUploaded?.source === "audius";
+  const handleAudiusExportSm = useCallback(async () => {
+    if (!activeUploaded) return;
+    const { buildStepManiaSmFile } = await import("./chart/SmPackager");
+    const { smBlob, smFilename } = buildStepManiaSmFile({
+      title: activeUploaded.title,
+      smText: activeUploaded.smText,
+      audioFilename: activeUploaded.audioFilename,
+    });
+    const url = URL.createObjectURL(smBlob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = smFilename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    showToast(`Downloaded ${smFilename}`);
+  }, [activeUploaded, showToast]);
   const activeTrackId = activeUploaded ? "__uploaded__" : activeSample.id;
   const sampleIds = samples.map((s) => s.id);
   const handleSelectTrackById = (trackId: string) => {
@@ -188,8 +214,12 @@ export default function StudioWidget({
                   if (e.detail > 0) e.currentTarget.blur();
                   openUploadTab();
                 }}
-                aria-label={UPLOAD_ENABLED ? undefined : "Upload song (coming soon)"}
-                title={UPLOAD_ENABLED ? "Upload your own song" : "Browser upload is coming soon"}
+                aria-label={UPLOAD_ENABLED ? undefined : "Add song (coming soon)"}
+                title={
+                  UPLOAD_ENABLED
+                    ? "Search free songs or upload your own"
+                    : "Song browsing and upload are coming soon"
+                }
                 className="h-11 sm:h-8 px-2 sm:px-2.5 rounded-lg text-xs font-medium text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
@@ -203,11 +233,10 @@ export default function StudioWidget({
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="17 8 12 3 7 8" />
-                  <line x1="12" y1="3" x2="12" y2="15" />
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
                 </svg>
-                <span>Upload</span>
+                <span>Add song</span>
                 {UPLOAD_ENABLED && isGeneratingUpload && (
                   <>
                     <span
@@ -262,7 +291,11 @@ export default function StudioWidget({
                   if (e.detail > 0) e.currentTarget.blur();
                   downloadZipRef.current?.();
                 }}
-                title="Export this song & chart folder (.zip) for StepMania"
+                title={
+                  activeIsAudius
+                    ? "Export StepMania chart (.sm)"
+                    : "Export this song & chart folder (.zip) for StepMania"
+                }
                 className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
@@ -292,7 +325,7 @@ export default function StudioWidget({
                 if (e.detail > 0) e.currentTarget.blur();
                 setTab("studio");
               }}
-              className="h-11 sm:h-8 px-2 rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+              className="h-11 sm:h-8 px-2.5 rounded-lg border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] hover:bg-white/[0.08] active:bg-white/[0.08] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="13"
@@ -310,7 +343,7 @@ export default function StudioWidget({
               <span>Back to songs</span>
             </button>
             <span className="text-xs font-semibold text-[#CBD5E1] inline-flex items-center gap-1.5">
-              <span>Upload song</span>
+              <span>Add song</span>
               {!UPLOAD_ENABLED && (
                 <span className="text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none">
                   Soon
@@ -338,13 +371,28 @@ export default function StudioWidget({
                     : "text-[#94A3B8] font-medium truncate"
                 }
               >
-                {activeUploaded ? "Your song: " : "Saved song: "}
+                {activeUploaded
+                  ? uploadedTrack.source === "audius"
+                    ? "Audius: "
+                    : "Your song: "
+                  : "Saved song: "}
                 <span className="sc-mono text-[#F8FAFC]">
-                  {uploadedTrack.audioFilename} ·{" "}
-                  {Math.round(uploadedTrack.bpm)} BPM
+                  {uploadedTrack.source === "audius"
+                    ? `${uploadedTrack.title}${uploadedTrack.artist ? ` - ${uploadedTrack.artist}` : ""} · ${Math.round(uploadedTrack.bpm)} BPM`
+                    : `${uploadedTrack.audioFilename} · ${Math.round(uploadedTrack.bpm)} BPM`}
                 </span>
               </span>
               <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                {uploadedTrack.source === "audius" && uploadedTrack.sourceUrl && (
+                  <a
+                    href={uploadedTrack.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hidden sm:inline-flex items-center rounded px-1 text-[#94A3B8] hover:text-[#F8FAFC] underline underline-offset-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  >
+                    Audius
+                  </a>
+                )}
                 {!activeUploaded && (
                   <button
                     type="button"
@@ -398,6 +446,8 @@ export default function StudioWidget({
             backgroundData={activeUploaded?.backgroundData ?? null}
             jacketData={activeUploaded?.jacketData ?? null}
             jacketFilename={activeUploaded?.jacketFilename}
+            onExportZip={activeIsAudius ? handleAudiusExportSm : undefined}
+            mobileExportLabel={activeIsAudius ? "Export chart (.sm)" : undefined}
             playMode={playMode}
             onPlayModeChange={setPlayMode}
             onPlayingChange={setIsStudioPlaying}
@@ -445,9 +495,17 @@ export default function StudioWidget({
               >
                 <LiveGenerator
                   disabled={false}
+                  active={tab === "upload"}
                   onBackToStudio={() => setTab("studio")}
                   onGenerated={(res, options) => {
-                    if (uploadedTrack && res.audioBlob === uploadedTrack.audioBlob) {
+                    const isSameSong =
+                      uploadedTrack &&
+                      ((res.audioBlob && res.audioBlob === uploadedTrack.audioBlob) ||
+                        (!res.audioBlob &&
+                          !uploadedTrack.audioBlob &&
+                          res.audioUrl === uploadedTrack.audioUrl &&
+                          res.smText === uploadedTrack.smText));
+                    if (isSameSong) {
                       setViewingUploaded(true);
                     } else {
                       replaceUploadedTrack(res);

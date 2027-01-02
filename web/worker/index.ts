@@ -1,4 +1,11 @@
 import {
+  handleAudiusCachedChart,
+  handleAudiusJobCreate,
+  handleAudiusResolve,
+  handleAudiusSearch,
+  handleAudiusTrending,
+} from "./routes/audius";
+import {
   handleDesktopJobCreate,
   handleDesktopJobPoll,
 } from "./routes/desktopJobs";
@@ -96,6 +103,42 @@ async function routeApiRequest(
     return withSecurityHeaders(
       await handleDownload(request, env, platform, ctx),
     );
+  }
+
+  // Audius catalog browse, search, link resolve, instant cache lookup, and generation
+  if (
+    pathname === "/api/audius/trending" ||
+    pathname === "/api/audius/trending/"
+  ) {
+    return withSecurityHeaders(await handleAudiusTrending(request, env));
+  }
+
+  if (pathname === "/api/audius/search" || pathname === "/api/audius/search/") {
+    return withSecurityHeaders(await handleAudiusSearch(request, env));
+  }
+
+  if (
+    pathname === "/api/audius/resolve" ||
+    pathname === "/api/audius/resolve/"
+  ) {
+    return withSecurityHeaders(await handleAudiusResolve(request, env));
+  }
+
+  const audiusChartMatch = pathname.match(/^\/api\/audius\/chart\/([^/]+)\/?$/);
+  if (audiusChartMatch) {
+    let trackId: string;
+    try {
+      trackId = decodeURIComponent(audiusChartMatch[1]);
+    } catch {
+      return jsonError("Invalid song ID encoding.", 400, request.method);
+    }
+    return withSecurityHeaders(
+      await handleAudiusCachedChart(request, env, trackId),
+    );
+  }
+
+  if (pathname === "/api/audius/jobs" || pathname === "/api/audius/jobs/") {
+    return withSecurityHeaders(await handleAudiusJobCreate(request, env, ctx));
   }
 
   // Online upload job submission: /api/jobs

@@ -23,6 +23,85 @@ export interface MinimalKV {
 }
 
 /**
+ * Read-only per-IP and global daily quota peek (zero KV writes).
+ * Used to reject already-exhausted callers before downloading external audio streams.
+ */
+export async function peekIpQuota(
+  kv: MinimalKV | undefined,
+  clientIp: string,
+  nowMs = Date.now(),
+  globalDailyLimit = GLOBAL_DAILY_LIMIT,
+): Promise<RateLimitResult> {
+  if (!kv) {
+    return {
+      allowed: false,
+      retryAfterSec: 60,
+      hourlyCount: 0,
+      dailyCount: 0,
+      globalDailyCount: 0,
+      reason: "unconfigured",
+    };
+  }
+  const safeIp = clientIp.trim() || "unknown";
+  const hourBucket = Math.floor(nowMs / 3_600_000);
+  const dayBucket = Math.floor(nowMs / 86_400_000);
+  const hourKey = `rl:h:${safeIp}:${hourBucket}`;
+  const dayKey = `rl:d:${safeIp}:${dayBucket}`;
+  const globalDayKey = `rl:g:d:${dayBucket}`;
+
+  const [hRaw, dRaw, gRaw] = await Promise.all([
+    kv.get(hourKey),
+    kv.get(dayKey),
+    kv.get(globalDayKey),
+  ]);
+  const hourlyCount = hRaw ? Number.parseInt(hRaw, 10) || 0 : 0;
+  const dailyCount = dRaw ? Number.parseInt(dRaw, 10) || 0 : 0;
+  const globalDailyCount = gRaw ? Number.parseInt(gRaw, 10) || 0 : 0;
+
+  if (hourlyCount >= HOURLY_LIMIT) {
+    const nextHourMs = (hourBucket + 1) * 3_600_000;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((nextHourMs - nowMs) / 1000)),
+      hourlyCount,
+      dailyCount,
+      globalDailyCount,
+      reason: "hourly",
+    };
+  }
+  if (dailyCount >= DAILY_LIMIT) {
+    const nextDayMs = (dayBucket + 1) * 86_400_000;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((nextDayMs - nowMs) / 1000)),
+      hourlyCount,
+      dailyCount,
+      globalDailyCount,
+      reason: "daily",
+    };
+  }
+  if (globalDailyCount >= globalDailyLimit) {
+    const nextDayMs = (dayBucket + 1) * 86_400_000;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((nextDayMs - nowMs) / 1000)),
+      hourlyCount,
+      dailyCount,
+      globalDailyCount,
+      reason: "global_daily",
+    };
+  }
+
+  return {
+    allowed: true,
+    retryAfterSec: 0,
+    hourlyCount,
+    dailyCount,
+    globalDailyCount,
+  };
+}
+
+/**
  * Fixed-window per-IP and global daily quota check backed by Cloudflare KV.
  */
 export async function checkAndIncrementIpQuota(

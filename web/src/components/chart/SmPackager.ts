@@ -100,7 +100,7 @@ export function patchSmHeaders(
   };
 
   if (options.title) {
-    upsertTag("TITLE", options.title.replace(/[;:\r\n]/g, " "));
+    upsertTag("TITLE", options.title.replace(/[;:\r\n]+/g, " ").replace(/\s+/g, " "));
   }
   upsertTag("MUSIC", options.musicFilename);
   if (options.jacketFilename) {
@@ -130,6 +130,35 @@ export interface PackageZipOptions {
   jacketFilename?: string;
   bannerData?: Blob | Uint8Array | ArrayBuffer | null;
   backgroundData?: Blob | Uint8Array | ArrayBuffer | null;
+}
+
+export interface SmOnlyExportOptions {
+  title: string;
+  smText: string;
+  audioFilename: string;
+}
+
+/**
+ * Build a standalone patched `.sm` chart file without bundling third-party
+ * streamed audio (used for streamed Audius tracks to respect artist rights).
+ */
+export function buildStepManiaSmFile(options: SmOnlyExportOptions): {
+  smBlob: Blob;
+  smFilename: string;
+  folderName: string;
+} {
+  const folderName = sanitizeSongName(options.title, "StepCOVNet_Song");
+  const safeAudioName = sanitizeAudioFilename(options.audioFilename, folderName);
+  const patchedSm = patchSmHeaders(options.smText, {
+    title: options.title,
+    musicFilename: safeAudioName,
+    clearMissingArt: true,
+  });
+  return {
+    smBlob: new Blob([patchedSm], { type: "text/plain;charset=utf-8" }),
+    smFilename: `${folderName}.sm`,
+    folderName,
+  };
 }
 
 /**

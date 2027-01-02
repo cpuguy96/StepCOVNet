@@ -318,6 +318,11 @@ export async function handleJobCreate(
     });
   }
 
+  try {
+    await upstreamRes.body?.cancel();
+  } catch {
+    // Ignore body cancel errors on non-JSON upstream responses
+  }
   return jsonResponse(
     {
       error:
@@ -421,6 +426,11 @@ export async function handleJobPoll(
     });
   }
 
+  try {
+    await upstreamRes.body?.cancel();
+  } catch {
+    // Ignore body cancel errors on non-JSON upstream responses
+  }
   return jsonResponse(
     { error: "Generation service returned an unexpected response." },
     upstreamRes.ok ? 502 : upstreamRes.status,

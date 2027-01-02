@@ -14,10 +14,12 @@ export const MAX_CACHEABLE_AUDIO_BYTES = 12 * 1024 * 1024;
 export const CACHED_JOB_PREFIX = "cache_";
 
 const CHART_KEY_PREFIX = "chart:v1:";
+const AUDIUS_CHART_KEY_PREFIX = "audius:v1:";
 const CACHED_JOB_TITLE_PREFIX = "cjobt:v1:";
 const JOB_META_KEY_PREFIX = "jmeta:v1:";
 const LATEST_PRESET_KEY = "meta:preset_version";
 const SAFE_SHA256_RE = /^[0-9a-f]{64}$/;
+export const SAFE_AUDIUS_TRACK_ID_RE = /^[A-Za-z0-9]{1,32}$/;
 // 60 raw bytes (32B sha256 + 4B exp + 8B nonce + 16B HMAC-SHA256) -> 80 base64url chars
 const STATELESS_TOKEN_B64_RE = /^[\w-]{80}$/;
 const TOKEN_PAYLOAD_BYTES = 44;
@@ -53,7 +55,8 @@ export interface CachedChartEntry {
 }
 
 export interface PendingJobMetaRecord {
-  sha256: string;
+  sha256?: string;
+  audius_track_id?: string;
 }
 
 export type AudioHashReadResult =
@@ -324,14 +327,23 @@ export async function readAudioForCacheLookup(
             controller.enqueue(prefixChunks[prefixIdx++]);
             return;
           }
-          const next = await reader.read();
-          if (next.done) {
-            reader.releaseLock();
-            controller.close();
-            return;
-          }
-          if (next.value && next.value.byteLength > 0) {
-            controller.enqueue(next.value);
+          while (true) {
+            let next: ReadableStreamReadResult<Uint8Array>;
+            try {
+              next = await reader.read();
+            } catch (err) {
+              reader.releaseLock();
+              throw err;
+            }
+            if (next.done) {
+              reader.releaseLock();
+              controller.close();
+              return;
+            }
+            if (next.value && next.value.byteLength > 0) {
+              controller.enqueue(next.value);
+              return;
+            }
           }
         },
         async cancel(reason) {
@@ -434,20 +446,12 @@ export function resolveActivePresetVersion(
   return obs;
 }
 
-export async function lookupCachedChart(
-  env: ChartCacheEnv,
-  sha256: string,
-): Promise<CachedChartEntry | null> {
-  const kv = env.CHART_CACHE_KV;
-  if (!kv || !SAFE_SHA256_RE.test(sha256)) return null;
-
+function parseValidCachedChartEntry(
+  rawEntry: string | null,
+  activeVersion: string,
+): CachedChartEntry | null {
+  if (!rawEntry) return null;
   try {
-    const [rawEntry, observedPreset] = await Promise.all([
-      kv.get(`${CHART_KEY_PREFIX}${sha256}`),
-      kv.get(LATEST_PRESET_KEY),
-    ]);
-    if (!rawEntry) return null;
-
     const parsed = JSON.parse(rawEntry) as Partial<CachedChartEntry>;
     if (
       typeof parsed.sm_text !== "string" ||
@@ -460,16 +464,10 @@ export async function lookupCachedChart(
     ) {
       return null;
     }
-
-    const activeVersion = resolveActivePresetVersion(
-      env.CHART_CACHE_PRESET_VERSION,
-      observedPreset,
-    );
     const entryVersion = parsed.preset_version.trim();
     if (activeVersion && entryVersion !== activeVersion) {
       return null;
     }
-
     return {
       sm_text: parsed.sm_text,
       bpm: parsed.bpm,
@@ -481,6 +479,101 @@ export async function lookupCachedChart(
   } catch {
     return null;
   }
+}
+
+export async function lookupCachedChart(
+  env: ChartCacheEnv,
+  sha256: string,
+): Promise<CachedChartEntry | null> {
+  const kv = env.CHART_CACHE_KV;
+  if (!kv || !SAFE_SHA256_RE.test(sha256)) return null;
+
+  try {
+    const [rawEntry, observedPreset] = await Promise.all([
+      kv.get(`${CHART_KEY_PREFIX}${sha256}`),
+      kv.get(LATEST_PRESET_KEY),
+    ]);
+    const activeVersion = resolveActivePresetVersion(
+      env.CHART_CACHE_PRESET_VERSION,
+      observedPreset,
+    );
+    return parseValidCachedChartEntry(rawEntry, activeVersion);
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupCachedAudiusChart(
+  env: ChartCacheEnv,
+  trackId: string,
+): Promise<CachedChartEntry | null> {
+  const kv = env.CHART_CACHE_KV;
+  if (!kv || !SAFE_AUDIUS_TRACK_ID_RE.test(trackId)) return null;
+
+  try {
+    const [rawEntry, observedPreset] = await Promise.all([
+      kv.get(`${AUDIUS_CHART_KEY_PREFIX}${trackId}`),
+      kv.get(LATEST_PRESET_KEY),
+    ]);
+    const activeVersion = resolveActivePresetVersion(
+      env.CHART_CACHE_PRESET_VERSION,
+      observedPreset,
+    );
+    return parseValidCachedChartEntry(rawEntry, activeVersion);
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupCachedAudiusTrackIds(
+  env: ChartCacheEnv,
+  trackIds: ReadonlyArray<string>,
+): Promise<Set<string>> {
+  const hits = new Set<string>();
+  const kv = env.CHART_CACHE_KV;
+  if (!kv || trackIds.length === 0) return hits;
+
+  const uniqueIds = Array.from(
+    new Set(trackIds.filter((id) => SAFE_AUDIUS_TRACK_ID_RE.test(id))),
+  ).slice(0, 20);
+  if (uniqueIds.length === 0) return hits;
+
+  try {
+    const [observedPreset, ...rawEntries] = await Promise.all([
+      kv.get(LATEST_PRESET_KEY),
+      ...uniqueIds.map((id) => kv.get(`${AUDIUS_CHART_KEY_PREFIX}${id}`)),
+    ]);
+    const activeVersion = resolveActivePresetVersion(
+      env.CHART_CACHE_PRESET_VERSION,
+      observedPreset,
+    );
+    for (let i = 0; i < uniqueIds.length; i++) {
+      if (parseValidCachedChartEntry(rawEntries[i] ?? null, activeVersion)) {
+        hits.add(uniqueIds[i]);
+      }
+    }
+  } catch {
+    // Best-effort badge lookup; degrade cleanly to uncached
+  }
+  return hits;
+}
+
+export async function putCachedAudiusChart(
+  env: ChartCacheEnv,
+  trackId: string,
+  entry: CachedChartEntry,
+): Promise<void> {
+  const kv = env.CHART_CACHE_KV;
+  if (!kv || !SAFE_AUDIUS_TRACK_ID_RE.test(trackId)) return;
+  const sanitized: CachedChartEntry = {
+    ...entry,
+    sm_text: sanitizeSmForCache(entry.sm_text),
+  };
+  await kv.put(
+    `${AUDIUS_CHART_KEY_PREFIX}${trackId}`,
+    JSON.stringify(sanitized),
+    { expirationTtl: CHART_CACHE_TTL_SEC },
+  );
 }
 
 /**
@@ -599,17 +692,35 @@ export async function resolveCachedJobPoll(
   };
 }
 
+export async function recordPendingJobMeta(
+  env: ChartCacheEnv,
+  modalJobId: string,
+  meta: PendingJobMetaRecord,
+): Promise<void> {
+  const kv = env.CHART_CACHE_KV;
+  if (!kv || !modalJobId) return;
+  const record: PendingJobMetaRecord = {};
+  if (typeof meta.sha256 === "string" && SAFE_SHA256_RE.test(meta.sha256)) {
+    record.sha256 = meta.sha256;
+  }
+  if (
+    typeof meta.audius_track_id === "string" &&
+    SAFE_AUDIUS_TRACK_ID_RE.test(meta.audius_track_id)
+  ) {
+    record.audius_track_id = meta.audius_track_id;
+  }
+  if (!record.sha256 && !record.audius_track_id) return;
+  await kv.put(`${JOB_META_KEY_PREFIX}${modalJobId}`, JSON.stringify(record), {
+    expirationTtl: JOB_META_TTL_SEC,
+  });
+}
+
 export async function recordPendingJobHash(
   env: ChartCacheEnv,
   modalJobId: string,
   sha256: string,
 ): Promise<void> {
-  const kv = env.CHART_CACHE_KV;
-  if (!kv || !modalJobId || !SAFE_SHA256_RE.test(sha256)) return;
-  const record: PendingJobMetaRecord = { sha256 };
-  await kv.put(`${JOB_META_KEY_PREFIX}${modalJobId}`, JSON.stringify(record), {
-    expirationTtl: JOB_META_TTL_SEC,
-  });
+  await recordPendingJobMeta(env, modalJobId, { sha256 });
 }
 
 export async function cacheCompletedJobResult(
@@ -659,9 +770,16 @@ export async function cacheCompletedJobResult(
   } catch {
     return;
   }
-  if (typeof meta.sha256 !== "string" || !SAFE_SHA256_RE.test(meta.sha256)) {
-    return;
-  }
+  const validSha256 =
+    typeof meta.sha256 === "string" && SAFE_SHA256_RE.test(meta.sha256)
+      ? meta.sha256
+      : null;
+  const validAudiusId =
+    typeof meta.audius_track_id === "string" &&
+    SAFE_AUDIUS_TRACK_ID_RE.test(meta.audius_track_id)
+      ? meta.audius_track_id
+      : null;
+  if (!validSha256 && !validAudiusId) return;
 
   const effectiveVersion =
     presetVersion || (env.CHART_CACHE_PRESET_VERSION ?? "").trim();
@@ -694,11 +812,22 @@ export async function cacheCompletedJobResult(
     cached_at: Date.now(),
   };
 
-  const writes: Promise<unknown>[] = [
-    kv.put(`${CHART_KEY_PREFIX}${meta.sha256}`, JSON.stringify(entry), {
-      expirationTtl: CHART_CACHE_TTL_SEC,
-    }),
-  ];
+  const serializedEntry = JSON.stringify(entry);
+  const writes: Promise<unknown>[] = [];
+  if (validSha256) {
+    writes.push(
+      kv.put(`${CHART_KEY_PREFIX}${validSha256}`, serializedEntry, {
+        expirationTtl: CHART_CACHE_TTL_SEC,
+      }),
+    );
+  }
+  if (validAudiusId) {
+    writes.push(
+      kv.put(`${AUDIUS_CHART_KEY_PREFIX}${validAudiusId}`, serializedEntry, {
+        expirationTtl: CHART_CACHE_TTL_SEC,
+      }),
+    );
+  }
   if (typeof kv.delete === "function") {
     writes.push(kv.delete(metaKey));
   }

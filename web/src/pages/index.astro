@@ -30,7 +30,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
           Play any song on your dance pad in seconds.
         </h1>
         <p class="text-[15px] sm:text-base text-[#94A3B8] leading-relaxed max-w-md">
-          Turn any audio track into a beat-synced, playable{" "}
+          Turn any song into a beat-synced, playable{" "}
           <a
             href="https://www.stepmania.com/"
             target="_blank"
@@ -39,7 +39,10 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
           >
             StepMania
           </a>{" "}
-          chart built for real footwork. Play a live chart right here with your keyboard or touchscreen.
+          chart built for real footwork.{" "}
+          {uploadEnabled
+            ? "Search free tracks or upload your own, and play a live chart right here with your keyboard or touchscreen."
+            : "Play a live chart right here with your keyboard or touchscreen."}
         </p>
       </div>
 
@@ -51,7 +54,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
               type="button"
               class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center whitespace-nowrap cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
-              Upload a Song
+              Add a Song
             </button>
             <a
               href="/download"
@@ -120,10 +123,12 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
                 <circle cx="18" cy="16" r="3" />
               </svg>
             </span>
-            <span>Any audio file</span>
+            <span>{uploadEnabled ? "Search or upload" : "Any audio file"}</span>
           </dt>
           <dd class="text-sm text-[#94A3B8] leading-relaxed">
-            Works with MP3, WAV, OGG, FLAC, and M4A directly.
+            {uploadEnabled
+              ? "Browse free tracks on Audius, or upload MP3, WAV, OGG, FLAC, and M4A directly."
+              : "Works with MP3, WAV, OGG, FLAC, and M4A directly."}
           </dd>
         </div>
 

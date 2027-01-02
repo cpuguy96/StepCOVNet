@@ -59,7 +59,13 @@ import BaseLayout from "../layouts/BaseLayout.astro";
         Optional Web &amp; Desktop Online Uploads (<span class="sc-mono">stepcov.net</span>)
       </h2>
       <p>
-        We never save your audio. If you upload a song in your browser on <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> or choose Online mode in the desktop app, your audio is sent over HTTPS to our serverless GPU worker on Modal solely to generate your StepMania chart and is discarded immediately upon completion (with an automatic 30-minute cleanup sweep if a run is interrupted). To speed up repeat runs without re-running GPU inference, anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with song titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash of the audio. Web and desktop online uploads use Cloudflare Turnstile for automated abuse protection and temporary per-IP rate-limit counters stored in Cloudflare KV; we keep no user accounts, audio archives, or advertising trackers.
+        We never save your audio. If you upload a song in your browser on <span class="sc-mono text-[#E2E8F0]">stepcov.net</span> or choose Online mode in the desktop app, your audio is sent over HTTPS to our serverless GPU worker on Modal solely to generate your StepMania chart and is discarded immediately upon completion (with an automatic 30-minute cleanup sweep if a run is interrupted). When you browse or play a free track through{" "}
+        <a
+          href="https://audius.co"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="rounded-sm text-[#CBD5E1] hover:text-white underline underline-offset-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#06080C]"
+        >Audius</a>, playback audio and album artwork load directly from Audius (<span class="sc-mono text-[#E2E8F0]">api.audius.co</span> and its streaming/CDN nodes) in your browser, and uncached streams are fetched transiently only to build the chart and immediately discarded. To speed up repeat runs without re-running GPU inference, anonymous generated <span class="sc-mono text-[#E2E8F0]">.sm</span> stepcharts (with song titles, filenames, and cover art stripped) may be cached temporarily in Cloudflare KV keyed by an irreversible SHA-256 hash of the audio or public Audius track ID. Web and desktop online uploads use Cloudflare Turnstile for automated abuse protection and temporary per-IP rate-limit counters stored in Cloudflare KV; we keep no user accounts, audio archives, or advertising trackers.
       </p>
     </section>
 

@@ -19,6 +19,7 @@ export interface MobilePreviewOptionsPopoverProps {
   speed: number;
   scrollDirection: ScrollDirection;
   downloading: boolean;
+  exportLabel?: string;
   onClose: () => void;
   onSelectDifficulty: (difficulty: DifficultyName) => void;
   onStepSpeed: (delta: number) => void;
@@ -42,6 +43,7 @@ export function MobilePreviewOptionsPopover({
   speed,
   scrollDirection,
   downloading,
+  exportLabel = "Export (.zip)",
   onClose,
   onSelectDifficulty,
   onStepSpeed,
@@ -223,7 +225,11 @@ export function MobilePreviewOptionsPopover({
             onCloseRef.current();
             triggerRef?.current?.focus();
           }}
-          title="Export this song & chart folder (.zip) for StepMania"
+          title={
+            exportLabel.includes(".sm")
+              ? "Export StepMania chart (.sm)"
+              : "Export this song & chart folder (.zip) for StepMania"
+          }
           className="w-full min-h-[44px] h-11 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.12] text-[#F8FAFC] text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <svg
@@ -241,7 +247,7 @@ export function MobilePreviewOptionsPopover({
             <polyline points="7 10 12 15 17 10" />
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
-          <span>{downloading ? "Exporting…" : "Export (.zip)"}</span>
+          <span>{downloading ? "Exporting…" : exportLabel}</span>
         </button>
       </div>
     </div>

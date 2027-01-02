@@ -23,6 +23,8 @@ export interface ChartResultsOverlayProps {
   compactInline?: boolean;
   /** Hide inner Export when outer inline chrome (StudioWidget header / Studio sidebar) already owns Export. */
   hideExport?: boolean;
+  /** Optional tooltip override for Export button (defaults to ZIP StepMania folder). */
+  exportTitle?: string;
   /** True on coarse/mobile viewports (<640px). */
   isMobile?: boolean;
   /** Initial expanded state of the mobile Timing details accordion (defaults to false). */
@@ -82,6 +84,7 @@ export function ChartResultsOverlay({
   fullStage = false,
   compactInline = false,
   hideExport = false,
+  exportTitle = "Export this song & chart folder (.zip) for StepMania",
   isMobile = false,
   initialTimingOpen = false,
   exitLabel = "Back",
@@ -431,7 +434,7 @@ export function ChartResultsOverlay({
                 type="button"
                 disabled={downloading}
                 onClick={onDownloadZip}
-                title="Export this song & chart folder (.zip) for StepMania"
+                title={exportTitle}
                 className="h-8 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {exportIcon}
@@ -617,7 +620,7 @@ export function ChartResultsOverlay({
                 type="button"
                 disabled={downloading}
                 onClick={onDownloadZip}
-                title="Export this song & chart folder (.zip) for StepMania"
+                title={exportTitle}
                 className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {exportIcon}
@@ -849,7 +852,7 @@ export function ChartResultsOverlay({
           type="button"
           disabled={downloading}
           onClick={onDownloadZip}
-          title="Export this song & chart folder (.zip) for StepMania"
+          title={exportTitle}
           className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           {exportIcon}

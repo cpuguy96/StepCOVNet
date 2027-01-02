@@ -1,14 +1,26 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { AudiusSongBrowser, type AudiusTrack } from "./AudiusSongBrowser";
 import { UploadComingSoonCard } from "./UploadComingSoonCard";
-import { base64ToUint8Array, buildStepManiaZip } from "./chart/SmPackager";
+import {
+  base64ToUint8Array,
+  buildStepManiaSmFile,
+  buildStepManiaZip,
+  sanitizeSongName,
+} from "./chart/SmPackager";
+
+export type SongSourceTab = "browse" | "upload";
 
 export interface GeneratedChartResult {
   title: string;
+  artist?: string;
   smText: string;
   audioUrl: string;
   audioFilename: string;
-  audioBlob: Blob;
+  audioBlob?: Blob | null;
   bpm: number;
+  source?: "upload" | "audius";
+  sourceUrl?: string;
+  artworkUrl?: string;
   bannerData?: Uint8Array | null;
   backgroundData?: Uint8Array | null;
   jacketData?: Uint8Array | null;
@@ -17,6 +29,9 @@ export interface GeneratedChartResult {
 
 export interface LiveGeneratorProps {
   disabled?: boolean;
+  /** False while hidden in StudioWidget so active song audio previews stop cleanly. */
+  active?: boolean;
+  initialSource?: SongSourceTab;
   onGenerated: (
     result: GeneratedChartResult,
     options?: { startPlay?: boolean },
@@ -241,14 +256,21 @@ function loadTurnstileScript(): Promise<void> {
 
 export default function LiveGenerator({
   disabled = false,
+  active = true,
+  initialSource = "browse",
   onGenerated,
   onBackToStudio,
   onStatusToast,
   onBusyChange,
   onInteractionNeeded,
 }: LiveGeneratorProps) {
+  const [sourceTab, setSourceTab] = useState<SongSourceTab>(initialSource);
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [activeSongLabel, setActiveSongLabel] = useState<string | null>(null);
+  const [activeAudiusTrackId, setActiveAudiusTrackId] = useState<string | null>(
+    null,
+  );
   const [stages, setStages] = useState<StageStatus[]>([
     "idle",
     "idle",
@@ -265,9 +287,12 @@ export default function LiveGenerator({
     null,
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const browseTabRef = useRef<HTMLButtonElement | null>(null);
+  const uploadTabRef = useRef<HTMLButtonElement | null>(null);
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  const tabIdPrefix = useId();
 
   const busy = phase !== "idle";
   const generating = isGenerationActive(phase);
@@ -416,6 +441,8 @@ export default function LiveGenerator({
     abortRef.current = null;
     inFlightRef.current = false;
     setSelectedFile(null);
+    setActiveSongLabel(null);
+    setActiveAudiusTrackId(null);
     setPhase("idle");
     setNeedsVerificationInteraction(false);
     setElapsedSec(0);
@@ -437,6 +464,319 @@ export default function LiveGenerator({
     );
   };
 
+  interface CompletedPollPayload {
+    status: "queued" | "running" | "completed" | "failed";
+    stage?: number;
+    error?: string;
+    sm_text?: string;
+    title?: string;
+    bpm?: number;
+    banner_b64?: string | null;
+    background_b64?: string | null;
+    jacket_b64?: string | null;
+    jacket_filename?: string | null;
+  }
+
+  const pollJobUntilComplete = async (
+    jobId: string,
+    cached: boolean,
+    startedAt: number,
+    signal: AbortSignal,
+  ): Promise<CompletedPollPayload | null> => {
+    let transientErrors = 0;
+    setStatusLabel(cached ? "Loading cached chart…" : "Generating…");
+    applyStageIndex(cached ? 2 : 0);
+
+    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+      if (signal.aborted) return null;
+      if (!(cached && attempt === 0)) {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      if (signal.aborted) return null;
+
+      let pollRes: Response;
+      try {
+        pollRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+          signal,
+        });
+      } catch {
+        if (signal.aborted) return null;
+        transientErrors += 1;
+        if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
+          throw new UserFacingError(
+            "Lost connection while checking your chart. Check your internet and try again.",
+          );
+        }
+        continue;
+      }
+
+      if (!pollRes.ok) {
+        if (
+          pollRes.status >= 500 &&
+          transientErrors < MAX_TRANSIENT_POLL_ERRORS
+        ) {
+          transientErrors += 1;
+          continue;
+        }
+        const body = (await pollRes.json().catch(() => ({}))) as {
+          error?: string;
+          detail?: string;
+        };
+        throw new UserFacingError(
+          body.error ||
+            body.detail ||
+            "Could not check chart progress right now. Please try again.",
+        );
+      }
+
+      transientErrors = 0;
+      const poll = (await pollRes.json().catch(() => null)) as CompletedPollPayload | null;
+      if (signal.aborted) return null;
+      if (!poll) {
+        throw new UserFacingError(
+          "Could not check chart progress right now. Please try again.",
+        );
+      }
+
+      if (poll.status === "failed") {
+        throw new UserFacingError(
+          poll.error || "Could not make a chart for this song. Please try again.",
+        );
+      }
+      if (poll.status === "completed" && poll.sm_text) {
+        return poll;
+      }
+      const elapsedNowSec = (performance.now() - startedAt) / 1000;
+      const nextStage =
+        elapsedNowSec >= 25 ? 2 : elapsedNowSec >= 10 ? 1 : 0;
+      applyStageIndex(nextStage);
+    }
+
+    throw new UserFacingError(
+      "This took longer than expected. Try again, or use the free offline app.",
+    );
+  };
+
+  const finishAudiusTrack = (
+    track: AudiusTrack,
+    poll: { sm_text: string; title?: string; bpm?: number },
+    startedAt: number,
+  ) => {
+    applyStageIndex(3, true);
+    const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
+    setStatusLabel(`Complete · ${elapsed}s`);
+    const safeAudioSlug = sanitizeSongName(track.title, "audius_song");
+    const result: GeneratedChartResult = {
+      title: poll.title || track.title,
+      artist: track.artist,
+      smText: poll.sm_text,
+      audioUrl: track.stream_url,
+      audioFilename: `${safeAudioSlug}.mp3`,
+      audioBlob: null,
+      bpm: poll.bpm ?? track.bpm ?? 128,
+      source: "audius",
+      sourceUrl: track.permalink_url,
+      artworkUrl: track.artwork_url ?? undefined,
+    };
+    setErrorMsg(null);
+    setReadyResult(result);
+    onStatusToast?.("Song is ready to play.");
+    onGenerated(result, { startPlay: true });
+  };
+
+  const submitAudiusTrack = async (track: AudiusTrack) => {
+    if (!canAcceptUpload(busy, inFlightRef.current)) return;
+
+    inFlightRef.current = true;
+    setDragActive(false);
+    setErrorMsg(null);
+    setReadyResult(null);
+    setSelectedFile(null);
+    setActiveAudiusTrackId(track.id);
+    setActiveSongLabel(
+      track.artist ? `${track.title} - ${track.artist}` : track.title,
+    );
+    setPhase("checking");
+    setNeedsVerificationInteraction(false);
+    setStatusLabel("Checking chart…");
+    setStages(["idle", "idle", "idle", "idle"]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const startedAt = performance.now();
+
+    try {
+      // Fast instant-play cache check before running verification or GPU work
+      let cacheRes: Response | null = null;
+      try {
+        cacheRes = await fetch(
+          `/api/audius/chart/${encodeURIComponent(track.id)}?title=${encodeURIComponent(track.title)}`,
+          { signal: controller.signal },
+        );
+      } catch {
+        if (controller.signal.aborted) return;
+        cacheRes = null;
+      }
+
+      if (controller.signal.aborted) return;
+      if (cacheRes) {
+        if (cacheRes.ok) {
+          const cachedPayload = (await cacheRes.json().catch(() => null)) as {
+            status?: string;
+            sm_text?: string;
+            title?: string;
+            bpm?: number;
+          } | null;
+          if (
+            cachedPayload?.status === "completed" &&
+            typeof cachedPayload.sm_text === "string" &&
+            cachedPayload.sm_text.trim().length > 0
+          ) {
+            finishAudiusTrack(
+              track,
+              {
+                sm_text: cachedPayload.sm_text,
+                title: cachedPayload.title,
+                bpm: cachedPayload.bpm,
+              },
+              startedAt,
+            );
+            return;
+          }
+        } else if (cacheRes.status === 429) {
+          const body = (await cacheRes.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new UserFacingError(
+            body.error || "Too many requests right now. Please slow down.",
+          );
+        }
+      }
+
+      setPhase("verifying");
+      setStatusLabel("Verifying…");
+      const turnstileToken = await obtainTurnstileToken(controller.signal);
+      if (controller.signal.aborted) return;
+      if (!turnstileToken) {
+        throw new UserFacingError("Security check didn't finish. Please try again.");
+      }
+
+      const genStartedAt = performance.now();
+      setPhase("generating");
+      setStatusLabel("Loading audio…");
+      setStages(["queued", "queued", "queued", "queued"]);
+
+      let createRes: Response;
+      try {
+        createRes = await fetch("/api/audius/jobs", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Turnstile-Token": turnstileToken,
+          },
+          body: JSON.stringify({
+            track_id: track.id,
+            title: track.title,
+          }),
+          signal: controller.signal,
+        });
+      } catch {
+        if (controller.signal.aborted) return;
+        throw new UserFacingError(
+          "Could not reach stepcov.net. Check your connection and try again.",
+        );
+      }
+
+      if (!createRes.ok) {
+        const body = (await createRes.json().catch(() => ({}))) as {
+          error?: string;
+          detail?: string;
+        };
+        const apiMessage = body.error || body.detail;
+        if (createRes.status === 429) {
+          throw new UserFacingError(
+            apiMessage ||
+              "Hourly limit reached. Download the free offline app or use Google Colab for unlimited songs.",
+          );
+        }
+        if (createRes.status === 503 || createRes.status === 404) {
+          throw new UserFacingError(
+            apiMessage ||
+              "Chart creation isn't available right now. Try a sample song or the free offline app.",
+          );
+        }
+        throw new UserFacingError(
+          apiMessage || "Could not load this song right now. Please try again.",
+        );
+      }
+
+      const createPayload = (await createRes.json().catch(() => null)) as {
+        status?: string;
+        sm_text?: string;
+        title?: string;
+        bpm?: number;
+        job_id?: string;
+        cached?: boolean;
+      } | null;
+
+      if (
+        createPayload?.status === "completed" &&
+        typeof createPayload.sm_text === "string" &&
+        createPayload.sm_text.trim().length > 0
+      ) {
+        finishAudiusTrack(
+          track,
+          {
+            sm_text: createPayload.sm_text,
+            title: createPayload.title,
+            bpm: createPayload.bpm,
+          },
+          genStartedAt,
+        );
+        return;
+      }
+
+      const jobId = createPayload?.job_id;
+      const cached = Boolean(createPayload?.cached);
+      if (!jobId) {
+        throw new UserFacingError(
+          "Could not start making your chart. Please try again.",
+        );
+      }
+
+      const poll = await pollJobUntilComplete(
+        jobId,
+        cached,
+        genStartedAt,
+        controller.signal,
+      );
+      if (!poll || !poll.sm_text) return;
+
+      finishAudiusTrack(
+        track,
+        {
+          sm_text: poll.sm_text,
+          title: poll.title,
+          bpm: poll.bpm,
+        },
+        genStartedAt,
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setStatusLabel("Unavailable");
+      setStages(["idle", "idle", "idle", "idle"]);
+      setErrorMsg(toFriendlyUploadError(err));
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        setActiveAudiusTrackId(null);
+        setNeedsVerificationInteraction(false);
+        setPhase("idle");
+      }
+    }
+  };
+
   const submitFile = async (file: File) => {
     if (!canAcceptUpload(busy, inFlightRef.current)) return;
     if (!ALLOWED_EXT_RE.test(file.name)) {
@@ -454,7 +794,9 @@ export default function LiveGenerator({
     setDragActive(false);
     setErrorMsg(null);
     setReadyResult(null);
+    setActiveAudiusTrackId(null);
     setSelectedFile(file);
+    setActiveSongLabel(file.name);
     setPhase("checking");
     setNeedsVerificationInteraction(false);
     setStatusLabel("Checking audio…");
@@ -470,6 +812,7 @@ export default function LiveGenerator({
       if (controller.signal.aborted) return;
       if (dur > MAX_DURATION_SEC) {
         setSelectedFile(null);
+        setActiveSongLabel(null);
         setStages(["idle", "idle", "idle", "idle"]);
         setStatusLabel("Ready");
         setErrorMsg(
@@ -524,13 +867,13 @@ export default function LiveGenerator({
         if (createRes.status === 429) {
           throw new UserFacingError(
             apiMessage ||
-              "Hourly online limit reached. Download the free offline app or use Google Colab for unlimited songs.",
+              "Hourly limit reached. Download the free offline app or use Google Colab for unlimited songs.",
           );
         }
         if (createRes.status === 503 || createRes.status === 404) {
           throw new UserFacingError(
             apiMessage ||
-              "Online chart creation isn't available right now. Try a sample song or the free offline app.",
+              "Chart creation isn't available right now. Try a sample song or the free offline app.",
           );
         }
         throw new UserFacingError(
@@ -550,116 +893,42 @@ export default function LiveGenerator({
         );
       }
 
-      let transientErrors = 0;
-      setStatusLabel(cached ? "Loading cached chart…" : "Generating…");
-      applyStageIndex(cached ? 2 : 0);
-
-      for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-        if (controller.signal.aborted) return;
-        if (!(cached && attempt === 0)) {
-          await new Promise((r) => setTimeout(r, 2000));
-        }
-        if (controller.signal.aborted) return;
-
-        let pollRes: Response;
-        try {
-          pollRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
-            signal: controller.signal,
-          });
-        } catch {
-          if (controller.signal.aborted) return;
-          transientErrors += 1;
-          if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
-            throw new UserFacingError(
-              "Lost connection while checking your chart. Check your internet and try again.",
-            );
-          }
-          continue;
-        }
-
-        if (!pollRes.ok) {
-          if (
-            pollRes.status >= 500 &&
-            transientErrors < MAX_TRANSIENT_POLL_ERRORS
-          ) {
-            transientErrors += 1;
-            continue;
-          }
-          const body = (await pollRes.json().catch(() => ({}))) as {
-            error?: string;
-            detail?: string;
-          };
-          throw new UserFacingError(
-            body.error ||
-              body.detail ||
-              "Could not check chart progress right now. Please try again.",
-          );
-        }
-
-        transientErrors = 0;
-        const poll = (await pollRes.json().catch(() => null)) as {
-          status: "queued" | "running" | "completed" | "failed";
-          stage?: number;
-          error?: string;
-          sm_text?: string;
-          title?: string;
-          bpm?: number;
-          banner_b64?: string | null;
-          background_b64?: string | null;
-          jacket_b64?: string | null;
-          jacket_filename?: string | null;
-        } | null;
-        if (controller.signal.aborted) return;
-        if (!poll) {
-          throw new UserFacingError(
-            "Could not check chart progress right now. Please try again.",
-          );
-        }
-
-        if (poll.status === "failed") {
-          throw new UserFacingError(
-            poll.error || "Could not make a chart for this song. Please try again.",
-          );
-        }
-        if (poll.status === "completed" && poll.sm_text) {
-          applyStageIndex(3, true);
-          const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
-          setStatusLabel(`Complete · ${elapsed}s`);
-          const result: GeneratedChartResult = {
-            title: poll.title || cleanTitle,
-            smText: poll.sm_text,
-            // StudioWidget owns blob: URL creation/revocation from audioBlob so
-            // re-playing after switching to sample tracks never hits a revoked URL.
-            audioUrl: "",
-            audioFilename: file.name,
-            audioBlob: file,
-            bpm: poll.bpm ?? 128,
-            bannerData: poll.banner_b64
-              ? base64ToUint8Array(poll.banner_b64)
-              : null,
-            backgroundData: poll.background_b64
-              ? base64ToUint8Array(poll.background_b64)
-              : null,
-            jacketData: poll.jacket_b64
-              ? base64ToUint8Array(poll.jacket_b64)
-              : null,
-            jacketFilename: poll.jacket_filename || undefined,
-          };
-          setErrorMsg(null);
-          setReadyResult(result);
-          onStatusToast?.("Your song is ready to play.");
-          onGenerated(result, { startPlay: true });
-          return;
-        }
-        const elapsedNowSec = (performance.now() - startedAt) / 1000;
-        const nextStage =
-          elapsedNowSec >= 25 ? 2 : elapsedNowSec >= 10 ? 1 : 0;
-        applyStageIndex(nextStage);
-      }
-
-      throw new UserFacingError(
-        "This took longer than expected. Try again, or use the free offline app.",
+      const poll = await pollJobUntilComplete(
+        jobId,
+        cached,
+        startedAt,
+        controller.signal,
       );
+      if (!poll || !poll.sm_text) return;
+
+      applyStageIndex(3, true);
+      const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
+      setStatusLabel(`Complete · ${elapsed}s`);
+      const result: GeneratedChartResult = {
+        title: poll.title || cleanTitle,
+        smText: poll.sm_text,
+        // StudioWidget owns blob: URL creation/revocation from audioBlob so
+        // re-playing after switching to sample tracks never hits a revoked URL.
+        audioUrl: "",
+        audioFilename: file.name,
+        audioBlob: file,
+        bpm: poll.bpm ?? 128,
+        source: "upload",
+        bannerData: poll.banner_b64
+          ? base64ToUint8Array(poll.banner_b64)
+          : null,
+        backgroundData: poll.background_b64
+          ? base64ToUint8Array(poll.background_b64)
+          : null,
+        jacketData: poll.jacket_b64
+          ? base64ToUint8Array(poll.jacket_b64)
+          : null,
+        jacketFilename: poll.jacket_filename || undefined,
+      };
+      setErrorMsg(null);
+      setReadyResult(result);
+      onStatusToast?.("Your song is ready to play.");
+      onGenerated(result, { startPlay: true });
     } catch (err) {
       if (controller.signal.aborted) return;
       setStatusLabel("Unavailable");
@@ -683,6 +952,24 @@ export default function LiveGenerator({
   const handleDirectDownload = async () => {
     if (!readyResult) return;
     try {
+      if (readyResult.source === "audius" || !readyResult.audioBlob) {
+        const { smBlob, smFilename } = buildStepManiaSmFile({
+          title: readyResult.title,
+          smText: readyResult.smText,
+          audioFilename: readyResult.audioFilename,
+        });
+        const url = URL.createObjectURL(smBlob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = smFilename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        onStatusToast?.(`Downloaded ${smFilename}`);
+        return;
+      }
+
       const { zipBlob, zipFilename } = await buildStepManiaZip({
         title: readyResult.title,
         smText: readyResult.smText,
@@ -708,11 +995,38 @@ export default function LiveGenerator({
   };
 
   const dropzoneUi = getDropzoneUiState(phase, needsVerificationInteraction);
-  const showPipeline = Boolean(selectedFile || busy || errorMsg || readyResult);
+  const showPipeline = Boolean(
+    selectedFile || activeSongLabel || busy || errorMsg || readyResult,
+  );
   const openFilePicker = () => {
     if (!canAcceptUpload(phase, inFlightRef.current)) return;
     inputRef.current?.click();
   };
+
+  const handleSourceTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    let next: SongSourceTab | null = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      next = sourceTab === "browse" ? "upload" : "browse";
+    } else if (e.key === "Home") {
+      next = "browse";
+    } else if (e.key === "End") {
+      next = "upload";
+    }
+    if (!next) return;
+    e.preventDefault();
+    setSourceTab(next);
+    if (next === "browse") {
+      browseTabRef.current?.focus();
+    } else {
+      uploadTabRef.current?.focus();
+    }
+  };
+
+  const browseTabId = `${tabIdPrefix}-tab-browse`;
+  const uploadTabId = `${tabIdPrefix}-tab-upload`;
+  const browsePanelId = `${tabIdPrefix}-panel-browse`;
+  const uploadPanelId = `${tabIdPrefix}-panel-upload`;
 
   return (
     <div>
@@ -726,10 +1040,10 @@ export default function LiveGenerator({
         {phase === "verifying" && needsVerificationInteraction && (
           <div className="space-y-0.5">
             <div className="text-xs font-semibold text-[#F8FAFC]">
-              Complete security verification to upload
+              Complete security verification to continue
             </div>
             <div className="text-xs text-[#94A3B8]">
-              Your song will start uploading as soon as the check below is
+              Your chart will start building as soon as the check below is
               approved.
             </div>
           </div>
@@ -740,7 +1054,68 @@ export default function LiveGenerator({
         />
       </div>
       <div className="space-y-4">
+      <div
+        role="tablist"
+        aria-label="Song source"
+        className="grid grid-cols-2 p-0.5 rounded-xl bg-[#06080C] border border-white/[0.1]"
+      >
+        <button
+          ref={browseTabRef}
+          id={browseTabId}
+          type="button"
+          role="tab"
+          aria-selected={sourceTab === "browse"}
+          aria-controls={browsePanelId}
+          tabIndex={sourceTab === "browse" ? 0 : -1}
+          onClick={() => setSourceTab("browse")}
+          onKeyDown={handleSourceTabKeyDown}
+          className={
+            sourceTab === "browse"
+              ? "min-h-[44px] sm:min-h-0 sm:h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-xs font-semibold text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+              : "min-h-[44px] sm:min-h-0 sm:h-8 rounded-lg border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+          }
+        >
+          Search songs
+        </button>
+        <button
+          ref={uploadTabRef}
+          id={uploadTabId}
+          type="button"
+          role="tab"
+          aria-selected={sourceTab === "upload"}
+          aria-controls={uploadPanelId}
+          tabIndex={sourceTab === "upload" ? 0 : -1}
+          onClick={() => setSourceTab("upload")}
+          onKeyDown={handleSourceTabKeyDown}
+          className={
+            sourceTab === "upload"
+              ? "min-h-[44px] sm:min-h-0 sm:h-8 rounded-lg bg-[#1E293B] border border-white/[0.18] text-xs font-semibold text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+              : "min-h-[44px] sm:min-h-0 sm:h-8 rounded-lg border border-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:z-10"
+          }
+        >
+          Upload file
+        </button>
+      </div>
 
+      {sourceTab === "browse" ? (
+        <div
+          id={browsePanelId}
+          role="tabpanel"
+          aria-labelledby={browseTabId}
+        >
+          <AudiusSongBrowser
+            busy={busy}
+            active={active && sourceTab === "browse"}
+            activeTrackId={activeAudiusTrackId}
+            onSelectTrack={(track) => void submitAudiusTrack(track)}
+          />
+        </div>
+      ) : (
+        <div
+          id={uploadPanelId}
+          role="tabpanel"
+          aria-labelledby={uploadTabId}
+        >
       {/* Drag & Drop Zone */}
       <div
         role="button"
@@ -839,21 +1214,23 @@ export default function LiveGenerator({
         )}
         <span
           className={
-            busy
-              ? "mt-4 inline-flex items-center justify-center h-9 px-4 rounded-xl text-xs font-semibold bg-white/[0.06] border border-white/[0.12] text-[#94A3B8]"
+            busy || readyResult
+              ? "mt-4 inline-flex items-center justify-center h-9 px-4 rounded-xl text-xs font-semibold bg-white/[0.06] border border-white/[0.12] text-[#CBD5E1]"
               : "mt-4 inline-flex items-center justify-center h-9 px-4 btn-accent rounded-xl text-xs font-semibold"
           }
         >
           {dropzoneUi.ctaLabel}
         </span>
       </div>
+        </div>
+      )}
 
-      {/* Progress Pipeline — revealed once an upload starts, succeeds, or errors */}
+      {/* Progress Pipeline - revealed once a song starts, succeeds, or errors */}
       {showPipeline && (
         <div className="rounded-xl bg-[#06080C]/90 border border-white/[0.09] p-4 space-y-3">
           <div className="flex items-center justify-between text-xs gap-2">
             <span className="font-semibold text-[#F8FAFC] truncate">
-              {selectedFile ? selectedFile.name : "Upload status"}
+              {activeSongLabel || selectedFile?.name || "Song status"}
             </span>
             <span
               className={`sc-mono tabular-nums shrink-0 ${
@@ -934,7 +1311,7 @@ export default function LiveGenerator({
               <button
                 type="button"
                 onClick={resetProgress}
-                className="rounded text-[#CBD5E1] hover:text-[#F8FAFC] underline underline-offset-4 cursor-pointer shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="min-h-[44px] sm:min-h-0 px-2 sm:px-0 inline-flex items-center rounded text-[#CBD5E1] hover:text-[#F8FAFC] underline underline-offset-4 cursor-pointer shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Cancel
               </button>
@@ -942,12 +1319,15 @@ export default function LiveGenerator({
           )}
 
           {errorMsg && (
-            <div className="rounded-lg bg-[#FF3B5C]/10 border border-[#FF3B5C]/35 p-3 text-xs text-[#F8FAFC] space-y-2">
+            <div
+              role="alert"
+              className="rounded-lg bg-[#FF3B5C]/10 border border-[#FF3B5C]/35 p-3 text-xs text-[#F8FAFC] space-y-2"
+            >
               <div>{errorMsg}</div>
               <div className="flex flex-wrap gap-2">
                 <a
                   href="/download"
-                  className="px-3 py-1.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center px-3 py-1.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Download Offline App
                 </a>
@@ -964,17 +1344,23 @@ export default function LiveGenerator({
                 <button
                   type="button"
                   onClick={handlePlayHandOff}
-                  className="btn-accent h-8 px-3.5 rounded-lg font-semibold cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
+                  className="btn-accent min-h-[44px] sm:min-h-0 sm:h-8 px-3.5 rounded-lg font-semibold cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
                 >
                   Play Your Song
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleDirectDownload()}
-                  title="Export this song & chart folder (.zip) for StepMania"
-                  className="h-8 px-3.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-semibold cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  title={
+                    readyResult.source === "audius" || !readyResult.audioBlob
+                      ? "Export StepMania chart (.sm)"
+                      : "Export this song & chart folder (.zip) for StepMania"
+                  }
+                  className="min-h-[44px] sm:min-h-0 sm:h-8 px-3.5 rounded-lg sc-card-elev border border-white/[0.12] text-[#F8FAFC] hover:border-white/25 font-semibold cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
-                  Export Chart
+                  {readyResult.source === "audius" || !readyResult.audioBlob
+                    ? "Export .sm"
+                    : "Export Chart"}
                 </button>
               </div>
             </div>
