@@ -446,7 +446,7 @@ def check_for_app_update(
             "User-Agent": f"StepCOVNet/{current_ver}",
         },
     )
-    opener = urllib.request.build_opener(download_cancel._SafeRedirectHandler())  # noqa: SLF001
+    opener = urllib.request.build_opener(download_cancel.SafeRedirectHandler())
     try:
         with opener.open(req, timeout=float(timeout_sec)) as resp:
             raw_bytes = resp.read(_MAX_RELEASE_JSON_BYTES + 1)

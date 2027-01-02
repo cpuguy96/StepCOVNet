@@ -24,7 +24,11 @@ from unittest import mock
 import requests
 import torch.hub
 
-from stepcovnet.core import download_cancel
+from stepcovnet.core import (
+    download_cancel,
+    download_cancel_scope,
+    download_cancel_socket,
+)
 
 
 def _tls12_client_context() -> ssl.SSLContext:
@@ -815,7 +819,9 @@ class RealHttpCancellationTest(unittest.TestCase):
                     displayed_filename="v0.bin",
                 )
             self.assertEqual(len(v0_calls), 1)
-            self.assertFalse(download_cancel._accepts_kwarg(object(), "tqdm_class"))
+            self.assertFalse(
+                download_cancel_scope.accepts_kwarg(object(), "tqdm_class")
+            )
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1044,8 +1050,8 @@ class RealHttpCancellationTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-        # 2. _SafeRedirectHandler blocks https -> http downgrade and ftp redirects.
-        handler = download_cancel._SafeRedirectHandler()
+        # 2. SafeRedirectHandler blocks https -> http downgrade and ftp redirects.
+        handler = download_cancel_socket.SafeRedirectHandler()
         https_req = urllib.request.Request("https://cdn.example/a.pt")
         with self.assertRaises(ValueError):
             handler.redirect_request(
@@ -1235,7 +1241,7 @@ class RealHttpCancellationTest(unittest.TestCase):
     def test_edge_cases_redirects_ssl_optional_modules_and_wrappers(self) -> None:
         # 1. Helper edge cases: valid redirect, __slots__ obj, closed socket,
         #    empty Content-Disposition filename/filename*, Content-Range fallback.
-        handler = download_cancel._SafeRedirectHandler()
+        handler = download_cancel_socket.SafeRedirectHandler()
         ok_req = handler.redirect_request(
             urllib.request.Request("https://cdn.example/a.pt"),
             None,
@@ -1260,17 +1266,17 @@ class RealHttpCancellationTest(unittest.TestCase):
             "fb",
         )
         self.assertTrue(
-            download_cancel._is_model_download(
+            download_cancel_socket.is_model_download(
                 ["https://cdn.example/blob"],
                 content_disposition='attachment; filename="weights.pt"',
                 total_bytes=10,
             )
         )
         self.assertEqual(
-            download_cancel._parse_content_range_offset_and_total(None), (0, None)
+            download_cancel_socket.parse_content_range_offset_and_total(None), (0, None)
         )
         self.assertEqual(
-            download_cancel._parse_content_range_offset_and_total(
+            download_cancel_socket.parse_content_range_offset_and_total(
                 {"Content-Range": "bytes invalid", "Content-Length": "42"}
             ),
             (0, 42),
@@ -1308,7 +1314,7 @@ class RealHttpCancellationTest(unittest.TestCase):
         # 3. Missing optional modules degrade cleanly when import_module fails.
         with (
             mock.patch.object(
-                download_cancel.importlib,
+                importlib,
                 "import_module",
                 side_effect=ImportError("not installed"),
                 autospec=True,
@@ -1323,7 +1329,7 @@ class RealHttpCancellationTest(unittest.TestCase):
         pre_ev.set()
         with download_cancel.CancelSocketTracker(pre_ev) as tr_pre:
             opener_pre = download_cancel.build_cancellable_opener(
-                download_cancel._SafeRedirectHandler(),
+                download_cancel_socket.SafeRedirectHandler(),
                 cancel_event=pre_ev,
                 tracker=tr_pre,
             )
@@ -1374,7 +1380,7 @@ class RealHttpCancellationTest(unittest.TestCase):
 
                 tr_hp.register_socket = _reg_cancel  # type: ignore[method-assign]
                 op_hp = download_cancel.build_cancellable_opener(
-                    download_cancel._SafeRedirectHandler(),
+                    download_cancel_socket.SafeRedirectHandler(),
                     cancel_event=ev_http_post,
                     tracker=tr_hp,
                 )
@@ -1437,7 +1443,7 @@ class RealHttpCancellationTest(unittest.TestCase):
 
                 with download_cancel.CancelSocketTracker(ev_ssl) as tr_s:
                     op_s = download_cancel.build_cancellable_opener(
-                        download_cancel._SafeRedirectHandler(),
+                        download_cancel_socket.SafeRedirectHandler(),
                         cancel_event=ev_ssl,
                         tracker=tr_s,
                         context=_FakeSSLContext(),  # type: ignore[arg-type]
@@ -1470,7 +1476,7 @@ class RealHttpCancellationTest(unittest.TestCase):
             try:
                 with download_cancel.CancelSocketTracker(ev_tun) as tr_tun:
                     op_tun = download_cancel.build_cancellable_opener(
-                        download_cancel._SafeRedirectHandler(),
+                        download_cancel_socket.SafeRedirectHandler(),
                         cancel_event=ev_tun,
                         tracker=tr_tun,
                     )
@@ -1622,11 +1628,11 @@ class RealHttpCancellationTest(unittest.TestCase):
                         s_w5.close()
                         s_w6.close()
 
-            # 6. _CancellableUrllibResponse read/readline error paths & model-line reporting.
+            # 6. CancellableUrllibResponse read/readline errors & model progress.
             ev_resp = threading.Event()
             prog_resp: list[tuple[str, int, int | None]] = []
             with download_cancel.CancelSocketTracker(ev_resp) as tr_r:
-                sc_r = download_cancel._DownloadScope(
+                sc_r = download_cancel_scope.DownloadScope(
                     cancel_event=ev_resp,
                     tracker=tr_r,
                     on_progress=lambda lbl, d, t: prog_resp.append((lbl, d, t)),
@@ -1656,7 +1662,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                     def close(self) -> None:
                         return
 
-                r_lines = download_cancel._CancellableUrllibResponse(
+                r_lines = download_cancel_scope.CancellableUrllibResponse(
                     _FakeRawResp(mode="ok_lines"),
                     sc_r,
                     url="https://cdn.example/model.pt",
@@ -1665,7 +1671,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                 self.assertEqual(r_lines.readline(), b"")
                 self.assertTrue(prog_resp)
 
-                r_err = download_cancel._CancellableUrllibResponse(
+                r_err = download_cancel_scope.CancellableUrllibResponse(
                     _FakeRawResp(mode="err"), sc_r, url="https://cdn.example/model.pt"
                 )
                 with self.assertRaises(OSError):
@@ -1673,7 +1679,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                 with self.assertRaises(OSError):
                     r_err.readline()
 
-                r_cerr = download_cancel._CancellableUrllibResponse(
+                r_cerr = download_cancel_scope.CancellableUrllibResponse(
                     _FakeRawResp(mode="cancel_err"),
                     sc_r,
                     url="https://cdn.example/model.pt",
@@ -1699,24 +1705,25 @@ class RealHttpCancellationTest(unittest.TestCase):
                         return
 
                 ev_resp.clear()
-                r_short = download_cancel._CancellableUrllibResponse(
+                r_short = download_cancel_scope.CancellableUrllibResponse(
                     _ShortResp(), sc_r, url="https://cdn.example/model.pt"
                 )
                 self.assertEqual(r_short.read(32768), b"hello")
 
-            # 7. _make_cancellable_create_connection error/cancel paths &
-            #    _iter_cancellable_response_chunks empty chunk / non-model / error paths.
+            # 7. make_cancellable_create_connection error/cancel paths &
+            #    iter_cancellable_response_chunks empty chunk / non-model / error paths.
             ev_cc = threading.Event()
             with download_cancel.cancellable_third_party_downloads(ev_cc):
                 # create_connection raising while cancelled -> DownloadCancelledError.
-                orig_cc = socket.create_connection
 
                 def _fail_after_cancel(*_a: object, **_kw: object) -> socket.socket:
                     ev_cc.set()
                     raise OSError("connect aborted")
 
-                wrapped_cc_err = download_cancel._make_cancellable_create_connection(
-                    _fail_after_cancel
+                wrapped_cc_err = (
+                    download_cancel_scope.make_cancellable_create_connection(
+                        _fail_after_cancel, get_scope=download_cancel._current_scope
+                    )
                 )
                 with self.assertRaises(download_cancel.DownloadCancelledError):
                     wrapped_cc_err(("127.0.0.1", 1))
@@ -1729,15 +1736,16 @@ class RealHttpCancellationTest(unittest.TestCase):
                     ev_cc.set()
                     return s_tmp1
 
-                wrapped_cc_post = download_cancel._make_cancellable_create_connection(
-                    _conn_then_cancel
+                wrapped_cc_post = (
+                    download_cancel_scope.make_cancellable_create_connection(
+                        _conn_then_cancel, get_scope=download_cancel._current_scope
+                    )
                 )
                 with self.assertRaises(download_cancel.DownloadCancelledError):
                     wrapped_cc_post(("127.0.0.1", 1))
                 ev_cc.clear()
-                del orig_cc
 
-                # _iter_cancellable_response_chunks: empty chunk, non-model,
+                # iter_cancellable_response_chunks: empty chunk, non-model,
                 # DownloadCancelledError, and non-cancelled OSError.
                 scope_cur = download_cancel._current_scope()
                 assert scope_cur is not None
@@ -1745,7 +1753,7 @@ class RealHttpCancellationTest(unittest.TestCase):
                     history=[], url="https://cdn.example/config.json", headers={}
                 )
                 chunks_out = list(
-                    download_cancel._iter_cancellable_response_chunks(
+                    download_cancel_scope.iter_cancellable_response_chunks(
                         fake_http_resp,
                         scope_cur,
                         stream_attr="raw",
@@ -1760,7 +1768,7 @@ class RealHttpCancellationTest(unittest.TestCase):
 
                 with self.assertRaises(download_cancel.DownloadCancelledError):
                     list(
-                        download_cancel._iter_cancellable_response_chunks(
+                        download_cancel_scope.iter_cancellable_response_chunks(
                             fake_http_resp,
                             scope_cur,
                             stream_attr="raw",
@@ -1774,7 +1782,7 @@ class RealHttpCancellationTest(unittest.TestCase):
 
                 with self.assertRaises(OSError):
                     list(
-                        download_cancel._iter_cancellable_response_chunks(
+                        download_cancel_scope.iter_cancellable_response_chunks(
                             fake_http_resp,
                             scope_cur,
                             stream_attr="raw",
