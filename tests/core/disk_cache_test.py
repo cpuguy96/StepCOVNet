@@ -321,3 +321,66 @@ class DiskCacheTest(unittest.TestCase):
                 self.assertEqual(
                     disk_cache.measure_dir_bytes(root, suffixes=(".npy",)), 0
                 )
+
+    def test_enforce_budget_and_tracker_handle_enametoolong_and_symlink_loops(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            too_long = root / ("x" * 300)
+            self.assertEqual(
+                disk_cache.enforce_disk_cache_budget(too_long, max_bytes=100),
+                (0, 0),
+            )
+            # Explicit OSError on is_dir() covers Python 3.13/3.14 where long paths return False.
+            with mock.patch.object(
+                pathlib.Path,
+                "is_dir",
+                side_effect=OSError("permission denied"),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    disk_cache.enforce_disk_cache_budget(root, max_bytes=100),
+                    (0, 0),
+                )
+
+            loop_a = root / "loop_a"
+            loop_b = root / "loop_b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            self.assertEqual(disk_cache.measure_dir_bytes(loop_a), 0)
+
+            keep_abs = root / "keep_abs.npy"
+            keep_rel = root / "keep_rel.npy"
+            evict_file = root / "evict.npy"
+            keep_abs.write_bytes(b"a" * 1000)
+            keep_rel.write_bytes(b"r" * 1000)
+            evict_file.write_bytes(b"e" * 1000)
+            old_ts = time.time() - 900
+            os.utime(keep_abs, (old_ts - 120, old_ts - 120))
+            os.utime(keep_rel, (old_ts - 60, old_ts - 60))
+            os.utime(evict_file, (old_ts, old_ts))
+
+            # Even when Path.resolve raises RuntimeError (symlink loop / Py3.14 coverage),
+            # lexical fallback normalizes both absolute `..` paths AND relative paths.
+            unnormalized_abs = root / "sub" / ".." / "keep_abs.npy"
+            rel_keep = pathlib.Path(os.path.relpath(keep_rel, pathlib.Path.cwd()))
+            self.assertIn("..", str(unnormalized_abs))
+            self.assertFalse(rel_keep.is_absolute())
+            with mock.patch.object(
+                pathlib.Path,
+                "resolve",
+                side_effect=RuntimeError("Symlink loop"),
+                autospec=True,
+            ):
+                evicted, freed = disk_cache.enforce_disk_cache_budget(
+                    root,
+                    max_bytes=2000,
+                    suffixes=(".npy",),
+                    min_age_seconds=300.0,
+                    protected_filenames=(unnormalized_abs, rel_keep),
+                )
+            self.assertEqual((evicted, freed), (1, 1000))
+            self.assertTrue(keep_abs.exists())
+            self.assertTrue(keep_rel.exists())
+            self.assertFalse(evict_file.exists())

@@ -327,6 +327,94 @@ class TorchBackendManagerOverlayTest(unittest.TestCase):
                         )
                     )
 
+                # JSON null fields in bundle_manifest.json must fall back cleanly
+                # (never stringify to "None"), and Thread.start failure must not wedge mgr.
+                root_null = tmp_p / "data_null_manifest"
+                (root_null / "app").mkdir(parents=True)
+                (root_null / "app" / "requirements-desktop.txt").write_text(
+                    "torch\n", encoding="utf-8"
+                )
+                (root_null / "app" / "bundle_manifest.json").write_text(
+                    '{"python_version": null, "wheel_filename": null, "stamp_id": null}\n',
+                    encoding="utf-8",
+                )
+                mgr_null = desktop_accel.TorchBackendManager(app_root=root_null)
+                observed_cmds.clear()
+                # Thread.start pre-launch failure marks op error (even if log_exception raises)
+                # so subsequent retries are never wedged.
+                with (
+                    mock.patch.object(desktop_accel.sys, "platform", "linux"),
+                    mock.patch.object(
+                        threading.Thread,
+                        "start",
+                        side_effect=RuntimeError("thread limit"),
+                        autospec=True,
+                    ),
+                    mock.patch.object(
+                        desktop_accel.desktop_logs,
+                        "log_exception",
+                        side_effect=RuntimeError("log failure"),
+                        autospec=True,
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "thread limit"),
+                ):
+                    mgr_null.start("cuda")
+
+                # Post-launch BaseException (worker already alive) keeps op "running"
+                # so concurrent retry is blocked until active worker finishes.
+                uv_entered = threading.Event()
+                uv_release = threading.Event()
+
+                def _blocking_uv_steps(
+                    cmd: list[str], **_kw: object
+                ) -> subprocess.CompletedProcess[str]:
+                    uv_entered.set()
+                    uv_release.wait(5.0)
+                    return _fake_uv_steps(cmd)
+
+                orig_thread_start = threading.Thread.start
+
+                def _interrupt_after_start(self_t: threading.Thread) -> None:
+                    orig_thread_start(self_t)
+                    uv_entered.wait(5.0)
+                    raise KeyboardInterrupt("post-launch interrupt")
+
+                with (
+                    mock.patch.object(desktop_accel.sys, "platform", "linux"),
+                    mock.patch.object(
+                        desktop_accel.subprocess_utils,
+                        "run_hidden",
+                        side_effect=_blocking_uv_steps,
+                        autospec=True,
+                    ),
+                ):
+                    with (
+                        mock.patch.object(
+                            threading.Thread,
+                            "start",
+                            side_effect=_interrupt_after_start,
+                            autospec=True,
+                        ),
+                        self.assertRaises(KeyboardInterrupt),
+                    ):
+                        mgr_null.start("cuda")
+                    with self.assertRaisesRegex(ValueError, "already in progress"):
+                        mgr_null.start("cpu")
+                    uv_release.set()
+                    # Wait for the live worker to complete cleanly.
+                    active_id = next(iter(reversed(list(mgr_null._ops))))  # noqa: SLF001
+                    q_int = mgr_null.subscribe(active_id)
+                    assert q_int is not None
+                    while q_int.get(timeout=5.0) is not None:
+                        pass
+                self.assertEqual(observed_cmds[0][1:4], ["python", "install", "3.13"])
+                self.assertEqual(
+                    (root_null / ".venv" / ".stepcovnet-stamp")
+                    .read_text(encoding="ascii")
+                    .strip(),
+                    "overlay_py3.13_auto",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

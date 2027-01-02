@@ -112,7 +112,7 @@ def resolve_local_file(folder: pathlib.Path, rel_name: str) -> pathlib.Path | No
             cur = nxt
         if cur.is_file() and cur.resolve().is_relative_to(folder_resolved):
             return cur
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
     return None
 

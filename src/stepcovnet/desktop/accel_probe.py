@@ -157,6 +157,12 @@ def is_portable_runtime(app_root: pathlib.Path) -> bool:
     )
 
 
+def manifest_str(manifest: dict[str, typing.Any], key: str) -> str:
+    """Return a trimmed string value for ``key`` in ``manifest``, else ``""``."""
+    raw = manifest.get(key)
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def load_bundle_manifest(app_root: pathlib.Path) -> dict[str, typing.Any]:
     """Read ``app/bundle_manifest.json`` under ``app_root`` safely.
 
@@ -167,9 +173,9 @@ def load_bundle_manifest(app_root: pathlib.Path) -> dict[str, typing.Any]:
         Parsed manifest dictionary, or an empty dict if missing or invalid.
     """
     manifest_path = app_root / "app" / "bundle_manifest.json"
-    if not manifest_path.is_file():
-        return {}
     try:
+        if not manifest_path.is_file():
+            return {}
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
@@ -276,6 +282,7 @@ __all__ = [
     "is_offline_engine_installed",
     "is_portable_runtime",
     "load_bundle_manifest",
+    "manifest_str",
     "needs_fresh_overlay_venv",
     "read_portable_stamp",
     "reset_nvidia_gpu_cache",

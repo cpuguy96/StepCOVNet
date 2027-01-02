@@ -24,6 +24,7 @@ _VALID_BACKENDS: frozenset[str] = frozenset(
     {"cuda", "cpu", "offline_cuda", "offline_cpu"}
 )
 
+
 detect_nvidia_gpu = accel_probe.detect_nvidia_gpu
 is_offline_engine_installed = accel_probe.is_offline_engine_installed
 is_portable_runtime = accel_probe.is_portable_runtime
@@ -256,7 +257,25 @@ class TorchBackendManager:
             args=(op_id, root, uv_bin, uv_backend, clean),
             daemon=True,
         )
-        worker.start()
+        try:
+            worker.start()
+        except BaseException as exc:
+            with self._lock:
+                still_running = self._ops[op_id].get("status") == "running"
+            if not worker.is_alive() and still_running:
+                with contextlib.suppress(Exception):
+                    desktop_logs.log_exception(
+                        self._logs,
+                        f"Engine update [{op_id}] failed to start worker",
+                        exc,
+                    )
+                self._finish_op(
+                    op_id,
+                    status="error",
+                    error=str(exc),
+                    message="Acceleration update failed",
+                )
+            raise
         return dict(snapshot)
 
     def get(self, op_id: str) -> dict[str, typing.Any] | None:
@@ -305,8 +324,7 @@ class TorchBackendManager:
         finally:
             with self._lock:
                 self._ops[op_id].update(updates)
-                subs = list(self._subscribers.get(op_id, []))
-                self._subscribers[op_id] = []
+                subs = self._subscribers.pop(op_id, [])
             for q in subs:
                 q.put(payload)
                 q.put(None)
@@ -402,7 +420,7 @@ class TorchBackendManager:
                 # AppRun falls back to the bundled CPU runtime when the overlay
                 # stamp is set to cpu or absent, avoiding redundant downloads.
                 manifest = accel_probe.load_bundle_manifest(root)
-                stamp_id = str(manifest.get("stamp_id", "")).strip()
+                stamp_id = accel_probe.manifest_str(manifest, "stamp_id")
                 if stamp_id and venv_dir.is_dir():
                     if not _write_portable_stamp(root, stamp_id, "cpu"):
                         raise RuntimeError(
@@ -415,9 +433,9 @@ class TorchBackendManager:
             elif bundled_py is not None and accel_probe.needs_fresh_overlay_venv(
                 root,
                 venv_py=venv_py,
-                manifest_stamp_id=str(
-                    accel_probe.load_bundle_manifest(root).get("stamp_id", "")
-                ).strip(),
+                manifest_stamp_id=accel_probe.manifest_str(
+                    accel_probe.load_bundle_manifest(root), "stamp_id"
+                ),
             ):
                 used_overlay_venv = True
                 # First-time CUDA opt-in or post-upgrade AppImage refresh: install a
@@ -425,9 +443,9 @@ class TorchBackendManager:
                 # symlinks into an ephemeral /tmp/.mount_* AppImage path and always
                 # carries the current wheel + stamp_id.
                 manifest = accel_probe.load_bundle_manifest(root)
-                py_ver = str(manifest.get("python_version", "3.13")).strip() or "3.13"
-                wheel_name = str(manifest.get("wheel_filename", "")).strip()
-                stamp_id = str(manifest.get("stamp_id", "")).strip()
+                py_ver = accel_probe.manifest_str(manifest, "python_version") or "3.13"
+                wheel_name = accel_probe.manifest_str(manifest, "wheel_filename")
+                stamp_id = accel_probe.manifest_str(manifest, "stamp_id")
                 self._run_uv_step(
                     [str(uv_bin), "python", "install", py_ver],
                     cwd=root,

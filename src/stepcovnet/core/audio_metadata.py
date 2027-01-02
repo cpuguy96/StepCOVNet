@@ -116,9 +116,11 @@ def _read_flac(path: pathlib.Path) -> AudioMetadata:
                 is_last = bool(hdr[0] & 0x80)
                 block_type = hdr[0] & 0x7F
                 length = int.from_bytes(hdr[1:4], "big")
-                if block_type in (4, 6) and length <= _MAX_TAG_READ_BYTES:
+                if block_type in (4, 6) and length <= _MAX_TAG_READ_BYTES - bytes_read:
                     payload = f.read(length)
                     bytes_read += len(payload)
+                    if len(payload) < length:
+                        break
                     if block_type == 4:
                         vc_tags, vc_art = _parse_vorbis_comment_block(payload)
                         tags.update(vc_tags)
@@ -260,14 +262,16 @@ def _read_mp4(path: pathlib.Path) -> AudioMetadata:
                         break
                     size = struct.unpack(">I", hdr[:4])[0]
                     atom_type = hdr[4:8]
+                    header = 8
                     if size == 1:
                         ext_sz = f.read(8)
                         if len(ext_sz) < 8:
                             break
                         size = struct.unpack(">Q", ext_sz)[0]
+                        header = 16
                     elif size == 0:
                         size = file_size - pos
-                    if size < 8 or pos + size > file_size:
+                    if size < header or pos + size > file_size:
                         break
                     if atom_type == b"moov" and size <= _MAX_TAG_READ_BYTES:
                         f.seek(pos)
@@ -351,6 +355,8 @@ def _read_wav_info(path: pathlib.Path) -> AudioMetadata:
                             sub_len = struct.unpack(
                                 "<I", payload[sub_pos + 4 : sub_pos + 8]
                             )[0]
+                            if sub_pos + 8 + sub_len > len(payload):
+                                break
                             val_bytes = payload[sub_pos + 8 : sub_pos + 8 + sub_len]
                             text = audio_metadata_id3.clean_text(
                                 val_bytes.decode("utf-8", errors="replace")
@@ -414,9 +420,9 @@ def read_audio_metadata(audio_path: str | pathlib.Path) -> AudioMetadata:
         Populated :class:`AudioMetadata` instance.
     """
     path = pathlib.Path(audio_path)
-    if not path.is_file():
-        return AudioMetadata()
     try:
+        if not path.is_file():
+            return AudioMetadata()
         with path.open("rb") as f:
             head = f.read(16)
     except OSError:

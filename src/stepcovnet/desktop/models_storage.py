@@ -42,31 +42,45 @@ def directory_size_bytes(path: pathlib.Path) -> int:
     """
     try:
         resolved = path.resolve()
-    except OSError:
-        return 0
-    if not resolved.is_dir():
+        if not resolved.is_dir():
+            return 0
+    except (OSError, RuntimeError):
         return 0
     total = 0
-    for item in resolved.rglob("*"):
-        try:
-            if item.is_file() and not item.is_symlink():
-                total += int(item.stat().st_size)
-        except OSError:
-            continue
+    try:
+        for item in resolved.rglob("*"):
+            try:
+                if item.is_file() and not item.is_symlink():
+                    total += int(item.stat().st_size)
+            except OSError:
+                continue
+    except OSError:
+        return total
     return total
 
 
+def _safe_is_dir(path: pathlib.Path) -> bool:
+    """Return ``True`` if ``path`` is a directory, or ``False`` on ``OSError``."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def is_reparse_or_symlink(path: pathlib.Path) -> bool:
-    """Return ``True`` for POSIX/Windows symlinks and Windows NTFS junctions."""
-    if path.is_symlink():
+    """Return ``True`` for POSIX/Windows symlinks, junctions, or unreadable links."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(callable(is_junction) and is_junction())
+    except OSError:
         return True
-    is_junction = getattr(path, "is_junction", None)
-    return bool(callable(is_junction) and is_junction())
 
 
 def directory_size_no_follow(path: pathlib.Path) -> int:
     """Return total regular-file bytes inside ``path`` without following links/junctions."""
-    if is_reparse_or_symlink(path) or not path.is_dir():
+    if is_reparse_or_symlink(path) or not _safe_is_dir(path):
         return 0
     total = 0
     for dirpath, dirnames, filenames in os.walk(path, topdown=True, followlinks=False):
@@ -106,9 +120,12 @@ def preset_resolved_paths(
     except (FileNotFoundError, ValueError, OSError):
         return []
     raw_models_root = app_root / "models"
-    if is_reparse_or_symlink(raw_models_root) or not raw_models_root.is_dir():
+    if is_reparse_or_symlink(raw_models_root) or not _safe_is_dir(raw_models_root):
         return []
-    models_root = raw_models_root.resolve()
+    try:
+        models_root = raw_models_root.resolve()
+    except (OSError, RuntimeError):
+        return []
     rels: list[str] = [
         spec.path for spec in (*loaded.stage1.models, *loaded.stage2.models)
     ]
@@ -145,12 +162,16 @@ def preset_resolved_paths(
         try:
             parent_resolved = raw_cand.parent.resolve()
             parent_resolved.relative_to(models_root)
-        except (OSError, ValueError):
+            local_path = parent_resolved / raw_cand.name
+            is_junc = getattr(local_path, "is_junction", None)
+            is_target = (
+                local_path.is_symlink()
+                or bool(callable(is_junc) and is_junc())
+                or local_path.is_file()
+            )
+        except (OSError, RuntimeError, ValueError):
             continue
-        local_path = parent_resolved / raw_cand.name
-        if (
-            is_reparse_or_symlink(local_path) or local_path.is_file()
-        ) and local_path not in seen:
+        if is_target and local_path not in seen:
             seen.add(local_path)
             local_files.append(local_path)
     return local_files
@@ -158,7 +179,7 @@ def preset_resolved_paths(
 
 def prune_empty_dirs(root: pathlib.Path) -> None:
     """Remove empty subdirectories beneath ``root`` bottom-up without removing ``root``."""
-    if is_reparse_or_symlink(root) or not root.is_dir():
+    if is_reparse_or_symlink(root) or not _safe_is_dir(root):
         return
     dirs: list[pathlib.Path] = []
     for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
@@ -252,7 +273,7 @@ def installed_generation_models_breakdown(
                 return
             seen.add(resolved)
             presets_total += int(resolved.stat().st_size)
-        except OSError:
+        except (OSError, RuntimeError):
             return
 
     for key in presets.list_presets(app_root=app_root):
@@ -262,14 +283,14 @@ def installed_generation_models_breakdown(
     raw_models_root = app_root / "models"
     local_models_root: pathlib.Path | None = None
     if not is_reparse_or_symlink(raw_models_root):
-        if raw_models_root.is_dir():
-            with contextlib.suppress(OSError):
+        if _safe_is_dir(raw_models_root):
+            with contextlib.suppress(OSError, RuntimeError):
                 local_models_root = raw_models_root.resolve()
         for extra_dir in (
             raw_models_root / "release",
             raw_models_root / "imported",
         ):
-            if is_reparse_or_symlink(extra_dir) or not extra_dir.is_dir():
+            if is_reparse_or_symlink(extra_dir) or not _safe_is_dir(extra_dir):
                 continue
             for dirpath, dirnames, filenames in os.walk(
                 extra_dir, topdown=True, followlinks=False
@@ -338,9 +359,9 @@ def feature_cache_bytes(cache_dir: pathlib.Path) -> int:
             continue
         try:
             resolved = cand.resolve()
-        except OSError:
-            continue
-        if resolved in seen_dirs or not resolved.is_dir():
+            if resolved in seen_dirs or not resolved.is_dir():
+                continue
+        except (OSError, RuntimeError):
             continue
         seen_dirs.add(resolved)
         total += directory_size_no_follow(cand)

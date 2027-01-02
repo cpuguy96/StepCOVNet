@@ -1,5 +1,6 @@
 import pathlib
 import tempfile
+import unittest.mock
 
 import pytest
 
@@ -62,6 +63,18 @@ def test_resolve_local_file_exact_case_insensitive_and_guards() -> None:
         assert sm_media_utils.resolve_local_file(pack, "../secret.txt") is None
         assert sm_media_utils.resolve_local_file(pack, "escape.txt") is None
         assert sm_media_utils.resolve_local_file(pack, "SubDir") is None
+        loop_a = pack / "loop_a.png"
+        loop_b = pack / "loop_b.png"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        assert sm_media_utils.resolve_local_file(pack, "loop_a.png") is None
+        with unittest.mock.patch.object(
+            pathlib.Path,
+            "resolve",
+            side_effect=RuntimeError("Symlink loop"),
+            autospec=True,
+        ):
+            assert sm_media_utils.resolve_local_file(pack, "Banner.PNG") is None
 
 
 @pytest.mark.parametrize(

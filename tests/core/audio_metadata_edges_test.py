@@ -540,6 +540,100 @@ class AudioMetadataContainerEdgesTest(unittest.TestCase):
                 audio_metadata.read_audio_metadata(wav_id3).title, "WavId3"
             )
 
+            # Truncated FLAC block payload (valid Vorbis comment whose block header
+            # claims 10 extra bytes): removing `if len(payload) < length: break`
+            # would parse TITLE=Trunc and fail.
+            vc_trunc = _h._build_vorbis_comment_payload(["TITLE=Trunc"])
+            flac_trunc_blk = tmp / "trunc_blk.flac"
+            flac_trunc_blk.write_bytes(
+                b"fLaC"
+                + bytes([0x80 | 4])
+                + (len(vc_trunc) + 10).to_bytes(3, "big")
+                + vc_trunc
+            )
+            self.assertEqual(
+                audio_metadata.read_audio_metadata(flac_trunc_blk),
+                audio_metadata.AudioMetadata(),
+            )
+            # Cumulative budget: 100B padding advances bytes_read to 108, then a real
+            # full-length type-4 block of (_MAX_TAG_READ_BYTES - 28) bytes exceeds
+            # remaining budget while staying <= _MAX_TAG_READ_BYTES individually.
+            flac_cum = tmp / "cum_cap.flac"
+            pad_100 = bytes([1]) + (100).to_bytes(3, "big") + b"\x00" * 100
+            vc_inner = _h._build_vorbis_comment_payload(["TITLE=ShouldSkip"])
+            over_rem_len = audio_metadata._MAX_TAG_READ_BYTES - 28
+            vc_padded = vc_inner + b"\x00" * (over_rem_len - len(vc_inner))
+            vc_over = bytes([0x80 | 4]) + over_rem_len.to_bytes(3, "big") + vc_padded
+            flac_cum.write_bytes(b"fLaC" + pad_100 + vc_over)
+            self.assertEqual(
+                audio_metadata.read_audio_metadata(flac_cum),
+                audio_metadata.AudioMetadata(),
+            )
+
+            # Large MP4 with 64-bit extended non-moov atom whose size=12 < 16 header:
+            # bytes 12..24 decode as a valid 12-byte `free` atom leading into `valid_moov`,
+            # so old `size < 8` code would parse cover_art_ext=".png"; fixed `size < 16` breaks.
+            big_bad64 = tmp / "big_bad64.m4a"
+            bad64_and_trap = (
+                struct.pack(">I", 1)
+                + b"free"
+                + struct.pack(">Q", 12)
+                + b"free\x00\x00\x00\x00"
+            )
+            valid_moov = _h._build_mp4_atom(
+                b"moov",
+                _h._build_mp4_atom(b"meta", b"\x00\x00\x00\x00" + ilst_covr2),
+            )
+            big_bad64.write_bytes(ftyp + bad64_and_trap + valid_moov)
+            with mock.patch.object(
+                pathlib.Path,
+                "stat",
+                side_effect=lambda self, *a, **kw: (
+                    big_stat if self == big_bad64 else real_stat(self, *a, **kw)
+                ),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    audio_metadata.read_audio_metadata(big_bad64),
+                    audio_metadata.AudioMetadata(),
+                )
+
+            # Truncated WAV LIST/INFO subchunk stops cleanly instead of reading garbage.
+            trunc_info = b"INFO" + b"INAM" + struct.pack("<I", 99) + b"ab"
+            trunc_list = b"LIST" + struct.pack("<I", len(trunc_info)) + trunc_info
+            wav_trunc_sub = tmp / "trunc_sub.wav"
+            wav_trunc_sub.write_bytes(
+                b"RIFF" + struct.pack("<I", 4 + len(trunc_list)) + b"WAVE" + trunc_list
+            )
+            self.assertEqual(
+                audio_metadata.read_audio_metadata(wav_trunc_sub),
+                audio_metadata.AudioMetadata(),
+            )
+
+            # Symlink loop, ENAMETOOLONG, and Python 3.12-3.14 is_file() OSError return empty.
+            loop_a = tmp / "loop_a.mp3"
+            loop_b = tmp / "loop_b.mp3"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            self.assertEqual(
+                audio_metadata.read_audio_metadata(loop_a),
+                audio_metadata.AudioMetadata(),
+            )
+            self.assertEqual(
+                audio_metadata.read_audio_metadata(tmp / ("a" * 300 + ".mp3")),
+                audio_metadata.AudioMetadata(),
+            )
+            with mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                side_effect=OSError("permission denied"),
+                autospec=True,
+            ):
+                self.assertEqual(
+                    audio_metadata.read_audio_metadata(wav_id3),
+                    audio_metadata.AudioMetadata(),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

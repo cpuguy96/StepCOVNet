@@ -7,7 +7,6 @@ import collections.abc
 import contextlib
 import dataclasses
 import importlib
-import json
 import os
 import pathlib
 import sys
@@ -15,6 +14,7 @@ import threading
 from typing import Any
 
 from stepcovnet.core import disk_cache, pretrained
+from stepcovnet.desktop import accel_probe
 from stepcovnet.generator import preset_downloads, preset_loading, preset_sync, presets
 
 _LAZY_MODULES: dict[str, str] = {
@@ -195,14 +195,7 @@ def load_bundle_manifest(app_root: str | pathlib.Path) -> dict[str, Any]:
     Returns:
         Parsed manifest dictionary, or an empty dictionary if missing/invalid.
     """
-    manifest_path = pathlib.Path(app_root) / BUNDLE_MANIFEST_REL
-    if not manifest_path.is_file():
-        return {}
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
+    return accel_probe.load_bundle_manifest(pathlib.Path(app_root))
 
 
 def resolve_weights_base_url(
@@ -225,7 +218,7 @@ def resolve_weights_base_url(
     manifest_url: str | None = None
     if app_root is not None:
         manifest = load_bundle_manifest(app_root)
-        raw_manifest_url = str(manifest.get("weights_base_url", "")).strip()
+        raw_manifest_url = accel_probe.manifest_str(manifest, "weights_base_url")
         if raw_manifest_url:
             manifest_url = raw_manifest_url
     return preset_downloads.resolve_weights_base_url(
@@ -292,7 +285,7 @@ def ensure_preset_weights(
     """Ensure all checkpoints for ``preset_name`` exist locally and match SHA-256."""
     root = pathlib.Path(app_root).resolve()
     manifest = load_bundle_manifest(root)
-    manifest_url = str(manifest.get("weights_base_url", "")).strip() or None
+    manifest_url = accel_probe.manifest_str(manifest, "weights_base_url") or None
     return preset_downloads.ensure_preset_weights(
         preset_name,
         app_root=root,
@@ -421,10 +414,10 @@ def main(argv: collections.abc.Sequence[str] | None = None) -> int:
         configure_portable_environment(app_root)
 
     manifest = load_bundle_manifest(app_root) if app_root is not None else {}
+    cli_preset = args.preset.strip() if isinstance(args.preset, str) else ""
     target_preset = (
-        str(args.preset).strip()
-        if args.preset
-        else str(manifest.get("default_preset", DEFAULT_DESKTOP_PRESET)).strip()
+        cli_preset
+        or accel_probe.manifest_str(manifest, "default_preset")
         or DEFAULT_DESKTOP_PRESET
     )
 

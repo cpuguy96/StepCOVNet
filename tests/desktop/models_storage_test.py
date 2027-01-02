@@ -491,6 +491,106 @@ class ModelsStorageAndImportEdgesTest(unittest.TestCase):
                 desktop_models.release_aux_feature_models(evict=True)
             m_bt_clear.assert_called_once()
 
+    def test_storage_helpers_handle_enametoolong_and_rglob_oserror(self) -> None:
+        from stepcovnet.desktop import models_storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = pathlib.Path(tmp)
+            too_long = tmp_p / ("d" * 300)
+            self.assertEqual(models_storage.directory_size_bytes(too_long), 0)
+            self.assertEqual(models_storage.directory_size_no_follow(too_long), 0)
+            models_storage.prune_empty_dirs(too_long)
+
+            # Fail-closed is_reparse_or_symlink & _safe_is_dir under OSError (Py3.12-3.14).
+            with mock.patch.object(
+                pathlib.Path,
+                "is_symlink",
+                side_effect=OSError("permission denied"),
+                autospec=True,
+            ):
+                self.assertTrue(models_storage.is_reparse_or_symlink(tmp_p))
+            with mock.patch.object(
+                pathlib.Path,
+                "is_dir",
+                side_effect=OSError("permission denied"),
+                autospec=True,
+            ):
+                self.assertEqual(models_storage.directory_size_no_follow(tmp_p), 0)
+                models_storage.prune_empty_dirs(tmp_p)
+
+            root = tmp_p / "app"
+            pdir = root / "app" / "configs" / "generation"
+            _h._write_preset(
+                pdir, "fast", "models/release/s1.pt", "", "models/release/s2.pt", ""
+            )
+            self.assertEqual(
+                models_storage.preset_resolved_paths("fast", app_root=too_long), []
+            )
+
+            # rglob OSError mid-scan returns partial total cleanly instead of raising.
+            scan_dir = tmp_p / "scan_err"
+            scan_dir.mkdir()
+            (scan_dir / "ok.bin").write_bytes(b"1234")
+
+            def _failing_rglob(_self: pathlib.Path, _pattern: str) -> object:
+                yield scan_dir / "ok.bin"
+                raise OSError("dir read failed")
+
+            with mock.patch.object(
+                pathlib.Path, "rglob", side_effect=_failing_rglob, autospec=True
+            ):
+                self.assertEqual(models_storage.directory_size_bytes(scan_dir), 4)
+
+            # preset_resolved_paths returns [] if models_root.resolve() raises RuntimeError,
+            # and skips local_path if is_symlink() raises OSError (never enqueues for delete).
+            (root / "models" / "release").mkdir(parents=True, exist_ok=True)
+            (root / "models" / "release" / "s1.pt").write_bytes(b"ok")
+            env = {
+                presets.APP_ROOT_ENV_VAR: str(root),
+                presets.PRESETS_ENV_VAR: str(pdir),
+            }
+            real_resolve = pathlib.Path.resolve
+
+            def _loop_models_resolve(
+                self_p: pathlib.Path, strict: bool = False
+            ) -> pathlib.Path:
+                if self_p == root / "models":
+                    raise RuntimeError("Symlink loop")
+                return real_resolve(self_p, strict=strict)
+
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(
+                    pathlib.Path,
+                    "resolve",
+                    side_effect=_loop_models_resolve,
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    models_storage.preset_resolved_paths("fast", app_root=root), []
+                )
+
+            real_is_symlink = pathlib.Path.is_symlink
+
+            def _fail_s1_symlink(self_p: pathlib.Path) -> bool:
+                if self_p.name == "s1.pt":
+                    raise OSError("reparse read failed")
+                return real_is_symlink(self_p)
+
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(
+                    pathlib.Path,
+                    "is_symlink",
+                    side_effect=_fail_s1_symlink,
+                    autospec=True,
+                ),
+            ):
+                self.assertEqual(
+                    models_storage.preset_resolved_paths("fast", app_root=root), []
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

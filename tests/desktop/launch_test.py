@@ -410,3 +410,44 @@ class DesktopLaunchMainCliTest(unittest.TestCase):
         finally:
             if saved_torch is not None:
                 desktop_launch.__dict__["torch"] = saved_torch
+
+    def test_null_manifest_fields_whitespace_preset_and_oserror_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "portable"
+            pdir = root / "app" / "configs" / "generation"
+            _h._write_minimal_preset(pdir, kp_rel=None)
+            manifest = root / desktop_launch.BUNDLE_MANIFEST_REL
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(
+                json.dumps({"weights_base_url": None, "default_preset": None}),
+                encoding="utf-8",
+            )
+            # JSON null values must fall back to defaults instead of stringifying to "None".
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(
+                    desktop_launch.resolve_weights_base_url(app_root=root),
+                    desktop_launch.DEFAULT_WEIGHTS_BASE_URL,
+                )
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("sys.stdout", stdout),
+            ):
+                rc = desktop_launch.main(
+                    ["--app-root", str(root), "--preset", "   ", "--check"]
+                )
+            self.assertEqual(rc, 0)
+            self.assertIn("Target preset: fast", stdout.getvalue())
+
+            # ENAMETOOLONG / is_file() OSError returns {} cleanly on Py3.12-3.14.
+            self.assertEqual(
+                desktop_launch.load_bundle_manifest(pathlib.Path(tmp) / ("z" * 300)),
+                {},
+            )
+            with mock.patch.object(
+                pathlib.Path,
+                "is_file",
+                side_effect=OSError("permission denied"),
+                autospec=True,
+            ):
+                self.assertEqual(desktop_launch.load_bundle_manifest(root), {})

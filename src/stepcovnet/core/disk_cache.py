@@ -105,11 +105,21 @@ def touch_cache_hit(
         return False
 
 
+def _safe_resolve_str(path: pathlib.Path) -> str:
+    """Resolve ``path`` to a normalized string, falling back cleanly on OS/loop errors."""
+    try:
+        return str(path.resolve(strict=False))
+    except (OSError, RuntimeError):
+        if path.is_absolute():
+            return os.path.normpath(os.fspath(path))
+        return os.path.normpath(str(pathlib.Path.cwd() / path))
+
+
 def _tracker_key(
     cache_dir: pathlib.Path, suffixes: tuple[str, ...]
 ) -> tuple[str, tuple[str, ...]]:
     """Return normalized in-process tracker key for ``(cache_dir, suffixes)``."""
-    return (str(cache_dir.resolve(strict=False)), tuple(suffixes))
+    return (_safe_resolve_str(cache_dir), tuple(suffixes))
 
 
 def _scan_cache_entries(
@@ -186,7 +196,10 @@ def enforce_disk_cache_budget(
     Returns:
         Tuple ``(evicted_count, freed_bytes)``.
     """
-    if not cache_dir.is_dir():
+    try:
+        if not cache_dir.is_dir():
+            return 0, 0
+    except OSError:
         return 0, 0
     budget = max(0, int(max_bytes))
     total_bytes, entries = _scan_cache_entries(cache_dir, suffixes=suffixes)
@@ -197,14 +210,13 @@ def enforce_disk_cache_budget(
         return 0, 0
 
     protected = {
-        str(pathlib.Path(os.fspath(p)).resolve(strict=False))
-        for p in protected_filenames
+        _safe_resolve_str(pathlib.Path(os.fspath(p))) for p in protected_filenames
     }
     cutoff = time.time() - max(0.0, float(min_age_seconds))
     candidates = [
         (mtime, size, path)
         for mtime, size, path in entries
-        if mtime <= cutoff and str(path.resolve(strict=False)) not in protected
+        if mtime <= cutoff and _safe_resolve_str(path) not in protected
     ]
     candidates.sort(key=lambda item: item[0])
     limit = len(candidates) if max_evict is None else max(0, int(max_evict))
