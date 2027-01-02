@@ -45,6 +45,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20270101-02](journal/2027-01-01/JRN-20270101-02.md) | 2027-01-01 19:19:30 | steering | Enforce red-CI fast-track isolation, immediate user alert, and Pre-Submit duration-warning preservation |
 | [JRN-20270101-01](journal/2027-01-01/JRN-20270101-01.md) | 2027-01-01 14:15:00 | fix | Prevent stuck pressed arrows on website Before Play / Paused screens and unpressed-lane flashes on release |
 | [JRN-20261231-05](journal/2026-12-31/JRN-20261231-05.md) | 2026-12-31 21:55:00 | fix | Centralize Android swipe-back navigation across all mobile screens, sheets, modals, and root tabs |
 | [JRN-20261231-04](journal/2026-12-31/JRN-20261231-04.md) | 2026-12-31 11:51:03 | steering | Block first-person declarative self-deferrals at Stop and surface Stage-2 decode time, [CACHE-ASYMMETRY], and [DECODE-COUNT-MISMATCH] in E2E before/after scoreboards |
@@ -64,5 +65,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (with frontmatter or 
 | [JRN-20261229-13](journal/2026-12-29/JRN-20261229-13.md) | 2026-12-29 19:14:00 | steering | Enforce Spatial Continuity across Inline Desktop Pause vs Full-Screen 2-Column Pause with zero control duplication |
 | [JRN-20261229-12](journal/2026-12-29/JRN-20261229-12.md) | 2026-12-29 18:49:00 | steering | Enforce borderless-first desktop chrome, 2-pane Studio sidebar, Spatial Continuity Results, Gestalt Common Region restart box, and online difficulty selection |
 | [JRN-20261229-11](journal/2026-12-29/JRN-20261229-11.md) | 2026-12-29 18:15:00 | steering | Remove orphan modal sub-headers, enforce 60-30-10 neutral chrome & WCAG >= 6:1 tonal difficulty text, and lock symmetric Space/Esc/Enter desktop shortcuts |
-| [JRN-20261229-10](journal/2026-12-29/JRN-20261229-10.md) | 2026-12-29 18:04:00 | steering | Ban echoed section headers & cross-modal Options duplication, keep Mobile App Settings a frameless tab, and align Web Upload with live LiveGenerator |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

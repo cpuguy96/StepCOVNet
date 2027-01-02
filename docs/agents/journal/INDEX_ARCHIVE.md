@@ -6,6 +6,7 @@ Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261229-10](2026-12-29/JRN-20261229-10.md) | 2026-12-29 18:04:00 | steering | Ban echoed section headers & cross-modal Options duplication, keep Mobile App Settings a frameless tab, and align Web Upload with live LiveGenerator |
 | [JRN-20261229-09](2026-12-29/JRN-20261229-09.md) | 2026-12-29 17:50:00 | steering | Enforce device-native Desktop mouse+keyboard ergonomics vs Mobile thumb ergonomics, Top-Right Pause, monochrome SVG Export icon, and zero instructional filler |
 | [JRN-20261229-08](2026-12-29/JRN-20261229-08.md) | 2026-12-29 17:12:00 | steering | Enforce holistic 4-edge ergonomics, both-direction playfield symmetry, concise sentence-case verbs, unified Results stepper parity, and pre-presentation sweep gate |
 | [JRN-20261229-07](2026-12-29/JRN-20261229-07.md) | 2026-12-29 16:34:00 | steering | Enforce unified cross-platform UI design system, clean Pause-to-Options separation, direct-tap lanes, zero-shift rails, and player-focused copy |
