@@ -41,7 +41,11 @@ export function useModalFocusRestore(
         focusStillInDialog &&
         prev &&
         prev.isConnected &&
-        prev.closest("[inert]") === null
+        prev.closest("[inert]") === null &&
+        !prev.hasAttribute("disabled") &&
+        !prev.matches?.(":disabled") &&
+        prev.getAttribute("aria-disabled") !== "true" &&
+        prev.getClientRects().length > 0
       ) {
         prev.focus({ preventScroll: true });
       }

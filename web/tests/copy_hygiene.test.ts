@@ -825,6 +825,10 @@ describe("Customer-facing website copy hygiene", () => {
     expect(modalFocusSrc).toContain("active instanceof HTMLElement");
     expect(modalFocusSrc).toContain("boundary?.contains(cur)");
     expect(modalFocusSrc).toContain('prev.closest("[inert]") === null');
+    expect(modalFocusSrc).toContain('!prev.hasAttribute("disabled")');
+    expect(modalFocusSrc).toContain('!prev.matches?.(":disabled")');
+    expect(modalFocusSrc).toContain('prev.getAttribute("aria-disabled") !== "true"');
+    expect(modalFocusSrc).toContain("prev.getClientRects().length > 0");
     const previewerSrc = fs.readFileSync(
       path.join(chartDir, "ChartPreviewer.tsx"),
       "utf8",

@@ -112,7 +112,13 @@ function ErrorRecoveryView({
   const isModal = variant !== "inline";
 
   useEffect(() => {
-    if (!isModal || typeof document === "undefined") return;
+    if (
+      !isModal ||
+      typeof document === "undefined" ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
     const active = document.activeElement;
     const prev =
       active instanceof HTMLElement &&
@@ -120,19 +126,61 @@ function ErrorRecoveryView({
       active !== document.documentElement
         ? active
         : null;
+    const cardEl = cardRef.current;
     retryBtnRef.current?.focus({ preventScroll: true });
+    const onTabKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.key !== "Tab" ||
+        !cardRef.current
+      ) {
+        return;
+      }
+      const focusables = Array.from(
+        cardRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (el) =>
+          el.getAttribute("aria-disabled") !== "true" &&
+          el.closest("[inert]") === null &&
+          el.getClientRects().length > 0,
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const cur = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!cur || cur === first || !cardRef.current.contains(cur)) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (!cur || cur === last || !cardRef.current.contains(cur)) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("keydown", onTabKeyDown, true);
     return () => {
+      window.removeEventListener("keydown", onTabKeyDown, true);
       const cur = document.activeElement;
       const focusStillInDialog =
         !cur ||
         cur === document.body ||
         cur === document.documentElement ||
-        Boolean(cardRef.current?.contains(cur));
+        Boolean(cardEl?.contains(cur));
       if (
         focusStillInDialog &&
         prev &&
         prev.isConnected &&
-        prev.closest("[inert]") === null
+        prev.closest("[inert]") === null &&
+        !prev.hasAttribute("disabled") &&
+        !prev.matches?.(":disabled") &&
+        prev.getAttribute("aria-disabled") !== "true" &&
+        prev.getClientRects().length > 0
       ) {
         prev.focus({ preventScroll: true });
       }

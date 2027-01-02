@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { copyTextWithFallback } from "../src/lib/clipboard";
 import {
   LazyChunkBoundary,
   createRetryableLazy,
@@ -284,7 +285,7 @@ describe("createRetryableLazy & LazyChunkBoundary", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("guards modal focus restoration against focus stealing and Escape against modifiers/repeat/defaultPrevented", () => {
+  it("guards modal focus restoration, Tab focus trap, and Escape against modifiers/repeat/defaultPrevented", () => {
     const src = readFileSync(
       resolve(__dirname, "../src/lib/retryableLazy.tsx"),
       "utf-8",
@@ -292,11 +293,234 @@ describe("createRetryableLazy & LazyChunkBoundary", () => {
     expect(src).toContain("active instanceof HTMLElement");
     expect(src).toContain("active !== document.body");
     expect(src).toContain("active !== document.documentElement");
-    expect(src).toContain("cardRef.current?.contains(cur)");
+    expect(src).toContain("const cardEl = cardRef.current;");
+    expect(src).toContain("Boolean(cardEl?.contains(cur))");
     expect(src).toContain('prev.closest("[inert]") === null');
+    expect(src).toContain('!prev.hasAttribute("disabled")');
+    expect(src).toContain('!prev.matches?.(":disabled")');
+    expect(src).toContain('prev.getAttribute("aria-disabled") !== "true"');
+    expect(src).toContain("prev.getClientRects().length > 0");
+    expect(src).toContain("prev.focus({ preventScroll: true });");
+    expect(src).toContain("const onTabKeyDown = (e: KeyboardEvent) => {");
+    expect(src).toContain('e.key !== "Tab"');
+    expect(src).toContain('window.addEventListener("keydown", onTabKeyDown, true)');
+    expect(src).toContain(
+      'window.removeEventListener("keydown", onTabKeyDown, true)',
+    );
     expect(src).toContain('e.key === "Escape" || e.code === "Escape"');
     expect(src).toContain(
       "e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey",
     );
+  });
+});
+
+describe("copyTextWithFallback", () => {
+  class StubHtmlElement {
+    isConnected = true;
+    attrs = new Map<string, string>();
+    inert = false;
+    disabledMatch = false;
+    visible = true;
+    tabIndex = 0;
+    value = "";
+    style: Record<string, string> = {};
+    parentNode: { removeChild: (el: StubHtmlElement) => void } | null = null;
+    focusCalls: Array<{ preventScroll?: boolean } | undefined> = [];
+    selectCalls = 0;
+
+    setAttribute(name: string, value: string): void {
+      this.attrs.set(name, value);
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attrs.get(name) ?? null;
+    }
+
+    hasAttribute(name: string): boolean {
+      return this.attrs.has(name);
+    }
+
+    closest(selector: string): StubHtmlElement | null {
+      return selector === "[inert]" && this.inert ? this : null;
+    }
+
+    matches(selector: string): boolean {
+      return selector === ":disabled" && (this.disabledMatch || this.hasAttribute("disabled"));
+    }
+
+    getClientRects(): Array<{ width: number; height: number }> {
+      return this.visible ? [{ width: 80, height: 32 }] : [];
+    }
+
+    focus(opts?: { preventScroll?: boolean }): void {
+      this.focusCalls.push(opts);
+    }
+
+    select(): void {
+      this.selectCalls += 1;
+    }
+  }
+
+  function installDomHarness(opts: {
+    activeEl?: StubHtmlElement | null;
+    clipboardWrite?: (text: string) => Promise<void>;
+    execCommandImpl?: (cmd: string) => boolean;
+  }) {
+    const body = new StubHtmlElement();
+    const documentElement = new StubHtmlElement();
+    const children: StubHtmlElement[] = [];
+    let createdTextarea: StubHtmlElement | null = null;
+    const fakeDoc: {
+      body: StubHtmlElement;
+      documentElement: StubHtmlElement;
+      activeElement: StubHtmlElement | null;
+      createElement: (tag: string) => StubHtmlElement;
+      execCommand: (cmd: string) => boolean;
+    } = {
+      body,
+      documentElement,
+      activeElement: opts.activeEl ?? null,
+      createElement: (tag: string) => {
+        expect(tag).toBe("textarea");
+        const ta = new StubHtmlElement();
+        const origFocus = ta.focus.bind(ta);
+        ta.focus = (focusOpts?: { preventScroll?: boolean }) => {
+          origFocus(focusOpts);
+          fakeDoc.activeElement = ta;
+        };
+        const origSelect = ta.select.bind(ta);
+        ta.select = () => {
+          origSelect();
+          fakeDoc.activeElement = ta;
+        };
+        createdTextarea = ta;
+        return ta;
+      },
+      execCommand: (cmd: string) => {
+        expect(cmd).toBe("copy");
+        return opts.execCommandImpl ? opts.execCommandImpl(cmd) : true;
+      },
+    };
+    const bodyWithDom = body as StubHtmlElement & {
+      appendChild: (el: StubHtmlElement) => void;
+      removeChild: (el: StubHtmlElement) => void;
+    };
+    bodyWithDom.appendChild = (el: StubHtmlElement) => {
+      children.push(el);
+      el.parentNode = bodyWithDom;
+    };
+    bodyWithDom.removeChild = (el: StubHtmlElement) => {
+      const idx = children.indexOf(el);
+      if (idx >= 0) children.splice(idx, 1);
+      el.parentNode = null;
+      if (fakeDoc.activeElement === el) {
+        fakeDoc.activeElement = body;
+      }
+    };
+
+    vi.stubGlobal("HTMLElement", StubHtmlElement);
+    vi.stubGlobal("document", fakeDoc);
+    vi.stubGlobal(
+      "navigator",
+      opts.clipboardWrite ? { clipboard: { writeText: opts.clipboardWrite } } : {},
+    );
+    return {
+      children,
+      fakeDoc,
+      getCreatedTextarea: () => createdTextarea,
+    };
+  }
+
+  it("uses navigator.clipboard.writeText directly when available", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const { children } = installDomHarness({ clipboardWrite: writeText });
+    try {
+      const ok = await copyTextWithFallback("hello chart");
+      expect(ok).toBe(true);
+      expect(writeText).toHaveBeenCalledWith("hello chart");
+      expect(children).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to readonly aria-hidden textarea, removes it, and restores focus with preventScroll", async () => {
+    const prevBtn = new StubHtmlElement();
+    const { children, getCreatedTextarea } = installDomHarness({
+      activeEl: prevBtn,
+      clipboardWrite: vi.fn().mockRejectedValue(new Error("NotAllowedError")),
+      execCommandImpl: () => true,
+    });
+    try {
+      const ok = await copyTextWithFallback("fallback text");
+      expect(ok).toBe(true);
+      const ta = getCreatedTextarea();
+      expect(ta).not.toBeNull();
+      expect(ta!.value).toBe("fallback text");
+      expect(ta!.hasAttribute("readonly")).toBe(true);
+      expect(ta!.getAttribute("aria-hidden")).toBe("true");
+      expect(ta!.tabIndex).toBe(-1);
+      expect(ta!.style.pointerEvents).toBe("none");
+      expect(ta!.focusCalls).toEqual([{ preventScroll: true }]);
+      expect(ta!.selectCalls).toBe(1);
+      expect(children).toHaveLength(0);
+      expect(prevBtn.focusCalls).toEqual([{ preventScroll: true }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("cleans up the fallback textarea even when execCommand throws and restores focus safely", async () => {
+    const prevBtn = new StubHtmlElement();
+    const { children } = installDomHarness({
+      activeEl: prevBtn,
+      execCommandImpl: () => {
+        throw new Error("execCommand blocked");
+      },
+    });
+    try {
+      const ok = await copyTextWithFallback("boom");
+      expect(ok).toBe(false);
+      expect(children).toHaveLength(0);
+      expect(prevBtn.focusCalls).toEqual([{ preventScroll: true }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips restoring focus when previous element is disconnected, inert, disabled, or hidden", async () => {
+    const variants: Array<(el: StubHtmlElement) => void> = [
+      (el) => {
+        el.isConnected = false;
+      },
+      (el) => {
+        el.inert = true;
+      },
+      (el) => {
+        el.setAttribute("disabled", "");
+      },
+      (el) => {
+        el.disabledMatch = true;
+      },
+      (el) => {
+        el.setAttribute("aria-disabled", "true");
+      },
+      (el) => {
+        el.visible = false;
+      },
+    ];
+    for (const mutate of variants) {
+      const prevBtn = new StubHtmlElement();
+      mutate(prevBtn);
+      const { children } = installDomHarness({ activeEl: prevBtn });
+      try {
+        const ok = await copyTextWithFallback("guarded");
+        expect(ok).toBe(true);
+        expect(children).toHaveLength(0);
+        expect(prevBtn.focusCalls).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
   });
 });
