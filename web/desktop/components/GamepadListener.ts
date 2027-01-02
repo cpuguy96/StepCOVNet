@@ -38,6 +38,139 @@ export function mapGamepadButtonsToLanes(
   return lanes;
 }
 
+export interface GamepadLike {
+  readonly buttons: ReadonlyArray<{ pressed: boolean }>;
+  readonly axes?: ReadonlyArray<number>;
+}
+
+export function dispatchLaneKeyEvent(
+  target: Pick<Window, "dispatchEvent">,
+  laneIndex: number,
+  pressed: boolean,
+): void {
+  const code = LANE_KEY_CODES[laneIndex];
+  if (!code) return;
+  target.dispatchEvent(
+    new KeyboardEvent(pressed ? "keydown" : "keyup", {
+      key: code,
+      code,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+export function syncDancePadLanes(
+  prev: [boolean, boolean, boolean, boolean],
+  pads: ArrayLike<GamepadLike | null> | null | undefined,
+  target: Pick<Window, "dispatchEvent">,
+  shouldContinue?: () => boolean,
+): void {
+  const combined: [boolean, boolean, boolean, boolean] = [
+    false,
+    false,
+    false,
+    false,
+  ];
+  if (pads) {
+    for (let idx = 0; idx < pads.length; idx++) {
+      const pad = pads[idx];
+      if (!pad) continue;
+      const mapped = mapGamepadButtonsToLanes(pad.buttons, pad.axes ?? []);
+      for (let i = 0; i < 4; i++) {
+        if (mapped[i]) combined[i] = true;
+      }
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    if (shouldContinue && !shouldContinue()) return;
+    if (combined[i] !== prev[i]) {
+      const next = combined[i];
+      prev[i] = next;
+      dispatchLaneKeyEvent(target, i, next);
+    }
+  }
+}
+
+export function releaseDancePadLanes(
+  prev: [boolean, boolean, boolean, boolean],
+  target: Pick<Window, "dispatchEvent">,
+): void {
+  for (let i = 0; i < 4; i++) {
+    if (prev[i]) {
+      prev[i] = false;
+      dispatchLaneKeyEvent(target, i, false);
+    }
+  }
+}
+
+export function isDocumentFocusedForGamepad(
+  doc: { hidden?: boolean; hasFocus?: () => boolean } | null | undefined,
+): boolean {
+  if (!doc) return true;
+  if (doc.hidden) return false;
+  if (typeof doc.hasFocus === "function") {
+    try {
+      return doc.hasFocus();
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+export function createDancePadPollLoop(opts: {
+  prev: [boolean, boolean, boolean, boolean];
+  target: Pick<Window, "dispatchEvent" | "addEventListener" | "removeEventListener">;
+  getGamepads: () => ArrayLike<GamepadLike | null> | null | undefined;
+  doc?: { hidden?: boolean; hasFocus?: () => boolean } | null;
+  requestFrame: (cb: FrameRequestCallback) => number;
+  cancelFrame: (id: number) => void;
+}): () => void {
+  const { prev, target, getGamepads, doc, requestFrame, cancelFrame } = opts;
+  let cancelled = false;
+  let focused = isDocumentFocusedForGamepad(doc);
+  let rafId = 0;
+
+  const onBlur = () => {
+    focused = false;
+    releaseDancePadLanes(prev, target);
+  };
+  const onFocus = () => {
+    focused = isDocumentFocusedForGamepad(doc);
+  };
+
+  const poll = () => {
+    if (cancelled) return;
+    if (!focused || !isDocumentFocusedForGamepad(doc)) {
+      releaseDancePadLanes(prev, target);
+    } else {
+      let pads: ArrayLike<GamepadLike | null> | null | undefined = null;
+      try {
+        pads = getGamepads();
+      } catch {
+        pads = null;
+      }
+      syncDancePadLanes(prev, pads, target, () => !cancelled);
+    }
+    if (!cancelled) {
+      rafId = requestFrame(poll);
+    }
+  };
+
+  target.addEventListener("blur", onBlur);
+  target.addEventListener("focus", onFocus);
+  rafId = requestFrame(poll);
+
+  return () => {
+    cancelled = true;
+    target.removeEventListener("blur", onBlur);
+    target.removeEventListener("focus", onFocus);
+    cancelFrame(rafId);
+    releaseDancePadLanes(prev, target);
+  };
+}
+
 export function useDancePadGamepad(active: boolean): void {
   const prevRef = useRef<[boolean, boolean, boolean, boolean]>([
     false,
@@ -47,57 +180,22 @@ export function useDancePadGamepad(active: boolean): void {
   ]);
 
   useEffect(() => {
-    if (!active || typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
+    if (
+      !active ||
+      typeof window === "undefined" ||
+      typeof navigator === "undefined" ||
+      typeof navigator.getGamepads !== "function"
+    ) {
       return;
     }
 
-    const prev = prevRef.current;
-    let rafId = 0;
-    const poll = () => {
-      const pads = navigator.getGamepads();
-      const combined: [boolean, boolean, boolean, boolean] = [
-        false,
-        false,
-        false,
-        false,
-      ];
-      for (const pad of pads) {
-        if (!pad) continue;
-        const mapped = mapGamepadButtonsToLanes(pad.buttons, pad.axes);
-        for (let i = 0; i < 4; i++) {
-          if (mapped[i]) combined[i] = true;
-        }
-      }
-      for (let i = 0; i < 4; i++) {
-        if (combined[i] !== prev[i]) {
-          window.dispatchEvent(
-            new KeyboardEvent(combined[i] ? "keydown" : "keyup", {
-              code: LANE_KEY_CODES[i],
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-          prev[i] = combined[i];
-        }
-      }
-      rafId = requestAnimationFrame(poll);
-    };
-
-    rafId = requestAnimationFrame(poll);
-    return () => {
-      cancelAnimationFrame(rafId);
-      for (let i = 0; i < 4; i++) {
-        if (prev[i]) {
-          window.dispatchEvent(
-            new KeyboardEvent("keyup", {
-              code: LANE_KEY_CODES[i],
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-          prev[i] = false;
-        }
-      }
-    };
+    return createDancePadPollLoop({
+      prev: prevRef.current,
+      target: window,
+      getGamepads: () => navigator.getGamepads(),
+      doc: typeof document !== "undefined" ? document : null,
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+    });
   }, [active]);
 }

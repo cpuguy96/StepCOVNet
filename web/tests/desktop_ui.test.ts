@@ -1892,8 +1892,10 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
     expect(isInteractiveTooltipTarget(unboundLabelTarget, fakeTrigger)).toBe(false);
     expect(isInteractiveTooltipTarget(outsideBoundaryTarget, fakeTrigger)).toBe(false);
     expect(isInteractiveTooltipTarget(staticInfoTarget, fakeTrigger)).toBe(false);
-    expect(observedSelectors.length).toBe(10);
-    expect(observedSelectors.every((s) => s === INTERACTIVE_TARGET_SELECTOR)).toBe(true);
+    expect(observedSelectors.filter((s) => s === "[inert]")).toHaveLength(10);
+    expect(
+      observedSelectors.filter((s) => s === INTERACTIVE_TARGET_SELECTOR),
+    ).toHaveLength(10);
     expect(studioHtml).not.toContain("Auto-save");
     expect(studioHtml).toContain("Drop audio");
     expect(studioHtml).not.toContain('data-walkthrough-stage-preview="true"');

@@ -671,4 +671,91 @@ describe("mobile back-gesture wiring invariants (anti-regression gate)", () => {
     expect(playSrc).toMatch(/pauseViewRef\.current\s*=\s*next;\s*setPauseView\(next\)/);
     expect(playSrc.match(/\bsetPauseView\s*\(/g)).toEqual(["setPauseView("]);
   });
+
+  it("ignores modifier-chord Escape keys and skips handlers unregistered mid-dispatch", () => {
+    const controller = createBackNavigationController();
+    const calls: string[] = [];
+    const removeLow = controller.register(BACK_PRIORITY.ROOT_TAB, () => {
+      calls.push("low");
+      return true;
+    });
+    controller.register(BACK_PRIORITY.MODAL, () => {
+      calls.push("high");
+      removeLow();
+      return false;
+    });
+
+    const listeners = new Map<string, (e: KeyboardEvent) => void>();
+    const fakeWin = {
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        listeners.set(type, fn as (e: KeyboardEvent) => void);
+      },
+      removeEventListener(type: string) {
+        listeners.delete(type);
+      },
+    };
+    const cleanup = bindBackNavigation({
+      controller,
+      isNative: false,
+      targetWindow: fakeWin as unknown as Window,
+    });
+    try {
+      const onKeyDown = listeners.get("keydown")!;
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+        let prevented = false;
+        onKeyDown({
+          key: "Escape",
+          code: "Escape",
+          repeat: false,
+          defaultPrevented: false,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          ...mod,
+          preventDefault: () => {
+            prevented = true;
+          },
+        } as unknown as KeyboardEvent);
+        expect(prevented).toBe(false);
+        expect(calls).toEqual([]);
+      }
+
+      // Unmodified Escape invokes high, which unregisters low before returning false -> low must NOT run
+      let prevented = false;
+      onKeyDown({
+        key: "Escape",
+        code: "Escape",
+        repeat: false,
+        defaultPrevented: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        preventDefault: () => {
+          prevented = true;
+        },
+      } as unknown as KeyboardEvent);
+      expect(calls).toEqual(["high"]);
+      expect(prevented).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("skips remaining queued handlers when a higher-priority handler calls clear() mid-dispatch", () => {
+    const controller = createBackNavigationController();
+    const calls: string[] = [];
+    controller.register(BACK_PRIORITY.ROOT_TAB, () => {
+      calls.push("low");
+      return true;
+    });
+    controller.register(BACK_PRIORITY.MODAL, () => {
+      calls.push("high-clears");
+      controller.clear();
+      return false;
+    });
+
+    expect(controller.dispatch()).toBe(false);
+    expect(calls).toEqual(["high-clears"]);
+    expect(controller.size()).toBe(0);
+  });
 });

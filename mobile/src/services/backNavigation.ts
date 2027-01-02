@@ -34,6 +34,7 @@ interface BackHandlerEntry {
   id: number;
   priority: number;
   handler: BackHandler;
+  active: boolean;
 }
 
 export interface BackNavigationController {
@@ -66,12 +67,12 @@ export function createBackNavigationController(): BackNavigationController {
   return {
     register(priority: number, handler: BackHandler): () => void {
       const id = ++nextId;
-      entries.push({ id, priority, handler });
-      let removed = false;
+      const entry: BackHandlerEntry = { id, priority, handler, active: true };
+      entries.push(entry);
       return () => {
-        if (removed) return;
-        removed = true;
-        entries = entries.filter((entry) => entry.id !== id);
+        if (!entry.active) return;
+        entry.active = false;
+        entries = entries.filter((e) => e.id !== id);
       };
     },
 
@@ -80,6 +81,7 @@ export function createBackNavigationController(): BackNavigationController {
         (a, b) => b.priority - a.priority || b.id - a.id,
       );
       for (const entry of ordered) {
+        if (!entry.active) continue;
         if (entry.handler()) {
           return true;
         }
@@ -92,6 +94,9 @@ export function createBackNavigationController(): BackNavigationController {
     },
 
     clear(): void {
+      for (const entry of entries) {
+        entry.active = false;
+      }
       entries = [];
     },
   };
@@ -130,7 +135,9 @@ export function bindBackNavigation({
   let removeNative: (() => Promise<void>) | null = null;
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.repeat || e.defaultPrevented) return;
+    if (e.repeat || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) {
+      return;
+    }
     if (e.code !== "Escape" && e.key !== "Escape") return;
     if (controller.dispatch()) {
       e.preventDefault();

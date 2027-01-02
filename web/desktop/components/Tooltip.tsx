@@ -69,10 +69,18 @@ function isControlDisabled(control: unknown): boolean {
     disabled?: boolean;
     matches?: (selector: string) => boolean;
     getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => Element | null;
   };
   if (ctrl.disabled) return true;
   if (typeof ctrl.getAttribute === "function" && ctrl.getAttribute("aria-disabled") === "true") {
     return true;
+  }
+  if (typeof ctrl.closest === "function") {
+    try {
+      if (Boolean(ctrl.closest("[inert]"))) return true;
+    } catch {
+      // Ignore environments without [inert] selector matching support.
+    }
   }
   if (typeof ctrl.matches === "function") {
     try {
@@ -90,6 +98,13 @@ export function isInteractiveTooltipTarget(
 ): boolean {
   const el = resolveTargetElement(target);
   if (!el) return false;
+  if (typeof el.closest === "function") {
+    try {
+      if (Boolean(el.closest("[inert]"))) return false;
+    } catch {
+      // Ignore environments without [inert] selector matching support.
+    }
+  }
   let match: Element | null = null;
   try {
     match = el.closest(INTERACTIVE_TARGET_SELECTOR);
@@ -326,6 +341,9 @@ export function Tooltip({
     if (!open || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         hide();
