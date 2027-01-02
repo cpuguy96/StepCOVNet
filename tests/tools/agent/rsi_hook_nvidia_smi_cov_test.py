@@ -755,3 +755,16 @@ def test_nvidia_smi_round13_audit_regressions() -> None:
             "nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader"
         ),
     )
+
+
+def test_rsi_nvidia_smi_rows_submodule_facade_parity() -> None:
+    from tools.agent import rsi_nvidia_smi_rows as rows
+
+    assert smi.NVIDIA_SMI_CSV_UTIL_RE is rows.NVIDIA_SMI_CSV_UTIL_RE
+    assert smi.SmiSample is rows.SmiSample and smi._Sample is rows.SmiSample
+    assert smi.to_mib is rows.to_mib
+    assert smi.parse_header_line is rows.parse_header_line
+    assert smi.matches_other_gpu_query is rows.matches_other_gpu_query
+    assert smi.detect_compute_app is rows.detect_compute_app
+    assert smi.parse_schema_row is rows.parse_schema_row
+    assert smi.extract_samples is rows.extract_samples
