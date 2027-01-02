@@ -32,7 +32,7 @@ class SessionStatusProvider(typing.Protocol):
 
     def status(self) -> dict[str, typing.Any]:
         """Return warm cache status payload."""
-        ...  # pragma: no cover
+        ...
 
 
 def hardware_probe_cache_key(root: pathlib.Path) -> dict[str, typing.Any]:
