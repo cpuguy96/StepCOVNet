@@ -895,15 +895,22 @@ def precompute_selection_aux(
             if off_base.core_hit and (not need_pooled or off_base.pooled_hit):
                 _derive_chroma_caches()
                 if cache_key is not None:
-                    aux_disk_cache.save_cached_aux(
-                        cache_dir,
-                        cache_key,
-                        charts,
-                        dataset_config,
-                        motif_k=motif_k,
-                        need_pooled=False,
-                        force_mmap_pooled=force_mmap_pooled,
-                    )
+                    if off_base.timeline_verified:
+                        aux_disk_cache.save_cached_aux(
+                            cache_dir,
+                            cache_key,
+                            charts,
+                            dataset_config,
+                            motif_k=motif_k,
+                            need_pooled=False,
+                            force_mmap_pooled=force_mmap_pooled,
+                        )
+                    else:
+                        print(
+                            "[selection_aux] skipped persisting derived "
+                            "chroma_contour_sim (skipped_save_unverified_base)",
+                            flush=True,
+                        )
                 aux_disk_cache._malloc_trim()
                 core_hit = True
                 pooled_hit = True

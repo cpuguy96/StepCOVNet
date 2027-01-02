@@ -127,7 +127,14 @@ def _report_precompute_aux_only(
 ) -> dict[str, Any]:
     """Print and return cache paths created for ``--precompute_aux_only``."""
     cache_dir = aux_disk_cache.resolve_cache_dir()
-    print(f"[precompute_aux_only] cache_dir={cache_dir}", flush=True)
+    if cache_dir is None:
+        print(
+            "[precompute_aux_only] cache_dir=disabled "
+            "(STEPCOVNET_AUX_CACHE_DIR disabled or unwritable)",
+            flush=True,
+        )
+    else:
+        print(f"[precompute_aux_only] cache_dir={cache_dir}", flush=True)
     summary: dict[str, Any] = {
         "precompute_aux_only": True,
         "cache_dir": str(cache_dir) if cache_dir is not None else None,
@@ -148,21 +155,39 @@ def _report_precompute_aux_only(
             if cache_dir is not None
             else None
         )
-        core_path = (
-            cache_dir / f"{s_key}.core.npz"
-            if (cache_dir is not None and s_key is not None)
-            else None
-        )
-        pooled_path = (
-            cache_dir / f"{s_key}.pooled.npy"
-            if (cache_dir is not None and s_key is not None)
-            else None
-        )
-        core_ok = bool(core_path is not None and core_path.is_file())
-        pooled_ok = bool(pooled_path is not None and pooled_path.is_file())
+        if cache_dir is None:
+            print(
+                f"[precompute_aux_only] split={split_name} charts={len(s_charts)} "
+                "status=disabled",
+                flush=True,
+            )
+            summary[split_name] = {
+                "charts": len(s_charts),
+                "cache_key": None,
+                "core_path": None,
+                "pooled_path": None,
+            }
+            continue
+        if s_key is None:
+            print(
+                f"[precompute_aux_only] split={split_name} charts={len(s_charts)} "
+                "key=none status=offline_or_uncacheable",
+                flush=True,
+            )
+            summary[split_name] = {
+                "charts": len(s_charts),
+                "cache_key": None,
+                "core_path": None,
+                "pooled_path": None,
+            }
+            continue
+        core_path = cache_dir / f"{s_key}.core.npz"
+        pooled_path = cache_dir / f"{s_key}.pooled.npy"
+        core_ok = core_path.is_file()
+        pooled_ok = pooled_path.is_file()
         print(
             f"[precompute_aux_only] split={split_name} charts={len(s_charts)} "
-            f"key={s_key or 'none'} "
+            f"key={s_key} "
             f"core={core_path if core_ok else 'missing'} "
             f"pooled={pooled_path if pooled_ok else 'missing'}",
             flush=True,

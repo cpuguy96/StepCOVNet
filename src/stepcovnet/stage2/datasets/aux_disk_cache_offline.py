@@ -16,18 +16,10 @@ import numpy as np
 
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config, constants, motif
-from stepcovnet.stage2.datasets import (
-    aux_pooled_budget as _budget,
-)
-from stepcovnet.stage2.datasets import (
-    aux_pooled_q8_io as _q8_io,
-)
-from stepcovnet.stage2.datasets import (
-    aux_shard_keys,
-)
-from stepcovnet.stage2.datasets import (
-    chart as chart_mod,
-)
+from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
+from stepcovnet.stage2.datasets import aux_pooled_q8_io as _q8_io
+from stepcovnet.stage2.datasets import aux_shard_keys
+from stepcovnet.stage2.datasets import chart as chart_mod
 
 
 @dataclasses.dataclass(frozen=True)
@@ -189,9 +181,9 @@ def _required_member_names(flags: dict[str, bool], *, motif_k: int) -> frozenset
     ):
         if flags[key]:
             members.append(f"{key}.npy")
-    if flags["motif"]:
-        members.extend(aux_shard_keys.motif_members(motif_k))
-    return frozenset(members)
+    if not flags["motif"]:
+        return frozenset(members)
+    return frozenset((*members, *aux_shard_keys.motif_members(motif_k)))
 
 
 def _match_offline_header(
@@ -290,130 +282,118 @@ def _match_offline_header(
     )
 
 
-def _load_matched_core_arrays(
+def _read_and_validate_core_arrays(
     core_path: pathlib.Path,
-    charts: Sequence[chart_mod.SelectionChart],
-    dataset_config: config.SelectionDatasetConfig,
     *,
     flags: dict[str, bool],
     motif_k: int,
-    expected_counts: np.ndarray,
     total_steps: int,
     has_multi_step: bool,
-    r_key: int,
-) -> tuple[bool, bool]:
-    """Load, validate, and atomically attach core arrays from ``core_path``.
+) -> tuple[dict[str, np.ndarray] | None, bool]:
+    """Read and validate core arrays without mutating ``charts``.
 
-    Returns ``(loaded, poisoned)``. Only sets ``poisoned=True`` when an
-    otherwise metadata-matched cache contains an all-zero required sidecar.
+    Returns ``(arrays, poisoned)``; ``poisoned=True`` only when a
+    metadata-matched cache holds an all-zero required sidecar.
     """
     from stepcovnet.stage2.datasets import (  # noqa: PLC0415
         aux_disk_cache_core as _core,
     )
 
+    loaded: dict[str, np.ndarray] = {}
     poisoned = False
     try:
         with np.load(core_path, allow_pickle=False) as npz:
-            accent_all: np.ndarray | None = None
-            s2n_all: np.ndarray | None = None
-            lsim_all: np.ndarray | None = None
-            dsim_all: np.ndarray | None = None
-            csim_all: np.ndarray | None = None
-            m_idx_all: np.ndarray | None = None
-            m_sim_all: np.ndarray | None = None
-            m_lag_all: np.ndarray | None = None
-
-            if flags["mert_accent"]:
-                accent_all = np.asarray(npz["mert_accent"], dtype=np.float32)
-                if accent_all.shape != (total_steps, motif.MERT_ACCENT_DIM):
-                    return False, False
-            if flags["sustain_to_next"]:
-                s2n_all = np.asarray(npz["sustain_to_next"], dtype=np.float32)
-                if s2n_all.shape != (total_steps, motif.SUSTAIN_TO_NEXT_DIM):
-                    return False, False
-            if flags["local_audio_sim"]:
-                lsim_all = np.asarray(npz["local_audio_sim"], dtype=np.float32)
-                if lsim_all.shape != (total_steps, motif.LOCAL_AUDIO_SIM_DIM):
-                    return False, False
-            if flags["drum_local_sim"]:
-                dsim_all = np.asarray(npz["drum_local_sim"], dtype=np.float32)
-                if dsim_all.shape != (total_steps, motif.DRUM_LOCAL_SIM_DIM):
-                    return False, False
-                if _core._is_poisoned_zero_sidecar(
-                    dsim_all,
+            scalar_specs = (
+                ("mert_accent", motif.MERT_ACCENT_DIM, None),
+                ("sustain_to_next", motif.SUSTAIN_TO_NEXT_DIM, None),
+                ("local_audio_sim", motif.LOCAL_AUDIO_SIM_DIM, None),
+                (
+                    "drum_local_sim",
+                    motif.DRUM_LOCAL_SIM_DIM,
+                    "STEPCOVNET_ALLOW_MISSING_DRUM_STEMS",
+                ),
+                (
+                    "chroma_contour_sim",
+                    motif.CHROMA_CONTOUR_SIM_DIM,
+                    "STEPCOVNET_ALLOW_MISSING_CHROMA",
+                ),
+            )
+            for key, dim, allow_env in scalar_specs:
+                if not flags[key] or poisoned:
+                    continue
+                arr = np.asarray(npz[key], dtype=np.float32)
+                if arr.shape != (total_steps, dim):
+                    return None, False
+                if allow_env is not None and _core._is_poisoned_zero_sidecar(
+                    arr,
                     total_steps=total_steps,
                     has_multi_step=has_multi_step,
-                    allow_env="STEPCOVNET_ALLOW_MISSING_DRUM_STEMS",
-                    label="drum_local_sim",
+                    allow_env=allow_env,
+                    label=key,
                 ):
                     poisoned = True
-            if flags["chroma_contour_sim"] and not poisoned:
-                csim_all = np.asarray(npz["chroma_contour_sim"], dtype=np.float32)
-                if csim_all.shape != (total_steps, motif.CHROMA_CONTOUR_SIM_DIM):
-                    return False, False
-                if _core._is_poisoned_zero_sidecar(
-                    csim_all,
-                    total_steps=total_steps,
-                    has_multi_step=has_multi_step,
-                    allow_env="STEPCOVNET_ALLOW_MISSING_CHROMA",
-                    label="chroma_contour_sim",
-                ):
-                    poisoned = True
+                loaded[key] = arr
             if flags["motif"] and not poisoned:
                 if int(motif_k) > 1:
-                    m_idx_all = np.asarray(npz["motif_cand_idx"], dtype=np.int64)
-                    m_sim_all = np.asarray(npz["motif_cand_sim"], dtype=np.float32)
-                    m_lag_all = np.asarray(npz["motif_cand_beat_lag"], dtype=np.float32)
+                    m_idx = np.asarray(npz["motif_cand_idx"], dtype=np.int64)
+                    m_sim = np.asarray(npz["motif_cand_sim"], dtype=np.float32)
+                    m_lag = np.asarray(npz["motif_cand_beat_lag"], dtype=np.float32)
                     expected_shape: tuple[int, ...] = (total_steps, int(motif_k))
                 else:
-                    m_idx_all = np.asarray(npz["motif_match_idx"], dtype=np.int64)
-                    m_sim_all = np.asarray(npz["motif_match_sim"], dtype=np.float32)
-                    m_lag_all = np.asarray(
-                        npz["motif_match_beat_lag"], dtype=np.float32
-                    )
+                    m_idx = np.asarray(npz["motif_match_idx"], dtype=np.int64)
+                    m_sim = np.asarray(npz["motif_match_sim"], dtype=np.float32)
+                    m_lag = np.asarray(npz["motif_match_beat_lag"], dtype=np.float32)
                     expected_shape = (total_steps,)
                 if (
-                    m_idx_all.shape != expected_shape
-                    or m_sim_all.shape != expected_shape
-                    or m_lag_all.shape != expected_shape
+                    m_idx.shape != expected_shape
+                    or m_sim.shape != expected_shape
+                    or m_lag.shape != expected_shape
                 ):
-                    return False, False
+                    return None, False
+                loaded["m_idx"], loaded["m_sim"], loaded["m_lag"] = m_idx, m_sim, m_lag
     except (OSError, ValueError, EOFError, KeyError, zipfile.BadZipFile):
-        return False, False
-
+        return None, False
     if poisoned:
-        return False, True
+        return None, True
+    return loaded, False
+
+
+def _attach_core_arrays(
+    charts: Sequence[chart_mod.SelectionChart],
+    arrays: dict[str, np.ndarray],
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    motif_k: int,
+    expected_counts: np.ndarray,
+    r_key: int,
+) -> None:
+    """Attach validated read-only core arrays atomically to ``charts``."""
+    from stepcovnet.stage2.datasets import (  # noqa: PLC0415
+        aux_disk_cache_core as _core,
+    )
 
     offsets = np.zeros(len(charts) + 1, dtype=np.int64)
     np.cumsum(expected_counts, out=offsets[1:])
     m_key = _core._motif_cache_key(dataset_config, motif_k)
-
+    slot_map = (
+        ("mert_accent", "_mert_accent_cache", True),
+        ("sustain_to_next", "_sustain_to_next_cache", True),
+        ("local_audio_sim", "_local_audio_sim_cache", True),
+        ("drum_local_sim", "_drum_local_sim_cache", False),
+        ("chroma_contour_sim", "_chroma_contour_sim_cache", False),
+    )
     for i, chart in enumerate(charts):
         start, end = int(offsets[i]), int(offsets[i + 1])
-        if accent_all is not None:
-            acc = accent_all[start:end]
-            acc.setflags(write=False)
-            chart._mert_accent_cache = (r_key, acc)
-        if s2n_all is not None:
-            s2n = s2n_all[start:end]
-            s2n.setflags(write=False)
-            chart._sustain_to_next_cache = (r_key, s2n)
-        if lsim_all is not None:
-            lsim = lsim_all[start:end]
-            lsim.setflags(write=False)
-            chart._local_audio_sim_cache = (r_key, lsim)
-        if dsim_all is not None:
-            dsim = dsim_all[start:end]
-            dsim.setflags(write=False)
-            chart._drum_local_sim_cache = dsim
-        if csim_all is not None:
-            csim = csim_all[start:end]
-            csim.setflags(write=False)
-            chart._chroma_contour_sim_cache = csim
-        if m_idx_all is not None and m_sim_all is not None and m_lag_all is not None:
-            ci = m_idx_all[start:end]
-            cs = m_sim_all[start:end]
-            cl = m_lag_all[start:end]
+        for key, attr, with_r in slot_map:
+            full = arrays.get(key)
+            if full is not None:
+                slc = full[start:end]
+                slc.setflags(write=False)
+                setattr(chart, attr, (r_key, slc) if with_r else slc)
+        if "m_idx" in arrays:
+            ci = arrays["m_idx"][start:end]
+            cs = arrays["m_sim"][start:end]
+            cl = arrays["m_lag"][start:end]
             if int(motif_k) > 1:
                 idx = motif.CausalMotifIndex(
                     match_idx=ci[:, 0].copy(),
@@ -425,12 +405,9 @@ def _load_matched_core_arrays(
                 )
             else:
                 idx = motif.CausalMotifIndex(
-                    match_idx=ci,
-                    match_sim=cs,
-                    match_beat_lag=cl,
+                    match_idx=ci, match_sim=cs, match_beat_lag=cl
                 )
             chart._motif_index_cache = (m_key, idx)
-    return True, False
 
 
 def try_load_offline_cached_aux(
@@ -448,11 +425,11 @@ def try_load_offline_cached_aux(
     """Restore aux/motif and pooled caches without raw SSL files on disk.
 
     Matches candidates strictly by ``(radius, step_counts, aux_index_version,
-    feature_spec_json, optional chart_timeline_hash)``. Candidates carrying a
-    mismatched ``chart_timeline_hash`` are hard-rejected; legacy bundles
-    lacking the hash are accepted only when no verified candidate matches.
-    Pooled arrays may come from a separate sibling ``.core.npz``/``.pooled.npy``
-    pair sharing matching ``mert`` spec and timeline validation.
+    feature_spec_json, optional chart_timeline_hash)``. Mismatched hashes are
+    hard-rejected; legacy bundles lacking the hash are accepted only when no
+    verified candidate matches and are never unlinked on poison checks. Core
+    caches are attached to ``charts`` only after pooled loading succeeds (when
+    ``need_pooled=True``).
 
     Args:
         cache_dir: Directory containing ``*.core.npz`` and ``*.pooled.npy`` files.
@@ -460,7 +437,7 @@ def try_load_offline_cached_aux(
         dataset_config: Target dataset configuration.
         motif_k: Effective motif top-K count.
         need_pooled: Whether pre-pooled ``(N, 2, *D)`` arrays must be attached.
-        load_pooled_fn: Loader callable matching ``aux_disk_cache._load_pooled_bundle``.
+        load_pooled_fn: Loader callable matching ``_load_pooled_bundle``.
         force_mmap_pooled: Force read-only ``mmap`` loading for ``.pooled.npy``.
         allow_prewarm: Enable background page-cache prewarm when mmap'd.
         register_active_mmap: Register attached mmap for post-Ep1 rewarm.
@@ -523,39 +500,34 @@ def try_load_offline_cached_aux(
         key=lambda c: (not c.timeline_verified, -c.mtime, c.base_stem),
     )
 
-    core_hit = not need_core_arrays
     matched_core: _OfflineCandidate | None = None
+    core_arrays: dict[str, np.ndarray] | None = None
     poisoned_paths: set[pathlib.Path] = set()
 
     if need_core_arrays:
         for cand in core_candidates:
-            loaded, poisoned = _load_matched_core_arrays(
+            arrays, poisoned = _read_and_validate_core_arrays(
                 cand.core_path,
-                charts,
-                dataset_config,
                 flags=flags,
                 motif_k=motif_k,
-                expected_counts=expected_counts,
                 total_steps=total_steps,
                 has_multi_step=has_multi_step,
-                r_key=r_key,
             )
             if poisoned:
                 poisoned_paths.add(cand.core_path)
-                with contextlib.suppress(OSError):
-                    cand.core_path.unlink()
+                if cand.timeline_verified:
+                    with contextlib.suppress(OSError):
+                        cand.core_path.unlink()
                 continue
-            if loaded:
-                core_hit = True
+            if arrays is not None:
+                core_arrays = arrays
                 matched_core = cand
-                disk_cache.touch_cache_hit(cand.core_path)
                 break
+        if matched_core is None:
+            return OfflineCacheResult(core_hit=False, pooled_hit=not need_pooled)
 
-    if not core_hit:
-        return OfflineCacheResult(core_hit=False, pooled_hit=not need_pooled)
-
+    matched_pooled: _OfflineCandidate | None = None
     pooled_hit = not need_pooled
-    pooled_stem: str | None = None
     if need_pooled:
         ordered_pooled: list[_OfflineCandidate] = []
         seen_pooled: set[pathlib.Path] = set()
@@ -578,19 +550,42 @@ def try_load_offline_cached_aux(
             ):
                 _q8_io.touch_pooled_with_sidecars(pc.pooled_path)
                 pooled_hit = True
-                pooled_stem = pc.base_stem
+                matched_pooled = pc
                 if matched_core is None:
                     matched_core = pc
                 break
+        if not pooled_hit:
+            return OfflineCacheResult(
+                core_hit=False,
+                pooled_hit=False,
+                core_stem=matched_core.base_stem if matched_core is not None else None,
+            )
 
+    if core_arrays is not None and matched_core is not None:
+        _attach_core_arrays(
+            charts,
+            core_arrays,
+            dataset_config,
+            motif_k=motif_k,
+            expected_counts=expected_counts,
+            r_key=r_key,
+        )
+        disk_cache.touch_cache_hit(matched_core.core_path)
+
+    timeline_verified = bool(
+        matched_core is not None
+        and matched_core.timeline_verified
+        and (
+            not need_pooled
+            or (matched_pooled is not None and matched_pooled.timeline_verified)
+        )
+    )
     return OfflineCacheResult(
-        core_hit=core_hit,
+        core_hit=True,
         pooled_hit=pooled_hit,
         core_stem=matched_core.base_stem if matched_core is not None else None,
-        pooled_stem=pooled_stem,
-        timeline_verified=bool(
-            matched_core.timeline_verified if matched_core is not None else False
-        ),
+        pooled_stem=matched_pooled.base_stem if matched_pooled is not None else None,
+        timeline_verified=timeline_verified,
     )
 
 
