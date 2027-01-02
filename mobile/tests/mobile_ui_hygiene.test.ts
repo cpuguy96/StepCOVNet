@@ -1157,5 +1157,87 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(resultsSrc).toContain(
       'col-span-2 pt-2 mt-0.5 border-t border-white/[0.06] flex items-center justify-between',
     );
+
+    // Lock Wave 38A: GenerateScreen form Enter-submit + non-contradictory Play/Pause label + live status,
+    // and SettingsScreen AudioSync preload + live offset readout + disabled cursor parity
+    const genFormMatch = genSrc.match(/<form\b[\s\S]*?<\/form>/);
+    expect(genFormMatch, "Missing GenerateScreen selected-audio <form>").not.toBeNull();
+    const genFormBlock = genFormMatch![0];
+    const genFormTags = extractAllJsxOpeningTags(genSrc).filter((t) =>
+      /^<form\b/.test(t),
+    );
+    expect(genFormTags).toHaveLength(1);
+    expect(genFormTags[0]).toContain("noValidate");
+    expect(genFormTags[0]).toMatch(
+      /onSubmit=\{\(e\) => \{\s*e\.preventDefault\(\);\s*if \(customTitle\.trim\(\)\.length === 0\) return;\s*stopPreviewNow\(\);\s*onStartGenerate\(\);\s*\}\}/,
+    );
+    expect(genFormBlock).toContain('id="sc-gen-title"');
+    expect(genFormBlock).toContain('id="sc-gen-artist"');
+    expect(genFormBlock).toMatch(/<button[^>]*type="submit"[^>]*>\s*Generate Chart\s*<\/button>/);
+
+    const genBtnTags = extractAllJsxOpeningTags(genSrc).filter((t) =>
+      /^<button\b/.test(t),
+    );
+    const genSubmitBtns = genBtnTags.filter((t) => t.includes('type="submit"'));
+    expect(genSubmitBtns).toHaveLength(1);
+    for (const nonSubmitBtn of genBtnTags.filter((t) => !t.includes('type="submit"'))) {
+      expect(
+        nonSubmitBtn,
+        `Non-submit GenerateScreen button missing explicit type="button": ${nonSubmitBtn.slice(0, 120)}`,
+      ).toContain('type="button"');
+    }
+    for (const disabledBtn of genBtnTags.filter((t) => /\bdisabled(?==|\s|>|$)/.test(t))) {
+      expect(
+        disabledBtn,
+        `Disabled GenerateScreen button missing disabled:cursor-not-allowed: ${disabledBtn.slice(0, 120)}`,
+      ).toContain("disabled:cursor-not-allowed");
+    }
+    const genRangeInput = extractAllJsxOpeningTags(genSrc).find(
+      (t) => /^<input\b/.test(t) && t.includes('type="range"'),
+    );
+    expect(genRangeInput, "Missing GenerateScreen preview range input").toBeDefined();
+    expect(genRangeInput).toContain("disabled:cursor-not-allowed");
+
+    const genPlayBtn = genBtnTags.find((t) =>
+      t.includes('previewActive ? "Pause audio preview" : "Play audio preview"'),
+    );
+    expect(genPlayBtn, "Missing GenerateScreen preview Play/Pause button").toBeDefined();
+    expect(genPlayBtn).not.toContain("aria-pressed");
+    expect(genFormBlock).toMatch(
+      /<div[^>]*title=\{selectedAudio\.filename\}[^>]*truncate[^>]*>\s*\{selectedAudio\.filename\}\s*<\/div>/,
+    );
+    expect(genSrc).toMatch(
+      /<section[^>]*role="status"[^>]*aria-live="polite"[^>]*>(?:(?!<\/section>)[\s\S])*?Chart ready to resume/,
+    );
+    expect(genFormBlock).toMatch(
+      /<p[^>]*role="status"[^>]*aria-live="polite"[^>]*>\s*\{previewError\}\s*<\/p>/,
+    );
+
+    expect(settingsSrc).toMatch(
+      /const preloadAudioSync = \(\) => \{\s*if \(onOpenAudioSync\) return;\s*void lazyAudioSyncModal\.load\(\)\.catch\(\(\) => \{\}\);\s*\};/,
+    );
+    const settingsBtnTags = extractAllJsxOpeningTags(settingsSrc).filter((t) =>
+      /^<button\b/.test(t),
+    );
+    const calibrateBtn = settingsBtnTags.find(
+      (t) => t.includes("onOpenAudioSync") && t.includes("setCalibratorOpen"),
+    );
+    expect(calibrateBtn, "Missing SettingsScreen Calibrate button").toBeDefined();
+    expect(calibrateBtn).toContain("onMouseEnter={preloadAudioSync}");
+    expect(calibrateBtn).toContain("onFocus={preloadAudioSync}");
+    expect(calibrateBtn).toContain("onTouchStart={preloadAudioSync}");
+    expect(settingsSrc).toMatch(
+      /aria-live="polite"[^>]*>\s*\{formatSignedOffsetMs\(settings\.audioOffsetMs\)\}/,
+    );
+    for (const label of ["Decrease scroll speed", "Increase scroll speed"]) {
+      const btn = settingsBtnTags.find((t) => t.includes(`aria-label="${label}"`));
+      expect(btn, `Missing SettingsScreen ${label} button`).toBeDefined();
+      expect(btn).toContain("disabled:cursor-not-allowed");
+    }
+    const settingsClearCacheBtn = settingsBtnTags.find((t) =>
+      t.includes("disabled={clearingCache}"),
+    );
+    expect(settingsClearCacheBtn, "Missing SettingsScreen Clear Cache button").toBeDefined();
+    expect(settingsClearCacheBtn).toContain("disabled:cursor-not-allowed");
   });
 });

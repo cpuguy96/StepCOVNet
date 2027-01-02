@@ -216,6 +216,7 @@ export function GenerateScreen({
       {pendingJob && !busy && (
         <section
           role="status"
+          aria-live="polite"
           className="rounded-2xl border border-[#38BDF8]/40 bg-[#0B1426] p-4 space-y-3 shrink-0"
         >
           <div>
@@ -285,7 +286,16 @@ export function GenerateScreen({
         )}
 
         {selectedAudio && !busy && (
-          <div className="space-y-4">
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (customTitle.trim().length === 0) return;
+              stopPreviewNow();
+              onStartGenerate();
+            }}
+            className="space-y-4"
+          >
             {/* Inline audio preview player */}
             <div className="rounded-xl bg-[#070A10] border border-white/[0.08] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2 text-[12px]">
@@ -320,7 +330,6 @@ export function GenerateScreen({
                   aria-label={
                     previewActive ? "Pause audio preview" : "Play audio preview"
                   }
-                  aria-pressed={previewActive}
                   className={`w-11 h-11 rounded-full border inline-flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     previewActive
                       ? "bg-[#1E293B] border-white/[0.28] text-[#F8FAFC]"
@@ -339,7 +348,10 @@ export function GenerateScreen({
                   )}
                 </button>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-[#F8FAFC] truncate">
+                  <div
+                    title={selectedAudio.filename}
+                    className="text-[13px] font-medium text-[#F8FAFC] truncate"
+                  >
                     {selectedAudio.filename}
                   </div>
                   <div className="relative flex items-center min-h-[44px] mt-0.5">
@@ -409,6 +421,7 @@ export function GenerateScreen({
               {previewError && (
                 <p
                   role="status"
+                  aria-live="polite"
                   className="rounded-lg border border-white/[0.1] bg-[#0B0F17] px-2.5 py-2 text-[12px] text-[#CBD5E1] leading-relaxed"
                 >
                   {previewError}
@@ -462,7 +475,7 @@ export function GenerateScreen({
                 disabled={pickingCover}
                 onClick={() => void handlePickCover()}
                 aria-label={customCover ? "Change custom cover image" : "Choose custom cover image"}
-                className="min-w-0 flex-1 rounded-lg flex items-center gap-3 text-left cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                className="min-w-0 flex-1 rounded-lg flex items-center gap-3 text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#131927] border border-white/[0.1] shrink-0 flex items-center justify-center text-[#CBD5E1]">
                   {customCover?.previewUrl ? (
@@ -489,7 +502,7 @@ export function GenerateScreen({
                   type="button"
                   disabled={pickingCover}
                   onClick={() => void handlePickCover()}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                  className="min-h-[44px] px-3 rounded-lg bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   {pickingCover ? "Opening…" : customCover ? "Change" : "Choose"}
                 </button>
@@ -517,13 +530,9 @@ export function GenerateScreen({
 
             <div className="flex items-center gap-2 pt-1">
               <button
-                type="button"
-                onClick={() => {
-                  stopPreviewNow();
-                  onStartGenerate();
-                }}
+                type="submit"
                 disabled={customTitle.trim().length === 0}
-                className="btn-accent flex-1 min-h-[48px] px-4 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
+                className="btn-accent flex-1 min-h-[48px] px-4 rounded-xl text-[15px] font-semibold cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
               >
                 Generate Chart
               </button>
@@ -538,7 +547,7 @@ export function GenerateScreen({
                 Change
               </button>
             </div>
-          </div>
+          </form>
         )}
 
         {/* Honest 3-step live pipeline (no fake timer checkmarks or stalled percentages) */}

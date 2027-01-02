@@ -49,6 +49,11 @@ export function SettingsScreen({
   const [calibratorOpen, setCalibratorOpen] = useState(false);
   const standaloneModalOpen = !onOpenAudioSync && calibratorOpen;
 
+  const preloadAudioSync = () => {
+    if (onOpenAudioSync) return;
+    void lazyAudioSyncModal.load().catch(() => {});
+  };
+
   return (
     <div className="px-4 pt-3 pb-8 [@media(max-height:600px)]:pt-2 [@media(max-height:600px)]:pb-6 max-w-lg mx-auto">
       <div
@@ -110,7 +115,7 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed - SCROLL_SPEED_STEP)
               }
-              className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+              className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               −
             </button>
@@ -127,7 +132,7 @@ export function SettingsScreen({
               onClick={() =>
                 onChangeScrollSpeed(settings.scrollSpeed + SCROLL_SPEED_STEP)
               }
-              className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+              className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
             >
               +
             </button>
@@ -166,12 +171,18 @@ export function SettingsScreen({
             <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
               Audio Sync
             </h2>
-            <p className="text-[13px] sc-mono tabular-nums text-[#94A3B8] mt-0.5">
+            <p
+              aria-live="polite"
+              className="text-[13px] sc-mono tabular-nums text-[#94A3B8] mt-0.5"
+            >
               {formatSignedOffsetMs(settings.audioOffsetMs)}
             </p>
           </div>
           <button
             type="button"
+            onMouseEnter={preloadAudioSync}
+            onFocus={preloadAudioSync}
+            onTouchStart={preloadAudioSync}
             onClick={() => {
               if (onOpenAudioSync) {
                 onOpenAudioSync();
@@ -201,7 +212,7 @@ export function SettingsScreen({
             type="button"
             disabled={clearingCache}
             onClick={onClearCache}
-            className="min-h-[44px] shrink-0 px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="min-h-[44px] shrink-0 px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#E2E8F0] active:bg-white/[0.08] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {clearingCache ? "Clearing…" : "Clear Cache"}
           </button>
