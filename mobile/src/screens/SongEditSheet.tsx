@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { formatSec, formatSignedOffsetMs } from "@chart/chartConstants";
 import {
@@ -114,6 +114,7 @@ export function SongEditSheet({
   const [confirmReset, setConfirmReset] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [pickingCover, setPickingCover] = useState<boolean>(false);
+  const timingPanelId = useId();
   const coverUrlRef = useRef<string | undefined>(undefined);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef);
@@ -234,7 +235,7 @@ export function SongEditSheet({
             disabled={saving}
             onClick={onClose}
             aria-label="Close"
-            className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <CloseIcon />
           </button>
@@ -310,8 +311,9 @@ export function SongEditSheet({
                   <button
                     type="button"
                     disabled={pickingCover || saving}
+                    aria-busy={pickingCover || undefined}
                     onClick={() => void handlePickCover()}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#F8FAFC] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#F8FAFC] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     <ImageIcon />
                     <span>{pickingCover ? "Opening…" : "Change Cover"}</span>
@@ -344,11 +346,12 @@ export function SongEditSheet({
                 <input
                   id="sc-edit-title"
                   type="text"
+                  disabled={saving}
                   value={title}
                   maxLength={80}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Enter song title"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
                 />
               </div>
 
@@ -363,11 +366,12 @@ export function SongEditSheet({
                 <input
                   id="sc-edit-artist"
                   type="text"
+                  disabled={saving}
                   value={artist}
                   maxLength={80}
                   onChange={(e) => setArtist(e.target.value)}
                   placeholder="Optional artist or genre"
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
+                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#070A10] border border-white/[0.12] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 disabled:opacity-50 disabled:cursor-not-allowed focus:border-[#38BDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 transition"
                 />
               </div>
 
@@ -375,9 +379,11 @@ export function SongEditSheet({
               <div className="rounded-2xl bg-[#0C1019] border border-white/[0.08] overflow-hidden">
                 <button
                   type="button"
+                  disabled={saving}
                   aria-expanded={timingOpen}
+                  aria-controls={timingOpen ? timingPanelId : undefined}
                   onClick={() => setTimingOpen((v) => !v)}
-                  className={`w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                  className={`w-full min-h-[48px] px-3.5 flex items-center justify-between gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                     timingOpen ? "rounded-t-2xl" : "rounded-2xl"
                   }`}
                 >
@@ -385,10 +391,7 @@ export function SongEditSheet({
                     Song Timing
                   </span>
                   <span className="inline-flex items-center gap-2">
-                    <span
-                      aria-live="polite"
-                      className="text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
-                    >
+                    <span className="text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                       {formatSignedOffsetMs(effectiveOffsetMs)}
                     </span>
                     <svg
@@ -409,31 +412,40 @@ export function SongEditSheet({
                     </svg>
                   </span>
                 </button>
+                <span className="sr-only" aria-live="polite" aria-atomic="true">
+                  Song timing {formatSignedOffsetMs(effectiveOffsetMs)}
+                </span>
 
                 {timingOpen && (
-                  <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.07] space-y-3">
+                  <div
+                    id={timingPanelId}
+                    className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.07] space-y-3"
+                  >
                     <div className="grid grid-cols-3 gap-2">
                       <button
                         type="button"
-                        disabled={offsetDeltaMs <= MIN_DELTA_MS}
+                        aria-label="Decrease song timing by 5 ms"
+                        disabled={saving || offsetDeltaMs <= MIN_DELTA_MS}
                         onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d - 5))}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         −5 ms
                       </button>
                       <button
                         type="button"
-                        disabled={offsetDeltaMs === 0}
+                        aria-label="Reset song timing"
+                        disabled={saving || offsetDeltaMs === 0}
                         onClick={() => setOffsetDeltaMs(0)}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-medium text-[#CBD5E1] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         Reset
                       </button>
                       <button
                         type="button"
-                        disabled={offsetDeltaMs >= MAX_DELTA_MS}
+                        aria-label="Increase song timing by 5 ms"
+                        disabled={saving || offsetDeltaMs >= MAX_DELTA_MS}
                         onClick={() => setOffsetDeltaMs((d) => clampDeltaMs(d + 5))}
-                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                        className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold sc-mono tabular-nums text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         +5 ms
                       </button>
@@ -445,7 +457,8 @@ export function SongEditSheet({
               <button
                 type="submit"
                 disabled={!canSave}
-                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F18]"
+                aria-busy={saving || undefined}
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F18]"
               >
                 {saving ? "Saving…" : "Save Changes"}
               </button>
@@ -456,9 +469,10 @@ export function SongEditSheet({
           <div className="rounded-2xl bg-[#0C1019] border border-white/[0.08] divide-y divide-white/[0.07] overflow-hidden">
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || saving}
+              aria-busy={exporting || undefined}
               onClick={() => onExportSong(song)}
-              className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+              className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                 hasScores || (!song.isStarter && onDeleteSong)
                   ? "rounded-t-2xl"
                   : "rounded-2xl"
@@ -477,18 +491,20 @@ export function SongEditSheet({
                   <div className="flex items-center gap-2 shrink-0 ml-auto">
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => setConfirmReset(false)}
-                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => {
                         setConfirmReset(false);
                         void onResetScores(song);
                       }}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[13px] font-semibold text-[#FCD34D] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[13px] font-semibold text-[#FCD34D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Reset
                     </button>
@@ -497,11 +513,12 @@ export function SongEditSheet({
               ) : (
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => {
                     setConfirmDelete(false);
                     setConfirmReset(true);
                   }}
-                  className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
+                  className={`w-full min-h-[48px] px-4 flex items-center gap-3 text-[14px] font-medium text-[#E2E8F0] active:bg-white/[0.04] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70 ${
                     !song.isStarter && onDeleteSong ? "" : "rounded-b-2xl"
                   }`}
                 >
@@ -514,24 +531,26 @@ export function SongEditSheet({
               onDeleteSong &&
               (confirmDelete ? (
                 <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="min-w-[140px] flex-1 text-[13px] text-[#FF6B84] font-medium">
+                  <span className="min-w-[140px] flex-1 text-[13px] text-[#FF8FA3] font-medium">
                     Delete saved song?
                   </span>
                   <div className="flex items-center gap-2 shrink-0 ml-auto">
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => setConfirmDelete(false)}
-                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="min-h-[44px] px-3 rounded-xl border border-white/[0.12] bg-[#0B0F18] text-[13px] font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => {
                         setConfirmDelete(false);
                         void onDeleteSong(song);
                       }}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-[#FF3B5C]/15 border border-[#FF3B5C]/45 text-[13px] font-semibold text-[#FF8FA3] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#FF3B5C]/15 border border-[#FF3B5C]/45 text-[13px] font-semibold text-[#FF8FA3] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Delete
                     </button>
@@ -540,11 +559,12 @@ export function SongEditSheet({
               ) : (
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => {
                     setConfirmReset(false);
                     setConfirmDelete(true);
                   }}
-                  className="w-full min-h-[48px] px-4 rounded-b-2xl flex items-center gap-3 text-[14px] font-medium text-[#FF6B84] active:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                  className="w-full min-h-[48px] px-4 rounded-b-2xl flex items-center gap-3 text-[14px] font-medium text-[#FF8FA3] active:bg-white/[0.04] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 >
                   <TrashIcon />
                   <span>Delete Song</span>

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
@@ -172,6 +172,7 @@ export function SongPrepSheet({
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const optionsDialogRef = useRef<HTMLDivElement | null>(null);
+  const optionsTitleId = useId();
   useDialogFocus(true, sheetRef, { active: !optionsOpen && !isOccluded });
   useDialogFocus(optionsOpen, optionsDialogRef, { active: !isOccluded });
 
@@ -241,9 +242,14 @@ export function SongPrepSheet({
           <button
             type="button"
             disabled={exporting}
+            aria-busy={exporting || undefined}
             onClick={() => onExportSong(song)}
-            aria-label={`Export ${song.title} as StepMania ZIP`}
-            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            aria-label={
+              exporting
+                ? `Exporting ${song.title}`
+                : `Export ${song.title} as StepMania ZIP`
+            }
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <ShareIcon />
             <span>{exporting ? "Exporting…" : "Export"}</span>
@@ -385,7 +391,7 @@ export function SongPrepSheet({
           tabIndex={-1}
           role="dialog"
           aria-modal="true"
-          aria-label="Options"
+          aria-labelledby={optionsTitleId}
           className="absolute inset-0 z-50 bg-[#06080C]/82 backdrop-blur-md flex flex-col px-4 pt-safe-top pb-[calc(var(--sc-safe-bottom)+1rem)] [@media(max-height:500px)]:pt-[calc(var(--sc-safe-top)+0.5rem)] [@media(max-height:500px)]:pb-[calc(var(--sc-safe-bottom)+0.5rem)] sc-scroll focus:outline-none"
         >
           <div className="my-auto w-full max-w-[360px] mx-auto rounded-2xl border border-white/[0.12] bg-[#0C1019] p-3.5 min-[360px]:p-4 space-y-4 [@media(max-height:500px)]:p-3 [@media(max-height:500px)]:space-y-2.5 shadow-2xl">
@@ -398,7 +404,10 @@ export function SongPrepSheet({
                 <BackIcon />
                 <span>Back</span>
               </button>
-              <h2 className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap">
+              <h2
+                id={optionsTitleId}
+                className="text-center text-[15px] font-semibold text-[#F8FAFC] whitespace-nowrap"
+              >
                 Options
               </h2>
               <span aria-hidden="true" />
@@ -416,12 +425,13 @@ export function SongPrepSheet({
                     aria-label="Decrease scroll speed"
                     disabled={scrollSpeed <= MIN_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                    className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     −
                   </button>
                   <span
                     aria-live="polite"
+                    aria-atomic="true"
                     className="text-center text-[14px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
                   >
                     {formatSpeed(scrollSpeed)}
@@ -431,7 +441,7 @@ export function SongPrepSheet({
                     aria-label="Increase scroll speed"
                     disabled={scrollSpeed >= MAX_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                    className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +
                   </button>
@@ -484,12 +494,13 @@ export function SongPrepSheet({
                       aria-label="Decrease audio sync"
                       disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(-5)}
-                      className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       −5
                     </button>
                     <span
                       aria-live="polite"
+                      aria-atomic="true"
                       className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]"
                     >
                       {formatSignedOffsetMs(audioOffsetMs)}
@@ -499,7 +510,7 @@ export function SongPrepSheet({
                       aria-label="Increase audio sync"
                       disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(5)}
-                      className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                      className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +5
                     </button>

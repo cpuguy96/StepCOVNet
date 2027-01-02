@@ -296,6 +296,48 @@ describe("mobile screen smoke renders", () => {
     expect(easyPrepHtml).toContain("Lv 3");
     expect(easyPrepHtml).toContain("4 notes");
     expect(easyPrepHtml).toContain("Not played yet");
+
+    // Starter track Export button reflects idle vs busy exporting state with element-scoped aria-busy, disabled, & cursor parity
+    const starterExportIdle = renderToStaticMarkup(
+      createElement(SongPrepSheet, {
+        song: SAMPLE_SONGS[0],
+        personalBests: {},
+        defaultScrollSpeed: 1.0,
+        defaultScrollDirection: "down",
+        exporting: false,
+        onExportSong: () => {},
+        onBack: () => {},
+        onPlay: () => {},
+      }),
+    );
+    const idlePrepExportBtn = starterExportIdle.match(
+      /<button\b[^>]*aria-label="Export Cyberpunk Moonlight as StepMania ZIP"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(idlePrepExportBtn, "Missing idle SongPrepSheet Export button").not.toBeNull();
+    expect(idlePrepExportBtn![0]).not.toContain("aria-busy=");
+    expect(idlePrepExportBtn![0]).not.toContain('disabled=""');
+    expect(idlePrepExportBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const starterExportBusy = renderToStaticMarkup(
+      createElement(SongPrepSheet, {
+        song: SAMPLE_SONGS[0],
+        personalBests: {},
+        defaultScrollSpeed: 1.0,
+        defaultScrollDirection: "down",
+        exporting: true,
+        onExportSong: () => {},
+        onBack: () => {},
+        onPlay: () => {},
+      }),
+    );
+    const busyPrepExportBtn = starterExportBusy.match(
+      /<button\b[^>]*aria-label="Exporting Cyberpunk Moonlight"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyPrepExportBtn, "Missing busy SongPrepSheet Export button").not.toBeNull();
+    expect(busyPrepExportBtn![0]).toContain('disabled=""');
+    expect(busyPrepExportBtn![0]).toContain('aria-busy="true"');
+    expect(busyPrepExportBtn![0]).toContain("disabled:cursor-not-allowed");
+    expect(busyPrepExportBtn![0]).toContain("Exporting…");
   });
 
   it("renders SongEditSheet for user song with cover picker, 16px inputs, offset tuner, and actions", () => {
@@ -328,8 +370,90 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("Export Chart (.zip)");
     expect(html).toContain("Reset Best Scores");
     expect(html).toContain("Delete Song");
+    expect(html).not.toMatch(/#ff6b84/i);
+    expect(html).not.toContain("aria-controls=");
+    expect(html).not.toContain("aria-busy=");
+    const deleteSongBtn = html.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Delete Song(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(deleteSongBtn, "Missing Delete Song button").not.toBeNull();
+    expect(deleteSongBtn![0]).toContain("text-[#FF8FA3]");
+    // Live timing readout must live outside the Song Timing <button>
+    const timingBtn = html.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Song Timing(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(timingBtn, "Missing Song Timing button").not.toBeNull();
+    expect(timingBtn![0]).not.toContain("aria-live=");
+    expect(html).toMatch(
+      /<span\b[^>]*class="sr-only"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>Song timing \+25 ms<\/span>/,
+    );
     expect(html).not.toContain("encoder delay");
     expect(html).not.toContain("chart file");
+
+    // Busy saving & exporting states expose element-scoped disabled="", aria-busy="true", and disabled:cursor-not-allowed
+    const busyEditHtml = renderToStaticMarkup(
+      createElement(SongEditSheet, {
+        song: SAMPLE_SONGS[1],
+        personalBests: {
+          "user-1::Medium": {
+            bestAccuracy: 90,
+            bestGrade: "A",
+            bestMaxCombo: 40,
+            updatedAt: 1,
+          },
+        },
+        saving: true,
+        exporting: true,
+        onClose: () => {},
+        onSave: () => {},
+        onExportSong: () => {},
+        onResetScores: () => {},
+        onDeleteSong: () => {},
+      }),
+    );
+    const busySaveBtn = busyEditHtml.match(
+      /<button\b[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*?Saving…(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busySaveBtn, "Missing busy Save Changes button").not.toBeNull();
+    expect(busySaveBtn![0]).toContain('disabled=""');
+    expect(busySaveBtn![0]).toContain('aria-busy="true"');
+    expect(busySaveBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const busyExportBtn = busyEditHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Exporting…(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyExportBtn, "Missing busy SongEditSheet Export button").not.toBeNull();
+    expect(busyExportBtn![0]).toContain('disabled=""');
+    expect(busyExportBtn![0]).toContain('aria-busy="true"');
+    expect(busyExportBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const busyCloseBtn = busyEditHtml.match(
+      /<button\b[^>]*aria-label="Close"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyCloseBtn, "Missing busy Close button").not.toBeNull();
+    expect(busyCloseBtn![0]).toContain('disabled=""');
+    expect(busyCloseBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const busyCoverBtn = busyEditHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Change Cover(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyCoverBtn, "Missing busy Change Cover button").not.toBeNull();
+    expect(busyCoverBtn![0]).toContain('disabled=""');
+    expect(busyCoverBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const busyResetBtn = busyEditHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Reset Best Scores(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyResetBtn, "Missing busy Reset Best Scores button").not.toBeNull();
+    expect(busyResetBtn![0]).toContain('disabled=""');
+    expect(busyResetBtn![0]).toContain("disabled:cursor-not-allowed");
+
+    const busyDeleteBtn = busyEditHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Delete Song(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyDeleteBtn, "Missing busy Delete Song button").not.toBeNull();
+    expect(busyDeleteBtn![0]).toContain('disabled=""');
+    expect(busyDeleteBtn![0]).toContain("disabled:cursor-not-allowed");
   });
 
   it("renders SongEditSheet for starter track with zero fake/disabled inputs and clean attribution", () => {
@@ -532,6 +656,8 @@ describe("mobile screen smoke renders", () => {
     expect(html).not.toContain("Suggested:");
     expect(html).not.toContain("Song Setup");
     expect(html).toContain("Export");
+    expect(html).not.toContain("aria-busy=");
+    expect(html).not.toContain("aria-controls=");
     expect(html).toContain(">Back<");
     expect(html).toContain("Back to library");
     expect(html).toContain("bg-[#0B0F18] border border-white/[0.1]");
@@ -540,6 +666,61 @@ describe("mobile screen smoke renders", () => {
     expect(html).toContain("bg-[#06080C] flex flex-col");
     expect(html).not.toContain("bg-[#06080C]/95");
     expect(html).not.toContain("<footer");
+
+    // Expanded Timing details wires aria-controls to the live panel id, and exporting exposes aria-busy="true"
+    const expandedBusyResultsHtml = renderToStaticMarkup(
+      createElement(PlayResultsView, {
+        songTitle: "Cyberpunk Moonlight",
+        difficulty: "Hard",
+        meter: 8,
+        summary: {
+          counts: { marvelous: 20, perfect: 5, great: 0, good: 0, miss: 0 },
+          okCount: 0,
+          ngCount: 0,
+          holdOkCount: 0,
+          holdNgCount: 0,
+          earlyCount: 2,
+          lateCount: 3,
+          meanOffsetMs: 5,
+          fullCombo: true,
+          combo: 25,
+          maxCombo: 25,
+          judgedCount: 25,
+          totalNotes: 25,
+          accuracyPct: 99,
+          grade: "S",
+        },
+        audioOffsetMs: 0,
+        autoplay: false,
+        isNewBest: false,
+        exporting: true,
+        initialTimingOpen: true,
+        onPlayAgain: () => {},
+        onExportSm: () => {},
+        onExitLibrary: () => {},
+      }),
+    );
+    const timingToggleBtn = expandedBusyResultsHtml.match(
+      /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Timing details(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(timingToggleBtn, "Missing expanded Timing details button").not.toBeNull();
+    const timingOpenTag = timingToggleBtn![0].match(/^<button\b[^>]*>/)![0];
+    expect(timingOpenTag).toContain('aria-expanded="true"');
+    const controlsMatch = timingOpenTag.match(/aria-controls="([^"]+)"/);
+    expect(controlsMatch, "Expanded Timing details button missing aria-controls").not.toBeNull();
+    const panelIdMatches = expandedBusyResultsHtml.match(
+      new RegExp(`id="${controlsMatch![1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`, "g"),
+    );
+    expect(panelIdMatches, "Timing panel id must appear exactly once").toHaveLength(1);
+
+    const busyResultsExportBtn = expandedBusyResultsHtml.match(
+      /<button\b[^>]*aria-label="Exporting Cyberpunk Moonlight"[^>]*>(?:(?!<\/button>)[\s\S])*?<\/button>/,
+    );
+    expect(busyResultsExportBtn, "Missing busy PlayResultsView Export button").not.toBeNull();
+    expect(busyResultsExportBtn![0]).toContain('disabled=""');
+    expect(busyResultsExportBtn![0]).toContain('aria-busy="true"');
+    expect(busyResultsExportBtn![0]).toContain("disabled:cursor-not-allowed");
+    expect(busyResultsExportBtn![0]).toContain("Exporting…");
 
     // Autoplay finish renders honest Autoplay complete view (ZERO fake S / 100% / Full Combo win screen)
     const autoplayDoneHtml = renderToStaticMarkup(

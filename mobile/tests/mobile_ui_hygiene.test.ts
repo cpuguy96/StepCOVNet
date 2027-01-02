@@ -1608,4 +1608,367 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(overlayHasClearTimeout, "OverlayLoadingFallback effect missing clearTimeout cleanup").toBe(true);
     expect(overlayHasCancelBtn, "OverlayLoadingFallback missing >=44px focus-visible Cancel button").toBe(true);
   });
+
+  it("enforces Wave 48A active-only aria-controls, aria-busy, aria-atomic, disabled:cursor-not-allowed, and AAA delete contrast across mobile overlays", () => {
+    const getAttrMap = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+    ): Map<string, string> => {
+      const m = new Map<string, string>();
+      for (const p of attrs.properties) {
+        if (ts.isJsxAttribute(p)) {
+          m.set(
+            p.name.getText(sf),
+            p.initializer ? p.initializer.getText(sf) : "true",
+          );
+        }
+      }
+      return m;
+    };
+    const getAttrNode = (
+      attrs: ts.JsxAttributes,
+      sf: ts.SourceFile,
+      name: string,
+    ): ts.JsxAttribute | undefined =>
+      attrs.properties.find(
+        (p): p is ts.JsxAttribute =>
+          ts.isJsxAttribute(p) && p.name.getText(sf) === name,
+      );
+    const combineCls = (a: string[], b: string[]): string[] => {
+      const out: string[] = [];
+      for (const x of a) for (const y of b) out.push(x && y ? `${x} ${y}` : x || y);
+      return out;
+    };
+    const expandClassExpr = (node: ts.Expression): string[] => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+      if (
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isSatisfiesExpression(node) ||
+        ts.isNonNullExpression(node)
+      ) {
+        return expandClassExpr(node.expression);
+      }
+      if (ts.isConditionalExpression(node)) {
+        return [...expandClassExpr(node.whenTrue), ...expandClassExpr(node.whenFalse)];
+      }
+      if (ts.isTemplateExpression(node)) {
+        let acc = [node.head.text];
+        for (const span of node.templateSpans) {
+          acc = combineCls(acc, expandClassExpr(span.expression));
+          if (span.literal.text) acc = combineCls(acc, [span.literal.text]);
+        }
+        return acc;
+      }
+      return [""];
+    };
+    const getClassBranches = (attrs: ts.JsxAttributes, sf: ts.SourceFile): string[] => {
+      const attr = getAttrNode(attrs, sf, "className");
+      if (!attr?.initializer) return [""];
+      if (ts.isStringLiteral(attr.initializer)) return [attr.initializer.text];
+      if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+        return expandClassExpr(attr.initializer.expression);
+      }
+      return [""];
+    };
+    const hasExactToken = (branch: string, token: string): boolean =>
+      branch.trim().split(/\s+/).includes(token);
+    const parseScreen = (fileName: string) => {
+      const raw = fs.readFileSync(path.join(MOBILE_SRC, "screens", fileName), "utf-8");
+      const sf = ts.createSourceFile(
+        fileName,
+        raw,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TSX,
+      );
+      return { raw, sf };
+    };
+    const hasUseIdVar = (sf: ts.SourceFile, varName: string): boolean => {
+      let found = false;
+      const walk = (n: ts.Node): void => {
+        if (
+          ts.isVariableDeclaration(n) &&
+          ts.isIdentifier(n.name) &&
+          n.name.text === varName &&
+          n.initializer &&
+          ts.isCallExpression(n.initializer) &&
+          n.initializer.expression.getText(sf) === "useId"
+        ) {
+          found = true;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      return found;
+    };
+    const assertExportAriaLabelTernary = (
+      open: ts.JsxOpeningLikeElement,
+      sf: ts.SourceFile,
+      titleExpr: string,
+    ): void => {
+      const labelAttr = getAttrNode(open.attributes, sf, "aria-label");
+      expect(labelAttr?.initializer).toBeDefined();
+      expect(ts.isJsxExpression(labelAttr!.initializer!)).toBe(true);
+      const expr = (labelAttr!.initializer as ts.JsxExpression).expression!;
+      expect(ts.isConditionalExpression(expr)).toBe(true);
+      const cond = expr as ts.ConditionalExpression;
+      expect(cond.condition.getText(sf)).toBe("exporting");
+      expect(cond.whenTrue.getText(sf)).toBe(`\`Exporting \${${titleExpr}}\``);
+      expect(cond.whenFalse.getText(sf)).toBe(
+        `\`Export \${${titleExpr}} as StepMania ZIP\``,
+      );
+    };
+    const hasConditionalParent = (
+      node: ts.Node,
+      sf: ts.SourceFile,
+      guardIdent: string,
+    ): boolean => {
+      let cur: ts.Node | undefined = node.parent;
+      while (cur) {
+        if (
+          ts.isBinaryExpression(cur) &&
+          cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          cur.left.getText(sf) === guardIdent
+        ) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    // 1. Every disabled non-backdrop <button> across all 3 overlay screens must include exact token
+    // disabled:cursor-not-allowed on EVERY className branch, with zero nested aria-live inside <button>
+    // and aria-atomic="true" on every aria-live element.
+    const minDisabledCounts: Record<string, number> = {
+      "SongPrepSheet.tsx": 5,
+      "PlayResultsView.tsx": 1,
+      "SongEditSheet.tsx": 14,
+    };
+    for (const [fileName, minCount] of Object.entries(minDisabledCounts)) {
+      const { sf } = parseScreen(fileName);
+      let disabledBtnCount = 0;
+      const walkControls = (node: ts.Node, insideButton: boolean): void => {
+        const isJsx = ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
+        let nextInsideButton = insideButton;
+        if (isJsx) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (attrs.has("aria-live")) {
+            expect(
+              insideButton,
+              `${fileName}: aria-live must not be nested inside <button>`,
+            ).toBe(false);
+            expect(
+              attrs.get("aria-atomic"),
+              `${fileName}: every aria-live region must set aria-atomic="true"`,
+            ).toBe('"true"');
+          }
+          if (tag === "button") {
+            nextInsideButton = true;
+            const branches = getClassBranches(open.attributes, sf);
+            const isBackdrop =
+              branches.every(
+                (b) =>
+                  hasExactToken(b, "sc-sheet-backdrop") &&
+                  hasExactToken(b, "absolute") &&
+                  hasExactToken(b, "inset-0"),
+              ) && attrs.get("tabIndex") === "{-1}";
+            if (attrs.has("disabled") && !isBackdrop) {
+              disabledBtnCount += 1;
+              for (const b of branches) {
+                expect(
+                  hasExactToken(b, "disabled:cursor-not-allowed"),
+                  `${fileName} disabled button branch missing disabled:cursor-not-allowed: ${b}`,
+                ).toBe(true);
+                expect(
+                  b,
+                  `${fileName} disabled button overrides cursor-not-allowed: ${b}`,
+                ).not.toMatch(/\bdisabled:cursor-(?!not-allowed\b)\S+/);
+              }
+            }
+          }
+        }
+        ts.forEachChild(node, (child) => walkControls(child, nextInsideButton));
+      };
+      walkControls(sf, false);
+      expect(disabledBtnCount, `${fileName} disabled button count`).toBeGreaterThanOrEqual(minCount);
+    }
+
+    // 2. SongPrepSheet: useId() optionsTitleId, Options dialog aria-labelledby + unique nested h2, Export ternary & aria-busy, 2 live steppers
+    {
+      const { sf } = parseScreen("SongPrepSheet.tsx");
+      expect(hasUseIdVar(sf, "optionsTitleId")).toBe(true);
+      let foundExportBusy = false;
+      let optionsDialogCount = 0;
+      let optionsHeadingTotal = 0;
+      let optionsHeadingInsideDialog = 0;
+      const liveExprs: string[] = [];
+      const walkPrep = (node: ts.Node, inOptionsDialog: boolean): void => {
+        let nextInDialog = inOptionsDialog;
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (tag === "button" && attrs.get("disabled") === "{exporting}") {
+            foundExportBusy = true;
+            expect(attrs.get("aria-busy")).toBe("{exporting || undefined}");
+            assertExportAriaLabelTernary(open, sf, "song.title");
+          }
+          if (
+            tag === "div" &&
+            attrs.get("role") === '"dialog"' &&
+            attrs.get("aria-labelledby") === "{optionsTitleId}"
+          ) {
+            optionsDialogCount += 1;
+            expect(attrs.has("aria-label")).toBe(false);
+            nextInDialog = true;
+          }
+          if (tag === "h2" && attrs.get("id") === "{optionsTitleId}") {
+            optionsHeadingTotal += 1;
+            if (inOptionsDialog) optionsHeadingInsideDialog += 1;
+          }
+          if (ts.isJsxElement(node) && tag === "span" && attrs.get("aria-live") === '"polite"') {
+            liveExprs.push(node.getText(sf));
+          }
+        }
+        ts.forEachChild(node, (c) => walkPrep(c, nextInDialog));
+      };
+      walkPrep(sf, false);
+      expect(foundExportBusy).toBe(true);
+      expect(optionsDialogCount).toBe(1);
+      expect(optionsHeadingTotal).toBe(1);
+      expect(optionsHeadingInsideDialog).toBe(1);
+      expect(liveExprs.some((t) => t.includes("{formatSpeed(scrollSpeed)}"))).toBe(true);
+      expect(liveExprs.some((t) => t.includes("{formatSignedOffsetMs(audioOffsetMs)}"))).toBe(true);
+      expect(liveExprs).toHaveLength(2);
+    }
+
+    // 3. PlayResultsView: useId() timingPanelId, Export ternary & aria-busy, active-only Timing aria-controls + unique gated panel
+    {
+      const { sf } = parseScreen("PlayResultsView.tsx");
+      expect(hasUseIdVar(sf, "timingPanelId")).toBe(true);
+      let foundExportBusy = false;
+      let timingBtnCount = 0;
+      let timingPanelCount = 0;
+      const walkResults = (node: ts.Node): void => {
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          if (tag === "button" && attrs.get("disabled") === "{exporting}") {
+            foundExportBusy = true;
+            expect(attrs.get("aria-busy")).toBe("{exporting || undefined}");
+            assertExportAriaLabelTernary(open, sf, "songTitle");
+          }
+          if (tag === "button" && attrs.get("aria-expanded") === "{timingOpen}") {
+            timingBtnCount += 1;
+            expect(attrs.get("aria-controls")).toBe("{timingOpen ? timingPanelId : undefined}");
+          }
+          if (tag === "div" && attrs.get("id") === "{timingPanelId}") {
+            timingPanelCount += 1;
+            expect(hasConditionalParent(node, sf, "timingOpen")).toBe(true);
+          }
+        }
+        ts.forEachChild(node, walkResults);
+      };
+      walkResults(sf);
+      expect(foundExportBusy).toBe(true);
+      expect(timingBtnCount).toBe(1);
+      expect(timingPanelCount).toBe(1);
+    }
+
+    // 4. SongEditSheet: useId() timingPanelId, aria-busy on Cover/Save/Export, active-only gated Timing panel,
+    // scoped timing stepper labels, sr-only atomic live timing readout outside <button>, and AAA #FF8FA3 on all 3 delete elements (case-insensitive #ff6b84 ban)
+    {
+      const { raw, sf } = parseScreen("SongEditSheet.tsx");
+      expect(raw).not.toMatch(/#ff6b84/i);
+      expect(hasUseIdVar(sf, "timingPanelId")).toBe(true);
+      let foundCoverBusy = false;
+      let foundSaveBusy = false;
+      let foundExportBusy = false;
+      let timingBtnCount = 0;
+      let timingPanelCount = 0;
+      let liveOffsetCount = 0;
+      const scopedTimingLabels = new Set<string>();
+      let deletePromptAaa = false;
+      let deleteConfirmAaa = false;
+      let deleteActionAaa = false;
+      const walkEdit = (node: ts.Node, inTimingPanel: boolean): void => {
+        let nextInTiming = inTimingPanel;
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const open = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = open.tagName.getText(sf);
+          const attrs = getAttrMap(open.attributes, sf);
+          const branches = getClassBranches(open.attributes, sf);
+          if (tag === "button" && attrs.get("disabled") === "{pickingCover || saving}") {
+            foundCoverBusy = true;
+            expect(attrs.get("aria-busy")).toBe("{pickingCover || undefined}");
+          }
+          if (tag === "button" && attrs.get("type") === '"submit"') {
+            foundSaveBusy = true;
+            expect(attrs.get("disabled")).toBe("{!canSave}");
+            expect(attrs.get("aria-busy")).toBe("{saving || undefined}");
+          }
+          if (tag === "button" && attrs.get("disabled") === "{exporting || saving}") {
+            foundExportBusy = true;
+            expect(attrs.get("aria-busy")).toBe("{exporting || undefined}");
+          }
+          if (tag === "button" && attrs.get("aria-expanded") === "{timingOpen}") {
+            timingBtnCount += 1;
+            expect(attrs.get("aria-controls")).toBe("{timingOpen ? timingPanelId : undefined}");
+          }
+          if (tag === "div" && attrs.get("id") === "{timingPanelId}") {
+            timingPanelCount += 1;
+            expect(hasConditionalParent(node, sf, "timingOpen")).toBe(true);
+            nextInTiming = true;
+          }
+          if (inTimingPanel && tag === "button" && attrs.has("aria-label")) {
+            scopedTimingLabels.add(attrs.get("aria-label")!);
+          }
+          if (
+            ts.isJsxElement(node) &&
+            tag === "span" &&
+            attrs.get("aria-live") === '"polite"' &&
+            attrs.get("aria-atomic") === '"true"' &&
+            node.getText(sf).includes("{formatSignedOffsetMs(effectiveOffsetMs)}")
+          ) {
+            liveOffsetCount += 1;
+          }
+          if (ts.isJsxElement(node)) {
+            const text = node.getText(sf);
+            if (tag === "span" && text.includes("Delete saved song?")) {
+              deletePromptAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
+            if (tag === "button" && attrs.get("onClick")?.includes("onDeleteSong(song)")) {
+              deleteConfirmAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
+            if (tag === "button" && text.includes("Delete Song")) {
+              deleteActionAaa = branches.every((b) => hasExactToken(b, "text-[#FF8FA3]"));
+            }
+          }
+        }
+        ts.forEachChild(node, (c) => walkEdit(c, nextInTiming));
+      };
+      walkEdit(sf, false);
+      expect(foundCoverBusy).toBe(true);
+      expect(foundSaveBusy).toBe(true);
+      expect(foundExportBusy).toBe(true);
+      expect(timingBtnCount).toBe(1);
+      expect(timingPanelCount).toBe(1);
+      expect(liveOffsetCount).toBe(1);
+      expect(scopedTimingLabels).toEqual(
+        new Set([
+          '"Decrease song timing by 5 ms"',
+          '"Reset song timing"',
+          '"Increase song timing by 5 ms"',
+        ]),
+      );
+      expect(deletePromptAaa, '"Delete saved song?" must use AAA text-[#FF8FA3]').toBe(true);
+      expect(deleteConfirmAaa, 'Confirm "Delete" button must use AAA text-[#FF8FA3]').toBe(true);
+      expect(deleteActionAaa, '"Delete Song" button must use AAA text-[#FF8FA3]').toBe(true);
+    }
+  });
 });

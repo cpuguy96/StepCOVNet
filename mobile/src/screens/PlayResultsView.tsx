@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useDialogFocus } from "../components/ChunkErrorBoundary";
 import { DifficultyStepper } from "@chart/DifficultyStepper";
 import {
@@ -79,6 +79,7 @@ export function PlayResultsView({
 }: PlayResultsViewProps) {
   const [pickedDiff, setPickedDiff] = useState<DifficultyName>(difficulty);
   const [timingOpen, setTimingOpen] = useState(initialTimingOpen);
+  const timingPanelId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef);
 
@@ -168,13 +169,14 @@ export function PlayResultsView({
         <button
           type="button"
           disabled={exporting}
+          aria-busy={exporting || undefined}
           onClick={onExportSm}
           aria-label={
             exporting
               ? `Exporting ${songTitle}`
               : `Export ${songTitle} as StepMania ZIP`
           }
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <ShareIcon />
           <span>{exporting ? "Exporting…" : "Export"}</span>
@@ -429,6 +431,7 @@ export function PlayResultsView({
               <button
                 type="button"
                 aria-expanded={timingOpen}
+                aria-controls={timingOpen ? timingPanelId : undefined}
                 onClick={() => setTimingOpen((v) => !v)}
                 className="w-full min-h-[44px] rounded-lg flex items-center justify-between gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
@@ -461,7 +464,7 @@ export function PlayResultsView({
               </button>
 
               {timingOpen && (
-                <div className="pt-2 pb-1 space-y-2.5">
+                <div id={timingPanelId} className="pt-2 pb-1 space-y-2.5">
                   <p className="text-[14px] text-[#CBD5E1]">
                     {timingSummary.description}
                   </p>
