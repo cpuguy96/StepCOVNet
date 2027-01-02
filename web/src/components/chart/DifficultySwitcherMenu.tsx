@@ -23,6 +23,7 @@ export function DifficultySwitcherMenu({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<"first" | "last" | null>(null);
   const listId = useId();
 
   const activeChart =
@@ -33,7 +34,26 @@ export function DifficultySwitcherMenu({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isPlaying) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const focusTarget = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (focusTarget !== null) {
+      const options = Array.from(
+        rootRef.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="option"]:not(:disabled)',
+        ) ?? [],
+      );
+      const selectedOption = options.find(
+        (opt) => opt.getAttribute("aria-selected") === "true",
+      );
+      const fallbackOption =
+        focusTarget === "last" ? options[options.length - 1] : options[0];
+      (selectedOption ?? fallbackOption)?.focus();
+    }
 
     const onPointerDown = (e: PointerEvent) => {
       if (
@@ -122,7 +142,7 @@ export function DifficultySwitcherMenu({
       window.removeEventListener("keydown", onKeyDown, true);
       mq?.removeEventListener("change", onBreakpointChange);
     };
-  }, [open]);
+  }, [open, isPlaying]);
 
   if (!activeChart) return null;
 
@@ -150,14 +170,34 @@ export function DifficultySwitcherMenu({
         ref={triggerRef}
         type="button"
         onClick={(e) => {
+          pendingFocusRef.current = null;
           if (e.detail > 0) e.currentTarget.blur();
           setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (
+            open ||
+            isPlaying ||
+            e.repeat ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.altKey ||
+            e.shiftKey
+          ) {
+            return;
+          }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            e.stopPropagation();
+            pendingFocusRef.current = e.key === "ArrowUp" ? "last" : "first";
+            setOpen(true);
+          }
         }}
         aria-label={`Change difficulty: ${activeChart.difficulty} level ${activeChart.meter}`}
         title="Change difficulty"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listId}
+        aria-controls={open ? listId : undefined}
         className={`w-full min-w-0 overflow-hidden ${heightCls} px-2.5 gap-1.5 rounded-lg border flex items-center justify-between ${textCls} font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${activeStyle.active}`}
       >
         <span className="flex items-center gap-1.5 min-w-0 overflow-hidden">

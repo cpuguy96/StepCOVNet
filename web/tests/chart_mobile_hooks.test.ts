@@ -45,6 +45,8 @@ import { ChartControlsBar } from "../src/components/chart/ChartControlsBar";
 import { ChartTransportRail } from "../src/components/chart/ChartTransportRail";
 import { DifficultyStepper } from "../src/components/chart/DifficultyStepper";
 import { MobilePreviewOptionsPopover } from "../src/components/chart/MobilePreviewOptionsPopover";
+import { ControlsHelpButton } from "../src/components/chart/ControlsHelpButton";
+import { DifficultySwitcherMenu } from "../src/components/chart/DifficultySwitcherMenu";
 import { TrackSwitcherMenu } from "../src/components/chart/TrackSwitcherMenu";
 import StudioWidget from "../src/components/StudioWidget";
 import {
@@ -876,8 +878,27 @@ describe("ChartResultsOverlay, pause overlays, and ChartPreviewer rendering", ()
       }),
     );
     expect(trackMenuHtml).toContain("Fight for Better Future");
+    expect(trackMenuHtml).toContain('aria-label="Switch song: Fight for Better Future"');
+    expect(trackMenuHtml).not.toContain("aria-controls=");
     expect(trackMenuHtml).toContain("border-white/[0.12]");
     expect(trackMenuHtml).not.toContain("justify-between");
+
+    const diffMenuHtml = renderToStaticMarkup(
+      createElement(DifficultySwitcherMenu, {
+        charts,
+        activeDifficulty: "Hard",
+        isPlaying: false,
+        onSelectDifficulty: () => {},
+      }),
+    );
+    expect(diffMenuHtml).toContain('aria-label="Change difficulty: Hard level 8"');
+    expect(diffMenuHtml).not.toContain("aria-controls=");
+
+    const helpBtnHtml = renderToStaticMarkup(
+      createElement(ControlsHelpButton, { isPlaying: false }),
+    );
+    expect(helpBtnHtml).toContain('aria-label="Keyboard controls"');
+    expect(helpBtnHtml).not.toContain("aria-controls=");
 
     // Mobile Before Ready Card + Before -> Options (omits Difficulty) + Pause -> Options (Common Region)
     const mobileBeforeHtml = renderToStaticMarkup(

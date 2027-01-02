@@ -20,6 +20,7 @@ export function TrackSwitcherMenu({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<"first" | "last" | null>(null);
   const listId = useId();
 
   const activeIdx = Math.max(
@@ -34,7 +35,26 @@ export function TrackSwitcherMenu({
   }, [isPlaying]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || isPlaying) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const focusTarget = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (focusTarget !== null) {
+      const options = Array.from(
+        rootRef.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="option"]:not(:disabled)',
+        ) ?? [],
+      );
+      const selectedOption = options.find(
+        (opt) => opt.getAttribute("aria-selected") === "true",
+      );
+      const fallbackOption =
+        focusTarget === "last" ? options[options.length - 1] : options[0];
+      (selectedOption ?? fallbackOption)?.focus();
+    }
 
     const onPointerDown = (e: PointerEvent) => {
       if (
@@ -125,7 +145,7 @@ export function TrackSwitcherMenu({
       window.removeEventListener("keydown", onKeyDown, true);
       mq?.removeEventListener("change", onBreakpointChange);
     };
-  }, [open]);
+  }, [open, isPlaying]);
 
   if (!activeTrack) return null;
 
@@ -204,13 +224,33 @@ export function TrackSwitcherMenu({
         ref={triggerRef}
         type="button"
         onClick={(e) => {
+          pendingFocusRef.current = null;
           if (e.detail > 0) e.currentTarget.blur();
           setOpen((v) => !v);
         }}
-        aria-label="Switch song"
+        onKeyDown={(e) => {
+          if (
+            open ||
+            isPlaying ||
+            e.repeat ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.altKey ||
+            e.shiftKey
+          ) {
+            return;
+          }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            e.stopPropagation();
+            pendingFocusRef.current = e.key === "ArrowUp" ? "last" : "first";
+            setOpen(true);
+          }
+        }}
+        aria-label={`Switch song: ${activeTrack.title}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listId}
+        aria-controls={open ? listId : undefined}
         title="Switch song"
         className={`inline-flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full h-11 sm:h-8 [@media(max-height:460px)]:h-8 px-2 sm:px-2.5 rounded-lg border text-[13px] sm:text-sm font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open

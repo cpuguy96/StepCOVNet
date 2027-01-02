@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { DIFF_DOT_COLORS, DIFF_TONAL_TEXT } from "./chartConstants";
+import { DIFF_DOT_COLORS, DIFF_TONAL_TEXT, formatSec } from "./chartConstants";
 import type { DifficultyName } from "./SmParser";
 
 export interface MobilePlayTopBarProps {
@@ -32,12 +32,17 @@ export function MobilePlayTopBar({
   isDesktop = false,
   onPause,
 }: MobilePlayTopBarProps) {
-  const maxSec = Math.max(1, Math.round(totalSec));
-  const clampedNow = Math.min(maxSec, Math.max(0, Math.round(currentTime)));
-  const accText =
-    accuracyPct !== null && Number.isFinite(accuracyPct)
-      ? `${accuracyPct.toFixed(1)}%`
-      : "--.-%";
+  const safeTotal = Number.isFinite(totalSec) && totalSec > 0 ? totalSec : 0;
+  const rawNow = Number.isFinite(currentTime) && currentTime > 0 ? currentTime : 0;
+  const safeNow = Math.min(safeTotal, rawNow);
+  const maxSec = Math.max(1, Math.floor(safeTotal));
+  const clampedNow = Math.min(maxSec, Math.floor(safeNow));
+  const timeValueText = `${formatSec(safeNow)} of ${formatSec(safeTotal)}`;
+  const hasAccuracy = accuracyPct !== null && Number.isFinite(accuracyPct);
+  const clampedAcc = hasAccuracy
+    ? Math.max(0, Math.min(100, accuracyPct))
+    : null;
+  const accText = clampedAcc !== null ? `${clampedAcc.toFixed(1)}%` : "--.-%";
 
   return (
     <header
@@ -49,10 +54,13 @@ export function MobilePlayTopBar({
         <div className="sc-mono tabular-nums">
           <span
             className={`text-sm sm:text-base font-bold leading-none ${
-              accuracyPct !== null ? "text-[#F8FAFC]" : "text-[#94A3B8]"
+              hasAccuracy ? "text-[#F8FAFC]" : "text-[#94A3B8]"
             }`}
           >
-            {accText}
+            <span className="sr-only">
+              {hasAccuracy ? `Accuracy ${accText}` : "Accuracy pending"}
+            </span>
+            <span aria-hidden="true">{accText}</span>
           </span>
         </div>
 
@@ -86,7 +94,7 @@ export function MobilePlayTopBar({
           <button
             type="button"
             onClick={(e) => {
-              e.currentTarget.blur();
+              if (e.detail > 0) e.currentTarget.blur();
               onPause();
             }}
             aria-label="Pause"
@@ -125,6 +133,7 @@ export function MobilePlayTopBar({
         aria-valuemin={0}
         aria-valuemax={maxSec}
         aria-valuenow={clampedNow}
+        aria-valuetext={timeValueText}
       >
         <div
           ref={progressFillRef}

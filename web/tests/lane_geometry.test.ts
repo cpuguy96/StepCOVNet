@@ -515,7 +515,8 @@ describe("Scroll direction toggle SSR rendering", () => {
         onPause: () => {},
       }),
     );
-    expect(zenMobile).toContain("94.2%");
+    expect(zenMobile).toContain('<span class="sr-only">Accuracy 94.2%</span><span aria-hidden="true">94.2%</span>');
+    expect(zenMobile).toContain('aria-valuetext="0:12 of 1:00"');
     expect(zenMobile).toContain("Scroll Test");
     expect(zenMobile).toContain(">Hard<");
     expect(zenMobile).toContain("Lv 7");
@@ -535,9 +536,109 @@ describe("Scroll direction toggle SSR rendering", () => {
         onPause: () => {},
       }),
     );
-    expect(zenDesktop).toContain("--.-%");
+    expect(zenDesktop).toContain('<span class="sr-only">Accuracy pending</span><span aria-hidden="true">--.-%</span>');
+    expect(zenDesktop).toContain('aria-valuetext="0:00 of 1:00"');
     expect(zenDesktop).toContain(">Esc<");
     expect(zenDesktop).toContain("h-8");
+
+    const zenNonFinite = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Edge Song",
+        activeDifficulty: "Hard",
+        meter: 7,
+        accuracyPct: Number.NaN,
+        currentTime: Number.POSITIVE_INFINITY,
+        totalSec: Number.NaN,
+        isDesktop: false,
+        onPause: () => {},
+      }),
+    );
+    expect(zenNonFinite).not.toContain("NaN");
+    expect(zenNonFinite).not.toContain("Infinity");
+    expect(zenNonFinite).toContain('<span class="sr-only">Accuracy pending</span><span aria-hidden="true">--.-%</span>');
+    expect(zenNonFinite).toContain('text-sm sm:text-base font-bold leading-none text-[#94A3B8]');
+    expect(zenNonFinite).toContain('aria-valuemin="0"');
+    expect(zenNonFinite).toContain('aria-valuemax="1"');
+    expect(zenNonFinite).toContain('aria-valuenow="0"');
+    expect(zenNonFinite).toContain('aria-valuetext="0:00 of 0:00"');
+
+    const zenNegInfAndPosInfTotal = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Edge Song",
+        activeDifficulty: "Hard",
+        meter: 7,
+        accuracyPct: Number.NEGATIVE_INFINITY,
+        currentTime: Number.NEGATIVE_INFINITY,
+        totalSec: Number.POSITIVE_INFINITY,
+        isDesktop: false,
+        onPause: () => {},
+      }),
+    );
+    expect(zenNegInfAndPosInfTotal).not.toContain("NaN");
+    expect(zenNegInfAndPosInfTotal).not.toContain("Infinity");
+    expect(zenNegInfAndPosInfTotal).toContain('<span class="sr-only">Accuracy pending</span><span aria-hidden="true">--.-%</span>');
+    expect(zenNegInfAndPosInfTotal).toContain('text-sm sm:text-base font-bold leading-none text-[#94A3B8]');
+    expect(zenNegInfAndPosInfTotal).toContain('aria-valuemin="0"');
+    expect(zenNegInfAndPosInfTotal).toContain('aria-valuemax="1"');
+    expect(zenNegInfAndPosInfTotal).toContain('aria-valuenow="0"');
+    expect(zenNegInfAndPosInfTotal).toContain('aria-valuetext="0:00 of 0:00"');
+
+    const zenNegativeFinite = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Edge Song",
+        activeDifficulty: "Hard",
+        meter: 7,
+        accuracyPct: -5,
+        currentTime: -10,
+        totalSec: -30,
+        isDesktop: false,
+        onPause: () => {},
+      }),
+    );
+    expect(zenNegativeFinite).toContain('<span class="sr-only">Accuracy 0.0%</span><span aria-hidden="true">0.0%</span>');
+    expect(zenNegativeFinite).toContain('text-sm sm:text-base font-bold leading-none text-[#F8FAFC]');
+    expect(zenNegativeFinite).toContain('aria-valuemin="0"');
+    expect(zenNegativeFinite).toContain('aria-valuemax="1"');
+    expect(zenNegativeFinite).toContain('aria-valuenow="0"');
+    expect(zenNegativeFinite).toContain('aria-valuetext="0:00 of 0:00"');
+
+    const zenOverRange = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Edge Song",
+        activeDifficulty: "Hard",
+        meter: 7,
+        accuracyPct: 120,
+        currentTime: 999,
+        totalSec: 60,
+        isDesktop: false,
+        onPause: () => {},
+      }),
+    );
+    expect(zenOverRange).not.toContain("NaN");
+    expect(zenOverRange).not.toContain("Infinity");
+    expect(zenOverRange).toContain('<span class="sr-only">Accuracy 100.0%</span><span aria-hidden="true">100.0%</span>');
+    expect(zenOverRange).toContain('text-sm sm:text-base font-bold leading-none text-[#F8FAFC]');
+    expect(zenOverRange).toContain('aria-valuemin="0"');
+    expect(zenOverRange).toContain('aria-valuemax="60"');
+    expect(zenOverRange).toContain('aria-valuenow="60"');
+    expect(zenOverRange).toContain('aria-valuetext="1:00 of 1:00"');
+
+    const zenFractional = renderToStaticMarkup(
+      createElement(MobilePlayTopBar, {
+        title: "Edge Song",
+        activeDifficulty: "Hard",
+        meter: 7,
+        accuracyPct: Number.POSITIVE_INFINITY,
+        currentTime: 59.6,
+        totalSec: 60,
+        isDesktop: false,
+        onPause: () => {},
+      }),
+    );
+    expect(zenFractional).toContain('<span class="sr-only">Accuracy pending</span><span aria-hidden="true">--.-%</span>');
+    expect(zenFractional).toContain('text-sm sm:text-base font-bold leading-none text-[#94A3B8]');
+    expect(zenFractional).toContain('aria-valuenow="59"');
+    expect(zenFractional).toContain('aria-valuetext="0:59 of 1:00"');
 
     const previewerDown = renderToStaticMarkup(
       createElement(ChartPreviewer, {

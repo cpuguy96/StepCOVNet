@@ -73,6 +73,13 @@ export function ControlsHelpButton({
     // Capture phase so Escape closes this popover before Full Height's Escape handler fires
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.code === "Escape") {
+        const hidden =
+          rootRef.current !== null &&
+          rootRef.current.getClientRects().length === 0;
+        if (hidden) {
+          setOpen(false);
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
@@ -111,7 +118,7 @@ export function ControlsHelpButton({
         }}
         aria-label="Keyboard controls"
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         title="Keyboard controls"
         className={`${sizeClass} border inline-flex items-center justify-center shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open

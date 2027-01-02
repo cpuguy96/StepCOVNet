@@ -1674,7 +1674,9 @@ describe("Customer-facing website copy hygiene", () => {
       if (
         ts.isJsxElement(node) &&
         node.openingElement.tagName.getText(trackSf) === "button" &&
-        node.openingElement.getText(trackSf).includes('aria-label="Switch song"')
+        node.openingElement
+          .getText(trackSf)
+          .includes("aria-label={`Switch song: ${activeTrack.title}`}")
       ) {
         foundTrackTrigger = true;
         const openText = node.openingElement.getText(trackSf);
@@ -2241,6 +2243,326 @@ describe("Customer-facing website copy hygiene", () => {
     };
     visitControlsBar(controlsBarSf);
     expect(scrollDirBtnCount).toBe(1);
+
+    // Wave 47B: AST-verified active-only aria-controls, safe keyboard listbox open, hidden Escape guard, and focus-safe MobilePlayTopBar
+    const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenOrTerms(expr.expression, sf);
+      if (
+        ts.isBinaryExpression(expr) &&
+        expr.operatorToken.kind === ts.SyntaxKind.BarBarToken
+      ) {
+        return [...flattenOrTerms(expr.left, sf), ...flattenOrTerms(expr.right, sf)];
+      }
+      return [expr.getText(sf).replace(/\s+/g, " ")];
+    };
+    const isRefNullReset = (stmt: ts.Node, sf: ts.SourceFile, refName: string): boolean =>
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      stmt.expression.left.getText(sf) === `${refName}.current` &&
+      stmt.expression.right.kind === ts.SyntaxKind.NullKeyword;
+    const normCode = (node: ts.Node, sf: ts.SourceFile): string =>
+      node.getText(sf).replace(/\s+/g, " ");
+
+    for (const fileName of ["TrackSwitcherMenu.tsx", "DifficultySwitcherMenu.tsx"]) {
+      const cleanSrc = stripCodeComments(
+        fs.readFileSync(path.join(WEB_SRC, "components", "chart", fileName), "utf-8"),
+      );
+      const sf = ts.createSourceFile(fileName, cleanSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      let foundTrigger = false;
+      let foundControlledList = false;
+      let foundOpenFocusEffect = false;
+      const visitMenu = (n: ts.Node): void => {
+        if (
+          ts.isJsxElement(n) &&
+          n.openingElement.tagName.getText(sf) === "ul" &&
+          getJsxAttrText(n.openingElement.attributes, sf, "role") === '"listbox"' &&
+          getJsxAttrText(n.openingElement.attributes, sf, "id") === "{listId}"
+        ) {
+          foundControlledList = true;
+        }
+        if (
+          ts.isJsxElement(n) &&
+          n.openingElement.tagName.getText(sf) === "button" &&
+          getJsxAttrText(n.openingElement.attributes, sf, "aria-haspopup") === '"listbox"'
+        ) {
+          foundTrigger = true;
+          expect(
+            getJsxAttrText(n.openingElement.attributes, sf, "aria-controls"),
+            `${fileName} trigger must gate aria-controls on open`,
+          ).toBe("{open ? listId : undefined}");
+          if (fileName === "TrackSwitcherMenu.tsx") {
+            expect(getJsxAttrText(n.openingElement.attributes, sf, "aria-label")).toBe(
+              "{`Switch song: ${activeTrack.title}`}",
+            );
+          }
+
+          // Trigger onClick must clear pendingFocusRef.current = null before toggling open
+          const onClickAttr = n.openingElement.attributes.properties.find(
+            (p): p is ts.JsxAttribute =>
+              ts.isJsxAttribute(p) && p.name.getText(sf) === "onClick",
+          );
+          expect(onClickAttr?.initializer, `${fileName} trigger missing onClick`).toBeDefined();
+          const onClickFn = (onClickAttr!.initializer as ts.JsxExpression).expression!;
+          expect(ts.isArrowFunction(onClickFn) && ts.isBlock(onClickFn.body)).toBe(true);
+          const onClickStmts = ((onClickFn as ts.ArrowFunction).body as ts.Block).statements;
+          expect(
+            onClickStmts.some((s) => isRefNullReset(s, sf, "pendingFocusRef")),
+            `${fileName} trigger onClick must clear pendingFocusRef.current = null`,
+          ).toBe(true);
+
+          // Trigger onKeyDown AST: early-return OR-chain guard strictly before ArrowDown/ArrowUp open
+          const onKeyDownAttr = n.openingElement.attributes.properties.find(
+            (p): p is ts.JsxAttribute =>
+              ts.isJsxAttribute(p) && p.name.getText(sf) === "onKeyDown",
+          );
+          expect(onKeyDownAttr?.initializer, `${fileName} trigger missing onKeyDown`).toBeDefined();
+          const kdFn = (onKeyDownAttr!.initializer as ts.JsxExpression).expression!;
+          expect(ts.isArrowFunction(kdFn) && ts.isBlock(kdFn.body)).toBe(true);
+          const kdStmts = ((kdFn as ts.ArrowFunction).body as ts.Block).statements;
+          expect(kdStmts.length).toBeGreaterThanOrEqual(2);
+          const guardStmt = kdStmts[0];
+          expect(ts.isIfStatement(guardStmt)).toBe(true);
+          const guardIf = guardStmt as ts.IfStatement;
+          const guardTerms = flattenOrTerms(guardIf.expression, sf);
+          for (const requiredGuard of [
+            "open",
+            "isPlaying",
+            "e.repeat",
+            "e.metaKey",
+            "e.ctrlKey",
+            "e.altKey",
+            "e.shiftKey",
+          ]) {
+            expect(guardTerms, `${fileName} trigger onKeyDown OR-guard missing ${requiredGuard}`).toContain(
+              requiredGuard,
+            );
+          }
+          expect(
+            ts.isReturnStatement(guardIf.thenStatement) ||
+              (ts.isBlock(guardIf.thenStatement) &&
+                guardIf.thenStatement.statements.some((s) => ts.isReturnStatement(s))),
+          ).toBe(true);
+
+          const openStmt = kdStmts[1];
+          expect(ts.isIfStatement(openStmt)).toBe(true);
+          const openIf = openStmt as ts.IfStatement;
+          const openTerms = flattenOrTerms(openIf.expression, sf);
+          expect(openTerms).toEqual(['e.key === "ArrowDown"', 'e.key === "ArrowUp"']);
+          expect(ts.isBlock(openIf.thenStatement)).toBe(true);
+          const openBodyTexts = (openIf.thenStatement as ts.Block).statements.map((s) =>
+            normCode(s, sf),
+          );
+          expect(openBodyTexts).toContain("e.preventDefault();");
+          expect(openBodyTexts).toContain("e.stopPropagation();");
+          expect(openBodyTexts).toContain(
+            'pendingFocusRef.current = e.key === "ArrowUp" ? "last" : "first";',
+          );
+          expect(openBodyTexts).toContain("setOpen(true);");
+        }
+
+        // Open-focus useEffect AST: guards !open || isPlaying, resets pendingFocusRef in both paths, focuses selected/fallback
+        if (
+          ts.isCallExpression(n) &&
+          n.expression.getText(sf) === "useEffect" &&
+          n.arguments.length >= 2 &&
+          ts.isArrowFunction(n.arguments[0]) &&
+          ts.isBlock(n.arguments[0].body)
+        ) {
+          const stmts = n.arguments[0].body.statements;
+          const first = stmts[0];
+          if (
+            first &&
+            ts.isIfStatement(first) &&
+            flattenOrTerms(first.expression, sf).includes("!open") &&
+            flattenOrTerms(first.expression, sf).includes("isPlaying")
+          ) {
+            foundOpenFocusEffect = true;
+            expect(ts.isBlock(first.thenStatement)).toBe(true);
+            const earlyStmts = (first.thenStatement as ts.Block).statements;
+            expect(earlyStmts.some((s) => isRefNullReset(s, sf, "pendingFocusRef"))).toBe(true);
+            expect(earlyStmts.some((s) => ts.isReturnStatement(s))).toBe(true);
+            expect(stmts.some((s) => isRefNullReset(s, sf, "pendingFocusRef"))).toBe(true);
+            const focusIf = stmts.find(
+              (s): s is ts.IfStatement =>
+                ts.isIfStatement(s) && normCode(s.expression, sf) === "focusTarget !== null",
+            );
+            expect(focusIf, `${fileName} missing focusTarget !== null block`).toBeDefined();
+            const focusBlockText = normCode(focusIf!.thenStatement, sf);
+            expect(focusBlockText).toContain('[role="option"]:not(:disabled)');
+            expect(focusBlockText).toContain('opt.getAttribute("aria-selected") === "true"');
+            expect(focusBlockText).toContain(
+              'focusTarget === "last" ? options[options.length - 1] : options[0]',
+            );
+            expect(focusBlockText).toContain("(selectedOption ?? fallbackOption)?.focus()");
+            expect(normCode(n.arguments[1], sf)).toBe("[open, isPlaying]");
+          }
+        }
+        ts.forEachChild(n, visitMenu);
+      };
+      visitMenu(sf);
+      expect(foundTrigger, `Missing listbox trigger in ${fileName}`).toBe(true);
+      expect(foundControlledList, `Missing controlled <ul id={listId} role="listbox"> in ${fileName}`).toBe(true);
+      expect(foundOpenFocusEffect, `Missing open-focus useEffect([open, isPlaying]) in ${fileName}`).toBe(true);
+    }
+
+    const helpClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "ControlsHelpButton.tsx"), "utf-8"),
+    );
+    const helpSf = ts.createSourceFile(
+      "ControlsHelpButton.tsx",
+      helpClean,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let foundHelpTrigger = false;
+    let foundHelpPanel = false;
+    let foundHiddenEscapeGuard = false;
+    const visitHelp = (n: ts.Node): void => {
+      if (
+        ts.isJsxElement(n) &&
+        n.openingElement.tagName.getText(helpSf) === "button" &&
+        getJsxAttrText(n.openingElement.attributes, helpSf, "aria-label") === '"Keyboard controls"'
+      ) {
+        foundHelpTrigger = true;
+        expect(getJsxAttrText(n.openingElement.attributes, helpSf, "aria-controls")).toBe(
+          "{open ? panelId : undefined}",
+        );
+      }
+      if (
+        ts.isJsxElement(n) &&
+        n.openingElement.tagName.getText(helpSf) === "div" &&
+        getJsxAttrText(n.openingElement.attributes, helpSf, "role") === '"region"' &&
+        getJsxAttrText(n.openingElement.attributes, helpSf, "id") === "{panelId}"
+      ) {
+        foundHelpPanel = true;
+      }
+      if (
+        ts.isIfStatement(n) &&
+        flattenOrTerms(n.expression, helpSf).includes('e.key === "Escape"') &&
+        ts.isBlock(n.thenStatement)
+      ) {
+        const escStmts = n.thenStatement.statements;
+        const hiddenDeclIdx = escStmts.findIndex((s) =>
+          normCode(s, helpSf).includes("rootRef.current.getClientRects().length === 0"),
+        );
+        const hiddenIfIdx = escStmts.findIndex(
+          (s) =>
+            ts.isIfStatement(s) &&
+            normCode(s.expression, helpSf) === "hidden" &&
+            ts.isBlock(s.thenStatement) &&
+            s.thenStatement.statements.some((cs) => normCode(cs, helpSf) === "setOpen(false);") &&
+            s.thenStatement.statements.some((cs) => ts.isReturnStatement(cs)),
+        );
+        const preventIdx = escStmts.findIndex((s) => normCode(s, helpSf) === "e.preventDefault();");
+        const stopIdx = escStmts.findIndex((s) => normCode(s, helpSf) === "e.stopPropagation();");
+        const focusIdx = escStmts.findIndex(
+          (s) => normCode(s, helpSf) === "triggerRef.current?.focus();",
+        );
+        if (
+          hiddenDeclIdx >= 0 &&
+          hiddenIfIdx > hiddenDeclIdx &&
+          preventIdx > hiddenIfIdx &&
+          stopIdx > hiddenIfIdx &&
+          focusIdx > hiddenIfIdx
+        ) {
+          foundHiddenEscapeGuard = true;
+        }
+      }
+      ts.forEachChild(n, visitHelp);
+    };
+    visitHelp(helpSf);
+    expect(foundHelpTrigger, "Missing ControlsHelpButton trigger").toBe(true);
+    expect(foundHelpPanel, 'Missing controlled <div id={panelId} role="region">').toBe(true);
+    expect(foundHiddenEscapeGuard, "ControlsHelpButton Escape handler must guard hidden instances before preventDefault/stopPropagation/focus").toBe(true);
+
+    const topBarClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "chart", "MobilePlayTopBar.tsx"), "utf-8"),
+    );
+    const topBarSf = ts.createSourceFile(
+      "MobilePlayTopBar.tsx",
+      topBarClean,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let pauseBtnCount = 0;
+    let genericProhibitedAriaLabels = 0;
+    let progressValuetextFound = false;
+    const visitTopBar = (n: ts.Node): void => {
+      if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+        const opening = ts.isJsxElement(n) ? n.openingElement : n;
+        const tag = opening.tagName.getText(topBarSf);
+        const roleAttr = getJsxAttrText(opening.attributes, topBarSf, "role");
+        const isGenericRole =
+          roleAttr === null ||
+          roleAttr === '"generic"' ||
+          roleAttr === '"presentation"' ||
+          roleAttr === '"none"';
+        if (
+          (tag === "span" || tag === "div") &&
+          isGenericRole &&
+          (hasJsxAttr(opening.attributes, topBarSf, "aria-label") ||
+            hasJsxAttr(opening.attributes, topBarSf, "aria-labelledby"))
+        ) {
+          genericProhibitedAriaLabels += 1;
+        }
+        if (tag === "div" && roleAttr === '"progressbar"') {
+          expect(getJsxAttrText(opening.attributes, topBarSf, "aria-valuemin")).toBe("{0}");
+          expect(getJsxAttrText(opening.attributes, topBarSf, "aria-valuemax")).toBe("{maxSec}");
+          expect(getJsxAttrText(opening.attributes, topBarSf, "aria-valuenow")).toBe("{clampedNow}");
+          expect(getJsxAttrText(opening.attributes, topBarSf, "aria-valuetext")).toBe(
+            "{timeValueText}",
+          );
+          progressValuetextFound = true;
+        }
+        if (
+          tag === "button" &&
+          getJsxAttrText(opening.attributes, topBarSf, "aria-label") === '"Pause"'
+        ) {
+          pauseBtnCount += 1;
+          const onClickAttr = opening.attributes.properties.find(
+            (p): p is ts.JsxAttribute =>
+              ts.isJsxAttribute(p) && p.name.getText(topBarSf) === "onClick",
+          );
+          expect(onClickAttr?.initializer).toBeDefined();
+          const handlerExpr = (onClickAttr!.initializer as ts.JsxExpression).expression!;
+          let blurCalls = 0;
+          let unguardedBlurCalls = 0;
+          const walkPause = (hn: ts.Node, guarded: boolean): void => {
+            if (
+              ts.isIfStatement(hn) &&
+              normCode(hn.expression, topBarSf) === "e.detail > 0"
+            ) {
+              walkPause(hn.thenStatement, true);
+              if (hn.elseStatement) walkPause(hn.elseStatement, guarded);
+              return;
+            }
+            if (
+              ts.isCallExpression(hn) &&
+              ((ts.isPropertyAccessExpression(hn.expression) &&
+                hn.expression.name.text === "blur") ||
+                (ts.isElementAccessExpression(hn.expression) &&
+                  ts.isStringLiteral(hn.expression.argumentExpression) &&
+                  hn.expression.argumentExpression.text === "blur"))
+            ) {
+              blurCalls += 1;
+              if (!guarded) unguardedBlurCalls += 1;
+            }
+            ts.forEachChild(hn, (c) => walkPause(c, guarded));
+          };
+          walkPause(handlerExpr, false);
+          expect(blurCalls).toBe(1);
+          expect(unguardedBlurCalls).toBe(0);
+        }
+      }
+      ts.forEachChild(n, visitTopBar);
+    };
+    visitTopBar(topBarSf);
+    expect(pauseBtnCount).toBe(1);
+    expect(genericProhibitedAriaLabels).toBe(0);
+    expect(progressValuetextFound).toBe(true);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {
