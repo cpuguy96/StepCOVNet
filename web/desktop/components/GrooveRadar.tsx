@@ -111,6 +111,10 @@ export function GrooveRadar({
   }).join(" ");
 
   const dataPoints = buildRadarPolygonPoints(radar, cx, cy, radius);
+  const radarSummary = RADAR_AXES.map(
+    (axis) =>
+      `${axis.label} ${Math.round(clampRadarValue(radar[axis.key]) * 100)}%`,
+  ).join(", ");
 
   const holdsCount = difficulty?.holds ?? 0;
   const rollsCount = difficulty?.rolls ?? 0;
@@ -161,7 +165,9 @@ export function GrooveRadar({
         height={sidebar ? "160" : "156"}
         role="img"
         aria-label={
-          difficulty ? `${difficulty.name} groove radar` : "Groove radar"
+          difficulty
+            ? `${difficulty.name} groove radar: ${radarSummary}`
+            : `Groove radar: ${radarSummary}`
         }
         className="shrink-0"
       >
@@ -241,7 +247,7 @@ export function GrooveRadar({
           className={
             errorCount === 0
               ? "px-2 py-0.5 rounded-md border border-[#10B981]/35 bg-[#10B981]/10 text-xs sc-mono text-[#34D399] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
-              : "px-2 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF6B84] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
+              : "px-2 py-0.5 rounded-md border border-[#FF3B5C]/45 bg-[#FF3B5C]/10 text-xs sc-mono text-[#FF8FA3] font-medium shrink-0 tabular-nums whitespace-nowrap inline-flex items-center gap-1"
           }
         >
           {errorCount === 0 && (

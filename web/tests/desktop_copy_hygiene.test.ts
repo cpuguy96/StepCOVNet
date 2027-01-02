@@ -409,11 +409,32 @@ describe("Desktop Studio UI copy hygiene", () => {
       ).not.toMatch(/\b[A-Za-z0-9]+\s*·\s*[A-Za-z0-9]+\s*·\s*[A-Za-z0-9]+\b/);
     }
 
-    // Lock unified 2x2 hairline telemetry grid in GrooveRadar sidebar (no 4-box card wall)
+    // Lock unified 2x2 hairline telemetry grid in GrooveRadar sidebar (no 4-box card wall),
+    // clamped numeric 5-axis aria-label summary wired to <svg>, and AAA #FF8FA3 validity error badge
     const radarSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "GrooveRadar.tsx"), "utf-8"),
     );
     expect(radarSrc).toMatch(/overflow-hidden\s+grid\s+grid-cols-2/);
+    expect(radarSrc).toMatch(
+      /const\s+radarSummary\s*=\s*RADAR_AXES\.map\([\s\S]*?clampRadarValue\(radar\[axis\.key\]\)/,
+    );
+    expect(
+      extractJsxTags(radarSrc, "svg").some(
+        (t) => t.includes('role="img"') && t.includes("radarSummary"),
+      ),
+    ).toBe(true);
+    expect(
+      extractJsxTags(radarSrc, "span").some((t) => {
+        const errorBranch = t.match(/:\s*"([^"]+)"/)?.[1] ?? "";
+        const toks = new Set(errorBranch.split(/\s+/).filter(Boolean));
+        return (
+          t.includes("errorCount === 0") &&
+          toks.has("border-[#FF3B5C]/45") &&
+          toks.has("bg-[#FF3B5C]/10") &&
+          toks.has("text-[#FF8FA3]")
+        );
+      }),
+    ).toBe(true);
 
     // Lock QueueView 3-part workflow (scoped region instead of page-level footer, no unsafe h-full center)
     const queueSrc = stripComments(
@@ -462,7 +483,8 @@ describe("Desktop Studio UI copy hygiene", () => {
     );
     expect(desktopCss).toContain('@source "../src/lib";');
 
-    // Lock WalkthroughOverlay calm obsidian card, 28px step-dot hit targets, SVG close button, and uniform h-8 footer
+    // Lock WalkthroughOverlay calm obsidian card, 28px step-dot hit targets, SVG close button,
+    // uniform h-8 footer, valid <div role="dialog"> semantics, and deduped sr-only live region
     const walkthroughSrc = stripComments(
       fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WalkthroughOverlay.tsx"), "utf-8"),
     );
@@ -471,6 +493,38 @@ describe("Desktop Studio UI copy hygiene", () => {
     expect(walkthroughSrc).toContain("w-7 h-7");
     expect(walkthroughSrc).toContain("h-8 px-2.5");
     expect(walkthroughSrc).toContain("h-8 px-3.5");
+    expect(walkthroughSrc).toMatch(/const\s+titleId\s*=\s*useId\(\)/);
+    expect(walkthroughSrc).toMatch(/const\s+hintId\s*=\s*useId\(\)/);
+    expect(
+      extractJsxTags(walkthroughSrc, "aside").some((t) => t.includes('role="dialog"')),
+    ).toBe(false);
+    expect(
+      extractJsxTags(walkthroughSrc, "div").some(
+        (t) =>
+          t.includes('role="dialog"') &&
+          t.includes('aria-modal="false"') &&
+          t.includes("aria-labelledby={titleId}") &&
+          t.includes("aria-describedby={hintId}"),
+      ),
+    ).toBe(true);
+    expect(
+      extractJsxTags(walkthroughSrc, "h2").some((t) => t.includes("id={titleId}")),
+    ).toBe(true);
+    expect(
+      extractJsxTags(walkthroughSrc, "p").some((t) => t.includes("id={hintId}")),
+    ).toBe(true);
+    expect(walkthroughSrc).toMatch(
+      /<h2\b[^>]*id=\{titleId\}[^>]*>\s*<span\s+className="sr-only">\s*Walkthrough step/,
+    );
+    expect(
+      extractJsxTags(walkthroughSrc, "div").some(
+        (t) =>
+          t.includes('role="status"') &&
+          t.includes('aria-live="polite"') &&
+          t.includes('aria-atomic="true"') &&
+          t.includes('className="sr-only"'),
+      ),
+    ).toBe(true);
 
     // Lock HelpMenu monochrome static icons and guarded ArrowDown/ArrowUp roving keyboard navigation
     const helpSrc = stripComments(

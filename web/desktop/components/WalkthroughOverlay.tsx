@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 export type WalkthroughStep = 0 | 1 | 2 | 3;
 
@@ -270,6 +277,14 @@ export function computePopoverPlacement(
   };
 }
 
+export function formatWalkthroughAnnouncement(
+  stepIndex: number,
+  totalSteps: number,
+  copy: { title: string; hint: string },
+): string {
+  return `Walkthrough step ${stepIndex + 1} of ${totalSteps}: ${copy.title}. ${copy.hint}`;
+}
+
 export interface WalkthroughOverlayProps {
   open: boolean;
   step: WalkthroughStep;
@@ -290,10 +305,14 @@ export function WalkthroughOverlay({
   onComplete,
 }: WalkthroughOverlayProps) {
   const prevHasTrackRef = useRef(hasTrack);
-  const popoverRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
+  const hintId = useId();
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const isOpenRef = useRef(false);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const restoreRafRef = useRef<number>(0);
+  const announcedStepRef = useRef<WalkthroughStep | null>(null);
+  const [stepAnnouncement, setStepAnnouncement] = useState("");
   const [spot, setSpot] = useState<SpotlightRect | null>(null);
 
   // Move focus into the walkthrough dialog on open and restore it cleanly on close/unmount.
@@ -348,6 +367,31 @@ export function WalkthroughOverlay({
   ) as WalkthroughStep;
   const active = WALKTHROUGH_STEPS[safeStep];
   const isLast = safeStep === WALKTHROUGH_STEPS.length - 1;
+  const copy = resolveWalkthroughStepCopy(active, { hasTrack, hasChart });
+
+  // Announce subsequent step transitions via sr-only live region without
+  // double-announcing initial open (already spoken via dialog focus + aria-labelledby/describedby).
+  useEffect(() => {
+    if (!open) {
+      announcedStepRef.current = null;
+      setStepAnnouncement("");
+      return;
+    }
+    if (announcedStepRef.current === null) {
+      announcedStepRef.current = safeStep;
+      setStepAnnouncement("");
+      return;
+    }
+    if (announcedStepRef.current !== safeStep) {
+      announcedStepRef.current = safeStep;
+      setStepAnnouncement(
+        formatWalkthroughAnnouncement(safeStep, WALKTHROUGH_STEPS.length, {
+          title: copy.title,
+          hint: copy.hint,
+        }),
+      );
+    }
+  }, [open, safeStep, copy.title, copy.hint]);
 
   // Auto-advance only on first-run track load (false -> true), never on replay.
   useEffect(() => {
@@ -500,8 +544,6 @@ export function WalkthroughOverlay({
 
   if (!open) return null;
 
-  const copy = resolveWalkthroughStepCopy(active, { hasTrack, hasChart });
-
   const arrowStyle = (): React.CSSProperties | null => {
     if (placement.side === "right") {
       return { left: -6, top: placement.arrowOffset - 6 };
@@ -586,11 +628,12 @@ export function WalkthroughOverlay({
       )}
 
       {/* 3. Anchored coachmark card directly adjacent to the spotlight with directional arrow */}
-      <aside
+      <div
         ref={popoverRef}
         role="dialog"
         aria-modal="false"
-        aria-label="Get started walkthrough"
+        aria-labelledby={titleId}
+        aria-describedby={hintId}
         tabIndex={-1}
         className="fixed z-50 max-w-[calc(100vw-28px)] rounded-2xl bg-[#0C1019]/[0.98] backdrop-blur-md border border-white/[0.14] shadow-[0_20px_56px_rgba(0,0,0,0.78)] p-4 space-y-3 sc-spotlight-popover focus:outline-none"
         style={{
@@ -667,9 +710,25 @@ export function WalkthroughOverlay({
           </button>
         </div>
 
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="sr-only"
+        >
+          {stepAnnouncement}
+        </div>
+
         <div className="space-y-1">
-          <div className="text-sm font-semibold text-[#F8FAFC]">{copy.title}</div>
-          <div className="text-xs leading-relaxed text-[#CBD5E1]">{copy.hint}</div>
+          <h2 id={titleId} className="text-sm font-semibold text-[#F8FAFC]">
+            <span className="sr-only">
+              Walkthrough step {safeStep + 1} of {WALKTHROUGH_STEPS.length}:{" "}
+            </span>
+            {copy.title}
+          </h2>
+          <p id={hintId} className="text-xs leading-relaxed text-[#CBD5E1]">
+            {copy.hint}
+          </p>
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-1">
@@ -705,7 +764,7 @@ export function WalkthroughOverlay({
             </button>
           </div>
         </div>
-      </aside>
+      </div>
     </div>
   );
 }

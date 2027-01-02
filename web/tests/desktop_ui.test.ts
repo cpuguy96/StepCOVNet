@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { Fragment, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -56,6 +56,7 @@ import {
   WalkthroughOverlay,
   clampSpotlightRect,
   computePopoverPlacement,
+  formatWalkthroughAnnouncement,
   resolveNextWalkthroughStep,
   resolvePreviousWalkthroughStep,
 } from "../desktop/components/WalkthroughOverlay";
@@ -522,9 +523,63 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
       }),
     );
     expect(step0Html).toContain('data-walkthrough-overlay="true"');
-    expect(step0Html).toContain('role="dialog"');
-    expect(step0Html).toContain('aria-modal="false"');
-    expect(step0Html).toContain("Pick a song");
+    expect(step0Html).not.toMatch(/<aside\b[^>]*role="dialog"/);
+    const dialogMatch = step0Html.match(
+      /<div\b[^>]*role="dialog"[^>]*aria-modal="false"[^>]*aria-labelledby="([^"]+)"[^>]*aria-describedby="([^"]+)"[^>]*>/,
+    );
+    expect(dialogMatch).not.toBeNull();
+    const [, step0TitleId, step0HintId] = dialogMatch!;
+    expect(step0TitleId.length).toBeGreaterThan(0);
+    expect(step0HintId.length).toBeGreaterThan(0);
+    expect(step0Html).toContain(
+      `<h2 id="${step0TitleId}" class="text-sm font-semibold text-[#F8FAFC]"><span class="sr-only">Walkthrough step 1 of 4: </span>Pick a song</h2>`,
+    );
+    expect(step0Html).toContain(
+      `<p id="${step0HintId}" class="text-xs leading-relaxed text-[#CBD5E1]">`,
+    );
+    // Dedicated sr-only live region starts empty on initial open so dialog focus does not double-announce.
+    expect(step0Html).toContain(
+      '<div role="status" aria-live="polite" aria-atomic="true" class="sr-only"></div>',
+    );
+    expect(
+      formatWalkthroughAnnouncement(1, 4, {
+        title: "Choose difficulties & quality",
+        hint: "Toggle difficulties.",
+      }),
+    ).toBe(
+      "Walkthrough step 2 of 4: Choose difficulties & quality. Toggle difficulties.",
+    );
+    // Two mounted instances yield distinct useId() title/hint IDs (zero duplicate-ID collisions).
+    const dualWalkthroughHtml = renderToStaticMarkup(
+      createElement(
+        Fragment,
+        null,
+        createElement(WalkthroughOverlay, {
+          open: true,
+          step: 0,
+          hasTrack: true,
+          onStepChange: () => {},
+          onComplete: () => {},
+        }),
+        createElement(WalkthroughOverlay, {
+          open: true,
+          step: 1,
+          hasTrack: true,
+          onStepChange: () => {},
+          onComplete: () => {},
+        }),
+      ),
+    );
+    const dualTitleIds = [
+      ...dualWalkthroughHtml.matchAll(/aria-labelledby="([^"]+)"/g),
+    ].map((m) => m[1]);
+    const dualHintIds = [
+      ...dualWalkthroughHtml.matchAll(/aria-describedby="([^"]+)"/g),
+    ].map((m) => m[1]);
+    expect(dualTitleIds).toHaveLength(2);
+    expect(dualHintIds).toHaveLength(2);
+    expect(new Set(dualTitleIds).size).toBe(2);
+    expect(new Set(dualHintIds).size).toBe(2);
     expect(step0Html).toContain("1 / 4");
     expect(step0Html).toContain(">Next<");
     expect(step0Html).toContain('aria-label="Close walkthrough"');
@@ -598,7 +653,9 @@ describe("Walkthrough spotlight tour and Studio clarity", () => {
         onComplete: () => {},
       }),
     );
-    expect(step3Html).toContain("Play, edit &amp; save");
+    expect(step3Html).toContain(
+      '<span class="sr-only">Walkthrough step 4 of 4: </span>Play, edit &amp; save</h2>',
+    );
     expect(step3Html).toContain("4 / 4");
     expect(step3Html).toContain("customize timing offset or artwork in Edit Info");
     expect(step3Html).toContain(">Back<");
@@ -1534,6 +1591,8 @@ describe("GrooveRadar geometry", () => {
     expect(clampRadarValue(-0.5)).toBe(0);
     expect(clampRadarValue(1.4)).toBe(1);
     expect(clampRadarValue(Number.NaN)).toBe(0);
+    expect(clampRadarValue(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(clampRadarValue(Number.NEGATIVE_INFINITY)).toBe(0);
 
     const top = buildRadarVertex(0, 5, 100, 100, 50);
     expect(top.x).toBe(100);
@@ -1573,6 +1632,10 @@ describe("GrooveRadar geometry", () => {
     expect(radarHtml).toContain('height="156"');
     expect((radarHtml.match(/<polygon /g) ?? []).length).toBe(4);
     expect(radarHtml).toContain("0 playability errors");
+    expect(radarHtml).not.toContain("text-[#FF8FA3]");
+    expect(radarHtml).toMatch(
+      /<svg\b[^>]*role="img"[^>]*aria-label="Beginner groove radar: Stream 12%, Voltage 14%, Air 5%, Freeze 0%, Chaos 2%"[^>]*>/,
+    );
     expect(radarHtml).toContain("Voltage");
     expect(radarHtml).toContain("Holds &amp; Rolls");
     expect(radarHtml).toContain(">6<");
@@ -1624,11 +1687,47 @@ describe("GrooveRadar geometry", () => {
     );
     expect(radarErrHtml).toContain("1 playability error");
     expect(radarErrHtml).toContain("1 hold/tail validity issue detected");
+    expect(radarErrHtml).toMatch(
+      /<span\b[^>]*border-\[#FF3B5C\]\/45[^>]*bg-\[#FF3B5C\]\/10[^>]*text-\[#FF8FA3\][^>]*><span>1 playability error<\/span><\/span>/,
+    );
+    expect(radarErrHtml).toMatch(
+      /<svg\b[^>]*role="img"[^>]*aria-label="Hard groove radar: Stream 70%, Voltage 80%, Air 40%, Freeze 20%, Chaos 10%"[^>]*>/,
+    );
+
+    // Out-of-bounds and non-finite radar axes clamp cleanly into [0%, 100%] in rendered aria-label.
+    const radarExtremeHtml = renderToStaticMarkup(
+      createElement(GrooveRadar, {
+        difficulty: {
+          name: "Challenge",
+          meter: 12,
+          steps: 500,
+          taps: 450,
+          jumps: 50,
+          holds: 8,
+          rolls: 2,
+          peak_nps: 11.2,
+          validity_errors: 0,
+          radar: {
+            stream: Number.NaN,
+            voltage: -0.5,
+            air: 1.8,
+            freeze: Number.POSITIVE_INFINITY,
+            chaos: Number.NEGATIVE_INFINITY,
+          },
+        },
+      }),
+    );
+    expect(radarExtremeHtml).toMatch(
+      /<svg\b[^>]*role="img"[^>]*aria-label="Challenge groove radar: Stream 0%, Voltage 0%, Air 100%, Freeze 0%, Chaos 0%"[^>]*>/,
+    );
 
     const radarUnknownHtml = renderToStaticMarkup(
       createElement(GrooveRadar, { difficulty: undefined }),
     );
     expect(radarUnknownHtml).toContain("Chart");
+    expect(radarUnknownHtml).toMatch(
+      /<svg\b[^>]*role="img"[^>]*aria-label="Groove radar: Stream 0%, Voltage 0%, Air 0%, Freeze 0%, Chaos 0%"[^>]*>/,
+    );
     expect(radarUnknownHtml).not.toContain("playability error");
   });
 });
