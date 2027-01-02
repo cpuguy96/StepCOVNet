@@ -1377,14 +1377,40 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
       hasCallTo(extractUseCallbackBody(playSf, "handleResume"), "configurePlaybackAudioSession"),
     ).toBe(true);
 
-    // Every storage mutation handler catches errors via showToast(toFriendlyMobileError(...))
-    for (const handlerName of [
-      "handleDiscardPending",
-      "handleResetScores",
-      "handleDeleteSong",
-      "handleClearCache",
-    ]) {
-      const body = extractUseCallbackBody(appSf, handlerName);
+    // Every storage & settings mutation handler catches errors via showToast(toFriendlyMobileError(...))
+    const genHookRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "hooks", "useMobileGeneration.ts"),
+      "utf-8",
+    );
+    const genHookSf = ts.createSourceFile(
+      "useMobileGeneration.ts",
+      genHookRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const libHookRaw = fs.readFileSync(
+      path.join(MOBILE_SRC, "hooks", "useMobileLibrary.ts"),
+      "utf-8",
+    );
+    const libHookSf = ts.createSourceFile(
+      "useMobileLibrary.ts",
+      libHookRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    for (const [sf, handlerName] of [
+      [genHookSf, "handleDiscardPending"],
+      [libHookSf, "handleResetScores"],
+      [libHookSf, "handleDeleteSong"],
+      [libHookSf, "handleClearCache"],
+      [libHookSf, "handleChangeOffset"],
+      [libHookSf, "handleToggleHaptics"],
+      [libHookSf, "handleChangeScrollDirection"],
+      [libHookSf, "handleChangeScrollSpeed"],
+    ] as const) {
+      const body = extractUseCallbackBody(sf, handlerName);
       const tryStmt = findTryCatchBlock(body);
       expect(tryStmt, `${handlerName} missing try/catch`).not.toBeNull();
       expect(
@@ -1396,10 +1422,13 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `${handlerName} catch missing showToast`,
       ).toBe(true);
     }
-    const clearCacheBody = extractUseCallbackBody(appSf, "handleClearCache");
-    const clearCacheTryText = findTryCatchBlock(clearCacheBody)!.tryBlock.getText(appSf);
+    expect(appRaw).not.toContain('sharedAudioRef.current.src = ""');
+    expect(appRaw).toContain('sharedAudioRef.current.removeAttribute("src")');
+    expect(appRaw).toContain("sharedAudioRef.current.load()");
+    const clearCacheBody = extractUseCallbackBody(libHookSf, "handleClearCache");
+    const clearCacheTryText = findTryCatchBlock(clearCacheBody)!.tryBlock.getText(libHookSf);
     expect(clearCacheTryText).toContain("libraryStore.clearCache()");
-    expect(clearCacheTryText).toMatch(/libraryStore\.getStorageUsageBytes\(\)\.catch\(\(\) => null\)/);
+    expect(clearCacheTryText).toMatch(/libraryStore\s*\.getStorageUsageBytes\(\)\s*\.catch\(\(\) => null\)/);
     expect(clearCacheTryText).toContain("setStorageBytes(nextBytes)");
     expect(clearCacheTryText).toContain('showToast("Cache cleared.")');
 

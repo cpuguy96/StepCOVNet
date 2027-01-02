@@ -1595,6 +1595,10 @@ describe("mobile screen smoke renders", () => {
       path.join(mobileSrc, "App.tsx"),
       path.join(mobileSrc, "services", "cloudApi.ts"),
       ...fs
+        .readdirSync(path.join(mobileSrc, "hooks"))
+        .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"))
+        .map((f) => path.join(mobileSrc, "hooks", f)),
+      ...fs
         .readdirSync(path.join(mobileSrc, "screens"))
         .filter((f) => f.endsWith(".tsx"))
         .map((f) => path.join(mobileSrc, "screens", f)),
