@@ -71,7 +71,7 @@ class MediaRegistry:
             FileNotFoundError: If ``file_path`` does not exist on disk.
         """
         try:
-            resolved = pathlib.Path(file_path).resolve()
+            resolved = pathlib.Path(file_path).resolve(strict=True)
         except (OSError, RuntimeError) as exc:
             raise FileNotFoundError(f"Media file not found: {file_path}") from exc
         if not resolved.is_file():
@@ -189,7 +189,7 @@ def inspect_track(
         ValueError: If ``audio_path`` has an unsupported audio extension.
     """
     try:
-        path = pathlib.Path(audio_path).resolve()
+        path = pathlib.Path(audio_path).resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise FileNotFoundError(f"Audio file not found: {audio_path}") from exc
     if not path.is_file():
@@ -223,7 +223,7 @@ def inspect_track(
     )
     if not cover_url and media_registry is not None and discovered.jacket is not None:
         try:
-            jacket_target = discovered.jacket.resolve()
+            jacket_target = discovered.jacket.resolve(strict=True)
         except (OSError, RuntimeError):
             jacket_target = None
         if (

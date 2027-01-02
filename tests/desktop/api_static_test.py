@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import http.server
 import io
 import pathlib
@@ -312,8 +313,50 @@ class ApiStaticTest(unittest.TestCase):
             send_json=send_json,
         )
         self.assertEqual(errors[-1][0], 403)
+        # Emulate Python 3.13+ Path.resolve(strict=False) returning symlink loops
+        # without raising so local Python 3.12 catches any regression to strict=False.
+        real_resolve = pathlib.Path.resolve
+
+        def _py313_resolve(
+            self_p: pathlib.Path, *, strict: bool = False
+        ) -> pathlib.Path:
+            if self_p.name == "loop_a.js":
+                if strict:
+                    raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+                return self_p
+            return real_resolve(self_p, strict=strict)
+
+        with mock.patch.object(
+            pathlib.Path, "resolve", side_effect=_py313_resolve, autospec=True
+        ):
+            api_static.serve_static(
+                typing.cast(
+                    http.server.BaseHTTPRequestHandler, _StubHandler(self.server)
+                ),
+                "/loop_a.js",
+                send_json=send_json,
+            )
+        self.assertEqual(errors[-1][0], 403)
         loop_a.unlink()
         loop_b.unlink()
+
+        # Broken symlink escaping dist and non-existent traversal both return 403.
+        broken_escape = self.dist / "broken_escape.js"
+        broken_escape.symlink_to(self.root / "nonexistent_secret.txt")
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, _StubHandler(self.server)),
+            "/broken_escape.js",
+            send_json=send_json,
+        )
+        self.assertEqual(errors[-1][0], 403)
+        broken_escape.unlink()
+
+        api_static.serve_static(
+            typing.cast(http.server.BaseHTTPRequestHandler, _StubHandler(self.server)),
+            "/../nonexistent_secret.txt",
+            send_json=send_json,
+        )
+        self.assertEqual(errors[-1][0], 403)
 
         spa_dist = self.root / "spa_escape_dist"
         spa_dist.mkdir()
@@ -392,20 +435,18 @@ class ApiStaticTest(unittest.TestCase):
         media_file = self.root / "vanishing.wav"
         media_file.write_bytes(b"RIFF")
         media_id = self.state.media.register(media_file)
-        media_stat_calls = {"n": 0}
-
-        def _stat_fail_media(
-            self_p: pathlib.Path, *args: typing.Any, **kwargs: typing.Any
-        ) -> typing.Any:
-            if self_p.name == "vanishing.wav":
-                media_stat_calls["n"] += 1
-                if media_stat_calls["n"] >= 2:
-                    raise FileNotFoundError("vanished")
-            return real_stat(self_p, *args, **kwargs)
 
         errors.clear()
-        with mock.patch.object(
-            pathlib.Path, "stat", side_effect=_stat_fail_media, autospec=True
+        with (
+            mock.patch.object(
+                pathlib.Path, "is_file", return_value=True, autospec=True
+            ),
+            mock.patch.object(
+                pathlib.Path,
+                "stat",
+                side_effect=FileNotFoundError("vanished"),
+                autospec=True,
+            ),
         ):
             api_static.serve_media(
                 typing.cast(

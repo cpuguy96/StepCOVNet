@@ -74,7 +74,7 @@ def _collect_audio_path(
 ) -> None:
     """Resolve ``candidate`` and append it if it is a new supported audio file."""
     try:
-        resolved = candidate.resolve()
+        resolved = candidate.resolve(strict=True)
         is_file = resolved.is_file()
     except (OSError, RuntimeError, ValueError):
         return

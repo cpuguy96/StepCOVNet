@@ -101,7 +101,7 @@ class StateMediaHardeningTest(unittest.TestCase):
                 state_media.inspect_track(audio, media_registry=reg, cache_dir=tmp_p)
             self.assertEqual(list(cover_dir.glob("*.tmp")), [])
 
-            # Real symlink loops fail cleanly instead of leaking RuntimeError.
+            # Real symlink loops and directories fail cleanly instead of leaking RuntimeError.
             loop_dir = tmp_p / "loop_song"
             loop_dir.mkdir()
             loop_a = loop_dir / "loop_a.wav"
@@ -111,7 +111,11 @@ class StateMediaHardeningTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 reg.register(loop_a)
             with self.assertRaises(FileNotFoundError):
+                reg.register(loop_dir)
+            with self.assertRaises(FileNotFoundError):
                 state_media.inspect_track(loop_a, media_registry=reg, cache_dir=tmp_p)
+            with self.assertRaises(FileNotFoundError):
+                state_media.inspect_track(loop_dir, media_registry=reg, cache_dir=tmp_p)
 
             loop_audio = loop_dir / "ok.wav"
             _write_wav(loop_audio)

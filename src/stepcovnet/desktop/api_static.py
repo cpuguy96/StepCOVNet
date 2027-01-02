@@ -56,7 +56,10 @@ def _resolve_under_dist(
         Resolved path inside ``dist``, or ``None`` on traversal, escape, or loop.
     """
     try:
-        resolved = target.resolve()
+        try:
+            resolved = target.resolve(strict=True)
+        except FileNotFoundError:
+            resolved = target.resolve(strict=False)
         resolved.relative_to(dist)
     except (ValueError, OSError, RuntimeError):
         return None
