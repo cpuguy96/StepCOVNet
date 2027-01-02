@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { BottomNav } from "../src/components/BottomNav";
 import { createRetryableLazy } from "../src/components/ChunkErrorBoundary";
@@ -41,41 +42,30 @@ function stripComments(source: string): string {
     .replace(/^\s*\/\/.*$/gm, "");
 }
 
-function extractMatchingJsxTags(src: string, startRe: RegExp): string[] {
+function extractAllJsxOpeningTags(src: string): string[] {
+  const sf = ts.createSourceFile(
+    "component.tsx",
+    src,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
   const tags: string[] = [];
-  startRe.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = startRe.exec(src)) !== null) {
-    let idx = match.index;
-    if (src[idx] !== "<") {
-      idx = src.lastIndexOf("<", idx);
-      if (idx === -1) continue;
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      tags.push(node.getText(sf));
     }
-    let depth = 0;
-    let quote: string | null = null;
-    let end = idx + 1;
-    while (end < src.length) {
-      const ch = src[end];
-      if (quote) {
-        if (ch === "\\" && end + 1 < src.length) {
-          end += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'" || ch === "`") {
-        quote = ch;
-      } else if (ch === "{") {
-        depth += 1;
-      } else if (ch === "}") {
-        depth = Math.max(0, depth - 1);
-      } else if (ch === ">" && depth === 0) {
-        tags.push(src.slice(idx, end + 1));
-        break;
-      }
-      end += 1;
-    }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return tags;
+}
+
+function extractMatchingJsxTags(src: string, filterRe: RegExp): string[] {
+  return extractAllJsxOpeningTags(src).filter((tag) => {
+    filterRe.lastIndex = 0;
+    return filterRe.test(tag);
+  });
 }
 
 const STARTER_SONG: LibrarySong = {

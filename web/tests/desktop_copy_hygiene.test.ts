@@ -602,12 +602,56 @@ describe("Desktop Studio UI copy hygiene", () => {
       }
     }
 
-    // Lock StudioView calm obsidian Recent card + Drop hover, monochrome BPM tile, and tactile switch with ring-offset
+    // Lock StudioView calm obsidian Recent card + Drop hover, monochrome BPM/track tiles,
+    // WAI-ARIA roving tablist keyboard navigation, and tactile switch with ring-offset
     expect(studioSrc).not.toContain("#101624");
     expect(studioSrc).not.toContain("#0E1422");
     expect(studioSrc).toContain('role="switch"');
     expect(studioSrc).toContain("peer sr-only");
     expect(studioSrc).toContain("peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-[#0C1019]");
+    const studioTabs = extractJsxTags(studioSrc, "button").filter((t) =>
+      t.includes('role="tab"'),
+    );
+    expect(studioTabs.length).toBe(2);
+    for (const tabTag of studioTabs) {
+      expect(tabTag, `StudioView tab missing roving tabIndex: ${tabTag}`).toContain("tabIndex={");
+      expect(tabTag, `StudioView tab missing focus-visible ring: ${tabTag}`).toContain(
+        "focus-visible:ring-",
+      );
+    }
+    const studioTablists = extractJsxTags(studioSrc, "div").filter((t) =>
+      t.includes('role="tablist"'),
+    );
+    expect(studioTablists.length).toBe(1);
+    for (const key of ['"ArrowRight"', '"ArrowLeft"', '"Home"', '"End"', "metaKey", ".focus()"]) {
+      expect(studioTablists[0]).toContain(key);
+    }
+
+    // Lock DesktopApp top workspace tablist roving tabindex + keyboard navigation and h-8 Update pill parity
+    const desktopAppSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "DesktopApp.tsx"), "utf-8"),
+    );
+    const appTabs = extractJsxTags(desktopAppSrc, "button").filter((t) =>
+      t.includes('role="tab"'),
+    );
+    expect(appTabs.length).toBeGreaterThanOrEqual(1);
+    for (const tabTag of appTabs) {
+      expect(tabTag).toContain("tabIndex={active ? 0 : -1}");
+      expect(tabTag).toContain("focus-visible:ring-");
+    }
+    const appTablists = extractJsxTags(desktopAppSrc, "nav").filter((t) =>
+      t.includes('role="tablist"'),
+    );
+    expect(appTablists.length).toBe(1);
+    for (const key of ['"ArrowRight"', '"ArrowLeft"', '"Home"', '"End"', "metaKey", ".focus()"]) {
+      expect(appTablists[0]).toContain(key);
+    }
+    const updateBtn = extractJsxTags(desktopAppSrc, "button").find((t) =>
+      t.includes("handleOpenUpdate(updateInfo)"),
+    );
+    expect(updateBtn, "Missing header Update button in DesktopApp").toBeDefined();
+    expect(updateBtn).toContain("h-8");
+    expect(updateBtn).toContain("focus-visible:ring-");
     const studioButtons = extractJsxTags(studioSrc, "button");
     for (const label of ["Clear auto-save folder", "Clear BPM override", "from recent"]) {
       const tag = studioButtons.find((b) => b.includes(label));

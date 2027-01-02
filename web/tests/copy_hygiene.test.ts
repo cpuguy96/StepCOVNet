@@ -929,6 +929,20 @@ describe("Customer-facing website copy hygiene", () => {
       }
     }
 
+    const notFoundSrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "404.astro"), "utf-8"),
+    );
+    expect(notFoundSrc).not.toContain("text-[#38BDF8]");
+    const notFoundLinks = extractJsxTags(notFoundSrc, "a");
+    expect(notFoundLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of notFoundLinks) {
+      expect(link, `404 CTA missing >=44px mobile touch target: ${link}`).toContain("min-h-[44px]");
+      expect(link, `404 CTA missing focus-visible ring: ${link}`).toContain("focus-visible:ring-2");
+    }
+    const primaryNotFound = notFoundLinks.find((l) => l.includes("btn-accent"));
+    expect(primaryNotFound, "Missing primary btn-accent CTA on 404.astro").toBeDefined();
+    expect(primaryNotFound).toContain("focus-visible:ring-offset-1");
+
     // Lock DifficultyStepper inset focus-visible rings on all 4 buttons inside overflow-hidden wrappers
     const stepperSrc = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "chart", "DifficultyStepper.tsx"), "utf-8"),

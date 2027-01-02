@@ -1433,6 +1433,21 @@ export default function DesktopApp() {
           <nav
             role="tablist"
             aria-label="Workspace views"
+            onKeyDown={(e) => {
+              if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+              const order = ["studio", "queue", "models"] as const;
+              const cur = order.indexOf(view);
+              let nextIdx = -1;
+              if (e.key === "ArrowRight") nextIdx = (cur + 1) % order.length;
+              else if (e.key === "ArrowLeft") nextIdx = (cur - 1 + order.length) % order.length;
+              else if (e.key === "Home") nextIdx = 0;
+              else if (e.key === "End") nextIdx = order.length - 1;
+              if (nextIdx < 0) return;
+              e.preventDefault();
+              setView(order[nextIdx]);
+              const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+              tabs[nextIdx]?.focus();
+            }}
             className="inline-flex items-center gap-0.5 shrink-0"
           >
             {(
@@ -1449,12 +1464,13 @@ export default function DesktopApp() {
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setView(tab.id)}
-                  className={
+                  className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     active
-                      ? "h-8 px-2.5 sm:px-3 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
-                      : "h-8 px-2.5 sm:px-3 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
-                  }
+                      ? "bg-[#1E293B] font-semibold text-[#F8FAFC]"
+                      : "bg-transparent font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06]"
+                  }`}
                 >
                   <span>{tab.label}</span>
                   {"badge" in tab && tab.badge > 0 && (
@@ -1482,7 +1498,7 @@ export default function DesktopApp() {
               <button
                 type="button"
                 onClick={() => void handleOpenUpdate(updateInfo)}
-                className="px-2.5 py-1 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 text-xs sc-mono font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+                className="h-8 px-2.5 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 text-xs sc-mono font-semibold text-[#7DD3FC] inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"

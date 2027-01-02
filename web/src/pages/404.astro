@@ -8,7 +8,9 @@ import BaseLayout from "../layouts/BaseLayout.astro";
   noindex={true}
 >
   <section class="max-w-lg mx-auto py-16 sm:py-24 text-center space-y-6">
-    <div class="sc-mono text-xs text-[#38BDF8] font-semibold">404</div>
+    <div class="inline-flex px-2.5 py-0.5 rounded-full border border-white/[0.1] bg-white/[0.04] sc-mono text-xs text-[#94A3B8] font-medium">
+      404
+    </div>
     <div class="space-y-3">
       <h1 class="sc-display text-3xl sm:text-4xl font-bold tracking-[-0.03em] text-[#F8FAFC]">
         Page not found
@@ -18,12 +20,15 @@ import BaseLayout from "../layouts/BaseLayout.astro";
       </p>
     </div>
     <div class="flex flex-wrap items-center justify-center gap-3 text-sm pt-2">
-      <a href="/" class="btn-accent px-5 py-2.5 rounded-xl font-semibold">
+      <a
+        href="/"
+        class="btn-accent min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl font-semibold inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
+      >
         Open Live Studio
       </a>
       <a
         href="/paper"
-        class="px-5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium transition"
+        class="min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
       >
         Read Research
       </a>

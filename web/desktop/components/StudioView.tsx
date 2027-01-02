@@ -460,18 +460,34 @@ export function StudioView({
             <div
               role="tablist"
               aria-label="Sidebar mode"
+              onKeyDown={(e) => {
+                if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+                const order = ["chart", "generate"] as const;
+                const cur = order.indexOf(sidebarTab);
+                let nextIdx = -1;
+                if (e.key === "ArrowRight") nextIdx = (cur + 1) % order.length;
+                else if (e.key === "ArrowLeft") nextIdx = (cur - 1 + order.length) % order.length;
+                else if (e.key === "Home") nextIdx = 0;
+                else if (e.key === "End") nextIdx = order.length - 1;
+                if (nextIdx < 0) return;
+                e.preventDefault();
+                setSidebarTab(order[nextIdx]);
+                const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                tabs[nextIdx]?.focus();
+              }}
               className="inline-flex items-center gap-0.5 shrink-0"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={sidebarTab === "chart"}
+                tabIndex={sidebarTab === "chart" ? 0 : -1}
                 onClick={() => setSidebarTab("chart")}
-                className={
+                className={`h-7 px-2.5 rounded-lg text-xs cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                   sidebarTab === "chart"
-                    ? "h-7 px-2.5 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] cursor-pointer transition whitespace-nowrap"
-                    : "h-7 px-2.5 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] cursor-pointer transition whitespace-nowrap"
-                }
+                    ? "bg-[#1E293B] font-semibold text-[#F8FAFC]"
+                    : "bg-transparent font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06]"
+                }`}
               >
                 Chart
               </button>
@@ -479,12 +495,13 @@ export function StudioView({
                 type="button"
                 role="tab"
                 aria-selected={sidebarTab === "generate"}
+                tabIndex={sidebarTab === "generate" ? 0 : -1}
                 onClick={() => setSidebarTab("generate")}
-                className={
+                className={`h-7 px-2.5 rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                   sidebarTab === "generate"
-                    ? "h-7 px-2.5 rounded-lg bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
-                    : "h-7 px-2.5 rounded-lg bg-transparent text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
-                }
+                    ? "bg-[#1E293B] font-semibold text-[#F8FAFC]"
+                    : "bg-transparent font-medium text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06]"
+                }`}
               >
                 <span>Generate</span>
                 {generateDirty && (
@@ -513,7 +530,7 @@ export function StudioView({
               <button
                 type="button"
                 onClick={onPickTrack}
-                className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition whitespace-nowrap"
+                className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Change
               </button>
@@ -532,7 +549,7 @@ export function StudioView({
                   className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
                 />
               ) : (
-                <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#94A3B8]">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                     <path d="M9 18V5l12-2v13" />
                     <circle cx="6" cy="18" r="3" />
@@ -613,7 +630,7 @@ export function StudioView({
                     <button
                       type="button"
                       onClick={onPickTrack}
-                      className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition"
+                      className="h-7 px-2 rounded-lg border border-transparent bg-transparent hover:bg-white/[0.06] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
                       Change
                     </button>
@@ -638,7 +655,7 @@ export function StudioView({
                       className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
                     />
                   ) : (
-                    <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                    <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#94A3B8]">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                         <path d="M9 18V5l12-2v13" />
                         <circle cx="6" cy="18" r="3" />
@@ -1480,7 +1497,7 @@ export function StudioView({
                   className="w-20 h-20 rounded-2xl object-cover border border-white/[0.12] shrink-0 shadow-xl"
                 />
               ) : (
-                <div className="w-20 h-20 rounded-2xl bg-[#0C1019] border border-white/[0.1] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                <div className="w-20 h-20 rounded-2xl bg-[#0C1019] border border-white/[0.1] flex items-center justify-center shrink-0 text-[#CBD5E1]">
                   <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                     <path d="M9 18V5l12-2v13" />
                     <circle cx="6" cy="18" r="3" />
