@@ -398,5 +398,25 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     );
     expect(resultsSrc).toContain('role="img"');
     expect(resultsSrc).toContain("percent accuracy");
+
+    // Lock keyboard focus-visible rings on BottomNav tabs and AudioSyncModal controls
+    const bottomNavSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "components", "BottomNav.tsx"), "utf-8"),
+    );
+    expect(bottomNavSrc).toContain("focus-visible:ring-[#38BDF8]/70");
+
+    const audioSyncSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "components", "AudioSyncModal.tsx"), "utf-8"),
+    );
+    const audioSyncButtons = extractMatchingJsxTags(audioSyncSrc, /<button\b/g).filter(
+      (tag) => !/\binset-0\b/.test(tag),
+    );
+    expect(audioSyncButtons.length).toBeGreaterThanOrEqual(8);
+    for (const tag of audioSyncButtons) {
+      expect(
+        tag,
+        `AudioSyncModal button missing focus-visible ring: ${tag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
   });
 });

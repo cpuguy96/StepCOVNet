@@ -3019,6 +3019,15 @@ export default function ChartPreviewer({
       role={fullStageActive && !hasInnerModal ? "dialog" : undefined}
       aria-modal={fullStageActive && !hasInnerModal ? true : undefined}
       aria-label={fullStageActive ? `${title} Play Along stage` : undefined}
+      data-play-escape-active={
+        mode === "play" &&
+        (isPlaying ||
+          playPaused ||
+          Boolean(resultsSummary) ||
+          mobileOptionsSource !== null)
+          ? "true"
+          : undefined
+      }
       tabIndex={-1}
       className={
         fullStageActive

@@ -36,6 +36,25 @@ export function filterConsoleEntries(
   });
 }
 
+const MODAL_OR_POPOVER_SELECTOR =
+  '[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], [role="region"][aria-label="Keyboard controls"]';
+const HIGHER_ESCAPE_SURFACE_SELECTOR = `${MODAL_OR_POPOVER_SELECTOR}, [data-play-escape-active="true"]`;
+
+function hasVisibleHigherEscapeSurface(target: EventTarget | null): boolean {
+  if (typeof document === "undefined") return false;
+  const isEditable =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    (target instanceof HTMLElement && target.isContentEditable);
+  const selector = isEditable
+    ? MODAL_OR_POPOVER_SELECTOR
+    : HIGHER_ESCAPE_SURFACE_SELECTOR;
+  return Array.from(document.querySelectorAll(selector)).some(
+    (el) => el.getClientRects().length > 0,
+  );
+}
+
 export function ConsoleLogsDrawer({
   open,
   entries,
@@ -91,6 +110,13 @@ export function ConsoleLogsDrawer({
     if (!open || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        // Never dismiss the persistent console drawer behind a visible modal, menu, popover, tooltip, or active inline play surface.
+        if (hasVisibleHigherEscapeSurface(e.target)) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -170,11 +196,11 @@ export function ConsoleLogsDrawer({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setFilterMode(opt.id)}
-                  className={
+                  className={`px-2 py-0.5 rounded-md text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                     active
-                      ? "px-2 py-0.5 rounded-md bg-[#1E293B] text-xs font-semibold text-[#F8FAFC] cursor-pointer"
-                      : "px-2 py-0.5 rounded-md text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                  }
+                      ? "bg-[#1E293B] font-semibold text-[#F8FAFC]"
+                      : "font-medium text-[#94A3B8] hover:text-[#F8FAFC]"
+                  }`}
                 >
                   {opt.label}
                 </button>
@@ -196,7 +222,7 @@ export function ConsoleLogsDrawer({
               type="button"
               disabled={visibleEntries.length === 0}
               onClick={() => void handleCopy()}
-              className={`h-7 min-w-[58px] px-2.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition inline-flex items-center justify-center ${
+              className={`h-7 min-w-[58px] px-2.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 copied
                   ? "border-[#10B981]/50 bg-[#10B981]/10 text-[#34D399]"
                   : "border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-[#E2E8F0]"
@@ -211,7 +237,7 @@ export function ConsoleLogsDrawer({
               type="button"
               disabled={entries.length === 0}
               onClick={onClear}
-              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition"
+              className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#131927] hover:border-white/[0.22] text-xs font-medium text-[#E2E8F0] cursor-pointer disabled:opacity-40 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               Clear
             </button>
@@ -222,9 +248,22 @@ export function ConsoleLogsDrawer({
               type="button"
               aria-label="Close console logs"
               onClick={onClose}
-              className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition"
+              className="w-7 h-7 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
-              ×
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
           </Tooltip>
         </div>
@@ -285,7 +324,7 @@ export function ConsoleLogsDrawer({
               const el = scrollRef.current;
               if (el) el.scrollTop = el.scrollHeight;
             }}
-            className="absolute right-4 bottom-3 px-2.5 py-1 rounded-lg bg-[#131927] border border-[#38BDF8]/50 text-xs font-medium text-[#7DD3FC] shadow-lg cursor-pointer hover:bg-[#1E293B] transition"
+            className="absolute right-4 bottom-3 px-2.5 py-1 rounded-lg bg-[#131927] border border-[#38BDF8]/50 text-xs font-medium text-[#7DD3FC] shadow-lg cursor-pointer hover:bg-[#1E293B] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Jump to latest
           </button>

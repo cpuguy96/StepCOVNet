@@ -459,5 +459,84 @@ describe("Desktop Studio UI copy hygiene", () => {
     );
     expect(resultsSrc).toContain("bg-[#0B0F18] border border-white/[0.1]");
     expect(resultsSrc).toContain("grid grid-cols-2 py-3 border-y border-white/[0.08]");
+
+    // Lock WalkthroughStagePreview zero competing #2563EB buttons, canonical #FF3B5C Down lane,
+    // uniform difficulty pill borders, accessible role="img" summary, and calm obsidian frame
+    const stagePreviewSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WalkthroughStagePreview.tsx"), "utf-8"),
+    );
+    expect(stagePreviewSrc).not.toContain("#2563EB");
+    expect(stagePreviewSrc).not.toContain("#F43F5E");
+    expect(stagePreviewSrc).toContain('role="img"');
+    expect(stagePreviewSrc).toContain("border-transparent text-[#94A3B8] font-medium");
+    expect(stagePreviewSrc).toContain("bg-[#FF3B5C]/15 border-[#FF3B5C]/35 text-[#FF6B84] font-semibold");
+    expect(stagePreviewSrc).toContain("Lv 8");
+    expect(stagePreviewSrc).toContain("border-[#38BDF8]/65 bg-[#38BDF8]/12");
+    expect(stagePreviewSrc).not.toMatch(/sc-instrument[\s\S]{0,120}border-\[#38BDF8\]/);
+
+    // Lock RecentChartsMenu canonical #1E293B active row, #34D399 dot, 28px SVG close icon,
+    // aria-current, explicit triggerRef + tooltip-aware Escape, last-item sibling focus handoff,
+    // container onBlur, and focus-visible rings on all buttons
+    const recentSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "RecentChartsMenu.tsx"), "utf-8"),
+    );
+    expect(recentSrc).toContain("border-white/[0.16] bg-[#1E293B]");
+    expect(recentSrc).toContain("bg-[#34D399]");
+    expect(recentSrc).toContain('aria-current={isActive ? "true" : undefined}');
+    expect(recentSrc).toContain("triggerRef.current?.focus()");
+    expect(recentSrc).toContain("!e.currentTarget.contains(e.relatedTarget)");
+    expect(recentSrc).toContain('[role="tooltip"]');
+    expect(recentSrc).toContain("e.defaultPrevented || e.repeat");
+    expect(recentSrc).toContain("querySelectorAll<HTMLButtonElement>");
+    expect(recentSrc).toContain("!containerRef.current?.contains(btn)");
+    expect(recentSrc).not.toContain("border-[#38BDF8]");
+    expect(recentSrc).not.toContain("×");
+    const recentButtons = extractJsxTags(recentSrc, "button");
+    expect(recentButtons.length).toBeGreaterThanOrEqual(4);
+    for (const btnTag of recentButtons) {
+      expect(btnTag, `RecentChartsMenu button missing focus-visible ring: ${btnTag}`).toContain(
+        "focus-visible:ring-",
+      );
+    }
+    const removeBtn = recentButtons.find((tag) => tag.includes("from recent"));
+    expect(removeBtn, "Missing Remove button in RecentChartsMenu").toBeDefined();
+    expect(removeBtn).toContain("w-7 h-7");
+    const removeBtnStart = recentSrc.indexOf(removeBtn!);
+    const removeBtnEnd = recentSrc.indexOf("</button>", removeBtnStart);
+    expect(recentSrc.slice(removeBtnStart, removeBtnEnd)).toContain("<svg");
+
+    // Lock ConsoleLogsDrawer visibility-checked Escape guard behind open modals/menus/popovers/tooltips/inline play
+    // plus SVG close icon and focus-visible rings on all buttons
+    expect(logsSrc).toContain('[role="region"][aria-label="Keyboard controls"]');
+    expect(logsSrc).toContain('[data-play-escape-active="true"]');
+    expect(logsSrc).toContain("getClientRects().length > 0");
+    expect(logsSrc).toContain("e.defaultPrevented || e.repeat");
+    expect(logsSrc).not.toContain("×");
+    const logsButtons = extractJsxTags(logsSrc, "button");
+    expect(logsButtons.length).toBeGreaterThanOrEqual(5);
+    const logsCloseBtn = logsButtons.find((tag) => tag.includes("Close console logs"));
+    expect(logsCloseBtn, "Missing Close button in ConsoleLogsDrawer").toBeDefined();
+    const logsCloseStart = logsSrc.indexOf(logsCloseBtn!);
+    const logsCloseEnd = logsSrc.indexOf("</button>", logsCloseStart);
+    expect(logsSrc.slice(logsCloseStart, logsCloseEnd)).toContain("<svg");
+    expect(previewerSrc).toContain("data-play-escape-active=");
+    for (const btnTag of logsButtons) {
+      expect(btnTag, `ConsoleLogsDrawer button missing focus-visible ring: ${btnTag}`).toContain(
+        "focus-visible:ring-",
+      );
+    }
+
+    // Lock QuickPolish calm obsidian Regenerate hover and keyboard focus-visible rings on EVERY button
+    expect(quickPolishSrc).not.toContain("hover:text-[#7DD3FC]");
+    const quickPolishButtons = extractJsxTags(quickPolishSrc, "button");
+    expect(quickPolishButtons.length).toBeGreaterThanOrEqual(5);
+    for (const btnTag of quickPolishButtons) {
+      expect(btnTag, `QuickPolish button missing focus-visible ring: ${btnTag}`).toContain(
+        "focus-visible:ring-",
+      );
+    }
+    const regenBtn = quickPolishButtons.find((tag) => tag.includes("onRegenerate"));
+    expect(regenBtn, "Missing Regenerate button in QuickPolish").toBeDefined();
+    expect(regenBtn).not.toContain("hover:border-[#38BDF8]");
   });
 });

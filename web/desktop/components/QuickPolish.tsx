@@ -63,7 +63,7 @@ export function QuickPolish({
               <button
                 type="button"
                 onClick={onOpenFolder}
-                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/50 bg-[#131927] hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="13"
@@ -89,7 +89,7 @@ export function QuickPolish({
                 type="button"
                 disabled={busy}
                 onClick={onSaveChart}
-                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition"
+                className="w-full h-9 px-3 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/12 hover:bg-[#38BDF8]/20 hover:border-[#38BDF8] text-xs font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="13"
@@ -117,7 +117,7 @@ export function QuickPolish({
             <button
               type="button"
               onClick={onExportZip}
-              className="h-9 px-3.5 rounded-xl border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+              className="h-9 px-3.5 rounded-xl border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-semibold text-[#E2E8F0] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="13"
@@ -155,7 +155,7 @@ export function QuickPolish({
               type="button"
               disabled={busy}
               onClick={() => setEditModalOpen(true)}
-              className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition"
+              className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <svg
                 width="12"
@@ -189,7 +189,7 @@ export function QuickPolish({
               <button
                 type="button"
                 onClick={onRegenerate}
-                className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-[#38BDF8]/55 hover:text-[#7DD3FC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+                className="w-full h-9 px-3 rounded-xl border border-white/[0.1] bg-[#06080C] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <svg
                   width="12"

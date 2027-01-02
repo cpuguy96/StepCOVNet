@@ -27,6 +27,7 @@ export function RecentChartsMenu({
   onClear,
 }: RecentChartsMenuProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -39,11 +40,22 @@ export function RecentChartsMenu({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+          return;
+        }
+        // Let a visible tooltip (e.g. focused Clear/Remove button) dismiss first.
+        if (
+          Array.from(document.querySelectorAll('[role="tooltip"]')).some(
+            (el) => el.getClientRects().length > 0,
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onClose();
-        containerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        triggerRef.current?.focus();
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -63,15 +75,28 @@ export function RecentChartsMenu({
   if (recent.length === 0) return null;
 
   return (
-    <div ref={containerRef} className="inline-flex">
+    <div
+      ref={containerRef}
+      className="inline-flex"
+      onBlur={(e) => {
+        if (
+          open &&
+          e.relatedTarget instanceof Node &&
+          !e.currentTarget.contains(e.relatedTarget)
+        ) {
+          onClose();
+        }
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Recent charts"
         onClick={onToggle}
-        className={`h-7 px-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:pointer-events-none transition ${
+        className={`h-7 px-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:pointer-events-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
           open
             ? "border-white/[0.14] bg-[#1E293B] text-[#F8FAFC]"
             : "border-transparent bg-transparent hover:bg-white/[0.06] text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -113,7 +138,7 @@ export function RecentChartsMenu({
                     onClear();
                     onClose();
                   }}
-                  className="text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+                  className="px-1.5 py-0.5 rounded text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   Clear
                 </button>
@@ -122,24 +147,26 @@ export function RecentChartsMenu({
           </div>
 
           <div className="max-h-72 overflow-y-auto sc-scroll p-1.5 space-y-1">
-            {recent.map((item) => {
+            {recent.map((item, idx) => {
               const isActive = activeChartId === item.id;
               return (
                 <div
                   key={item.id}
                   className={`rounded-lg border flex items-center min-w-0 transition ${
                     isActive
-                      ? "border-[#38BDF8]/45 bg-[#131927]"
+                      ? "border-white/[0.16] bg-[#1E293B]"
                       : "border-transparent hover:border-white/[0.08] hover:bg-white/[0.04]"
                   }`}
                 >
                   <button
                     type="button"
+                    data-recent-select={item.id}
+                    aria-current={isActive ? "true" : undefined}
                     onClick={() => {
                       onSelect(item);
                       onClose();
                     }}
-                    className="flex-1 min-w-0 p-1.5 flex items-center gap-2 text-left cursor-pointer"
+                    className="flex-1 min-w-0 p-1.5 rounded-lg flex items-center gap-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     {item.cover_url ? (
                       <img
@@ -148,7 +175,7 @@ export function RecentChartsMenu({
                         className="w-8 h-8 rounded-md object-cover border border-white/[0.08] shrink-0"
                       />
                     ) : (
-                      <div className="w-8 h-8 rounded-md bg-[#06080C] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8]">
+                      <div className="w-8 h-8 rounded-md bg-[#06080C] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono tabular-nums text-[#CBD5E1]">
                         {Math.round(item.bpm)}
                       </div>
                     )}
@@ -159,13 +186,13 @@ export function RecentChartsMenu({
                         </span>
                         {isActive && (
                           <span
-                            className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"
+                            className="w-1.5 h-1.5 rounded-full bg-[#34D399] shrink-0"
                             aria-hidden="true"
                           />
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs sc-mono text-[#94A3B8] truncate">
+                        <span className="text-xs sc-mono tabular-nums text-[#94A3B8] truncate">
                           {Math.round(item.bpm)} BPM
                         </span>
                         {item.saved === false && (
@@ -185,10 +212,41 @@ export function RecentChartsMenu({
                       <button
                         type="button"
                         aria-label={`Remove ${item.title} from recent`}
-                        onClick={() => onRemove(item.id)}
-                        className="mr-1.5 w-6 h-6 rounded-md text-xs text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                        onClick={() => {
+                          const selects = Array.from(
+                            containerRef.current?.querySelectorAll<HTMLButtonElement>(
+                              "[data-recent-select]",
+                            ) ?? [],
+                          );
+                          const nextFocus = selects[idx + 1] ?? selects[idx - 1];
+                          if (nextFocus) {
+                            nextFocus.focus();
+                          } else {
+                            const fallback = Array.from(
+                              containerRef.current?.parentElement?.querySelectorAll<HTMLButtonElement>(
+                                "button:not(:disabled)",
+                              ) ?? [],
+                            ).find((btn) => !containerRef.current?.contains(btn));
+                            fallback?.focus();
+                          }
+                          onRemove(item.id);
+                        }}
+                        className="mr-1.5 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
-                        ×
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
                       </button>
                     </Tooltip>
                   )}
