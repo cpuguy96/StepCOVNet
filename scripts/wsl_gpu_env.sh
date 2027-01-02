@@ -13,6 +13,17 @@ _wsl_nvidia_libs="$(
   find "${WSL_VENV}" -path '*/nvidia/*/lib*' -type d 2>/dev/null | sort -u | paste -sd: -
 )"
 
+if [[ -f /usr/lib/wsl/lib/libcuda.so ]]; then
+  case ":${LIBRARY_PATH:-}:" in
+    *:/usr/lib/wsl/lib:*) ;;
+    *) export LIBRARY_PATH="/usr/lib/wsl/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}" ;;
+  esac
+  case ":${LD_LIBRARY_PATH:-}:" in
+    *:/usr/lib/wsl/lib:*) ;;
+    *) export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+  esac
+fi
+
 if [[ -n "${_wsl_nvidia_libs}" ]]; then
   export LD_LIBRARY_PATH="${_wsl_nvidia_libs}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi

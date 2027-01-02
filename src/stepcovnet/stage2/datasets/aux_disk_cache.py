@@ -14,6 +14,7 @@ import numpy as np
 from stepcovnet.core import disk_cache
 from stepcovnet.stage2 import config
 from stepcovnet.stage2.datasets import aux_disk_cache_core as _core
+from stepcovnet.stage2.datasets import aux_disk_cache_offline as _offline
 from stepcovnet.stage2.datasets import aux_pooled_budget as _budget
 from stepcovnet.stage2.datasets import aux_pooled_q8 as _q8
 from stepcovnet.stage2.datasets import aux_pooled_q8_io as _q8_io
@@ -59,6 +60,10 @@ np_format = _budget.np_format
 gc = _budget.gc
 shutil = _budget.shutil
 build_cache_key = _core.build_cache_key
+OfflineCacheResult = _offline.OfflineCacheResult
+compute_chart_timeline_hash = _offline.compute_chart_timeline_hash
+has_chroma_sidecar_on_disk = _offline.has_chroma_sidecar_on_disk
+has_primary_ssl_sidecar_on_disk = _offline.has_primary_ssl_sidecar_on_disk
 
 
 def _should_prewarm_mmap_page_cache(
@@ -442,6 +447,31 @@ def try_load_cached_aux(
     return core_hit, pooled_hit
 
 
+def try_load_offline_cached_aux(
+    cache_dir: pathlib.Path,
+    charts: Sequence[chart_mod.SelectionChart],
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    motif_k: int,
+    need_pooled: bool,
+    force_mmap_pooled: bool = False,
+    allow_prewarm: bool = True,
+    register_active_mmap: bool = True,
+) -> OfflineCacheResult:
+    """Restore manifest-verified aux/motif and pooled caches without raw SSL files."""
+    return _offline.try_load_offline_cached_aux(
+        cache_dir,
+        charts,
+        dataset_config,
+        motif_k=motif_k,
+        need_pooled=need_pooled,
+        load_pooled_fn=_load_pooled_bundle,
+        force_mmap_pooled=force_mmap_pooled,
+        allow_prewarm=allow_prewarm,
+        register_active_mmap=register_active_mmap,
+    )
+
+
 def save_cached_aux(
     cache_dir: pathlib.Path,
     cache_key: str,
@@ -587,9 +617,14 @@ __all__ = [
     "POOLED_MMAP_POST_EP1_REWARM_HEADROOM_BYTES",
     "POOLED_MMAP_PREWARM_ENV_VAR",
     "POOLED_RAM_HEADROOM_GIB_ENV_VAR",
+    "OfflineCacheResult",
     "build_cache_key",
+    "compute_chart_timeline_hash",
+    "has_chroma_sidecar_on_disk",
+    "has_primary_ssl_sidecar_on_disk",
     "resolve_cache_dir",
     "rewarm_active_pooled_mmap_if_needed",
     "save_cached_aux",
     "try_load_cached_aux",
+    "try_load_offline_cached_aux",
 ]

@@ -47,6 +47,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional pretrained checkpoint path for transfer initialization.",
     )
+    parser.add_argument(
+        "--precompute_aux_only",
+        "--precompute-aux-only",
+        action="store_true",
+        help=(
+            "Load datasets, precompute/cache selection aux + pooled features "
+            "for train & val, print cache paths, and exit 0 without training."
+        ),
+    )
     return parser
 
 
@@ -78,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         precision=args.precision,
         compile_model=bool(args.compile),
+        precompute_aux_only=bool(args.precompute_aux_only),
     )
     return 0
 

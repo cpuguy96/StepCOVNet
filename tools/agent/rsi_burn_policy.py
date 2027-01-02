@@ -43,13 +43,14 @@ _BOARD_WARN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _NEGATED_LABEL_RE = r"(?:alarms|warns|warnings|status|alerts|ratchet)"
+_OPT_EMPH_LABEL_RE = rf"\*{{0,2}}{_NEGATED_LABEL_RE}\*{{0,2}}:\*{{0,2}}"
 _KNOWN_BOARD_TAG_SRC = (
     r"\[(?:PERF WARNING|WARN|OVERTRAIN-WARN|BLOCK|STALE-AXIS|BURN-WARN"
     r"|META-WARN(?::[^\[\]\n]+)?)\]"
 )
 _NEGATED_CLAUSE_END = r"[`*]*(?:\s*$|[,;.)|\]]|\s+\|)"
 _NEGATED_BOARD_PREFIX_RE = re.compile(
-    rf"(?:^|(?:^|\s){_NEGATED_LABEL_RE}:\s+|[(\[|,;]\s*"
+    rf"(?:^|(?:^|\s){_OPT_EMPH_LABEL_RE}\s+|[(\[|,;]\s*"
     r"|(?:^|\s)[-*•]\s+|\band\s+)[`*]*(?:0|0x|no|zero|none)$",
     re.IGNORECASE,
 )
@@ -60,9 +61,9 @@ _NEGATED_PREFIX_TAIL_RE = re.compile(
     r"^(?:\s*$|[.)|\]]"
     rf"|[,;]\s*(?:$|[`*]*(?:(?:ok|healthy|clean|clear|meta-audit\s+ok)"
     rf"{_NEGATED_CLAUSE_END}"
-    rf"|(?:{_NEGATED_LABEL_RE}:\s+)?(?:0x?|no|zero|none|\d+)[`*]*\s+"
+    rf"|(?:{_OPT_EMPH_LABEL_RE}\s+)?(?:0x?|no|zero|none|\d+)[`*]*\s+"
     rf"[`*]*{_KNOWN_BOARD_TAG_SRC}"
-    rf"|(?:{_NEGATED_LABEL_RE}:\s+)?(?:0x?|no|zero|none){_NEGATED_CLAUSE_END}))"
+    rf"|(?:{_OPT_EMPH_LABEL_RE}\s+)?(?:0x?|no|zero|none){_NEGATED_CLAUSE_END}))"
     r"|\band\s+[`*]*(?:0x?|no|zero|none)\b)",
     re.IGNORECASE,
 )

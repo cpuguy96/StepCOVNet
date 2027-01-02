@@ -117,12 +117,72 @@ def _maybe_rewarm_post_ep1_mmap(
         )
 
 
+def _report_precompute_aux_only(
+    train_charts: list[chart_mod.SelectionChart],
+    val_charts: list[chart_mod.SelectionChart],
+    ds_cfg: config.SelectionDatasetConfig,
+    *,
+    include_motif_v3: bool,
+    motif_v3_k: int,
+) -> dict[str, Any]:
+    """Print and return cache paths created for ``--precompute_aux_only``."""
+    cache_dir = aux_disk_cache.resolve_cache_dir()
+    print(f"[precompute_aux_only] cache_dir={cache_dir}", flush=True)
+    summary: dict[str, Any] = {
+        "precompute_aux_only": True,
+        "cache_dir": str(cache_dir) if cache_dir is not None else None,
+    }
+    for split_name, s_charts, s_cfg in (
+        ("train", train_charts, ds_cfg),
+        ("val", val_charts, dataclasses.replace(ds_cfg, mirror_augment=False)),
+    ):
+        if not s_charts:
+            continue
+        eff_k = (
+            motif_v3_k
+            if (include_motif_v3 and s_cfg.use_motif_input)
+            else s_cfg.active_motif_top_k
+        )
+        s_key = (
+            aux_disk_cache.build_cache_key(s_charts, s_cfg, motif_k=eff_k)
+            if cache_dir is not None
+            else None
+        )
+        core_path = (
+            cache_dir / f"{s_key}.core.npz"
+            if (cache_dir is not None and s_key is not None)
+            else None
+        )
+        pooled_path = (
+            cache_dir / f"{s_key}.pooled.npy"
+            if (cache_dir is not None and s_key is not None)
+            else None
+        )
+        core_ok = bool(core_path is not None and core_path.is_file())
+        pooled_ok = bool(pooled_path is not None and pooled_path.is_file())
+        print(
+            f"[precompute_aux_only] split={split_name} charts={len(s_charts)} "
+            f"key={s_key or 'none'} "
+            f"core={core_path if core_ok else 'missing'} "
+            f"pooled={pooled_path if pooled_ok else 'missing'}",
+            flush=True,
+        )
+        summary[split_name] = {
+            "charts": len(s_charts),
+            "cache_key": s_key,
+            "core_path": str(core_path) if core_ok else None,
+            "pooled_path": str(pooled_path) if pooled_ok else None,
+        }
+    return summary
+
+
 def train_selection(
     experiment: config.SelectionExperimentConfig,
     *,
     device: str | torch.device | None = None,
     precision: str | None = None,
     compile_model: bool = False,
+    precompute_aux_only: bool = False,
 ) -> dict[str, Any]:
     """Train a Stage-2 step selection model and save checkpoints + val metrics.
 
@@ -132,18 +192,25 @@ def train_selection(
         precision: Optional precision override (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
         compile_model: Enable ``torch.compile`` on the training model.
+        precompute_aux_only: Load datasets, precompute/cache aux + pooled
+            features for train & val, print cache paths, and exit without
+            building a model or training.
 
     Returns:
-        Summary dictionary with best validation metrics and checkpoint paths.
+        Summary dictionary with best validation metrics and checkpoint paths,
+        or cache paths when ``precompute_aux_only=True``.
     """
     run_cfg = experiment.run
     ds_cfg = experiment.dataset
     mc_cfg = experiment.model
 
     runtime.set_seed(run_cfg.seed)
-    target_device = runtime.resolve_device(device)
-    is_tpu = runtime.is_tpu_device(target_device)
-    runtime.configure_cuda_performance(target_device)
+    target_device = (
+        torch.device("cpu") if precompute_aux_only else runtime.resolve_device(device)
+    )
+    is_tpu = (not precompute_aux_only) and runtime.is_tpu_device(target_device)
+    if not precompute_aux_only:
+        runtime.configure_cuda_performance(target_device)
 
     eff_precision = (
         precision
@@ -156,20 +223,28 @@ def train_selection(
 
     train_charts = datasets.load_selection_split(ds_cfg, split="train")
     val_charts = datasets.load_selection_split(ds_cfg, split="val")
-    train_weights = datasets.chart_sampling_weights(train_charts)
     is_ddcl = mc_cfg.model_type in constants.DDCL_MODEL_TYPES
-    teacher_bundle = load_validated_teacher_bundle(train_charts, run_cfg)
-    phase3_bundle = load_validated_phase3_bundle(train_charts, run_cfg, is_ddcl=is_ddcl)
-    aleatoric_opts: dict[str, Any] | None = (
-        {
-            "config": build_aleatoric_kd_config(run_cfg),
-            "n_teachers": phase3_bundle.n_teachers,
-            "jsd_scale": phase3_bundle.jsd_p95,
-            "entropy_scale": phase3_bundle.entropy_p95,
-        }
-        if phase3_bundle is not None
-        else None
-    )
+    if precompute_aux_only:
+        train_weights = np.empty(0, dtype=np.float64)
+        teacher_bundle = None
+        phase3_bundle = None
+        aleatoric_opts: dict[str, Any] | None = None
+    else:
+        train_weights = datasets.chart_sampling_weights(train_charts)
+        teacher_bundle = load_validated_teacher_bundle(train_charts, run_cfg)
+        phase3_bundle = load_validated_phase3_bundle(
+            train_charts, run_cfg, is_ddcl=is_ddcl
+        )
+        aleatoric_opts = (
+            {
+                "config": build_aleatoric_kd_config(run_cfg),
+                "n_teachers": phase3_bundle.n_teachers,
+                "jsd_scale": phase3_bundle.jsd_p95,
+                "entropy_scale": phase3_bundle.entropy_p95,
+            }
+            if phase3_bundle is not None
+            else None
+        )
     is_itgpt = mc_cfg.model_type in (
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
@@ -190,7 +265,7 @@ def train_selection(
     motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
     include_ddcl_pooled = bool(
         ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
-        and (is_ddcl or use_ddc_step_mert or pool_seq_mert)
+        and (precompute_aux_only or is_ddcl or use_ddc_step_mert or pool_seq_mert)
     )
     datasets.precompute_selection_aux(
         train_charts,
@@ -214,7 +289,17 @@ def train_selection(
         )
         # Re-warm train's active mmap pooled cache if a slow val cache MISS
         # finished after initial bg_prewarm and evicted train pages before Ep 1.
-        aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
+        if not precompute_aux_only:
+            aux_disk_cache.rewarm_active_pooled_mmap_if_needed()
+
+    if precompute_aux_only:
+        return _report_precompute_aux_only(
+            train_charts,
+            val_charts,
+            ds_cfg,
+            include_motif_v3=include_motif_v3,
+            motif_v3_k=motif_v3_k,
+        )
 
     out_dir = (
         pathlib.Path(run_cfg.model_output_dir)

@@ -769,6 +769,54 @@ def precompute_selection_aux(
         if cache_dir is not None
         else None
     )
+
+    def _derive_chroma_caches() -> None:
+        nonlocal missing_chroma_charts
+        # Group charts by chroma source so each song's harmonic chroma is
+        # extracted/loaded once per song.
+        last_ch_key: tuple[str, bool, int, int, int] | None = None
+        last_ch_val: tuple[np.ndarray, int, int] | None = None
+        chroma_order = sorted(
+            range(len(charts)),
+            key=lambda i: (
+                charts[i].audio_path or charts[i].song_key,
+                bool(charts[i].disallow_sibling_chroma),
+                id(charts[i].chroma) if charts[i].chroma is not None else 0,
+                int(charts[i].chroma_sr),
+                int(charts[i].chroma_hop_length),
+            ),
+        )
+        for c_idx in chroma_order:
+            chart = charts[c_idx]
+            ckey = (
+                chart.audio_path or chart.song_key,
+                bool(chart.disallow_sibling_chroma),
+                id(chart.chroma) if chart.chroma is not None else 0,
+                int(chart.chroma_sr),
+                int(chart.chroma_hop_length),
+            )
+            if ckey != last_ch_key:
+                last_ch_val = chart._resolve_chroma()
+                last_ch_key = ckey
+            if last_ch_val is None:
+                missing_chroma_songs.add(chart.song_key)
+                missing_chroma_charts += 1
+                csim = np.zeros(
+                    (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
+                    dtype=np.float32,
+                )
+            else:
+                csim = motif_audio.compute_chroma_contour_sim_features(
+                    last_ch_val[0],
+                    chart.times_sec,
+                    sr=last_ch_val[1],
+                    hop_length=last_ch_val[2],
+                )
+            csim.setflags(write=False)
+            chart._chroma_contour_sim_cache = csim
+        last_ch_val = None
+        _validate_missing_chroma()
+
     core_hit = False
     pooled_hit = not need_pooled
     if cache_dir is not None and cache_key is not None:
@@ -781,6 +829,86 @@ def precompute_selection_aux(
             need_pooled=need_pooled,
             force_mmap_pooled=force_mmap_pooled,
         )
+
+    offline_hit = False
+    raw_ssl_absent = cache_dir is not None and (
+        cache_key is None
+        or (
+            dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+            and not aux_disk_cache.has_primary_ssl_sidecar_on_disk(
+                charts, dataset_config
+            )
+        )
+    )
+    in_mem_drum = bool(need_drum_sim and any(c.stems48_44k is not None for c in charts))
+    in_mem_chroma = bool(need_chroma_sim and any(c.chroma is not None for c in charts))
+    if (
+        cache_dir is not None
+        and raw_ssl_absent
+        and need_any_audio
+        and (not core_hit or (need_pooled and not pooled_hit))
+    ):
+
+        def _log_offline_hit(res: aux_disk_cache.OfflineCacheResult) -> None:
+            elapsed = time.monotonic() - t_start
+            c_stem = (res.core_stem or "none")[:12]
+            p_stem = res.pooled_stem[:12] if res.pooled_stem else "none"
+            print(
+                f"[selection_aux] offline cache HIT (core={c_stem}, "
+                f"pooled={p_stem}, timeline_verified={res.timeline_verified}, "
+                f"charts={len(charts)}, steps={total_steps}, {elapsed:.2f}s)",
+                flush=True,
+            )
+
+        if not in_mem_drum and not in_mem_chroma:
+            off_res = aux_disk_cache.try_load_offline_cached_aux(
+                cache_dir,
+                charts,
+                dataset_config,
+                motif_k=motif_k,
+                need_pooled=need_pooled,
+                force_mmap_pooled=force_mmap_pooled,
+            )
+            if off_res.core_hit and (not need_pooled or off_res.pooled_hit):
+                core_hit = True
+                pooled_hit = True
+                offline_hit = True
+                _log_offline_hit(off_res)
+
+        if (
+            not offline_hit
+            and need_chroma_sim
+            and not in_mem_drum
+            and aux_disk_cache.has_chroma_sidecar_on_disk(charts)
+        ):
+            base_no_chroma_cfg = dataclasses.replace(
+                dataset_config, use_chroma_contour_sim_input=False
+            )
+            off_base = aux_disk_cache.try_load_offline_cached_aux(
+                cache_dir,
+                charts,
+                base_no_chroma_cfg,
+                motif_k=motif_k,
+                need_pooled=need_pooled,
+                force_mmap_pooled=force_mmap_pooled,
+            )
+            if off_base.core_hit and (not need_pooled or off_base.pooled_hit):
+                _derive_chroma_caches()
+                if cache_key is not None:
+                    aux_disk_cache.save_cached_aux(
+                        cache_dir,
+                        cache_key,
+                        charts,
+                        dataset_config,
+                        motif_k=motif_k,
+                        need_pooled=False,
+                        force_mmap_pooled=force_mmap_pooled,
+                    )
+                aux_disk_cache._malloc_trim()
+                core_hit = True
+                pooled_hit = True
+                offline_hit = True
+                _log_offline_hit(off_base)
 
     derived_from_base = False
     if (
@@ -932,50 +1060,7 @@ def precompute_selection_aux(
                     last_stems_arr = None
                     _validate_missing_drum_stems()
                 if derive_chroma:
-                    # Pass 3: group charts by chroma source so each song's
-                    # harmonic chroma is extracted/loaded once per song.
-                    last_ch_key: tuple[str, bool, int, int, int] | None = None
-                    last_ch_val: tuple[np.ndarray, int, int] | None = None
-                    chroma_order = sorted(
-                        range(len(charts)),
-                        key=lambda i: (
-                            charts[i].audio_path or charts[i].song_key,
-                            bool(charts[i].disallow_sibling_chroma),
-                            id(charts[i].chroma) if charts[i].chroma is not None else 0,
-                            int(charts[i].chroma_sr),
-                            int(charts[i].chroma_hop_length),
-                        ),
-                    )
-                    for c_idx in chroma_order:
-                        chart = charts[c_idx]
-                        ckey = (
-                            chart.audio_path or chart.song_key,
-                            bool(chart.disallow_sibling_chroma),
-                            id(chart.chroma) if chart.chroma is not None else 0,
-                            int(chart.chroma_sr),
-                            int(chart.chroma_hop_length),
-                        )
-                        if ckey != last_ch_key:
-                            last_ch_val = chart._resolve_chroma()
-                            last_ch_key = ckey
-                        if last_ch_val is None:
-                            missing_chroma_songs.add(chart.song_key)
-                            missing_chroma_charts += 1
-                            csim = np.zeros(
-                                (chart.n_steps, constants.CHROMA_CONTOUR_SIM_DIM),
-                                dtype=np.float32,
-                            )
-                        else:
-                            csim = motif_audio.compute_chroma_contour_sim_features(
-                                last_ch_val[0],
-                                chart.times_sec,
-                                sr=last_ch_val[1],
-                                hop_length=last_ch_val[2],
-                            )
-                        csim.setflags(write=False)
-                        chart._chroma_contour_sim_cache = csim
-                    last_ch_val = None
-                    _validate_missing_chroma()
+                    _derive_chroma_caches()
                 aux_disk_cache.save_cached_aux(
                     cache_dir,
                     cache_key,
@@ -1001,7 +1086,7 @@ def precompute_selection_aux(
         for chart in charts:
             for mode in modes:
                 chart.get_mirrored_arrow_codes(mode)
-        if not derived_from_base:
+        if not derived_from_base and not offline_hit:
             assert cache_key is not None
             elapsed = time.monotonic() - t_start
             print(

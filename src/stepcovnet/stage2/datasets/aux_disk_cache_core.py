@@ -16,7 +16,7 @@ import numpy as np
 
 from stepcovnet.ssl import features as ssl_features
 from stepcovnet.stage2 import config, constants, motif
-from stepcovnet.stage2.datasets import aux_shard_keys
+from stepcovnet.stage2.datasets import aux_disk_cache_offline, aux_shard_keys
 from stepcovnet.stage2.datasets import chart as chart_mod
 
 _CACHE_SCHEMA_VERSION = 1
@@ -24,6 +24,7 @@ _AUX_INDEX_VERSION = aux_shard_keys._AUX_INDEX_VERSION
 _sample_file_digest = aux_shard_keys._sample_file_digest
 build_chart_reuse_keys = aux_shard_keys.build_chart_reuse_keys
 build_feature_spec_payload = aux_shard_keys.build_feature_spec_payload
+compute_chart_timeline_hash = aux_disk_cache_offline.compute_chart_timeline_hash
 
 
 def _is_poisoned_zero_sidecar(
@@ -607,6 +608,7 @@ def _save_core_bundle(
         "cache_key": np.asarray(cache_key),
         "radius": np.asarray(r_key, dtype=np.int64),
         "step_counts": step_counts,
+        "chart_timeline_hash": np.asarray(compute_chart_timeline_hash(charts)),
         "aux_index_version": np.asarray(_AUX_INDEX_VERSION, dtype=np.int64),
         "feature_spec_json": np.asarray(
             json.dumps(
@@ -742,5 +744,6 @@ __all__ = [
     "build_cache_key",
     "build_chart_reuse_keys",
     "build_feature_spec_payload",
+    "compute_chart_timeline_hash",
     "peek_song_audio_n_frames",
 ]

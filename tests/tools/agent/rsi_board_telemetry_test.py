@@ -75,6 +75,13 @@ class RsiBoardTelemetryTest(unittest.TestCase):
             "ratchet: 0 [STALE-AXIS]",
             "Status: 0 [WARN]; ratchet: 0",
             "Status: 0 [WARN]; ratchet: 0; ok",
+            "- **Alarms:** 0 `[STALE-AXIS]`",
+            "**Alarms:** 0 `[STALE-AXIS]`",
+            "**Alarms**: 0 `[WARN]`",
+            "- *Alarms:* 0 `[BURN-WARN]`",
+            "- **Alarms:** `0` `[STALE-AXIS]`",
+            "- **Alarms:** 0 `[WARN]`/`[STALE-AXIS]`",
+            "Status: 0 [WARN]; **Ratchet:** 0 [STALE-AXIS]",
         )
         for line in negated_lines:
             with self.subTest(negated=line):
@@ -120,6 +127,12 @@ class RsiBoardTelemetryTest(unittest.TestCase):
                 ["META_WARN", "PERF_OR_BLOCK_WARN"],
             ),
             ("0 [WARN]/[META-WARN: [WARN]]", ["META_WARN", "PERF_OR_BLOCK_WARN"]),
+            ("- **Alarms:** 1 `[STALE-AXIS]`", ["STALE_AXIS"]),
+            ("- **Alarms:** 2 `[WARN]`", ["PERF_OR_BLOCK_WARN"]),
+            ("- **Alarms:** `[STALE-AXIS]`", ["STALE_AXIS"]),
+            ("- **Alarms:** 0 `[STALE-AXIS]` drift", ["STALE_AXIS"]),
+            ("- **Alarms:** 0 `[STALE-AXIS]`, 1 `[BURN-WARN]`", ["BURN_WARN"]),
+            ("Status: 0 [WARN]; **Ratchet:** 1 [STALE-AXIS]", ["STALE_AXIS"]),
         )
         for line, expected in active_cases:
             with self.subTest(active=line):
