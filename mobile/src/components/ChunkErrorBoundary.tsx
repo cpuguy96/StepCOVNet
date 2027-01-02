@@ -280,7 +280,7 @@ function ErrorAlertDialog({
           <button
             type="button"
             onClick={onRetry}
-            className="btn-accent w-full min-h-[44px] rounded-xl text-[14px] font-semibold text-white cursor-pointer"
+            className="btn-accent w-full min-h-[44px] rounded-xl text-[14px] font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
           >
             Try Again
           </button>
@@ -288,7 +288,7 @@ function ErrorAlertDialog({
             <button
               type="button"
               onClick={onDismiss}
-              className="w-full min-h-[44px] rounded-xl border border-white/[0.12] bg-[#131927] text-[14px] font-medium text-[#E2E8F0] cursor-pointer"
+              className="w-full min-h-[44px] rounded-xl border border-white/[0.12] hover:border-white/[0.24] bg-[#131927] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               {dismissLabel}
             </button>

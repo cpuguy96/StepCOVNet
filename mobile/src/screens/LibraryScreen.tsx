@@ -135,7 +135,7 @@ export function LibraryScreen({
           type="button"
           onClick={() => onPlaySong(song)}
           aria-label={`Open ${song.title}`}
-          className="min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer active:opacity-85 transition"
+          className="min-w-0 flex-1 rounded-xl flex items-center gap-3 text-left cursor-pointer active:opacity-85 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#131927] border border-white/[0.08] shrink-0">
             {thumbUrl ? (
@@ -148,7 +148,7 @@ export function LibraryScreen({
                 loading="lazy"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-base sc-mono tabular-nums">
+              <div className="w-full h-full flex items-center justify-center text-[#CBD5E1] font-bold text-base sc-mono tabular-nums">
                 {Math.round(song.bpm)}
               </div>
             )}
@@ -198,7 +198,7 @@ export function LibraryScreen({
             type="button"
             onClick={() => onPlaySong(song)}
             aria-label={`Play ${song.title}`}
-            className="w-11 h-11 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] hover:border-[#38BDF8]/55 hover:text-[#7DD3FC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            className="relative w-11 h-11 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] hover:border-white/[0.28] hover:text-white inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <PlayIcon />
           </button>
@@ -206,7 +206,7 @@ export function LibraryScreen({
             type="button"
             onClick={() => onEditSong(song)}
             aria-label={`More options for ${song.title}`}
-            className="w-11 h-11 rounded-full text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+            className="w-11 h-11 rounded-full text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <MoreHorizontalIcon />
           </button>
@@ -219,9 +219,9 @@ export function LibraryScreen({
     <button
       type="button"
       onClick={onGoToGenerate}
-      className="w-full min-h-[44px] rounded-2xl bg-[#0B0F17] border border-white/[0.1] hover:border-white/[0.18] px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition"
+      className="w-full min-h-[44px] rounded-2xl bg-[#0B0F17] border border-white/[0.1] hover:border-white/[0.18] px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
     >
-      <div className="w-10 h-10 rounded-xl bg-[#131927] border border-white/[0.1] text-[#38BDF8] inline-flex items-center justify-center shrink-0">
+      <div className="w-10 h-10 rounded-xl bg-[#131927] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center shrink-0">
         <MusicNoteIcon />
       </div>
       <div className="min-w-0 flex-1">
@@ -243,7 +243,7 @@ export function LibraryScreen({
       aria-label="Empty saved songs"
       className="rounded-2xl bg-[#0B0F17] border border-white/[0.08] px-5 py-8 flex flex-col items-center text-center gap-3.5"
     >
-      <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] text-[#38BDF8] inline-flex items-center justify-center">
+      <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.1] text-[#CBD5E1] inline-flex items-center justify-center">
         <MusicNoteIcon />
       </div>
       <div className="space-y-1">
@@ -257,7 +257,7 @@ export function LibraryScreen({
       <button
         type="button"
         onClick={onGoToGenerate}
-        className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer"
+        className="btn-accent w-full min-h-[48px] px-5 rounded-xl text-[15px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0B0F17]"
       >
         Add your own song
       </button>
@@ -289,7 +289,7 @@ export function LibraryScreen({
             type="button"
             aria-label="Add song"
             onClick={onGoToGenerate}
-            className="min-h-[44px] px-4 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
+            className="min-h-[44px] px-4 rounded-full bg-[#131927] border border-white/[0.14] text-[#F8FAFC] hover:border-white/[0.26] text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <PlusIcon />
             <span>Add</span>
@@ -311,7 +311,7 @@ export function LibraryScreen({
               type="button"
               aria-pressed={active}
               onClick={() => setFilter(item.id)}
-              className={`min-h-[44px] rounded-xl text-[13px] font-medium transition cursor-pointer ${
+              className={`relative min-h-[44px] rounded-xl text-[13px] font-medium transition cursor-pointer focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                 active
                   ? "bg-[#1E293B] text-[#F8FAFC] border border-white/[0.18] shadow-sm"
                   : "bg-transparent text-[#94A3B8] border border-transparent hover:text-[#CBD5E1]"
@@ -335,14 +335,14 @@ export function LibraryScreen({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search songs or artists"
             aria-label="Search songs"
-            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80"
+            className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#0B0F17] border border-white/[0.09] text-[16px] text-[#F8FAFC] placeholder:text-[#94A3B8]/80 focus:border-[#38BDF8] focus:outline-none transition"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
               aria-label="Clear search"
-              className="absolute right-0 w-11 h-11 inline-flex items-center justify-center text-[#94A3B8] cursor-pointer"
+              className="absolute right-0 w-11 h-11 rounded-xl inline-flex items-center justify-center text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <CloseIcon />
             </button>
@@ -410,7 +410,7 @@ export function LibraryScreen({
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] text-[13px] font-medium text-[#F8FAFC] cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-[#131927] border border-white/[0.12] hover:border-white/[0.24] text-[13px] font-medium text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 Clear Search
               </button>

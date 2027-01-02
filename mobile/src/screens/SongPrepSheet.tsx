@@ -221,7 +221,7 @@ export function SongPrepSheet({
           type="button"
           onClick={onBack}
           aria-label="Back to library"
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <BackIcon />
           <span>Back</span>
@@ -232,7 +232,7 @@ export function SongPrepSheet({
             type="button"
             onClick={() => onEditSong(song)}
             aria-label={`Edit ${song.title}`}
-            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <EditIcon />
             <span>Edit</span>
@@ -243,7 +243,7 @@ export function SongPrepSheet({
             disabled={exporting}
             onClick={() => onExportSong(song)}
             aria-label={`Export ${song.title} as StepMania ZIP`}
-            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
+            className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <ShareIcon />
             <span>{exporting ? "Exporting..." : "Export"}</span>
@@ -268,7 +268,7 @@ export function SongPrepSheet({
                   }`}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-[#38BDF8] font-bold text-2xl [@media(max-height:500px)]:text-lg sc-mono tabular-nums">
+                <div className="w-full h-full flex items-center justify-center text-[#CBD5E1] font-bold text-2xl [@media(max-height:500px)]:text-lg sc-mono tabular-nums">
                   {Math.round(song.bpm)}
                 </div>
               )}
@@ -328,7 +328,7 @@ export function SongPrepSheet({
             <button
               type="button"
               onClick={handleLaunch}
-              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer text-white active:scale-[0.99] transition"
+              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer text-white active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
               {autoplay ? <EyeIcon /> : <PlayIcon />}
               <span>{autoplay ? "Autoplay" : "Play"}</span>
@@ -338,7 +338,7 @@ export function SongPrepSheet({
               type="button"
               onClick={() => setOptionsOpen(true)}
               aria-label="Options"
-              className="w-full min-h-[44px] px-4 rounded-xl border border-white/[0.1] bg-[#0B0F17] hover:bg-[#131927] flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition"
+              className="w-full min-h-[44px] px-4 rounded-xl border border-white/[0.1] bg-[#0B0F17] hover:bg-[#131927] flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <span className="text-[14px] font-medium text-[#E2E8F0]">
                 Options
@@ -393,7 +393,7 @@ export function SongPrepSheet({
               <button
                 type="button"
                 onClick={() => setOptionsOpen(false)}
-                className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition"
+                className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <BackIcon />
                 <span>Back</span>
@@ -416,7 +416,7 @@ export function SongPrepSheet({
                     aria-label="Decrease scroll speed"
                     disabled={scrollSpeed <= MIN_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                    className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    className="h-11 rounded-l-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     −
                   </button>
@@ -431,7 +431,7 @@ export function SongPrepSheet({
                     aria-label="Increase scroll speed"
                     disabled={scrollSpeed >= MAX_SCROLL_SPEED}
                     onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                    className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                    className="h-11 rounded-r-xl inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                   >
                     +
                   </button>
@@ -456,7 +456,7 @@ export function SongPrepSheet({
                         type="button"
                         aria-pressed={active}
                         onClick={() => handleDirectionChange(dir)}
-                        className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center ${
+                        className={`relative min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                           active
                             ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
                             : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -484,9 +484,9 @@ export function SongPrepSheet({
                       aria-label="Decrease audio sync"
                       disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(-5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 rounded-l-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
-                      -5
+                      −5
                     </button>
                     <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                       {formatSignedOffsetMs(audioOffsetMs)}
@@ -496,7 +496,7 @@ export function SongPrepSheet({
                       aria-label="Increase audio sync"
                       disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 rounded-r-xl inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +5
                     </button>
@@ -515,7 +515,7 @@ export function SongPrepSheet({
                   aria-checked={autoplay}
                   aria-label="Toggle autoplay"
                   onClick={() => setAutoplay((prev) => !prev)}
-                  className="relative w-14 min-h-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+                  className="relative w-14 min-h-[44px] rounded-xl inline-flex items-center justify-end shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   <span
                     className={`w-12 h-7 rounded-full border transition flex items-center px-0.5 ${
@@ -537,7 +537,7 @@ export function SongPrepSheet({
             <button
               type="button"
               onClick={() => setOptionsOpen(false)}
-              className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition"
+              className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0C1019]"
             >
               Done
             </button>

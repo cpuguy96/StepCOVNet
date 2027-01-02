@@ -87,6 +87,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
     e: React.KeyboardEvent<HTMLButtonElement>,
     idx: number,
   ) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     let target: number | null = null;
     if (e.key === "ArrowRight") target = (idx + 1) % figures.length;
     else if (e.key === "ArrowLeft")
@@ -105,11 +106,11 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
   return (
     <div ref={containerRef} className="sc-instrument rounded-2xl overflow-hidden">
       {/* Segmented Figure Selector Bar */}
-      <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0A0E16]">
+      <div className="px-3.5 py-2.5 sm:py-3 border-b border-white/[0.08] bg-[#0A0E16]">
         <div
           role="tablist"
           aria-label="Paper figures"
-          className="grid grid-cols-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sc-scroll items-center gap-1.5 shrink-0"
+          className="grid grid-cols-2 sm:flex sm:flex-nowrap sm:overflow-x-auto sc-scroll items-center gap-1.5 sm:gap-1 shrink-0"
         >
           {figures.map((fig, idx) => {
             const selected = idx === activeIdx;
@@ -129,13 +130,13 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={
                   selected
-                    ? "min-h-[44px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                    : "min-h-[44px] sm:min-h-0 px-2.5 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                    ? "min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg bg-[#1E293B] border border-white/[0.18] text-[#F8FAFC] text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
+                    : "min-h-[44px] sm:min-h-0 px-2.5 sm:px-2 py-2 sm:py-1.5 rounded-lg bg-[#080B13] border border-white/[0.07] text-[#94A3B8] hover:text-[#E2E8F0] hover:border-white/[0.16] text-xs font-medium inline-flex items-center gap-1.5 sm:gap-1 transition cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                 }
               >
                 <span
                   className={`sc-mono text-xs ${
-                    selected ? "text-[#7DD3FC]" : "text-[#94A3B8]"
+                    selected ? "text-[#CBD5E1]" : "text-[#94A3B8]"
                   }`}
                 >
                   0{idx + 1}
@@ -158,7 +159,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
           type="button"
           data-lightbox-index={activeIdx}
           aria-label={`Zoom Figure ${activeIdx + 1}: ${activeFig.title}`}
-          className="block w-full rounded-xl bg-[#F3F6FA] p-2.5 sm:p-4 ring-1 ring-white/10 hover:ring-[#38BDF8]/50 transition cursor-zoom-in text-left relative"
+          className="block w-full rounded-xl bg-[#F3F6FA] p-2.5 sm:p-4 ring-1 ring-white/10 hover:ring-white/25 transition cursor-zoom-in text-left relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <img
             src={shownFig.src}
@@ -180,7 +181,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
       <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#0A0E16] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
-            <span className="sc-mono text-xs text-[#38BDF8] font-semibold">
+            <span className="sc-mono text-xs text-[#CBD5E1] font-semibold">
               FIG 0{activeIdx + 1}
             </span>
             <h3 className="sc-display text-sm font-semibold text-[#F8FAFC]">
@@ -196,7 +197,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             type="button"
             data-lightbox-index={activeIdx}
             aria-label={`Expand Figure ${activeIdx + 1}: ${activeFig.title}`}
-            className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg
               width="13"
@@ -221,7 +222,7 @@ export default function PaperFigures({ figures }: PaperFiguresProps) {
             href={activeFig.src}
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[44px] sm:min-h-0 inline-flex items-center py-2 sm:py-0 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-[#38BDF8] transition whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center px-1.5 -mx-1.5 py-2 sm:py-1 rounded-md text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] underline decoration-white/25 underline-offset-4 hover:decoration-white/60 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             Open full image
           </a>

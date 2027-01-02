@@ -407,13 +407,45 @@ describe("Customer-facing website copy hygiene", () => {
     expect(previewerSrc).toMatch(/syncCanvasMetrics\(\);\s+renderFrameRef\.current\(\);/);
     expect(previewerSrc).toMatch(/canvas\.width\s*!==\s*expectedW\s*\|\|\s*canvas\.height\s*!==\s*expectedH/);
 
-    // Lock PaperFigures single-row neutral active tab + unified Expand button & /paper Copy BibTeX emerald feedback
+    // Lock PaperFigures single-row neutral active tab + unified Expand button, calm FIG label,
+    // modifier-guarded tab keys, inset/explicit focus rings, and /paper Copy BibTeX emerald feedback
     const paperFigsSrc = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "PaperFigures.tsx"), "utf-8"),
     );
     expect(paperFigsSrc).toContain("bg-[#1E293B]");
     expect(paperFigsSrc).not.toContain("bg-[#161E31]");
+    expect(paperFigsSrc).not.toContain("text-[#38BDF8]");
+    expect(paperFigsSrc).not.toContain("text-[#7DD3FC]");
+    expect(paperFigsSrc).not.toContain("hover:ring-[#38BDF8]");
+    expect(paperFigsSrc).not.toContain("hover:decoration-[#38BDF8]");
+    for (const modKey of ["metaKey", "ctrlKey", "altKey", "shiftKey"]) {
+      expect(paperFigsSrc, `PaperFigures handleTabKeyDown missing ${modKey} guard`).toContain(modKey);
+    }
     expect(paperFigsSrc.match(/>Expand</g)).toHaveLength(1);
+    const paperFigControls = [
+      ...extractJsxTags(paperFigsSrc, "button"),
+      ...extractJsxTags(paperFigsSrc, "a"),
+    ];
+    expect(paperFigControls.length).toBeGreaterThanOrEqual(4);
+    for (const ctrl of paperFigControls) {
+      expect(ctrl, `PaperFigures control missing focus-visible ring: ${ctrl}`).toContain(
+        "focus-visible:ring-2",
+      );
+    }
+    const paperFigTab = paperFigControls.find((t) => t.includes('role="tab"'));
+    expect(paperFigTab, "Missing PaperFigures tab button").toBeDefined();
+    expect(paperFigTab).toContain("focus-visible:ring-inset");
+
+    const privacySrc = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "pages", "privacy.astro"), "utf-8"),
+    );
+    const privacyLinks = extractJsxTags(privacySrc, "a");
+    expect(privacyLinks.length).toBeGreaterThanOrEqual(1);
+    for (const link of privacyLinks) {
+      expect(link, `privacy.astro link missing focus-visible ring: ${link}`).toContain(
+        "focus-visible:ring-2",
+      );
+    }
 
     const paperSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "paper.astro"), "utf-8");
     expect(paperSrc).toContain('btn.classList.toggle("hover:border-white/25", !ok)');

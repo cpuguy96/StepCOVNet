@@ -418,7 +418,9 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
     expect(activeFilterMatch, "Missing active All filter button").not.toBeNull();
     expect(activeFilterMatch![0]).toContain("min-h-[44px]");
     expect(activeFilterMatch![0]).toContain("bg-[#1E293B]");
-    expect(activeFilterMatch![0]).not.toContain("#38BDF8");
+    expect(
+      activeFilterMatch![0].replace(/focus-visible:ring-\[#38BDF8\](?:\/\d+)?/g, ""),
+    ).not.toContain("#38BDF8");
     expect(emptyLibHtml).toContain("line-clamp-2");
     expect(emptyLibHtml).not.toContain('aria-label="Add song"');
 
@@ -675,5 +677,68 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         "focus:border-[#38BDF8] focus:outline-none",
       );
     }
+
+    // Repo-wide 100% Mobile <button> focus-visible ring ratchet + zero ASCII -5 stepper labels
+    let totalMobileButtons = 0;
+    for (const { relPath, content } of collectSourceFiles(MOBILE_SRC, "src", /\.tsx$/)) {
+      const cleaned = stripComments(content);
+      expect(
+        cleaned,
+        `ASCII -5 stepper label found in ${relPath}; use typographic minus −5`,
+      ).not.toMatch(/>\s*(?:-5|\{\s*["']-5["']\s*\})\s*</);
+      for (const btn of extractMatchingJsxTags(cleaned, /<button\b/g)) {
+        if (/\bsc-sheet-backdrop\b/.test(btn) && /\babsolute\s+inset-0\b/.test(btn)) continue;
+        totalMobileButtons += 1;
+        expect(
+          btn,
+          `Mobile button missing explicit focus-visible ring width in ${relPath}: ${btn.slice(0, 140)}`,
+        ).toMatch(/\bfocus-visible:ring-(?:[1-9]|\[)/);
+        expect(
+          btn,
+          `Mobile button missing explicit focus-visible ring color in ${relPath}: ${btn.slice(0, 140)}`,
+        ).toMatch(/\bfocus-visible:ring-(?:\[#|white\b)/);
+      }
+    }
+    expect(totalMobileButtons).toBeGreaterThanOrEqual(70);
+
+    // Lock SongPrepSheet typographic −5, monochrome BPM fallback, inset steppers, and z-10 Direction buttons
+    expect(prepSrc).toContain("−5");
+    expect(prepSrc).not.toContain("text-[#38BDF8]");
+    const prepButtons = extractMatchingJsxTags(prepSrc, /<button\b/g);
+    const prepDecSpeed = prepButtons.find((t) => t.includes("Decrease scroll speed"));
+    const prepIncSpeed = prepButtons.find((t) => t.includes("Increase scroll speed"));
+    const prepDecSync = prepButtons.find((t) => t.includes("Decrease audio sync"));
+    const prepIncSync = prepButtons.find((t) => t.includes("Increase audio sync"));
+    const prepDirBtn = prepButtons.find((t) => t.includes("handleDirectionChange"));
+    expect(prepDecSpeed).toContain("rounded-l-xl");
+    expect(prepDecSpeed).toContain("focus-visible:ring-inset");
+    expect(prepIncSpeed).toContain("rounded-r-xl");
+    expect(prepIncSpeed).toContain("focus-visible:ring-inset");
+    expect(prepDecSync).toContain("rounded-l-xl");
+    expect(prepDecSync).toContain("focus-visible:ring-inset");
+    expect(prepIncSync).toContain("rounded-r-xl");
+    expect(prepIncSync).toContain("focus-visible:ring-inset");
+    expect(prepDirBtn, "Missing SongPrepSheet Direction toggle button").toBeDefined();
+    expect(prepDirBtn).toContain("focus-visible:z-10");
+
+    // Lock LibraryScreen monochrome icons/hover, z-10 filter pills & row Play, search input focus border, and AAA PlayResultsView holdNgCount
+    const libSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "LibraryScreen.tsx"), "utf-8"),
+    );
+    expect(libSrc).not.toContain("text-[#38BDF8]");
+    expect(libSrc).not.toContain("hover:border-[#38BDF8]");
+    const libButtons = extractMatchingJsxTags(libSrc, /<button\b/g);
+    const libFilterBtn = libButtons.find((t) => t.includes("setFilter("));
+    expect(libFilterBtn, "Missing LibraryScreen filter button").toBeDefined();
+    expect(libFilterBtn).toContain("focus-visible:z-10");
+    const libPlayBtn = libButtons.find((t) => t.includes("Play ${song.title}"));
+    expect(libPlayBtn, "Missing LibraryScreen row Play button").toBeDefined();
+    expect(libPlayBtn).toContain("focus-visible:z-10");
+    const libInputs = extractMatchingJsxTags(libSrc, /<input\b/g);
+    expect(libInputs.length).toBe(1);
+    expect(libInputs[0]).toContain("focus:border-[#38BDF8] focus:outline-none");
+
+    expect(resultsSrc).toContain("text-[#FF8FA3]");
+    expect(resultsSrc).not.toMatch(/<span[^>]*text-\[#FF6B84\][^>]*>\s*\{summary\.holdNgCount\}/);
   });
 });

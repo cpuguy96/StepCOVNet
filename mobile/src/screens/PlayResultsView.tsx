@@ -159,7 +159,7 @@ export function PlayResultsView({
           type="button"
           onClick={onExitLibrary}
           aria-label="Back to library"
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <BackIcon />
           <span>Back</span>
@@ -174,7 +174,7 @@ export function PlayResultsView({
               ? `Exporting ${songTitle}`
               : `Export ${songTitle} as StepMania ZIP`
           }
-          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition"
+          className="min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
         >
           <ShareIcon />
           <span>{exporting ? "Saving..." : "Export"}</span>
@@ -221,7 +221,7 @@ export function PlayResultsView({
               <button
                 type="button"
                 onClick={handlePrimaryAction}
-                className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
+                className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
               >
                 <PlayIcon />
                 <span>Play</span>
@@ -230,7 +230,7 @@ export function PlayResultsView({
               <button
                 type="button"
                 onClick={handleReplayAutoplay}
-                className="w-full min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition"
+                className="w-full min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] hover:border-white/[0.24] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <RestartIcon />
                 <span>Replay Autoplay</span>
@@ -239,7 +239,7 @@ export function PlayResultsView({
               <button
                 type="button"
                 onClick={onExitLibrary}
-                className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] hover:border-white/[0.2] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 <BackIcon />
                 <span>Back to library</span>
@@ -400,7 +400,7 @@ export function PlayResultsView({
                   <span className="font-semibold sc-mono tabular-nums text-[#F8FAFC] whitespace-nowrap">
                     {summary.holdOkCount} OK
                     {summary.holdNgCount > 0 && (
-                      <span className="text-[#FF6B84] ml-1.5">
+                      <span className="text-[#FF8FA3] ml-1.5">
                         {summary.holdNgCount} NG
                       </span>
                     )}
@@ -523,7 +523,7 @@ export function PlayResultsView({
             <button
               type="button"
               onClick={handlePrimaryAction}
-              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
+              className="btn-accent w-full h-12 rounded-2xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 focus-visible:ring-offset-1 focus-visible:ring-offset-[#06080C]"
             >
               {diffChanged ? <PlayIcon /> : <RestartIcon />}
               <span>{diffChanged ? "Play" : "Play again"}</span>
@@ -532,7 +532,7 @@ export function PlayResultsView({
             <button
               type="button"
               onClick={onExitLibrary}
-              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] hover:border-white/[0.2] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <BackIcon />
               <span>Back to library</span>
