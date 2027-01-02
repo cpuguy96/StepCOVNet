@@ -24,17 +24,17 @@ const { items, initialSrc } = Astro.props;
   class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
 >
   <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
-    <div class="px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-white/[0.08] bg-[#080B13] flex items-center justify-between gap-2 sm:gap-4">
-      <div class="flex items-center gap-2 sm:gap-3 min-w-0">
-        <span id="lightbox-counter" class="sc-mono text-xs text-[#94A3B8] shrink-0">
+    <div class="px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-white/[0.08] bg-[#080B13] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 sm:gap-4">
+      <div class="contents sm:flex sm:items-center sm:gap-3 sm:min-w-0">
+        <span id="lightbox-counter" class="order-1 sm:order-none sc-mono text-xs text-[#94A3B8] shrink-0">
           1 / {items.length}
         </span>
-        <h2 id="lightbox-title" class="sc-display text-sm sm:text-base font-semibold text-[#F8FAFC] truncate">
+        <h2 id="lightbox-title" class="order-3 sm:order-none basis-full sm:basis-auto sc-display text-sm sm:text-base font-semibold text-[#F8FAFC] leading-snug sm:truncate">
           Figure Viewer
         </h2>
         <span id="lightbox-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
-      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div class="order-2 sm:order-none flex items-center gap-1.5 sm:gap-2 shrink-0">
         <a
           id="lightbox-open-link"
           href={initialSrc}
@@ -55,7 +55,7 @@ const { items, initialSrc } = Astro.props;
       </div>
     </div>
 
-    <div class="flex-1 min-h-[260px] overflow-auto p-3.5 sm:p-6 bg-[#06080E] flex items-center justify-center relative">
+    <div class="flex-1 min-h-[160px] sm:min-h-[260px] overflow-auto p-3.5 sm:p-6 bg-[#06080E] flex items-center justify-center relative">
       <div
         id="lightbox-loading"
         class="hidden text-xs sc-mono text-[#94A3B8]"

@@ -205,7 +205,7 @@ const msStorePageUrl = msStoreId
 
       <!-- Command Line (7 cols, cross-platform terminal card) -->
       <div class="md:col-span-7 min-w-0 sc-card rounded-2xl overflow-hidden flex flex-col justify-between">
-        <div class="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.02] flex items-center justify-between gap-3">
+        <div class="px-4 sm:px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.02] flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <span class="w-8 h-8 rounded-lg bg-[#0F1625] border border-white/[0.1] flex items-center justify-center shrink-0">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -225,7 +225,7 @@ const msStorePageUrl = msStoreId
           <button
             id="copy-cli-btn"
             type="button"
-            class="min-w-[92px] min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.1] hover:border-white/25 transition cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+            class="w-full min-[420px]:w-auto min-w-[92px] min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.12] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.1] hover:border-white/25 transition cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             <svg id="copy-cli-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="shrink-0">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
@@ -252,7 +252,7 @@ const msStorePageUrl = msStoreId
           <div class="sc-mono text-xs sm:text-[13px] leading-relaxed space-y-2.5 min-w-0">
             <div class="flex gap-2.5 min-w-0">
               <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
-              <code class="min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">git</span> clone https://github.com/cpuguy96/StepCOVNet.git</code>
+              <code class="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] sm:break-words text-[#CBD5E1]"><span class="text-[#F8FAFC]">git</span> clone https://github.com/<wbr />cpuguy96/<wbr />StepCOVNet.git</code>
             </div>
             <div class="flex gap-2.5 min-w-0">
               <span class="select-none text-[#94A3B8] shrink-0" aria-hidden="true">$</span>
@@ -274,8 +274,8 @@ const msStorePageUrl = msStoreId
     </section>
 
     <!-- Where Generated Charts Go (frameless 3-step guide) -->
-    <section class="border-t border-white/[0.08] pt-6 space-y-3" aria-label="How to play exported charts">
-      <h2 class="sc-display text-sm font-semibold text-[#F8FAFC]">
+    <section class="border-t border-white/[0.08] pt-6 space-y-3" aria-labelledby="playing-charts-heading">
+      <h2 id="playing-charts-heading" class="sc-display text-sm font-semibold text-[#F8FAFC]">
         Playing exported charts on your dance pad
       </h2>
       <ol class="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 text-sm text-[#94A3B8] leading-relaxed">

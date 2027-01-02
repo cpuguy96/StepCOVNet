@@ -244,7 +244,13 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(cliSlice).toContain("overflow-x-auto min-w-0");
     expect(cliSlice.match(/<div class="flex gap-2\.5 min-w-0">/g)).toHaveLength(3);
     expect(cliSlice.match(/<code class="min-w-0 flex-1 whitespace-pre-wrap/g)).toHaveLength(3);
-    expect(cliSlice).toContain("min-w-0 flex-1 whitespace-pre-wrap break-all sm:break-words");
+    expect(cliSlice).toContain("min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] sm:break-words");
+    expect(cliSlice).toContain("https://github.com/<wbr />cpuguy96/<wbr />StepCOVNet.git");
+    expect(downloadSrc).toContain(
+      "flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-3",
+    );
+    expect(downloadSrc).toContain('aria-labelledby="playing-charts-heading"');
+    expect(downloadSrc).toContain('id="playing-charts-heading"');
     const pauseOverlaySrc = stripCodeComments(
       fs.readFileSync(
         path.join(WEB_SRC, "components", "chart", "MobilePauseOptionsOverlay.tsx"),
@@ -805,6 +811,8 @@ describe("Website pages, 320px craft, chart controls, and lightbox hygiene", () 
     expect(paperLightboxClean).toContain('<p role="alert">Could not load this figure preview.</p>');
     expect(paperLightboxClean).toMatch(/<h2\b[^>]*id="lightbox-title"/);
     expect(paperLightboxClean).not.toMatch(/<h3\b[^>]*id="lightbox-title"/);
+    expect(paperLightboxClean).toContain("order-3 sm:order-none basis-full sm:basis-auto");
+    expect(paperLightboxClean).toContain("min-h-[160px] sm:min-h-[260px]");
     const lightboxErrLink = paperLightboxClean.match(/<a\b[^>]*id="lightbox-error-link"[^>]*>/)?.[0] ?? "";
     expect(lightboxErrLink, "lightbox-error-link missing >=44px mobile touch target").toContain("min-h-[44px]");
     expect(paperLightboxClean).toContain(
