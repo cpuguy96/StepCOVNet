@@ -12,6 +12,8 @@ from unittest import mock
 from stepcovnet.desktop import api as desktop_api
 from stepcovnet.desktop import state as desktop_state
 from stepcovnet.desktop import window as desktop_window
+from stepcovnet.desktop import window_win32
+from stepcovnet.generator import presets
 
 _MISSING = object()
 
@@ -85,7 +87,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
 
         with (
             mock.patch.object(desktop_window.sys, "platform", "win32"),
-            mock.patch.object(desktop_window.ctypes, "windll", None, create=True),
+            mock.patch.object(ctypes, "windll", None, create=True),
         ):
             self.assertFalse(desktop_window.apply_windows_dark_titlebar(12345))
 
@@ -100,9 +102,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
         )
         with (
             mock.patch.object(desktop_window.sys, "platform", "win32"),
-            mock.patch.object(
-                desktop_window.ctypes, "windll", fake_windll, create=True
-            ),
+            mock.patch.object(ctypes, "windll", fake_windll, create=True),
         ):
             self.assertTrue(desktop_window.apply_windows_dark_titlebar(12345))
         self.assertEqual(
@@ -121,9 +121,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
         )
         with (
             mock.patch.object(desktop_window.sys, "platform", "win32"),
-            mock.patch.object(
-                desktop_window.ctypes, "windll", partial_windll, create=True
-            ),
+            mock.patch.object(ctypes, "windll", partial_windll, create=True),
         ):
             self.assertFalse(desktop_window.apply_windows_dark_titlebar(12345))
 
@@ -135,14 +133,14 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
         )
         with (
             mock.patch.object(desktop_window.sys, "platform", "win32"),
-            mock.patch.object(desktop_window.ctypes, "windll", err_windll, create=True),
+            mock.patch.object(ctypes, "windll", err_windll, create=True),
         ):
             self.assertFalse(desktop_window.apply_windows_dark_titlebar(12345))
 
         with (
             mock.patch.object(desktop_window.sys, "platform", "win32"),
             mock.patch.object(
-                desktop_window.ctypes,
+                ctypes,
                 "windll",
                 types.SimpleNamespace(),
                 create=True,
@@ -163,7 +161,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             with (
                 mock.patch.dict(
                     os.environ,
-                    {desktop_window.presets.APP_ROOT_ENV_VAR: str(root)},
+                    {presets.APP_ROOT_ENV_VAR: str(root)},
                     clear=False,
                 ),
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
@@ -184,11 +182,11 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             with (
                 mock.patch.dict(
                     os.environ,
-                    {desktop_window.presets.APP_ROOT_ENV_VAR: str(empty_root)},
+                    {presets.APP_ROOT_ENV_VAR: str(empty_root)},
                     clear=True,
                 ),
                 mock.patch.object(
-                    desktop_window.presets,
+                    presets,
                     "repo_root",
                     return_value=empty_root,
                     autospec=True,
@@ -206,7 +204,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
                 self.assertFalse(desktop_window.apply_windows_app_user_model_id())
             with (
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
-                mock.patch.object(desktop_window.ctypes, "windll", None, create=True),
+                mock.patch.object(ctypes, "windll", None, create=True),
             ):
                 self.assertFalse(desktop_window.apply_windows_app_user_model_id())
                 self.assertFalse(desktop_window.apply_windows_app_user_model_id(" "))
@@ -222,9 +220,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
-                mock.patch.object(
-                    desktop_window.ctypes, "windll", fake_shell, create=True
-                ),
+                mock.patch.object(ctypes, "windll", fake_shell, create=True),
             ):
                 self.assertTrue(desktop_window.apply_windows_app_user_model_id())
             self.assertEqual(seen_ids, [desktop_window.WINDOWS_APP_USER_MODEL_ID])
@@ -242,9 +238,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
                 self.assertEqual(
                     desktop_window.apply_windows_window_icon(123, png), (0, 0)
                 )
-                with mock.patch.object(
-                    desktop_window.ctypes, "windll", None, create=True
-                ):
+                with mock.patch.object(ctypes, "windll", None, create=True):
                     self.assertEqual(
                         desktop_window.apply_windows_window_icon(123, ico), (0, 0)
                     )
@@ -298,9 +292,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
-                mock.patch.object(
-                    desktop_window.ctypes, "windll", fake_user32, create=True
-                ),
+                mock.patch.object(ctypes, "windll", fake_user32, create=True),
             ):
                 handles = desktop_window.apply_windows_window_icon(999, ico)
                 self.assertEqual(handles, (1001, 1002))
@@ -335,9 +327,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
-                mock.patch.object(
-                    desktop_window.ctypes, "windll", partial_windll, create=True
-                ),
+                mock.patch.object(ctypes, "windll", partial_windll, create=True),
             ):
                 self.assertEqual(
                     desktop_window.apply_windows_window_icon(999, ico), (0, 0)
@@ -355,9 +345,7 @@ class NativeBridgeAndTitlebarTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(desktop_window.sys, "platform", "win32"),
-                mock.patch.object(
-                    desktop_window.ctypes, "windll", err_windll, create=True
-                ),
+                mock.patch.object(ctypes, "windll", err_windll, create=True),
             ):
                 self.assertFalse(desktop_window.apply_windows_app_user_model_id())
                 self.assertEqual(
@@ -1040,6 +1028,56 @@ class LaunchDesktopStudioTest(unittest.TestCase):
             m_aumid.assert_called_once_with("net.stepcov.desktop.nightly")
             self.assertEqual(
                 fake_wv.create_window.call_args.args[0], "StepCOVNet Nightly"
+            )
+
+    def test_window_win32_submodule_facade_parity(self) -> None:
+        self.assertIs(
+            desktop_window.resolve_window_icon_path,
+            window_win32.resolve_window_icon_path,
+        )
+        self.assertIs(
+            desktop_window.resolve_window_title, window_win32.resolve_window_title
+        )
+        self.assertIs(
+            desktop_window.resolve_windows_app_user_model_id,
+            window_win32.resolve_windows_app_user_model_id,
+        )
+        self.assertIs(
+            desktop_window.apply_windows_app_user_model_id,
+            window_win32.apply_windows_app_user_model_id,
+        )
+        self.assertIs(
+            desktop_window.apply_windows_window_icon,
+            window_win32.apply_windows_window_icon,
+        )
+        self.assertIs(
+            desktop_window.destroy_windows_icons, window_win32.destroy_windows_icons
+        )
+        self.assertIs(
+            desktop_window.apply_windows_dark_titlebar,
+            window_win32.apply_windows_dark_titlebar,
+        )
+        for const_name in (
+            "DWMWA_USE_IMMERSIVE_DARK_MODE",
+            "DWMWA_CAPTION_COLOR",
+            "OBSIDIAN_COLOR_BGR",
+            "WINDOWS_APP_USER_MODEL_ID",
+            "WINDOWS_NIGHTLY_APP_USER_MODEL_ID",
+            "WM_SETICON",
+            "ICON_SMALL",
+            "ICON_BIG",
+            "IMAGE_ICON",
+            "LR_LOADFROMFILE",
+            "SM_CXICON",
+            "SM_CYICON",
+            "SM_CXSMICON",
+            "SM_CYSMICON",
+            "WINDOW_TITLE",
+            "NIGHTLY_WINDOW_TITLE",
+        ):
+            self.assertEqual(
+                getattr(desktop_window, const_name),
+                getattr(window_win32, const_name),
             )
 
 

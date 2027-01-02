@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 import subprocess
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from unittest import mock
 
 from stepcovnet.desktop import accel as desktop_accel
+from stepcovnet.desktop import accel_probe
 
 
 class DesktopAccelHelpersTest(unittest.TestCase):
@@ -188,21 +190,21 @@ class DesktopAccelHelpersTest(unittest.TestCase):
                 self.assertFalse(caps_online["can_switch_to_cpu"])
 
             with mock.patch.object(
-                desktop_accel.importlib.util,
+                importlib.util,
                 "find_spec",
                 return_value=object(),
                 autospec=True,
             ):
                 self.assertTrue(desktop_accel.is_offline_engine_installed())
             with mock.patch.object(
-                desktop_accel.importlib.util,
+                importlib.util,
                 "find_spec",
                 return_value=None,
                 autospec=True,
             ):
                 self.assertFalse(desktop_accel.is_offline_engine_installed())
             with mock.patch.object(
-                desktop_accel.importlib.util,
+                importlib.util,
                 "find_spec",
                 side_effect=ValueError("spec missing"),
                 autospec=True,
@@ -835,6 +837,47 @@ class TorchBackendManagerTest(unittest.TestCase):
                             root_no_manifest, "s1", "auto"
                         )
                     )
+
+    def test_accel_probe_submodule_facade_parity(self) -> None:
+        self.assertIs(desktop_accel.detect_nvidia_gpu, accel_probe.detect_nvidia_gpu)
+        self.assertIs(
+            desktop_accel.reset_nvidia_gpu_cache, accel_probe.reset_nvidia_gpu_cache
+        )
+        self.assertIs(
+            desktop_accel.resolve_portable_uv_bin, accel_probe.resolve_portable_uv_bin
+        )
+        self.assertIs(
+            desktop_accel.resolve_bundled_python_bin,
+            accel_probe.resolve_bundled_python_bin,
+        )
+        self.assertIs(
+            desktop_accel.is_offline_engine_installed,
+            accel_probe.is_offline_engine_installed,
+        )
+        self.assertIs(
+            desktop_accel.is_portable_runtime, accel_probe.is_portable_runtime
+        )
+        self.assertIs(
+            desktop_accel.update_portable_stamp_backend,
+            accel_probe.update_portable_stamp_backend,
+        )
+        self.assertIs(
+            desktop_accel._write_portable_stamp,
+            accel_probe.write_portable_stamp,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.assertEqual(accel_probe.load_bundle_manifest(root), {})
+            self.assertEqual(accel_probe.read_portable_stamp(root), "")
+            self.assertTrue(accel_probe.write_portable_stamp(root, "s1", "auto"))
+            self.assertEqual(accel_probe.read_portable_stamp(root), "s1_auto")
+            self.assertTrue(
+                accel_probe.needs_fresh_overlay_venv(
+                    root,
+                    venv_py=root / ".venv" / "bin" / "python",
+                    manifest_stamp_id="s1",
+                )
+            )
 
 
 if __name__ == "__main__":
