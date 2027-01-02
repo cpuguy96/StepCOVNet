@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import collections.abc
+import contextlib
 import http.server
 import socket
 import ssl
@@ -8,7 +10,6 @@ import threading
 import types
 import unittest
 import urllib.request
-from unittest import mock
 
 from stepcovnet.core import download_cancel, download_cancel_socket
 
@@ -280,12 +281,14 @@ class DownloadCancelSocketTest(unittest.TestCase):
 
             # Pre-cancelled event aborts HTTP and HTTPS (with SSL context) early
             ev.set()
+            tls_ctx = ssl.create_default_context()
+            tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             with download_cancel_socket.CancelSocketTracker(ev) as pre_tracker:
                 pre_opener = download_cancel_socket.build_cancellable_opener(
                     download_cancel_socket.SafeRedirectHandler(),
                     cancel_event=ev,
                     tracker=pre_tracker,
-                    context=ssl.create_default_context(),
+                    context=tls_ctx,
                 )
                 with self.assertRaises(download_cancel_socket.DownloadCancelledError):
                     pre_opener.open(url, timeout=2.0)
@@ -297,15 +300,25 @@ class DownloadCancelSocketTest(unittest.TestCase):
 
         # abort_hf_xet_if_active: absent, no holder, _session=None, missing fn, err, ok
         xet_key = "huggingface_hub.utils._xet"
-        with mock.patch.dict(sys.modules, {}, clear=False):
-            sys.modules.pop(xet_key, None)
-            download_cancel_socket.abort_hf_xet_if_active()
+        sentinel = object()
 
-        def _patch_xet(fake_mod: object) -> mock._patch_dict:
-            return mock.patch.dict(
-                sys.modules,
-                {xet_key: fake_mod},  # type: ignore[dict-item]
-            )
+        @contextlib.contextmanager
+        def _patch_xet(fake_mod: object | None) -> collections.abc.Iterator[None]:
+            prev = sys.modules.get(xet_key, sentinel)
+            try:
+                if fake_mod is None:
+                    sys.modules.pop(xet_key, None)
+                else:
+                    sys.modules[xet_key] = fake_mod  # type: ignore[assignment]
+                yield
+            finally:
+                if prev is sentinel:
+                    sys.modules.pop(xet_key, None)
+                else:
+                    sys.modules[xet_key] = prev  # type: ignore[assignment]
+
+        with _patch_xet(None):
+            download_cancel_socket.abort_hf_xet_if_active()
 
         with _patch_xet(types.SimpleNamespace(_GLOBAL_XET_HOLDER=None)):
             download_cancel_socket.abort_hf_xet_if_active()
