@@ -337,7 +337,20 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
             self.assertEqual(cache.cached_song_count, n_songs)
             self.assertEqual(evict_calls, [])
             self.assertEqual(mock_gc_single.call_count, 0)
-            cache.clear()
+
+            # Pooled warming clears any residual pre-populated song-audio cache entries.
+            with mock.patch.object(
+                gc, "collect", wraps=gc.collect, autospec=True
+            ) as mock_gc_clear:
+                aux_features.precompute_selection_aux(
+                    [charts[0]],
+                    ds_single,
+                    include_ddcl_mert_pooled=True,
+                    save_pooled_to_disk=False,
+                    num_workers=1,
+                )
+            self.assertEqual(cache.cached_song_count, 0)
+            self.assertGreaterEqual(mock_gc_clear.call_count, 1)
 
             # Exception inside _warm_song_group still evicts via finally:.
             boom_chart = charts[0]
