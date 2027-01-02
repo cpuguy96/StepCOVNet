@@ -1130,15 +1130,28 @@ export function StudioView({
                       type="button"
                       aria-label="Clear auto-save folder"
                       onClick={() => onOutputDirChange("")}
-                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0"
+                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
-                      ×
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={onPickOutputDir}
-                    className="h-8 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-[#38BDF8]/60 text-xs font-medium text-[#F8FAFC] shrink-0 cursor-pointer inline-flex items-center justify-center transition"
+                    className="h-8 px-2.5 rounded-lg border border-white/[0.12] bg-[#131927] hover:border-white/[0.24] hover:text-[#F8FAFC] text-xs font-medium text-[#E2E8F0] shrink-0 cursor-pointer inline-flex items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Browse
                   </button>
@@ -1152,17 +1165,28 @@ export function StudioView({
               >
                 <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
                   <span className="text-xs text-[#CBD5E1]">Remember output folder</span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.remember_output_folder}
-                    onChange={(e) =>
-                      onUpdatePrefs({
-                        remember_output_folder: e.target.checked,
-                        saved_output_dir: e.target.checked ? outputDir.trim() : "",
-                      })
-                    }
-                    className="w-3.5 h-3.5 m-0 shrink-0 rounded border-white/20 bg-[#06080C] accent-[#2563EB]"
-                  />
+                  <span className="relative inline-flex items-center shrink-0">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={prefs.remember_output_folder}
+                      onChange={(e) =>
+                        onUpdatePrefs({
+                          remember_output_folder: e.target.checked,
+                          saved_output_dir: e.target.checked ? outputDir.trim() : "",
+                        })
+                      }
+                      className="peer sr-only"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-[18px] rounded-full border border-white/[0.14] bg-[#06080C] peer-checked:bg-[#2563EB] peer-checked:border-[#3B82F6] peer-focus-visible:ring-2 peer-focus-visible:ring-[#38BDF8]/70 transition-colors"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-0.5 top-0.5 w-3.5 h-3.5 rounded-full bg-[#CBD5E1] peer-checked:bg-white peer-checked:translate-x-3.5 transition-transform"
+                    />
+                  </span>
                 </label>
               </Tooltip>
 
@@ -1194,9 +1218,22 @@ export function StudioView({
                       type="button"
                       aria-label="Clear BPM override"
                       onClick={() => onBpmOverrideChange(null)}
-                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-xs text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer"
+                      className="w-7 h-8 rounded-lg border border-white/[0.08] bg-[#06080C] hover:border-white/[0.22] text-[#94A3B8] hover:text-white inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                     >
-                      ×
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
                     </button>
                   )}
                 </div>
@@ -1249,9 +1286,19 @@ export function StudioView({
                   onPickTrack();
                 }
               }}
-              className="group rounded-2xl border border-dashed border-white/[0.16] hover:border-[#38BDF8]/65 bg-[#0C1019]/75 hover:bg-[#0E1422] px-6 py-10 lg:py-14 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition"
+              className={`group rounded-2xl border border-dashed px-6 py-10 lg:py-14 flex flex-col items-center justify-center gap-4 text-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
+                dragOver
+                  ? "border-[#38BDF8]/75 bg-[#38BDF8]/[0.06]"
+                  : "border-white/[0.16] hover:border-white/[0.28] bg-[#0C1019]/75 hover:bg-[#131927]/70"
+              }`}
             >
-              <div className="w-12 h-12 rounded-2xl bg-[#131927] border border-white/[0.12] group-hover:border-[#38BDF8]/50 flex items-center justify-center text-[#38BDF8] transition">
+              <div
+                className={`w-12 h-12 rounded-2xl border flex items-center justify-center transition ${
+                  dragOver
+                    ? "bg-[#38BDF8]/12 border-[#38BDF8]/50 text-[#38BDF8]"
+                    : "bg-[#131927] border-white/[0.12] group-hover:border-white/[0.24] text-[#CBD5E1] group-hover:text-[#F8FAFC]"
+                }`}
+              >
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                   <path d="M9 18V5l12-2v13" />
                   <circle cx="6" cy="18" r="3" />
@@ -1306,7 +1353,7 @@ export function StudioView({
                       <button
                         type="button"
                         onClick={() => setShowAllRecent((v) => !v)}
-                        className="text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition"
+                        className="rounded px-1 text-xs text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                       >
                         {showAllRecent ? "Show fewer" : `Show all (${recent.length})`}
                       </button>
@@ -1319,7 +1366,7 @@ export function StudioView({
                         <button
                           type="button"
                           onClick={onClearRecent}
-                          className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#0C1019] hover:border-white/[0.22] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition"
+                          className="h-7 px-2.5 rounded-lg border border-white/[0.1] bg-[#0C1019] hover:border-white/[0.22] text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                         >
                           Clear
                         </button>
@@ -1339,12 +1386,12 @@ export function StudioView({
                     return (
                       <div
                         key={item.id}
-                        className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-[#38BDF8]/50 hover:bg-[#101624] flex items-center min-w-0 transition"
+                        className="rounded-xl border border-white/[0.08] bg-[#0C1019] hover:border-white/[0.18] hover:bg-[#131927] flex items-center min-w-0 transition"
                       >
                         <button
                           type="button"
                           onClick={() => onOpenRecent(item)}
-                          className="flex-1 min-w-0 p-2.5 flex items-center gap-3 text-left cursor-pointer"
+                          className="flex-1 min-w-0 p-2.5 rounded-xl flex items-center gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                         >
                           {item.cover_url ? (
                             <img
@@ -1353,7 +1400,7 @@ export function StudioView({
                               className="w-11 h-11 rounded-lg object-cover border border-white/[0.1] shrink-0"
                             />
                           ) : (
-                            <div className="w-11 h-11 rounded-lg bg-[#131927] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#38BDF8] tabular-nums">
+                            <div className="w-11 h-11 rounded-lg bg-[#06080C] border border-white/[0.08] shrink-0 flex items-center justify-center text-xs sc-mono text-[#CBD5E1] tabular-nums">
                               {Math.round(item.bpm)}
                             </div>
                           )}
@@ -1392,9 +1439,22 @@ export function StudioView({
                               type="button"
                               aria-label={`Remove ${item.title} from recent`}
                               onClick={() => onRemoveRecent(item.id)}
-                              className="mr-2 w-7 h-7 rounded-lg text-xs text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                              className="mr-2 w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#FF6B84] hover:bg-[#FF3B5C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                             >
-                              ×
+                              <svg
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2.2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                              </svg>
                             </button>
                           </Tooltip>
                         )}

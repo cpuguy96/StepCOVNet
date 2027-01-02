@@ -43,19 +43,19 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
         </p>
       </div>
 
-      <div class="grid grid-cols-2 items-stretch sm:flex sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 text-[13px] sm:text-sm">
+      <div class="grid grid-cols-1 min-[420px]:grid-cols-2 items-stretch sm:flex sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 text-[13px] sm:text-sm">
         {uploadEnabled ? (
           <>
             <button
               id="hero-upload-btn"
               type="button"
-              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center cursor-pointer inline-flex items-center justify-center"
+              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center whitespace-nowrap cursor-pointer inline-flex items-center justify-center"
             >
               Upload a Song
             </button>
             <a
               href="/download"
-              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium text-center transition inline-flex items-center justify-center"
+              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.12] text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 font-medium text-center whitespace-nowrap transition inline-flex items-center justify-center"
             >
               Download App
             </a>
@@ -64,7 +64,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
           <>
             <a
               href="/download"
-              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center inline-flex items-center justify-center"
+              class="btn-accent px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl font-semibold text-center whitespace-nowrap inline-flex items-center justify-center"
             >
               Download App
             </a>
@@ -73,7 +73,7 @@ const uploadEnabled = import.meta.env.PUBLIC_UPLOAD_ENABLED === "true";
               type="button"
               aria-label="Upload a Song (Coming soon)"
               title="Online upload is coming soon"
-              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.1] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#CBD5E1] font-medium text-center cursor-pointer transition inline-flex items-center justify-center gap-1.5 sm:gap-2"
+              class="px-3 sm:px-5 py-3 sm:py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.1] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#CBD5E1] font-medium text-center whitespace-nowrap cursor-pointer transition inline-flex items-center justify-center gap-1.5 sm:gap-2"
             >
               <span>Upload a Song</span>
               <span class="text-xs sc-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-[#94A3B8] leading-none shrink-0">

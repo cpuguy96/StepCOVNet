@@ -85,6 +85,7 @@ export function WaveformPlayer({
 }: WaveformPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const scrubbingPointerIdRef = useRef<number | null>(null);
   const authedUrl = useMemo(() => withTokenQuery(audioUrl), [audioUrl]);
   const cachedInit = authedUrl ? PEAK_CACHE.get(authedUrl) : undefined;
   const [peaks, setPeaks] = useState<number[]>(() =>
@@ -188,7 +189,33 @@ export function WaveformPlayer({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (sweepProgress !== null) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    scrubbingPointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture
+    }
     seekToClientX(e.clientX);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (sweepProgress !== null || scrubbingPointerIdRef.current !== e.pointerId) {
+      return;
+    }
+    seekToClientX(e.clientX);
+  };
+
+  const handlePointerUpOrCancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (scrubbingPointerIdRef.current !== e.pointerId) return;
+    scrubbingPointerIdRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release failures on unmounted or synthetic targets
+    }
   };
 
   const togglePlay = () => {
@@ -226,7 +253,7 @@ export function WaveformPlayer({
             type="button"
             onClick={togglePlay}
             aria-label={isPlaying ? "Pause preview" : "Play preview"}
-            className="btn-accent w-9 h-9 rounded-lg shrink-0 inline-flex items-center justify-center cursor-pointer"
+            className="w-9 h-9 rounded-lg border border-white/[0.14] bg-[#1E293B] hover:border-white/[0.24] hover:bg-[#273449] text-[#F8FAFC] shrink-0 inline-flex items-center justify-center cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
           >
             {isPlaying ? (
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -258,27 +285,35 @@ export function WaveformPlayer({
           aria-valuetext={isSweep && progressLabel ? `${progressPct}% · ${progressLabel}` : undefined}
           tabIndex={isSweep ? undefined : 0}
           onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUpOrCancel}
+          onPointerCancel={handlePointerUpOrCancel}
+          onLostPointerCapture={handlePointerUpOrCancel}
           onKeyDown={(e) => {
             if (isSweep) return;
             const audio = audioRef.current;
             if (!audio || duration <= 0) return;
+            let nextSec: number | null = null;
             if (e.key === "ArrowRight") {
-              e.preventDefault();
-              try {
-                audio.currentTime = Math.min(duration, audio.currentTime + 5);
-              } catch {
-                // Ignore pre-metadata seeks
-              }
+              nextSec = Math.min(duration, audio.currentTime + 5);
             } else if (e.key === "ArrowLeft") {
+              nextSec = Math.max(0, audio.currentTime - 5);
+            } else if (e.key === "Home") {
+              nextSec = 0;
+            } else if (e.key === "End") {
+              nextSec = duration;
+            }
+            if (nextSec !== null) {
               e.preventDefault();
               try {
-                audio.currentTime = Math.max(0, audio.currentTime - 5);
+                audio.currentTime = nextSec;
+                setCurrentTime(nextSec);
               } catch {
                 // Ignore pre-metadata seeks
               }
             }
           }}
-          className={`flex-1 min-w-0 flex items-center gap-[2px] ${compact ? "h-11" : "h-16"} ${isSweep ? "" : "cursor-pointer"} select-none`}
+          className={`flex-1 min-w-0 flex items-center gap-[2px] rounded-lg ${compact ? "h-11" : "h-16"} ${isSweep ? "" : "cursor-pointer touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"} select-none`}
         >
           {peaks.map((peak, idx) => {
             const barPos = idx / Math.max(1, peaks.length - 1);
@@ -308,7 +343,7 @@ export function WaveformPlayer({
         {!isSweep && (
           <div className="shrink-0 text-right sc-mono text-xs text-[#94A3B8] tabular-nums w-[76px]">
             <span className="text-[#F8FAFC]">{formatDurationSec(currentTime)}</span>
-            <span className="text-[#475569]"> / </span>
+            <span className="text-[#94A3B8]/80"> / </span>
             <span>{formatDurationSec(duration)}</span>
           </div>
         )}

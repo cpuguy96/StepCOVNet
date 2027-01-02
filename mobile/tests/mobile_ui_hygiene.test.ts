@@ -418,5 +418,53 @@ describe("Mobile UI Apple HIG, accessibility & anti-slop hygiene", () => {
         `AudioSyncModal button missing focus-visible ring: ${tag.slice(0, 140)}`,
       ).toContain("focus-visible:ring-");
     }
+
+    // Lock opaque sheet slide-up (no opacity ghosting through solid bottom sheets)
+    const indexCssSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "index.css"), "utf-8"),
+    );
+    const slideUpMatch = indexCssSrc.match(/@keyframes\s+scSlideUp\s*\{[\s\S]*?\n\}/);
+    expect(slideUpMatch, "Missing @keyframes scSlideUp in mobile/src/index.css").not.toBeNull();
+    expect(slideUpMatch![0]).not.toContain("opacity");
+
+    // Lock SongEditSheet WCAG AA destructive contrast, sole #2563EB Save CTA, canonical #0C1019 surface,
+    // monochrome BPM fallback, input focus polish, and focus-visible rings on all buttons
+    const editSheetSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "SongEditSheet.tsx"), "utf-8"),
+    );
+    expect(editSheetSrc).not.toContain("bg-[#FF3B5C] ");
+    expect(editSheetSrc).not.toContain("bg-[#2563EB]");
+    expect(editSheetSrc).not.toContain("#101624");
+    expect(editSheetSrc).not.toContain("text-[#38BDF8]");
+    expect(editSheetSrc).toContain("bg-[#FF3B5C]/15 border border-[#FF3B5C]/45");
+    expect(editSheetSrc).toContain("text-[#FF8FA3]");
+    expect(editSheetSrc).toContain("bg-[#F59E0B]/15 border border-[#F59E0B]/40");
+    expect(editSheetSrc).toContain("text-[#FCD34D]");
+    expect(editSheetSrc).toContain("focus:border-[#38BDF8] focus:outline-none");
+    const editSheetButtons = extractMatchingJsxTags(editSheetSrc, /<button\b/g).filter(
+      (tag) => !/\binset-0\b/.test(tag),
+    );
+    expect(editSheetButtons.length).toBeGreaterThanOrEqual(12);
+    for (const tag of editSheetButtons) {
+      expect(
+        tag,
+        `SongEditSheet button missing focus-visible ring: ${tag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
+
+    // Lock PlayAlongScreen typographic minus (−5) and focus-visible rings on all buttons
+    const playScreenSrc = stripComments(
+      fs.readFileSync(path.join(MOBILE_SRC, "screens", "PlayAlongScreen.tsx"), "utf-8"),
+    );
+    expect(playScreenSrc).toContain("−5");
+    expect(playScreenSrc).not.toMatch(/>\s*-5\s*</);
+    const playScreenButtons = extractMatchingJsxTags(playScreenSrc, /<button\b/g);
+    expect(playScreenButtons.length).toBeGreaterThanOrEqual(11);
+    for (const tag of playScreenButtons) {
+      expect(
+        tag,
+        `PlayAlongScreen button missing focus-visible ring: ${tag.slice(0, 140)}`,
+      ).toContain("focus-visible:ring-");
+    }
   });
 });

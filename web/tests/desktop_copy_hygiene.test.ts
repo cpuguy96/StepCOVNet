@@ -538,5 +538,25 @@ describe("Desktop Studio UI copy hygiene", () => {
     const regenBtn = quickPolishButtons.find((tag) => tag.includes("onRegenerate"));
     expect(regenBtn, "Missing Regenerate button in QuickPolish").toBeDefined();
     expect(regenBtn).not.toContain("hover:border-[#38BDF8]");
+
+    // Lock WaveformPlayer obsidian preview toggle (Generate stays sole #2563EB CTA),
+    // pointer-capture drag scrubbing, Home/End ARIA slider keys, focus-visible rings, and WCAG AA time separator
+    const waveformSrc = stripComments(
+      fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WaveformPlayer.tsx"), "utf-8"),
+    );
+    expect(waveformSrc).not.toContain("btn-accent");
+    expect(waveformSrc).not.toContain("#475569");
+    expect(waveformSrc).toContain("setPointerCapture");
+    expect(waveformSrc).toContain("onPointerMove={handlePointerMove}");
+    expect(waveformSrc).toContain('e.key === "Home"');
+    expect(waveformSrc).toContain('e.key === "End"');
+    expect(waveformSrc).toContain("focus-visible:ring-[#38BDF8]/70");
+
+    // Lock StudioView zero raw × close glyphs, calm obsidian Recent card hover + monochrome BPM tile, and tactile Remember output folder switch
+    expect(studioSrc).not.toContain("×");
+    expect(studioSrc).not.toContain("#101624");
+    expect(studioSrc).not.toContain("text-xs sc-mono text-[#38BDF8] tabular-nums");
+    expect(studioSrc).toContain('role="switch"');
+    expect(studioSrc).toContain("peer sr-only");
   });
 });

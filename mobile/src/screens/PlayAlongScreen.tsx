@@ -1110,7 +1110,7 @@ export function PlayAlongScreen({
               type="button"
               onClick={handlePause}
               aria-label="Pause game"
-              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition"
+              className="w-11 h-11 shrink-0 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
             >
               <PauseIcon />
             </button>
@@ -1205,7 +1205,7 @@ export function PlayAlongScreen({
                 <button
                   type="button"
                   onClick={handleResume}
-                  className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition"
+                  className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   <PlayIcon />
                   <span>Resume</span>
@@ -1215,7 +1215,7 @@ export function PlayAlongScreen({
                   <button
                     type="button"
                     onClick={() => startPlaybackRun(false)}
-                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition"
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     <RestartIcon />
                     <span>Restart</span>
@@ -1224,7 +1224,7 @@ export function PlayAlongScreen({
                   <button
                     type="button"
                     onClick={() => updatePauseView("options")}
-                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-[0.99] transition"
+                    className="min-h-[44px] rounded-xl bg-[#131927] border border-white/[0.12] text-[14px] font-semibold text-[#F8FAFC] inline-flex items-center justify-center cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                   >
                     Options
                   </button>
@@ -1233,7 +1233,7 @@ export function PlayAlongScreen({
                 <button
                   type="button"
                   onClick={onExit}
-                  className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  className="w-full min-h-[44px] rounded-xl bg-[#0B0F18] border border-white/[0.1] text-[14px] font-medium text-[#E2E8F0] hover:text-[#F8FAFC] active:bg-white/[0.08] inline-flex items-center justify-center gap-1.5 cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   <BackIcon />
                   <span>Back to library</span>
@@ -1249,7 +1249,7 @@ export function PlayAlongScreen({
                     setStagedDifficulty(activeDifficulty);
                     updatePauseView("pause");
                   }}
-                  className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition"
+                  className="justify-self-start min-w-[44px] h-11 px-3 rounded-xl border border-white/[0.1] bg-[#0B0F17]/80 text-[#E2E8F0] hover:text-[#F8FAFC] text-[13px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
                 >
                   {!difficultyChanged && <BackIcon />}
                   <span>{difficultyChanged ? "Cancel" : "Back"}</span>
@@ -1272,7 +1272,7 @@ export function PlayAlongScreen({
                       aria-label="Decrease scroll speed"
                       disabled={scrollSpeed <= MIN_SCROLL_SPEED}
                       onClick={() => handleSpeedStep(-SCROLL_SPEED_STEP)}
-                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       −
                     </button>
@@ -1284,7 +1284,7 @@ export function PlayAlongScreen({
                       aria-label="Increase scroll speed"
                       disabled={scrollSpeed >= MAX_SCROLL_SPEED}
                       onClick={() => handleSpeedStep(SCROLL_SPEED_STEP)}
-                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 inline-flex items-center justify-center text-[18px] font-semibold text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +
                     </button>
@@ -1308,7 +1308,7 @@ export function PlayAlongScreen({
                           type="button"
                           aria-pressed={active}
                           onClick={() => handleDirectionChange(dir)}
-                          className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center ${
+                          className={`min-h-[44px] rounded-[10px] text-[13px] font-semibold border transition cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70 ${
                             active
                               ? "bg-[#1E293B] border-white/[0.16] text-[#F8FAFC]"
                               : "bg-transparent border-transparent text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -1334,9 +1334,9 @@ export function PlayAlongScreen({
                       aria-label="Decrease audio sync"
                       disabled={audioOffsetMs <= MIN_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(-5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
-                      -5
+                      −5
                     </button>
                     <span className="text-center text-[13px] font-semibold sc-mono tabular-nums text-[#F8FAFC]">
                       {formatSignedOffsetMs(audioOffsetMs)}
@@ -1346,7 +1346,7 @@ export function PlayAlongScreen({
                       aria-label="Increase audio sync"
                       disabled={audioOffsetMs >= MAX_AUDIO_OFFSET_MS}
                       onClick={() => handleOffsetStep(5)}
-                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                      className="h-11 inline-flex items-center justify-center text-[13px] font-semibold sc-mono text-[#CBD5E1] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#38BDF8]/70"
                     >
                       +5
                     </button>
@@ -1392,7 +1392,7 @@ export function PlayAlongScreen({
                     handleResume();
                   }
                 }}
-                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition"
+                className="btn-accent w-full h-12 rounded-xl text-[15px] font-semibold text-white cursor-pointer active:scale-[0.99] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
               >
                 {difficultyChanged ? "Apply & restart" : "Resume"}
               </button>

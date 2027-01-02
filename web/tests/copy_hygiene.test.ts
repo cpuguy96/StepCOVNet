@@ -819,6 +819,8 @@ describe("Customer-facing website copy hygiene", () => {
 
     const indexSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "index.astro"), "utf-8");
     expect(indexSrc).not.toContain("bg-[#38BDF8]/[0.1] border border-[#38BDF8]/25");
+    expect(indexSrc).toContain("grid-cols-1 min-[420px]:grid-cols-2");
+    expect(indexSrc).toContain("whitespace-nowrap");
 
     const liveGenClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "components", "LiveGenerator.tsx"), "utf-8"),

@@ -285,13 +285,11 @@ input[type="range"].sc-seek-range::-webkit-slider-thumb {
 
 @keyframes scSlideUp {
   from {
-    transform: translateY(28px);
-    opacity: 0.7;
+    transform: translateY(24px);
   }
 
   to {
     transform: translateY(0);
-    opacity: 1;
   }
 }
 
