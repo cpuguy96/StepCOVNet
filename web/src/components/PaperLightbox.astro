@@ -1,0 +1,125 @@
+---
+export interface LightboxItem {
+  src: string;
+  title: string;
+  caption: string;
+  alt: string;
+  theme?: "light" | "dark";
+}
+
+interface Props {
+  items: readonly LightboxItem[];
+  initialSrc: string;
+}
+
+const { items, initialSrc } = Astro.props;
+---
+
+<!-- Accessible Native Figure Lightbox -->
+<dialog
+  id="figure-lightbox"
+  aria-labelledby="lightbox-title"
+  aria-describedby="lightbox-caption"
+  data-items={JSON.stringify(items)}
+  class="m-auto p-0 border-0 bg-transparent text-[#F8FAFC] max-w-6xl w-[calc(100vw-1.5rem)] sm:w-[calc(100vw-3rem)] overflow-visible"
+>
+  <div class="rounded-2xl border border-white/[0.12] bg-[#0B0F18] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+    <div class="px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-white/[0.08] bg-[#080B13] flex items-center justify-between gap-2 sm:gap-4">
+      <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+        <span id="lightbox-counter" class="sc-mono text-xs text-[#94A3B8] shrink-0">
+          1 / {items.length}
+        </span>
+        <h2 id="lightbox-title" class="sc-display text-sm sm:text-base font-semibold text-[#F8FAFC] truncate">
+          Figure Viewer
+        </h2>
+        <span id="lightbox-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+      </div>
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <a
+          id="lightbox-open-link"
+          href={initialSrc}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="min-h-[44px] sm:min-h-0 px-2.5 sm:px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition whitespace-nowrap inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          <span>Open<span class="sr-only sm:not-sr-only sm:whitespace-nowrap"> full image</span></span>
+        </a>
+        <button
+          id="lightbox-close-btn"
+          type="button"
+          aria-label="Close figure viewer"
+          class="min-h-[44px] sm:min-h-0 px-3 py-2 sm:py-1.5 rounded-lg bg-white/[0.06] border border-white/[0.12] text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Close
+        </button>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-[260px] overflow-auto p-3.5 sm:p-6 bg-[#06080E] flex items-center justify-center relative">
+      <div
+        id="lightbox-loading"
+        class="hidden text-xs sc-mono text-[#94A3B8]"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        Loading figure…
+      </div>
+      <div
+        id="lightbox-error"
+        class="hidden text-center space-y-2 text-sm text-[#94A3B8]"
+      >
+        <p role="alert">Could not load this figure preview.</p>
+        <a
+          id="lightbox-error-link"
+          href={initialSrc}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="min-h-[44px] sm:min-h-0 inline-flex items-center rounded px-2 py-2 sm:py-1 text-xs font-medium text-[#7DD3FC] hover:text-[#F8FAFC] underline underline-offset-4 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Open figure directly
+        </a>
+      </div>
+      <div
+        id="lightbox-frame"
+        class="hidden rounded-xl bg-[#F3F6FA] p-3 sm:p-4 ring-1 ring-white/10 max-w-full"
+      >
+        <img
+          id="lightbox-img"
+          alt=""
+          class="max-h-[62vh] w-auto max-w-full h-auto block object-contain opacity-0 transition-opacity duration-150"
+        />
+      </div>
+    </div>
+
+    <div class="px-3.5 sm:px-5 py-3 sm:py-3.5 border-t border-white/[0.08] bg-[#080B13] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <p id="lightbox-caption" class="text-sm text-[#94A3B8] leading-relaxed"></p>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          id="lightbox-prev-btn"
+          type="button"
+          class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Previous
+        </button>
+        <button
+          id="lightbox-next-btn"
+          type="button"
+          class="min-h-[44px] sm:min-h-0 px-3.5 py-2 sm:py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.08] hover:border-white/25 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/70"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<style>
+  dialog#figure-lightbox::backdrop {
+    background: rgba(4, 6, 12, 0.86);
+    backdrop-filter: blur(8px);
+  }
+  :global(body:has(dialog#figure-lightbox[open])) {
+    overflow: hidden;
+  }
+</style>

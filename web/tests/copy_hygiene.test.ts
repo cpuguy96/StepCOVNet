@@ -452,7 +452,13 @@ describe("Customer-facing website copy hygiene", () => {
     }
 
     const paperSrc = fs.readFileSync(path.join(WEB_SRC, "pages", "paper.astro"), "utf-8");
-    expect(paperSrc).toContain('btn.classList.toggle("hover:border-white/25", !ok)');
+    const paperClientSrc = fs.readFileSync(
+      path.join(WEB_SRC, "components", "paperPageClient.ts"),
+      "utf-8",
+    );
+    expect(paperSrc).toContain("<PaperLightbox");
+    expect(paperSrc).toContain("initPaperPage()");
+    expect(paperClientSrc).toContain('btn.classList.toggle("hover:border-white/25", !ok)');
     expect(paperSrc).toContain('id="copy-bibtex-check"');
   });
 
@@ -1599,17 +1605,23 @@ describe("Customer-facing website copy hygiene", () => {
     expect(benchClean.match(/e\.defaultPrevented \|\| e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey \|\| e\.shiftKey/g)).toHaveLength(2);
     expect(benchClean.match(/\.focus\(\{ preventScroll: true \}\)/g)).toHaveLength(2);
 
-    // Parse paper.astro applyTocActive via TS AST and validate every link.className branch independently
+    // Parse paperPageClient.ts applyTocActive via TS AST and validate every link.className branch independently
     const paperClean = stripCodeComments(
       fs.readFileSync(path.join(WEB_SRC, "pages", "paper.astro"), "utf-8"),
     );
-    const applyTocIdx = paperClean.indexOf("function applyTocActive");
-    const applyTocEnd = paperClean.indexOf("function updateActiveFromScroll", applyTocIdx);
+    const paperClientClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "paperPageClient.ts"), "utf-8"),
+    );
+    const paperLightboxClean = stripCodeComments(
+      fs.readFileSync(path.join(WEB_SRC, "components", "PaperLightbox.astro"), "utf-8"),
+    );
+    const applyTocIdx = paperClientClean.indexOf("function applyTocActive");
+    const applyTocEnd = paperClientClean.indexOf("function updateActiveFromScroll", applyTocIdx);
     expect(applyTocIdx).toBeGreaterThan(-1);
     expect(applyTocEnd).toBeGreaterThan(applyTocIdx);
     const tocSf = ts.createSourceFile(
       "applyTocActive.ts",
-      paperClean.slice(applyTocIdx, applyTocEnd),
+      paperClientClean.slice(applyTocIdx, applyTocEnd),
       ts.ScriptTarget.Latest,
       true,
       ts.ScriptKind.TS,
@@ -2335,15 +2347,29 @@ describe("Customer-facing website copy hygiene", () => {
     expect(paperBibBtn, "Missing copy-bibtex-btn in paper.astro").toBeTruthy();
     expect(paperBibBtn, "aria-live must sit outside copy-bibtex-btn").not.toContain("aria-live=");
     expect(paperClean).toMatch(/id="copy-bibtex-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-    const lightboxErrorTag = paperClean.match(/<div\b[^>]*id="lightbox-error"[^>]*>/)?.[0] ?? "";
+    expect(paperClean).toMatch(/<section\b[^>]*id="cite"[^>]*aria-labelledby="cite-heading"/);
+    expect(paperClean).toMatch(/<h2\b[^>]*id="cite-heading"/);
+    const lightboxErrorTag = paperLightboxClean.match(/<div\b[^>]*id="lightbox-error"[^>]*>/)?.[0] ?? "";
     expect(lightboxErrorTag, "lightbox-error wrapping a link must not carry role='alert'").not.toContain('role="alert"');
-    expect(paperClean).toContain('<p role="alert">Could not load this figure preview.</p>');
-    expect(paperClean).toMatch(/id="lightbox-live"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-    expect(paperClean).toMatch(/id="lightbox-loading"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-    expect(paperClean).toContain('lastTriggerEl.closest("[inert]") === null');
-    expect(paperClean).toContain("lastTriggerEl.focus({ preventScroll: true })");
-    expect(paperClean).toContain('event.key === "Escape" || event.code === "Escape"');
-    expect(paperClean).toContain("event.shiftKey");
+    expect(paperLightboxClean).toContain('<p role="alert">Could not load this figure preview.</p>');
+    expect(paperLightboxClean).toMatch(/<h2\b[^>]*id="lightbox-title"/);
+    expect(paperLightboxClean).not.toMatch(/<h3\b[^>]*id="lightbox-title"/);
+    const lightboxErrLink = paperLightboxClean.match(/<a\b[^>]*id="lightbox-error-link"[^>]*>/)?.[0] ?? "";
+    expect(lightboxErrLink, "lightbox-error-link missing >=44px mobile touch target").toContain("min-h-[44px]");
+    expect(paperLightboxClean).toContain(
+      '<span>Open<span class="sr-only sm:not-sr-only sm:whitespace-nowrap"> full image</span></span>',
+    );
+    expect(paperLightboxClean).toMatch(/id="lightbox-live"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+    expect(paperLightboxClean).toMatch(/id="lightbox-loading"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+    expect(paperClientClean).toContain("lastTriggerEl.isConnected");
+    expect(paperClientClean).toContain('lastTriggerEl.closest("[inert]") === null');
+    expect(paperClientClean).toContain('!lastTriggerEl.matches(":disabled")');
+    expect(paperClientClean).toContain('lastTriggerEl.getAttribute("aria-disabled") !== "true"');
+    expect(paperClientClean).toContain("lastTriggerEl.getClientRects().length > 0");
+    expect(paperClientClean).toContain("lastTriggerEl.focus({ preventScroll: true })");
+    expect(paperClientClean).toContain('event.key === "Escape" || event.code === "Escape"');
+    expect(paperClientClean).toContain("event.shiftKey");
+    expect(paperClientClean).toMatch(/probe\.onerror\s*=\s*\(\)\s*=>\s*\{[\s\S]*?liveEl\.textContent\s*=\s*""/);
 
     // Wave 47B: AST-verified active-only aria-controls, safe keyboard listbox open, hidden Escape guard, and focus-safe MobilePlayTopBar
     const flattenOrTerms = (expr: ts.Expression, sf: ts.SourceFile): string[] => {
