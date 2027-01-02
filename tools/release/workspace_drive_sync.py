@@ -12,197 +12,41 @@ from __future__ import annotations
 import argparse
 import collections.abc
 import contextlib
-import dataclasses
 import importlib
-import json
 import os
 import pathlib
 import subprocess
 import sys
-import tempfile
-import time
 
 from tools.ci import install_git_hooks
-from tools.release import workspace_drive_timer
+from tools.release import (
+    workspace_drive_bisync,
+    workspace_drive_runs,
+    workspace_drive_timer,
+)
 
 DEFAULT_WORKSPACE_REMOTE = workspace_drive_timer.DEFAULT_WORKSPACE_REMOTE
-DEFAULT_RUNS_REMOTE = "gdrive:StepCOVNet/runs"
+DEFAULT_RUNS_REMOTE = workspace_drive_runs.DEFAULT_RUNS_REMOTE
 WORKSPACE_REMOTE_ENV_VAR = "STEPCOVNET_WORKSPACE_REMOTE"
-RUNS_REMOTE_ENV_VAR = "STEPCOVNET_RUNS_REMOTE"
+RUNS_REMOTE_ENV_VAR = workspace_drive_runs.RUNS_REMOTE_ENV_VAR
 
-_AGENTS_EVALS_FILTERS: tuple[str, ...] = (
-    "- *.tmp*",
-    "- *.partial",
-    "- *.lock",
-    "- *.lck",
-    "+ /rules/evals/**.json",
-    "+ /skills/*/evals/**.json",
-    "- **",
-)
-_TEMP_EXCLUDE_FILTERS: tuple[str, ...] = (
-    "- *.tmp*",
-    "- *.partial",
-    "- *.lock",
-    "- *.lck",
-    "- *.swp",
-    "- .DS_Store",
-    "- .git/**",
-    "- data/**",
-    "- output/**",
-)
-_RUN_COPY_EXCLUDES: tuple[str, ...] = (
-    "*.tmp*",
-    "*.partial",
-    "*.lock",
-    "*.lck",
-    "*.swp",
-    ".DS_Store",
-    ".git/**",
-    "data/**",
-    "output/**",
-)
-_VALID_RESYNC_MODES = frozenset(
-    {"newer", "older", "path1", "path2", "larger", "smaller"}
-)
-_BISYNC_FLAGS: tuple[str, ...] = (
-    "--fast-list",
-    "--skip-links",
-    "--resilient",
-    "--recover",
-    "--max-lock",
-    "15m",
-    "--conflict-resolve",
-    "newer",
-    "--conflict-loser",
-    "num",
-    "--max-delete",
-    "50",
-    "--transfers",
-    "6",
-    "--checkers",
-    "8",
-)
+_AGENTS_EVALS_FILTERS = workspace_drive_bisync.AGENTS_EVALS_FILTERS
+_TEMP_EXCLUDE_FILTERS = workspace_drive_bisync.TEMP_EXCLUDE_FILTERS
+_RUN_COPY_EXCLUDES = workspace_drive_runs.RUN_COPY_EXCLUDES
+_VALID_RESYNC_MODES = workspace_drive_bisync.VALID_RESYNC_MODES
+_BISYNC_FLAGS = workspace_drive_bisync.BISYNC_FLAGS
 
+SyncPair = workspace_drive_bisync.SyncPair
+PairSyncResult = workspace_drive_bisync.PairSyncResult
+build_sync_pairs = workspace_drive_bisync.build_sync_pairs
 
-@dataclasses.dataclass(frozen=True)
-class SyncPair:
-    """One local directory paired with a remote Drive subdirectory for bisync.
-
-    Attributes:
-        name: Stable identifier used for filter filenames and status reporting.
-        local_dir: Absolute local filesystem path (Path1).
-        remote_subpath: Subdirectory appended to the workspace remote (Path2).
-        filters: Optional rclone ``--filters-file`` rules applied to this pair.
-    """
-
-    name: str
-    local_dir: pathlib.Path
-    remote_subpath: str
-    filters: tuple[str, ...] = _TEMP_EXCLUDE_FILTERS
-
-
-@dataclasses.dataclass(frozen=True)
-class PairSyncResult:
-    """Outcome of synchronizing a single :class:`SyncPair`.
-
-    Attributes:
-        name: Pair identifier.
-        returncode: Subprocess exit code (``0`` indicates success).
-        elapsed_sec: Wall-clock duration in seconds.
-        stderr_tail: Last diagnostic line from ``rclone`` when failing.
-    """
-
-    name: str
-    returncode: int
-    elapsed_sec: float
-    stderr_tail: str = ""
+_assert_safe_local_root = workspace_drive_runs.assert_safe_local_root
+_load_in_progress_runs = workspace_drive_runs.load_in_progress_runs
+_write_stable_filters_file = workspace_drive_bisync.write_stable_filters_file
 
 
 def _repo_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[2]
-
-
-def build_sync_pairs(repo_root: pathlib.Path) -> tuple[SyncPair, ...]:
-    """Return curated local-only sync pairs (explicitly excluding ``output/``).
-
-    Args:
-        repo_root: Absolute repository root directory.
-
-    Returns:
-        Tuple of :class:`SyncPair` entries covering agent evals, meta stackers,
-        and agent eval logs.
-    """
-    return (
-        SyncPair(
-            name="agents_evals",
-            local_dir=repo_root / ".agents",
-            remote_subpath="agents_evals",
-            filters=_AGENTS_EVALS_FILTERS,
-        ),
-        SyncPair(
-            name="experiments_meta",
-            local_dir=repo_root / "experiments" / "meta",
-            remote_subpath="experiments_meta",
-        ),
-        SyncPair(
-            name="logs_agent_evals",
-            local_dir=repo_root / "logs" / "agent_evals",
-            remote_subpath="logs_agent_evals",
-        ),
-    )
-
-
-def _assert_safe_local_root(
-    target: pathlib.Path,
-    *,
-    repo_root: pathlib.Path | None = None,
-    allow_external_colab_symlink: bool = False,
-) -> None:
-    """Reject symlinked roots escaping the repo or targeting excluded folders.
-
-    Args:
-        target: Candidate local directory root.
-        repo_root: Optional enclosing repository root for containment checks.
-        allow_external_colab_symlink: When ``True``, allow ``experiments/colab``
-            itself to be a symlink to a sibling ``.../experiments/colab`` mirror
-            while still blocking ``output/``, ``data/``, or ``.git/`` targets.
-
-    Raises:
-        ValueError: If ``target`` or an ancestor violates symlink/containment rules.
-    """
-    if repo_root is not None:
-        resolved_repo = repo_root.resolve()
-        forbidden = tuple(
-            (resolved_repo / name).resolve() for name in ("output", "data", ".git")
-        )
-        resolved_target = target.resolve()
-        if any(
-            resolved_target == bad or resolved_target.is_relative_to(bad)
-            for bad in forbidden
-        ):
-            raise ValueError(
-                f"Refusing to sync forbidden path target: {target} -> {resolved_target}"
-            )
-        if allow_external_colab_symlink and target.is_symlink():
-            if resolved_target.name != "colab":
-                raise ValueError(
-                    f"Refusing symlinked experiments/colab pointing to unexpected "
-                    f"directory: {resolved_target}"
-                )
-            return
-        if not resolved_target.is_relative_to(resolved_repo):
-            raise ValueError(
-                f"Refusing to sync path outside repo root: {target} -> {resolved_target}"
-            )
-        cur = target
-        while cur != repo_root and cur != cur.parent:
-            if cur.is_symlink():
-                raise ValueError(
-                    f"Refusing to sync symlinked directory inside repo: {cur}"
-                )
-            cur = cur.parent
-    elif target.is_symlink():
-        raise ValueError(f"Refusing to sync symlinked directory: {target}")
 
 
 @contextlib.contextmanager
@@ -215,61 +59,10 @@ def _try_file_lock(lock_path: pathlib.Path) -> collections.abc.Iterator[bool]:
     Yields:
         bool: ``True`` if this process acquired the exclusive lock, else ``False``.
     """
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as handle:
-        try:
-            fcntl = importlib.import_module("fcntl")
-        except ImportError:
-            msvcrt = importlib.import_module("msvcrt")
-            handle.seek(0)
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            return
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-def _write_stable_filters_file(
-    filters_dir: pathlib.Path, pair: SyncPair
-) -> pathlib.Path | None:
-    """Atomically write a deterministic filter file only when content changes.
-
-    Args:
-        filters_dir: Directory storing per-pair filter files.
-        pair: Sync pair whose filter rules should be persisted.
-
-    Returns:
-        Path to the filter file, or ``None`` if the pair defines no filters.
-    """
-    if not pair.filters:
-        return None
-    path = filters_dir / f"{pair.name}.filters"
-    content = "\n".join(pair.filters) + "\n"
-    if not path.is_file() or path.read_text(encoding="utf-8") != content:
-        workspace_drive_timer.atomic_write_text(path, content)
-    return path
-
-
-def _remote_pair_path(remote_base: str, subpath: str) -> str:
-    clean_base = workspace_drive_timer.validate_remote_path(
-        remote_base, field_name="remote_base"
-    )
-    return f"{clean_base.rstrip('/')}/{subpath.lstrip('/')}"
+    with workspace_drive_runs.try_file_lock(
+        lock_path, import_module_fn=importlib.import_module
+    ) as acquired:
+        yield acquired
 
 
 def sync_pair(
@@ -301,123 +94,20 @@ def sync_pair(
         :class:`PairSyncResult` summarizing exit code and duration.
 
     Raises:
-        ValueError: If ``remote_base``, ``resync_mode``, or ``pair.local_dir`` is invalid.
+        ValueError: If ``remote_base``, ``resync_mode``, or ``pair.local_dir``
+            is invalid.
     """
-    if resync_mode not in _VALID_RESYNC_MODES:
-        raise ValueError(
-            f"Unsupported resync_mode {resync_mode!r}; expected one of "
-            f"{sorted(_VALID_RESYNC_MODES)}."
-        )
-    remote_path = _remote_pair_path(remote_base, pair.remote_subpath)
-    _assert_safe_local_root(pair.local_dir, repo_root=repo_root)
-    start = time.monotonic()
-
-    if dry_run:
-        if not pair.local_dir.is_dir():
-            print(
-                f"[workspace_drive_sync] [dry-run] {pair.name}: local dir "
-                f"{pair.local_dir} does not exist yet (would create on real run)."
-            )
-            return PairSyncResult(
-                name=pair.name,
-                returncode=0,
-                elapsed_sec=round(time.monotonic() - start, 3),
-            )
-        with tempfile.TemporaryDirectory(prefix="stepcovnet_dryrun_") as tmp_state:
-            tmp_path = pathlib.Path(tmp_state)
-            return _invoke_bisync(
-                pair=pair,
-                remote_path=remote_path,
-                rclone_bin=rclone_bin,
-                bisync_workdir=tmp_path / "bisync",
-                filters_dir=tmp_path / "filters",
-                resync=resync,
-                resync_mode=resync_mode,
-                dry_run=True,
-                verbose=verbose,
-                start=start,
-            )
-
-    pair.local_dir.mkdir(parents=True, exist_ok=True)
-    if resync:
-        mk = subprocess.run(
-            [rclone_bin, "mkdir", remote_path],
-            stdin=subprocess.DEVNULL,
-            capture_output=not verbose,
-            text=True,
-            check=False,
-        )
-        if mk.returncode != 0:
-            tail = (mk.stderr or "").strip().splitlines()[-1:] or [""]
-            return PairSyncResult(
-                name=pair.name,
-                returncode=int(mk.returncode),
-                elapsed_sec=round(time.monotonic() - start, 3),
-                stderr_tail=tail[0],
-            )
-    return _invoke_bisync(
-        pair=pair,
-        remote_path=remote_path,
+    return workspace_drive_bisync.sync_pair(
+        pair,
+        remote_base=remote_base,
         rclone_bin=rclone_bin,
-        bisync_workdir=state_dir / "bisync",
-        filters_dir=state_dir / "filters",
+        state_dir=state_dir,
+        repo_root=repo_root,
         resync=resync,
         resync_mode=resync_mode,
-        dry_run=False,
+        dry_run=dry_run,
         verbose=verbose,
-        start=start,
-    )
-
-
-def _invoke_bisync(
-    *,
-    pair: SyncPair,
-    remote_path: str,
-    rclone_bin: str,
-    bisync_workdir: pathlib.Path,
-    filters_dir: pathlib.Path,
-    resync: bool,
-    resync_mode: str,
-    dry_run: bool,
-    verbose: bool,
-    start: float,
-) -> PairSyncResult:
-    bisync_workdir.mkdir(parents=True, exist_ok=True)
-    filter_file = _write_stable_filters_file(filters_dir, pair)
-    cmd = [
-        rclone_bin,
-        "bisync",
-        str(pair.local_dir),
-        remote_path,
-        "--workdir",
-        str(bisync_workdir),
-        *_BISYNC_FLAGS,
-    ]
-    if filter_file is not None:
-        cmd.extend(["--filters-file", str(filter_file)])
-    if resync:
-        cmd.extend(["--resync", "--resync-mode", resync_mode])
-    if dry_run:
-        cmd.append("--dry-run")
-    if verbose:
-        cmd.append("-v")
-
-    proc = subprocess.run(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        capture_output=not verbose,
-        text=True,
-        check=False,
-    )
-    stderr_tail = ""
-    if proc.returncode != 0 and not verbose:
-        lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
-        stderr_tail = lines[-1] if lines else ""
-    return PairSyncResult(
-        name=pair.name,
-        returncode=int(proc.returncode),
-        elapsed_sec=round(time.monotonic() - start, 3),
-        stderr_tail=stderr_tail,
+        subprocess_run=subprocess.run,
     )
 
 
@@ -450,85 +140,24 @@ def sync_all_pairs(
 
     Returns:
         Tuple ``(exit_code, results)``.
+
+    Raises:
+        ValueError: If ``remote_base``, ``resync_mode``, or any sync root is invalid.
     """
-    clean_remote = workspace_drive_timer.validate_remote_path(
-        remote_base, field_name="remote_base"
+    return workspace_drive_bisync.sync_all_pairs(
+        repo_root=repo_root,
+        remote_base=remote_base,
+        rclone_bin=rclone_bin,
+        home_dir=home_dir,
+        state_dir=state_dir,
+        resync=resync,
+        resync_mode=resync_mode,
+        dry_run=dry_run,
+        verbose=verbose,
+        fail_if_locked=fail_if_locked,
+        subprocess_run=subprocess.run,
+        import_module_fn=importlib.import_module,
     )
-    resolved_state = (
-        state_dir
-        if state_dir is not None
-        else workspace_drive_timer.default_state_dir(
-            repo_root=repo_root, remote_base=clean_remote, home_dir=home_dir
-        )
-    )
-    pairs = build_sync_pairs(repo_root)
-    if dry_run:
-        results = [
-            sync_pair(
-                pair,
-                remote_base=clean_remote,
-                rclone_bin=rclone_bin,
-                state_dir=resolved_state,
-                repo_root=repo_root,
-                resync=resync,
-                resync_mode=resync_mode,
-                dry_run=True,
-                verbose=verbose,
-            )
-            for pair in pairs
-        ]
-        ok = all(item.returncode == 0 for item in results)
-        return (0 if ok else 1), results
-
-    start = time.monotonic()
-    with _try_file_lock(resolved_state / "sync.lock") as acquired:
-        if not acquired:
-            print("[workspace_drive_sync] Another sync is already running; skipping.")
-            return (1 if fail_if_locked else 0), []
-        results = [
-            sync_pair(
-                pair,
-                remote_base=clean_remote,
-                rclone_bin=rclone_bin,
-                state_dir=resolved_state,
-                repo_root=repo_root,
-                resync=resync,
-                resync_mode=resync_mode,
-                dry_run=False,
-                verbose=verbose,
-            )
-            for pair in pairs
-        ]
-        ok = all(item.returncode == 0 for item in results)
-        total_sec = round(time.monotonic() - start, 3)
-        workspace_drive_timer.atomic_write_text(
-            resolved_state / "status.json",
-            json.dumps(
-                {
-                    "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "mode": f"resync:{resync_mode}" if resync else "sync",
-                    "remote_base": clean_remote,
-                    "ok": ok,
-                    "duration_sec": total_sec,
-                    "pairs": [dataclasses.asdict(item) for item in results],
-                },
-                indent=2,
-            )
-            + "\n",
-        )
-        return (0 if ok else 1), results
-
-
-def _load_in_progress_runs(state_path: pathlib.Path) -> set[str]:
-    if not state_path.is_file():
-        return set()
-    try:
-        raw = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return set()
-    if not isinstance(raw, list):
-        return set()
-    return {str(item) for item in raw if isinstance(item, str)}
 
 
 def list_missing_local_runs(
@@ -551,41 +180,16 @@ def list_missing_local_runs(
         one regular non-symlink file that need uploading.
 
     Raises:
+        ValueError: If ``runs_remote`` or ``experiments/colab`` fails validation.
         RuntimeError: If listing ``runs_remote`` fails.
     """
-    clean_remote = workspace_drive_timer.validate_remote_path(
-        runs_remote, field_name="runs_remote"
+    return workspace_drive_runs.list_missing_local_runs(
+        repo_root=repo_root,
+        runs_remote=runs_remote,
+        rclone_bin=rclone_bin,
+        in_progress=in_progress,
+        subprocess_run=subprocess.run,
     )
-    local_root = repo_root / "experiments" / "colab"
-    if not local_root.is_dir():
-        return []
-    _assert_safe_local_root(
-        local_root, repo_root=repo_root, allow_external_colab_symlink=True
-    )
-    proc = subprocess.run(
-        [rclone_bin, "lsf", "--dirs-only", clean_remote],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to list remote runs at {clean_remote}: {proc.stderr.strip()}"
-        )
-    remote_names = {
-        line.strip().rstrip("/") for line in proc.stdout.splitlines() if line.strip()
-    }
-    resume_set = set(in_progress)
-    missing: list[pathlib.Path] = []
-    for cand in sorted(local_root.iterdir()):
-        if cand.is_symlink() or not cand.is_dir():
-            continue
-        if cand.name in remote_names and cand.name not in resume_set:
-            continue
-        if any(p.is_file() and not p.is_symlink() for p in cand.rglob("*")):
-            missing.append(cand)
-    return missing
 
 
 def push_missing_local_runs(
@@ -609,103 +213,21 @@ def push_missing_local_runs(
 
     Returns:
         ``0`` on success, or the first non-zero ``rclone`` exit code.
+
+    Raises:
+        ValueError: If ``runs_remote`` or ``experiments/colab`` fails validation.
+        RuntimeError: If listing ``runs_remote`` fails.
     """
-    clean_remote = workspace_drive_timer.validate_remote_path(
-        runs_remote, field_name="runs_remote"
-    )
-    resolved_state = (
-        state_dir
-        if state_dir is not None
-        else workspace_drive_timer.default_state_dir(
-            repo_root=repo_root, remote_base=clean_remote, home_dir=home_dir
-        )
-    )
-    progress_path = resolved_state / "push_runs_in_progress.json"
-    if dry_run:
-        return _execute_push_runs(
-            repo_root=repo_root,
-            clean_remote=clean_remote,
-            rclone_bin=rclone_bin,
-            progress_path=progress_path,
-            dry_run=True,
-        )
-    with _try_file_lock(resolved_state / "push_runs.lock") as acquired:
-        if not acquired:
-            print("[workspace_drive_sync] Another run upload is active; skipping.")
-            return 0
-        return _execute_push_runs(
-            repo_root=repo_root,
-            clean_remote=clean_remote,
-            rclone_bin=rclone_bin,
-            progress_path=progress_path,
-            dry_run=False,
-        )
-
-
-def _execute_push_runs(
-    *,
-    repo_root: pathlib.Path,
-    clean_remote: str,
-    rclone_bin: str,
-    progress_path: pathlib.Path,
-    dry_run: bool,
-) -> int:
-    in_progress = _load_in_progress_runs(progress_path)
-    missing = list_missing_local_runs(
+    return workspace_drive_runs.push_missing_local_runs(
         repo_root=repo_root,
-        runs_remote=clean_remote,
+        runs_remote=runs_remote,
         rclone_bin=rclone_bin,
-        in_progress=in_progress,
+        state_dir=state_dir,
+        home_dir=home_dir,
+        dry_run=dry_run,
+        subprocess_run=subprocess.run,
+        import_module_fn=importlib.import_module,
     )
-    if not missing:
-        if in_progress and not dry_run:
-            workspace_drive_timer.atomic_write_text(progress_path, "[]")
-        print(
-            f"[workspace_drive_sync] All non-empty local runs exist in {clean_remote}."
-        )
-        return 0
-    print(
-        f"[workspace_drive_sync] Uploading {len(missing)} local-only run(s) -> "
-        f"{clean_remote}..."
-    )
-    exclude_args: list[str] = []
-    for pattern in _RUN_COPY_EXCLUDES:
-        exclude_args.extend(["--exclude", pattern])
-    for run_dir in missing:
-        if not dry_run:
-            in_progress.add(run_dir.name)
-            workspace_drive_timer.atomic_write_text(
-                progress_path, json.dumps(sorted(in_progress))
-            )
-        dst = f"{clean_remote.rstrip('/')}/{run_dir.name}"
-        cmd = [
-            rclone_bin,
-            "copy",
-            str(run_dir),
-            dst,
-            "--ignore-existing",
-            "--skip-links",
-            *exclude_args,
-            "--transfers",
-            "6",
-            "--checkers",
-            "8",
-            "--stats-one-line",
-            "--stats",
-            "15s",
-        ]
-        if dry_run:
-            cmd.append("--dry-run")
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False)
-        if proc.returncode != 0:
-            return int(proc.returncode)
-        if not dry_run:
-            in_progress.discard(run_dir.name)
-            workspace_drive_timer.atomic_write_text(
-                progress_path, json.dumps(sorted(in_progress))
-            )
-    print(f"[workspace_drive_sync] Uploaded {len(missing)} run(s) -> {clean_remote}.")
-    return 0
 
 
 def _print_sync_results(results: collections.abc.Sequence[PairSyncResult]) -> None:

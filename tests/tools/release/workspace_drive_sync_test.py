@@ -31,63 +31,121 @@ def _make_stub_rclone(path: pathlib.Path, exit_code: int = 0) -> pathlib.Path:
 
 
 class WorkspaceDriveSyncTest(unittest.TestCase):
-    def test_build_sync_pairs_excludes_output_and_rejects_symlink_escapes(
-        self,
-    ) -> None:
+    def test_facade_delegates_sync_lock_and_runs_monkeypatches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             root = base / "repo"
-            outside = base / "outside"
+            state_dir = base / "state"
             root.mkdir()
-            outside.mkdir()
-            pairs = sync_mod.build_sync_pairs(root)
-            self.assertEqual(
-                [p.name for p in pairs],
-                ["agents_evals", "experiments_meta", "logs_agent_evals"],
-            )
-            self.assertFalse(any("output" in str(p.local_dir) for p in pairs))
             self.assertTrue(sync_mod._repo_root().is_dir())
+            pairs = sync_mod.build_sync_pairs(root)
+            self.assertEqual(len(pairs), 3)
 
-            # Symlink escaping repo, targeting output/, or symlinked ancestor rejected.
-            (root / "output").mkdir()
-            bad_out = root / "bad_out"
-            bad_out.symlink_to(root / "output")
-            with self.assertRaises(ValueError):
-                sync_mod._assert_safe_local_root(bad_out, repo_root=root)
+            seen: list[list[str]] = []
 
-            bad_ext = root / "bad_ext"
-            bad_ext.symlink_to(outside)
-            with self.assertRaises(ValueError):
-                sync_mod._assert_safe_local_root(bad_ext, repo_root=root)
-            with self.assertRaises(ValueError):
-                sync_mod._assert_safe_local_root(bad_ext, repo_root=None)
+            def _fake_run(
+                cmd: list[str], **_kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                seen.append(list(cmd))
+                if cmd[1] == "lsf":
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
 
-            # Nested symlink inside repo (points inside repo) rejected for bisync roots.
-            (root / "real_dir").mkdir()
-            (root / "sym_parent").symlink_to(root / "real_dir")
-            with self.assertRaises(ValueError):
-                sync_mod._assert_safe_local_root(
-                    root / "sym_parent" / "meta", repo_root=root
+            with mock.patch.object(
+                sync_mod.subprocess, "run", side_effect=_fake_run, autospec=True
+            ):
+                res = sync_mod.sync_pair(
+                    pairs[0],
+                    remote_base="gdrive:Test",
+                    rclone_bin="/bin/rclone",
+                    state_dir=state_dir,
                 )
-
-            # experiments/colab may symlink to a sibling .../colab mirror, not elsewhere.
-            sibling_colab = base / "win_mirror" / "colab"
-            sibling_colab.mkdir(parents=True)
-            (root / "experiments").mkdir()
-            (root / "experiments" / "colab").symlink_to(sibling_colab)
-            sync_mod._assert_safe_local_root(
-                root / "experiments" / "colab",
-                repo_root=root,
-                allow_external_colab_symlink=True,
-            )
-            (root / "experiments" / "colab").unlink()
-            (root / "experiments" / "colab").symlink_to(outside)
-            with self.assertRaises(ValueError):
-                sync_mod._assert_safe_local_root(
-                    root / "experiments" / "colab",
+                self.assertEqual(res.returncode, 0)
+                rc_all, results = sync_mod.sync_all_pairs(
                     repo_root=root,
-                    allow_external_colab_symlink=True,
+                    rclone_bin="/bin/rclone",
+                    state_dir=state_dir,
                 )
+                self.assertEqual(rc_all, 0)
+                self.assertEqual(len(results), 3)
+
+                run_dir = root / "experiments" / "colab" / "r1"
+                run_dir.mkdir(parents=True)
+                (run_dir / "w.pt").write_bytes(b"x")
+                missing = sync_mod.list_missing_local_runs(
+                    repo_root=root,
+                    runs_remote="gdrive:Runs",
+                    rclone_bin="/bin/rclone",
+                )
+                self.assertEqual([p.name for p in missing], ["r1"])
+                self.assertEqual(
+                    sync_mod.push_missing_local_runs(
+                        repo_root=root,
+                        runs_remote="gdrive:Runs",
+                        rclone_bin="/bin/rclone",
+                        state_dir=state_dir,
+                    ),
+                    0,
+                )
+            self.assertTrue(any(cmd[1] == "bisync" for cmd in seen))
+            self.assertTrue(any(cmd[1] == "copy" for cmd in seen))
+
+            fake_msvcrt = types.ModuleType("msvcrt")
+            fake_msvcrt.LK_NBLCK = 2  # type: ignore[attr-defined]
+            fake_msvcrt.LK_UNLCK = 0  # type: ignore[attr-defined]
+            lock_calls: list[int] = []
+
+            def _win_lock(_fd: int, mode: int, _nbytes: int) -> None:
+                lock_calls.append(mode)
+
+            fake_msvcrt.locking = _win_lock  # type: ignore[attr-defined]
+
+            def _fake_import(name: str) -> object:
+                if name == "fcntl":
+                    raise ImportError("no fcntl")
+                return fake_msvcrt
+
+            with (
+                mock.patch.object(
+                    sync_mod.importlib,
+                    "import_module",
+                    side_effect=_fake_import,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    sync_mod.subprocess, "run", side_effect=_fake_run, autospec=True
+                ),
+            ):
+                with sync_mod._try_file_lock(state_dir / "facade.lock") as acquired:
+                    self.assertTrue(acquired)
+                rc_win, _ = sync_mod.sync_all_pairs(
+                    repo_root=root,
+                    rclone_bin="/bin/rclone",
+                    state_dir=state_dir,
+                )
+                self.assertEqual(rc_win, 0)
+                self.assertEqual(
+                    sync_mod.push_missing_local_runs(
+                        repo_root=root,
+                        runs_remote="gdrive:Runs",
+                        rclone_bin="/bin/rclone",
+                        state_dir=state_dir,
+                    ),
+                    0,
+                )
+            self.assertEqual(lock_calls, [2, 0, 2, 0, 2, 0])
+
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                sync_mod._print_sync_results(
+                    [
+                        sync_mod.PairSyncResult("ok_pair", 0, 0.25),
+                        sync_mod.PairSyncResult("bad_pair", 4, 1.5, "meta boom"),
+                    ]
+                )
+            rendered = out.getvalue()
+            self.assertIn("[OK     ]", rendered)
+            self.assertIn("ERR(4)", rendered)
+            self.assertIn("-- meta boom", rendered)
 
     @unittest.skipIf(
         _find_real_rclone() is None, "rclone required for live bisync test"
@@ -107,7 +165,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             state_b = base / "state_b"
             runs_remote.mkdir()
 
-            # Populate repo_a with tracked .agents files, evals, temp junk, meta, logs, output/.
             (repo_a / ".agents/rules/evals").mkdir(parents=True)
             (repo_a / ".agents/rules/git-and-ci.md").write_text(
                 "tracked\n", encoding="utf-8"
@@ -165,7 +222,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             self.assertFalse((remote / "experiments_meta/part.partial").exists())
             self.assertFalse((remote / "output").exists())
 
-            # Fresh repo_b pulls all 3 pairs on initial resync without touching output/.
             repo_b.mkdir()
             rc_b, res_b = sync_mod.sync_all_pairs(
                 repo_root=repo_b,
@@ -191,7 +247,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             )
             self.assertFalse((repo_b / "output").exists())
 
-            # Edit on repo_b -> normal --sync pushes -> repo_a --sync pulls update.
             (repo_b / ".agents/rules/evals/git-and-ci.json").write_text(
                 '{"v":2}\n', encoding="utf-8"
             )
@@ -220,8 +275,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                 (repo_a / "experiments/meta/stacker.pt").read_bytes(), b"meta-v2"
             )
 
-            # Push runs: skips empty nested subdirs, rejects symlinked run dirs,
-            # excludes *.tmp*, and resumes partial runs recorded in in-progress state.
             colab = repo_a / "experiments/colab"
             (colab / "existing_run").mkdir(parents=True)
             (colab / "existing_run/a.pt").write_bytes(b"local")
@@ -239,7 +292,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             (runs_remote / "partial_run/part1.pt").write_bytes(b"p1")
             (colab / "readme.txt").write_text("x", encoding="utf-8")
 
-            # Mark partial_run as interrupted so push resumes it cleanly, then verify cleared.
             push_state = base / "push_state"
             timer_mod.atomic_write_text(
                 push_state / "push_runs_in_progress.json",
@@ -260,7 +312,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             )
             self.assertFalse((runs_remote / "empty_nested").exists())
             self.assertFalse((runs_remote / "symlink_escape").exists())
-            # Second push prunes stale deleted_stale_run entry too.
             self.assertEqual(
                 sync_mod.push_missing_local_runs(
                     repo_root=repo_a,
@@ -276,434 +327,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                 ),
                 set(),
             )
-
-    def test_filters_file_stability_and_sync_pair_error_branches(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            state_dir = root / "state"
-            pair = sync_mod.SyncPair(
-                name="agents_evals",
-                local_dir=root / ".agents",
-                remote_subpath="agents_evals",
-                filters=("+ /rules/evals/**/*.json", "- **"),
-            )
-            no_filter_pair = sync_mod.SyncPair(
-                name="plain",
-                local_dir=root / "plain",
-                remote_subpath="plain",
-                filters=(),
-            )
-            self.assertIsNone(
-                sync_mod._write_stable_filters_file(
-                    state_dir / "filters", no_filter_pair
-                )
-            )
-            f1 = sync_mod._write_stable_filters_file(state_dir / "filters", pair)
-            assert f1 is not None
-            mtime1 = f1.stat().st_mtime_ns
-            f2 = sync_mod._write_stable_filters_file(state_dir / "filters", pair)
-            assert f2 is not None
-            self.assertEqual(f1, f2)
-            self.assertEqual(f2.stat().st_mtime_ns, mtime1)
-
-            with self.assertRaises(ValueError):
-                sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test",
-                    rclone_bin="rclone",
-                    state_dir=state_dir,
-                    resync=True,
-                    resync_mode="bogus",
-                )
-            with self.assertRaises(ValueError):
-                sync_mod.sync_pair(
-                    pair,
-                    remote_base="",
-                    rclone_bin="rclone",
-                    state_dir=state_dir,
-                )
-            with self.assertRaises(ValueError):
-                sync_mod.sync_pair(
-                    pair,
-                    remote_base="--force",
-                    rclone_bin="rclone",
-                    state_dir=state_dir,
-                )
-
-            seen_cmds: list[list[str]] = []
-
-            def _fake_run(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
-                seen_cmds.append(list(cmd))
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=_fake_run, autospec=True
-            ):
-                res = sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test/",
-                    rclone_bin="/bin/rclone",
-                    state_dir=state_dir,
-                    resync=True,
-                    resync_mode="newer",
-                    verbose=True,
-                )
-            self.assertEqual(res.returncode, 0)
-            self.assertEqual(
-                seen_cmds[0], ["/bin/rclone", "mkdir", "gdrive:Test/agents_evals"]
-            )
-            self.assertIn("--max-lock", seen_cmds[1])
-            self.assertIn("--skip-links", seen_cmds[1])
-            self.assertIn("--filters-file", seen_cmds[1])
-            self.assertIn("-v", seen_cmds[1])
-
-            # Dry-run on missing local dir skips rclone cleanly without creating dirs;
-            # dry-run on existing dir invokes rclone using an isolated temp workdir.
-            seen_cmds.clear()
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=_fake_run, autospec=True
-            ):
-                res_dry_missing = sync_mod.sync_pair(
-                    no_filter_pair,
-                    remote_base="gdrive:Test/ws",
-                    rclone_bin="/bin/rclone",
-                    state_dir=root / "untouched_state",
-                    dry_run=True,
-                )
-            self.assertEqual(res_dry_missing.returncode, 0)
-            self.assertEqual(seen_cmds, [])
-            self.assertFalse((root / "untouched_state").exists())
-
-            no_filter_pair.local_dir.mkdir(parents=True)
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=_fake_run, autospec=True
-            ):
-                res_dry = sync_mod.sync_pair(
-                    no_filter_pair,
-                    remote_base="gdrive:Test/ws",
-                    rclone_bin="/bin/rclone",
-                    state_dir=root / "untouched_state",
-                    dry_run=True,
-                )
-            self.assertEqual(res_dry.returncode, 0)
-            self.assertIn("--dry-run", seen_cmds[0])
-            self.assertNotIn("--filters-file", seen_cmds[0])
-            self.assertFalse((root / "untouched_state").exists())
-
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 2, "", "mkdir boom\n"),
-                autospec=True,
-            ):
-                res_mk = sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test",
-                    rclone_bin="/bin/rclone",
-                    state_dir=state_dir,
-                    resync=True,
-                )
-            self.assertEqual((res_mk.returncode, res_mk.stderr_tail), (2, "mkdir boom"))
-
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 3, "", ""),
-                autospec=True,
-            ):
-                res_empty = sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test",
-                    rclone_bin="/bin/rclone",
-                    state_dir=state_dir,
-                    resync=True,
-                )
-            self.assertEqual((res_empty.returncode, res_empty.stderr_tail), (3, ""))
-
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess(
-                    [], 7, "", "line1\nfailed\n\n"
-                ),
-                autospec=True,
-            ):
-                res_fail = sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test",
-                    rclone_bin="/bin/rclone",
-                    state_dir=state_dir,
-                )
-            self.assertEqual((res_fail.returncode, res_fail.stderr_tail), (7, "failed"))
-
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 7, "", ""),
-                autospec=True,
-            ):
-                res_vfail = sync_mod.sync_pair(
-                    pair,
-                    remote_base="gdrive:Test",
-                    rclone_bin="/bin/rclone",
-                    state_dir=state_dir,
-                    verbose=True,
-                )
-            self.assertEqual((res_vfail.returncode, res_vfail.stderr_tail), (7, ""))
-
-    def test_locks_windows_msvcrt_path_and_sync_all_branches(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
-            root = base / "repo"
-            state_dir = base / "state"
-            root.mkdir()
-            lock_path = state_dir / "sync.lock"
-
-            # POSIX contention: fail_if_locked=False -> 0; fail_if_locked=True -> 1.
-            with (
-                sync_mod._try_file_lock(lock_path) as first,
-                contextlib.redirect_stdout(io.StringIO()) as buf,
-            ):
-                self.assertTrue(first)
-                self.assertEqual(
-                    sync_mod.sync_all_pairs(
-                        repo_root=root, rclone_bin="/bin/rclone", state_dir=state_dir
-                    ),
-                    (0, []),
-                )
-                self.assertEqual(
-                    sync_mod.sync_all_pairs(
-                        repo_root=root,
-                        rclone_bin="/bin/rclone",
-                        state_dir=state_dir,
-                        fail_if_locked=True,
-                    ),
-                    (1, []),
-                )
-            self.assertIn("already running", buf.getvalue())
-
-            # Windows msvcrt fallback: both acquired and contended paths.
-            fake_msvcrt = types.ModuleType("msvcrt")
-            fake_msvcrt.LK_NBLCK = 2  # type: ignore[attr-defined]
-            fake_msvcrt.LK_UNLCK = 0  # type: ignore[attr-defined]
-            lock_calls: list[int] = []
-
-            def _win_lock(_fd: int, mode: int, _nbytes: int) -> None:
-                lock_calls.append(mode)
-                if mode == 2 and len(lock_calls) > 1:
-                    raise OSError("locked")
-
-            fake_msvcrt.locking = _win_lock  # type: ignore[attr-defined]
-
-            def _fake_import(name: str) -> object:
-                if name == "fcntl":
-                    raise ImportError("no fcntl on Windows")
-                return fake_msvcrt
-
-            with mock.patch.object(
-                sync_mod.importlib,
-                "import_module",
-                side_effect=_fake_import,
-                autospec=True,
-            ):
-                with sync_mod._try_file_lock(lock_path) as acquired:
-                    self.assertTrue(acquired)
-                with sync_mod._try_file_lock(lock_path) as contended:
-                    self.assertFalse(contended)
-            self.assertEqual(lock_calls, [2, 0, 2])
-
-            # Dry-run uses scoped default_state_dir and skips status.json.
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 0, "", ""),
-                autospec=True,
-            ):
-                rc_dry, _ = sync_mod.sync_all_pairs(
-                    repo_root=root,
-                    rclone_bin="/bin/rclone",
-                    home_dir=base,
-                    dry_run=True,
-                )
-            self.assertEqual(rc_dry, 0)
-            scoped = timer_mod.default_state_dir(
-                repo_root=root,
-                remote_base=sync_mod.DEFAULT_WORKSPACE_REMOTE,
-                home_dir=base,
-            )
-            self.assertFalse((scoped / "status.json").exists())
-
-            # Partial failure writes status.json ok=False.
-            responses = [
-                subprocess.CompletedProcess([], 0, "", ""),
-                subprocess.CompletedProcess([], 4, "", "meta boom\n"),
-                subprocess.CompletedProcess([], 0, "", ""),
-            ]
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=responses, autospec=True
-            ):
-                rc_fail, res_fail = sync_mod.sync_all_pairs(
-                    repo_root=root, rclone_bin="/bin/rclone", state_dir=state_dir
-                )
-            self.assertEqual(rc_fail, 1)
-            status = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
-            self.assertFalse(status["ok"])
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                sync_mod._print_sync_results(res_fail)
-            self.assertIn("ERR(4)", out.getvalue())
-            self.assertIn("-- meta boom", out.getvalue())
-
-    def test_push_runs_errors_lock_and_corrupt_progress_state(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
-            root = base / "repo"
-            state_dir = base / "state"
-            root.mkdir()
-
-            # Corrupt and non-list in-progress files fall back safely to empty set.
-            prog = state_dir / "push_runs_in_progress.json"
-            self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
-            timer_mod.atomic_write_text(prog, "{bad")
-            self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
-            timer_mod.atomic_write_text(prog, json.dumps({"not": "a list"}))
-            self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
-
-            self.assertEqual(
-                sync_mod.list_missing_local_runs(
-                    repo_root=root, runs_remote="gdrive:Runs", rclone_bin="/bin/rclone"
-                ),
-                [],
-            )
-            run_dir = root / "experiments" / "colab" / "r1"
-            run_dir.mkdir(parents=True)
-            (run_dir / "w.pt").write_bytes(b"x")
-
-            with (
-                mock.patch.object(
-                    sync_mod.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess([], 1, "", "lsf err"),
-                    autospec=True,
-                ),
-                self.assertRaises(RuntimeError),
-            ):
-                sync_mod.list_missing_local_runs(
-                    repo_root=root, runs_remote="gdrive:Runs", rclone_bin="/bin/rclone"
-                )
-
-            # Lock contention skips cleanly.
-            with sync_mod._try_file_lock(state_dir / "push_runs.lock"):
-                self.assertEqual(
-                    sync_mod.push_missing_local_runs(
-                        repo_root=root,
-                        runs_remote="gdrive:Runs",
-                        rclone_bin="/bin/rclone",
-                        state_dir=state_dir,
-                    ),
-                    0,
-                )
-
-            # Dry-run & failure branches.
-            seen: list[list[str]] = []
-
-            def _dry_and_fail(
-                cmd: list[str], **_kw: object
-            ) -> subprocess.CompletedProcess[str]:
-                seen.append(list(cmd))
-                if cmd[1] == "lsf":
-                    return subprocess.CompletedProcess(cmd, 0, "", "")
-                return subprocess.CompletedProcess(cmd, 0 if "--dry-run" in cmd else 6)
-
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=_dry_and_fail, autospec=True
-            ):
-                self.assertEqual(
-                    sync_mod.push_missing_local_runs(
-                        repo_root=root,
-                        runs_remote="gdrive:Runs",
-                        rclone_bin="/bin/rclone",
-                        home_dir=base,
-                        dry_run=True,
-                    ),
-                    0,
-                )
-                self.assertEqual(
-                    sync_mod.push_missing_local_runs(
-                        repo_root=root,
-                        runs_remote="gdrive:Runs",
-                        rclone_bin="/bin/rclone",
-                        state_dir=state_dir,
-                    ),
-                    6,
-                )
-            self.assertIn("--dry-run", seen[1])
-            self.assertIn("--skip-links", seen[1])
-            self.assertIn("--ignore-existing", seen[1])
-            # Failed run remains tracked in in_progress so next run resumes it.
-            self.assertEqual(sync_mod._load_in_progress_runs(prog), {"r1"})
-
-            # Cover non-dir, symlinked dir, already-remote, empty-dir, successful
-            # resume/completion, and stale in-progress cleanup without requiring rclone.
-            colab_root = root / "experiments" / "colab"
-            (colab_root / "note.txt").write_text("ignore", encoding="utf-8")
-            (colab_root / "r_empty").mkdir()
-            r_done = colab_root / "r_done"
-            r_done.mkdir()
-            (r_done / "done.pt").write_bytes(b"d")
-            outside = base / "outside_run"
-            outside.mkdir()
-            (outside / "x.pt").write_bytes(b"o")
-            (colab_root / "r_sym").symlink_to(outside)
-
-            def _lsf_and_ok(
-                cmd: list[str], **_kw: object
-            ) -> subprocess.CompletedProcess[str]:
-                if cmd[1] == "lsf":
-                    return subprocess.CompletedProcess(cmd, 0, "r1/\nr_done/\n", "")
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-
-            with mock.patch.object(
-                sync_mod.subprocess, "run", side_effect=_lsf_and_ok, autospec=True
-            ):
-                missing = sync_mod.list_missing_local_runs(
-                    repo_root=root,
-                    runs_remote="gdrive:Runs",
-                    rclone_bin="/bin/rclone",
-                    in_progress={"r1"},
-                )
-                self.assertEqual([p.name for p in missing], ["r1"])
-                self.assertEqual(
-                    sync_mod.push_missing_local_runs(
-                        repo_root=root,
-                        runs_remote="gdrive:Runs",
-                        rclone_bin="/bin/rclone",
-                        state_dir=state_dir,
-                    ),
-                    0,
-                )
-                self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
-
-            # Stale in_progress entry for a deleted/empty local run is cleared on no-op.
-            timer_mod.atomic_write_text(prog, json.dumps(["r_empty"]))
-            with mock.patch.object(
-                sync_mod.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 0, "r1/\nr_done/\n", ""),
-                autospec=True,
-            ) as mock_noop_run:
-                self.assertEqual(
-                    sync_mod.push_missing_local_runs(
-                        repo_root=root,
-                        runs_remote="gdrive:Runs",
-                        rclone_bin="/bin/rclone",
-                        state_dir=state_dir,
-                    ),
-                    0,
-                )
-                self.assertEqual(mock_noop_run.call_count, 1)
-            self.assertEqual(sync_mod._load_in_progress_runs(prog), set())
 
     def test_main_cli_real_git_and_stub_rclone_without_internal_mocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -722,7 +345,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
             )
 
             with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
-                # --status, --install-timer (unavailable -> 1, ok -> 0), --uninstall-timer.
                 with mock.patch.object(
                     timer_mod.shutil, "which", return_value=None, autospec=True
                 ):
@@ -761,7 +383,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                         0,
                     )
 
-                # --push-local-runs & default --sync using real stub rclone binary.
                 self.assertEqual(
                     sync_mod.main(
                         [
@@ -786,7 +407,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     0,
                 )
 
-                # --init without hooks fails cleanly.
                 self.assertEqual(
                     sync_mod.main(
                         [
@@ -800,7 +420,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     1,
                 )
 
-                # --init --dry-run creates NO state_dir and mutates neither hooks nor git config.
                 fresh_home = base / "dry_home"
                 fresh_home.mkdir()
                 with mock.patch.dict(
@@ -837,12 +456,10 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                 )
                 self.assertNotEqual(cfg_check.returncode, 0)
 
-                # Add real tracked pre-push hook so real ensure_hooks_installed succeeds.
                 hook = root / "scripts" / "git_hooks" / "pre-push"
                 hook.parent.mkdir(parents=True)
                 hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
 
-                # --init with failing rclone exits 1 and mutates neither hooksPath nor driveSync.
                 self.assertEqual(
                     sync_mod.main(
                         [
@@ -855,38 +472,15 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     ),
                     1,
                 )
-                cfg_after_fail = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(root),
-                        "config",
-                        "--local",
-                        "--get",
-                        "stepcovnet.driveSync",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertNotEqual(cfg_after_fail.returncode, 0)
-                hooks_after_fail = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(root),
-                        "config",
-                        "--local",
-                        "--get",
-                        "core.hooksPath",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertNotEqual(hooks_after_fail.returncode, 0)
+                for key in ("stepcovnet.driveSync", "core.hooksPath"):
+                    cfg = subprocess.run(
+                        ["git", "-C", str(root), "config", "--local", "--get", key],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(cfg.returncode, 0)
 
-                # --init missing scripts/sync_generation_models.py exits 1.
                 self.assertEqual(
                     sync_mod.main(
                         [
@@ -901,7 +495,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     1,
                 )
 
-                # --init when git config writes fail (non-git dir with hook file) exits 1.
                 non_git = base / "not_a_git_repo"
                 (non_git / "scripts" / "git_hooks").mkdir(parents=True)
                 (non_git / "scripts" / "git_hooks" / "pre-push").write_text(
@@ -922,7 +515,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     1,
                 )
 
-                # --init when driveSync git config write fails after hooks install exits 1.
                 with mock.patch.object(
                     timer_mod.subprocess,
                     "run",
@@ -949,7 +541,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                         1,
                     )
 
-                # Create stub sync_generation_models.py that fails then succeeds.
                 model_script = root / "scripts" / "sync_generation_models.py"
                 model_script.write_text("import sys; sys.exit(2)\n", encoding="utf-8")
                 self.assertEqual(
@@ -967,7 +558,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                 )
 
                 model_script.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
-                # --init with unavailable systemctl fails non-zero unless --skip-timer.
                 with mock.patch.object(
                     timer_mod.shutil, "which", return_value=None, autospec=True
                 ):
@@ -984,8 +574,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                         1,
                     )
 
-                # --init --skip-timer with rclone discovered via PATH (no --rclone-bin)
-                # succeeds and really sets git config!
                 path_bin_dir = base / "bin_on_path"
                 path_bin_dir.mkdir()
                 _make_stub_rclone(path_bin_dir / "rclone", exit_code=0)
@@ -1028,7 +616,6 @@ class WorkspaceDriveSyncTest(unittest.TestCase):
                     "scripts/git_hooks",
                 )
 
-                # --init with working systemctl installs timer with --rclone-bin and exits 0.
                 with (
                     mock.patch.object(
                         timer_mod.shutil,
