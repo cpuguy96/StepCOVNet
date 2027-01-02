@@ -2457,5 +2457,136 @@ describe("Desktop Studio UI copy hygiene", () => {
       expect(progressbarCount).toBe(1);
       expect(statusCount).toBe(2);
     }
+
+    // 9. WalkthroughOverlay: extracted layout helpers keep component <=550 L with lossless re-exports; capture-phase Escape/Arrow listener guards defaultPrevented/repeat/modifiers, yields to other visible overlays, and guards isEditable before Arrows
+    {
+      const raw = fs.readFileSync(path.resolve(DESKTOP_DIR, "components", "WalkthroughOverlay.tsx"), "utf-8");
+      const layoutRaw = fs.readFileSync(
+        path.resolve(DESKTOP_DIR, "components", "walkthroughLayout.ts"),
+        "utf-8",
+      );
+      expect(raw.split(/\r?\n/).length).toBeLessThanOrEqual(550);
+      expect(layoutRaw).toContain("export function computePopoverPlacement");
+      const sf = ts.createSourceFile("WalkthroughOverlay.tsx", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const reExportedNames = new Set<string>();
+      for (const stmt of sf.statements) {
+        if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+          for (const el of stmt.exportClause.elements) {
+            reExportedNames.add(el.name.text);
+          }
+        }
+      }
+      for (const sym of [
+        "WALKTHROUGH_STEPS",
+        "clampSpotlightRect",
+        "computePopoverPlacement",
+        "formatWalkthroughAnnouncement",
+        "resolveNextWalkthroughStep",
+        "resolvePreviousWalkthroughStep",
+        "resolveWalkthroughStepCopy",
+        "PopoverPlacement",
+        "PopoverSide",
+        "SpotlightRect",
+        "WalkthroughStep",
+        "WalkthroughStepDef",
+        "WalkthroughTargetId",
+      ]) {
+        expect(reExportedNames.has(sym), `WalkthroughOverlay missing re-export ${sym}`).toBe(true);
+      }
+      const comp = findComponentFn(sf, "WalkthroughOverlay");
+      expect(comp, "Missing WalkthroughOverlay function").not.toBeNull();
+      const wtKeydownFn = getBoundKeydownListener(comp!, sf, "true");
+      expect(wtKeydownFn, "WalkthroughOverlay missing capture-phase keydown listener").not.toBeNull();
+      let wtGuardOk = false;
+      if (wtKeydownFn?.body && ts.isBlock(wtKeydownFn.body)) {
+        const stmts = wtKeydownFn.body.statements;
+        const modIdx = stmts.findIndex((s) => {
+          if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+          const terms = flattenOrTerms(s.expression, sf);
+          return ["e.defaultPrevented", "e.repeat", "e.metaKey", "e.ctrlKey", "e.altKey"].every((t) =>
+            terms.includes(t),
+          );
+        });
+        const overlayIdx = stmts.findIndex((s) => {
+          if (!ts.isIfStatement(s) || !hasUnconditionalTopLevelReturn(s.thenStatement)) return false;
+          const andTerms = flattenAndTerms(s.expression, sf);
+          if (!andTerms.includes('typeof document !== "undefined"')) return false;
+          let foundSelector = false;
+          let foundSomePredicate = false;
+          const inspectExpr = (en: ts.Node): void => {
+            if (
+              ts.isCallExpression(en) &&
+              en.expression.getText(sf) === "document.querySelectorAll" &&
+              en.arguments.length === 1 &&
+              ts.isStringLiteral(en.arguments[0])
+            ) {
+              const sel = en.arguments[0].text;
+              if (
+                [
+                  '[role="tooltip"]',
+                  '[aria-modal="true"]',
+                  '[role="dialog"]',
+                  '[role="menu"]',
+                  '[role="listbox"]',
+                ].every((roleSel) => sel.includes(roleSel))
+              ) {
+                foundSelector = true;
+              }
+            }
+            if (
+              ts.isCallExpression(en) &&
+              ts.isPropertyAccessExpression(en.expression) &&
+              en.expression.name.text === "some" &&
+              en.arguments.length === 1 &&
+              ts.isArrowFunction(en.arguments[0]) &&
+              !ts.isBlock(en.arguments[0].body)
+            ) {
+              const predTerms = flattenAndTerms(en.arguments[0].body, sf);
+              if (
+                predTerms.includes("el !== popoverRef.current") &&
+                predTerms.includes("!popoverRef.current?.contains(el)") &&
+                predTerms.includes("el.getClientRects().length > 0")
+              ) {
+                foundSomePredicate = true;
+              }
+            }
+            ts.forEachChild(en, inspectExpr);
+          };
+          inspectExpr(s.expression);
+          return foundSelector && foundSomePredicate;
+        });
+        const escIdx = stmts.findIndex(
+          (s) =>
+            ts.isIfStatement(s) &&
+            flattenOrTerms(s.expression, sf).includes('e.key === "Escape"') &&
+            flattenOrTerms(s.expression, sf).includes('e.code === "Escape"') &&
+            hasUnconditionalTopLevelReturn(s.thenStatement),
+        );
+        const editableIdx = stmts.findIndex(
+          (s) =>
+            ts.isIfStatement(s) &&
+            s.expression.getText(sf) === "isEditable" &&
+            hasUnconditionalTopLevelReturn(s.thenStatement),
+        );
+        const arrowIdx = stmts.findIndex(
+          (s) =>
+            ts.isIfStatement(s) &&
+            s.expression.getText(sf) === 'e.key === "ArrowRight"' &&
+            s.elseStatement &&
+            ts.isIfStatement(s.elseStatement) &&
+            s.elseStatement.expression.getText(sf) === 'e.key === "ArrowLeft"',
+        );
+        if (
+          modIdx >= 0 &&
+          overlayIdx > modIdx &&
+          escIdx > overlayIdx &&
+          editableIdx > escIdx &&
+          arrowIdx > editableIdx
+        ) {
+          wtGuardOk = true;
+        }
+      }
+      expect(wtGuardOk).toBe(true);
+    }
   });
 });

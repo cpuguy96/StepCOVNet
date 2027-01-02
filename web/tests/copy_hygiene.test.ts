@@ -2584,6 +2584,89 @@ describe("Customer-facing website copy hygiene", () => {
     expect(pauseBtnCount).toBe(1);
     expect(genericProhibitedAriaLabels).toBe(0);
     expect(progressValuetextFound).toBe(true);
+
+    // DesktopPauseSongPicker: zero deprecated React 19 MutableRefObject; modifier-guarded ArrowDown/ArrowUp open on listbox trigger
+    const songPickerRaw = stripCodeComments(
+      fs.readFileSync(
+        path.join(WEB_SRC, "components", "chart", "DesktopPauseSongPicker.tsx"),
+        "utf-8",
+      ),
+    );
+    expect(songPickerRaw).not.toContain("MutableRefObject");
+    const songPickerSf = ts.createSourceFile(
+      "DesktopPauseSongPicker.tsx",
+      songPickerRaw,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const hasTopReturn = (st: ts.Statement): boolean =>
+      ts.isReturnStatement(st) ||
+      (ts.isBlock(st) && st.statements.some((inner) => ts.isReturnStatement(inner)));
+    const flattenAndTermsLocal = (expr: ts.Expression): string[] => {
+      if (ts.isParenthesizedExpression(expr)) return flattenAndTermsLocal(expr.expression);
+      if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        return [...flattenAndTermsLocal(expr.left), ...flattenAndTermsLocal(expr.right)];
+      }
+      return [normCode(expr, songPickerSf)];
+    };
+    let songPickerTriggersChecked = 0;
+    const visitPicker = (n: ts.Node): void => {
+      if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
+        const open = ts.isJsxElement(n) ? n.openingElement : n;
+        if (
+          open.tagName.getText(songPickerSf) === "button" &&
+          getJsxAttrText(open.attributes, songPickerSf, "aria-haspopup") === '"listbox"'
+        ) {
+          const kdAttr = open.attributes.properties.find(
+            (p): p is ts.JsxAttribute =>
+              ts.isJsxAttribute(p) && p.name.getText(songPickerSf) === "onKeyDown",
+          );
+          expect(kdAttr, "DesktopPauseSongPicker trigger missing onKeyDown").toBeDefined();
+          expect(
+            kdAttr?.initializer &&
+              ts.isJsxExpression(kdAttr.initializer) &&
+              kdAttr.initializer.expression &&
+              ts.isArrowFunction(kdAttr.initializer.expression) &&
+              ts.isBlock(kdAttr.initializer.expression.body),
+          ).toBe(true);
+          const stmts = (
+            ((kdAttr!.initializer as ts.JsxExpression).expression as ts.ArrowFunction)
+              .body as ts.Block
+          ).statements;
+          const modIdx = stmts.findIndex((s) => {
+            if (!ts.isIfStatement(s) || !hasTopReturn(s.thenStatement)) return false;
+            const terms = flattenOrTerms(s.expression, songPickerSf);
+            return ["e.defaultPrevented", "e.metaKey", "e.ctrlKey", "e.altKey"].every((t) =>
+              terms.includes(t),
+            );
+          });
+          const openIdx = stmts.findIndex((s) => {
+            if (!ts.isIfStatement(s)) return false;
+            const andTerms = flattenAndTermsLocal(s.expression);
+            if (!andTerms.includes("!songMenuOpen")) return false;
+            let hasArrowOr = false;
+            const inspect = (en: ts.Node): void => {
+              if (ts.isBinaryExpression(en) && en.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+                const orTerms = flattenOrTerms(en, songPickerSf);
+                if (orTerms.includes('e.code === "ArrowDown"') && orTerms.includes('e.code === "ArrowUp"')) {
+                  hasArrowOr = true;
+                }
+              }
+              ts.forEachChild(en, inspect);
+            };
+            inspect(s.expression);
+            return hasArrowOr;
+          });
+          expect(modIdx).toBeGreaterThanOrEqual(0);
+          expect(openIdx).toBeGreaterThan(modIdx);
+          songPickerTriggersChecked += 1;
+        }
+      }
+      ts.forEachChild(n, visitPicker);
+    };
+    visitPicker(songPickerSf);
+    expect(songPickerTriggersChecked).toBe(1);
   });
 
   it("syncs every paper/figures/F*.png byte-identically into web/public/paper/", () => {

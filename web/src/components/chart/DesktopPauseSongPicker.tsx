@@ -1,4 +1,4 @@
-import type { MutableRefObject, RefObject } from "react";
+import type { RefObject } from "react";
 import type { ChartTrackOption } from "./chartConstants";
 
 export interface DesktopPauseSongPickerProps {
@@ -11,7 +11,7 @@ export interface DesktopPauseSongPickerProps {
   songListboxId: string;
   songMenuRef: RefObject<HTMLDivElement | null>;
   songTriggerRef: RefObject<HTMLButtonElement | null>;
-  songOptionRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
+  songOptionRefs: RefObject<Array<HTMLButtonElement | null>>;
   onSetActiveSongIdx: (idx: number) => void;
   onSetSongMenuOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   onSelectTrackId: (trackId: string) => void;
@@ -54,6 +54,7 @@ export function DesktopPauseSongPicker({
           onSetSongMenuOpen((v) => !v);
         }}
         onKeyDown={(e) => {
+          if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
           if (!songMenuOpen && (e.code === "ArrowDown" || e.code === "ArrowUp")) {
             e.preventDefault();
             e.stopPropagation();
